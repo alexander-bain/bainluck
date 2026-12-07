@@ -47,8 +47,13 @@ from app.utils.guess_rodeo_rules import (
     RODEO_MIN_PERCENT,
     RODEO_MIN_PER_TOPIC,
     RODEO_STATEMENT_MAX_CHARS,
+    RODEO_SUB_MAX_CHARS,
     RODEO_TOPICS,
+    ground_rodeo_sub,
     is_dealable,
+    is_disallowed_rodeo_subject,
+    machine_sub_faults,
+    rodeo_sub_label_faults,
     rodeo_topic,
     statement_faults,
     statement_market_faults,
@@ -61,9 +66,59 @@ RODEO_REFRESH_WALL_BUDGET_S: float = 90.0
 RODEO_NEXT_RUN_WINDOW: timedelta = timedelta(hours=2)
 DAILY_STOCK_TAG_SOURCE = "daily_stock"
 DEFAULT_MACHINE_CARD_SOURCE = "machine"
+PROPOSER_VERSION = 1
 #: Named switch gating machine-written Rodeo cards on GET /api/guess/rodeo/cards (#14919).
 #: Remains False until machine cards pass Call 175 / Call 177 Checker clearance.
 RODEO_MACHINE_CARDS_CLEARED: bool = False
+
+
+def _is_daily_stock_row(row: GuessRodeoCard) -> bool:
+    return str((row.tags or {}).get("source") or "") == DAILY_STOCK_TAG_SOURCE
+
+
+async def _upsert_proposed_card(
+    db: AsyncSession,
+    *,
+    existing_id: Any,
+    unreached_kept_topics: dict[int, str],
+    market_id: int,
+    outcome_id: int,
+    prompt: str,
+    sub: str,
+    topic: str,
+    tags: dict[str, Any],
+    active: bool,
+    now: datetime,
+) -> None:
+    """Update a pre-proposer row in place or insert a new proposer row."""
+    if existing_id is not None:
+        unreached_kept_topics.pop(int(existing_id), None)
+        target_row = await db.scalar(
+            select(GuessRodeoCard).where(GuessRodeoCard.id == int(existing_id))
+        )
+        if target_row is not None:
+            target_row.prompt = prompt
+            target_row.sub = sub
+            target_row.topic = topic
+            target_row.tags = tags
+            target_row.active = active
+            target_row.version = int(target_row.version or 1) + 1
+            target_row.updated_at = now
+            return
+    db.add(
+        GuessRodeoCard(
+            market_id=market_id,
+            outcome_id=outcome_id,
+            prompt=prompt,
+            sub=sub,
+            topic=topic,
+            tags=tags,
+            active=active,
+            version=1,
+            created_at=now,
+            updated_at=now,
+        )
+    )
 
 _TRAILING_PERIOD_ABBREV_RE = re.compile(r"\b(?:U\.S|U\.K|D\.C|St|Dr|Mr|Ms)\.$", re.I)
 _SPACE_AND_TECH_STOCK_RE = re.compile(
@@ -420,7 +475,45 @@ def _daily_edition_source_pairs(
     return pairs
 
 
-def _parse_writer_json(text: str) -> tuple[str, str]:
+def _market_description_text(market: FuturesMarket, *, max_chars: int = 600) -> str:
+    parts: list[str] = []
+    raw_desc = getattr(market, "description", None)
+    if isinstance(raw_desc, str) and raw_desc.strip():
+        parts.append(re.sub(r"\s+", " ", raw_desc.strip()))
+    meta = getattr(market, "market_metadata", None)
+    if isinstance(meta, Mapping):
+        for key in ("rules_primary", "rules_secondary", "rules", "subtitle", "yes_sub_title"):
+            val = meta.get(key)
+            if isinstance(val, str) and val.strip():
+                clean_val = re.sub(r"\s+", " ", val.strip())
+                if clean_val not in " ".join(parts):
+                    parts.append(clean_val)
+    combined = " ".join(parts).strip()
+    if len(combined) > max_chars:
+        return combined[: max_chars - 3].rstrip() + "..."
+    return combined
+
+
+def _handed_inputs_for_market(
+    *,
+    market: FuturesMarket,
+    outcome_name: str,
+    event: Optional[Event] = None,
+    outcomes_count: Optional[int] = None,
+) -> dict[str, Any]:
+    res_dt = _as_utc(getattr(market, "resolution_date", None))
+    ev_dt = _as_utc(getattr(event, "commence_time", None)) if event is not None else None
+    return {
+        "market_name": str(getattr(market, "name", "") or ""),
+        "outcome_name": str(outcome_name or ""),
+        "description": _market_description_text(market),
+        "resolution_date": res_dt,
+        "commence_time": ev_dt,
+        "field_size": outcomes_count if isinstance(outcomes_count, int) and outcomes_count >= 3 else None,
+    }
+
+
+def _parse_writer_proposal(text: str) -> tuple[str, str, list[Any], bool, str]:
     cleaned = (text or "").strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
     cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -433,8 +526,20 @@ def _parse_writer_json(text: str) -> tuple[str, str]:
         data = json.loads(match.group(0))
     if not isinstance(data, dict):
         raise ValueError("Rodeo card writer must return a JSON object")
+    raw_skip = data.get("skip")
+    is_skip = raw_skip is True or (isinstance(raw_skip, str) and raw_skip.strip().lower() == "true")
+    skip_reason = re.sub(r"\s+", " ", str(data.get("skip_reason") or "").strip())
+    if is_skip:
+        return "", "", [], True, skip_reason or "writer_skipped_subject"
     prompt = _strip_trailing_period(str(data.get("prompt") or ""))
     sub = re.sub(r"\s+", " ", str(data.get("sub") or "").strip())
+    raw_sources = data.get("sub_sources")
+    sub_sources = list(raw_sources) if isinstance(raw_sources, list) else []
+    return prompt, sub, sub_sources, False, ""
+
+
+def _parse_writer_json(text: str) -> tuple[str, str]:
+    prompt, sub, _, _, _ = _parse_writer_proposal(text)
     return prompt, sub
 
 
@@ -447,6 +552,7 @@ def _build_writer_prompt(
     now: datetime,
     event: Optional[Event] = None,
     is_cum_ladder: bool = False,
+    outcomes_count: Optional[int] = None,
 ) -> str:
     context = tags.get("subtopic") or topic
     market_kind = _describe_market_kind(
@@ -462,16 +568,30 @@ def _build_writer_prompt(
     game_start_line = (
         ev_dt.strftime("%B %-d, %Y %H:%M UTC") if ev_dt is not None else "none"
     )
+    desc_text = _market_description_text(market) or "none"
+    field_line = (
+        f"{int(outcomes_count)} outcomes"
+        if isinstance(outcomes_count, int) and outcomes_count >= 3
+        else "two-way Yes/No"
+    )
     return (
-        "Write one short, plain, grammatical English statement of what happens if this "
-        "market resolves for the named outcome, plus a short 2-to-5-word context line.\n"
-        "Rules:\n"
-        "- Return compact JSON with exact keys `prompt` and `sub`.\n"
-        f"- `prompt` MUST be one grammatical sentence without a trailing period, <= {RODEO_STATEMENT_MAX_CHARS} chars, "
-        "present or near-future tense (e.g. 'The Kansas City Chiefs win the Super Bowl', "
-        "'Apple releases a foldable phone').\n"
-        "- Add NOTHING that is not in the market name, outcome name, or facts below: "
-        "no invented year, round ('playoffs', 'final', 'championship'), reason, or consequence.\n"
+        "Propose one /guess Rodeo slider card for this market inside a single JSON response.\n"
+        "Step 1 — SUBJECT CHECK FIRST:\n"
+        "- Return `{\"skip\": true, \"skip_reason\": \"<brief reason>\"}` and write NOTHING else if:\n"
+        "  (a) a casual fan would NOT recognize the person/subject by name, OR\n"
+        "  (b) the subject is who wins an election/nomination, a war or attack, a ceasefire, a death, or a disaster.\n"
+        "Step 2 — IF PLAYABLE, return compact JSON with keys `prompt`, `sub`, and `sub_sources`:\n"
+        f"- `prompt` MUST be one plain sentence without a trailing period, <= {RODEO_STATEMENT_MAX_CHARS} chars, "
+        "present or near-future tense, using the common name people know "
+        "(e.g. 'The Kansas City Chiefs win Super Bowl LXI', 'Apple releases a foldable phone').\n"
+        f"- `sub` MUST be 1 or 2 short factual sentences (<= {RODEO_SUB_MAX_CHARS} chars total) giving who is involved, "
+        "when it settles, or how the rule works. NEVER write a noun label like '... outcome', '... prediction', "
+        "'... competition', '... results', or '... conflict'.\n"
+        "- EVERY fact, number, year, and date in `sub` MUST come ONLY from the handed inputs below (`market`, "
+        "`outcome`, `description`, `resolution_date`, `game_start`, `field_size`), NEVER from memory.\n"
+        "- `sub_sources` MUST name which handed input key (`market_name`, `outcome_name`, `description`, "
+        "`resolution_date`, `commence_time`, `field_size`) each sentence of `sub` rests on, e.g. "
+        "`[{\"sentence\": 1, \"input\": \"description\"}]`.\n"
         "- Keep any date in the market or outcome name, and keep rung words ('at least', 'before', 'by').\n"
         "- Keep every word that narrows the claim ('first', 'again', 'another', 'only', a named version or model, or a threshold).\n"
         "- No relative time words ('this season', 'next game', 'tonight', 'this week').\n"
@@ -483,9 +603,11 @@ def _build_writer_prompt(
         f"Market kind: {market_kind}\n"
         f"Resolution date: {res_line}\n"
         f"Game start: {game_start_line}\n"
+        f"Field size: {field_line}\n"
         f"Topic: {topic} ({context})\n"
         f"Market: {market.name}\n"
         f"Outcome: {outcome_name}\n"
+        f"Description: {desc_text}\n"
     )
 
 
@@ -614,6 +736,7 @@ async def refresh_guess_rodeo_cards_bank(
     upserted = 0
     stock_cards_synced = 0
     new_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
+    unreached_kept_topics: dict[int, str] = {}
 
     for stock_cand in resolved_stock_cards:
         raw_mid = stock_cand.get("market_id")
@@ -781,6 +904,14 @@ async def refresh_guess_rodeo_cards_bank(
             continue
         selected, _ = selection
 
+        if is_disallowed_rodeo_subject(
+            str(market.name or ""),
+            str(selected.name or ""),
+            str(getattr(market, "description", "") or ""),
+            category=f"{getattr(market, 'llm_sport_category', '') or ''} {getattr(market, 'category', '') or ''}",
+        ):
+            continue
+
         group_key = (market.group_id or "").strip()
         canonical_key = (getattr(market, "canonical_market_key", None) or "").strip()
         if (group_key and group_key in seen_groups) or (
@@ -798,15 +929,72 @@ async def refresh_guess_rodeo_cards_bank(
         ed_year = _market_edition_year(market, now=now)
 
         if existing is not None:
+            existing_tags = existing.tags or {}
+            if existing_tags.get("rejected_faults") or existing_tags.get("skip_reason"):
+                continue
+            has_proposer_mark = bool(existing_tags.get("proposer_version"))
+            if _is_daily_stock_row(existing) or has_proposer_mark:
+                if (
+                    statement_faults(
+                        existing.prompt,
+                        existing.sub,
+                        market_name=str(market.name or ""),
+                        outcome_name=str(selected.name or ""),
+                    )
+                    or statement_market_faults(
+                        existing.prompt,
+                        market_name=str(market.name or ""),
+                        outcome_name=str(selected.name or ""),
+                        resolution_date=getattr(market, "resolution_date", None),
+                        event_commence_time=ev_commence,
+                        edition_year=ed_year,
+                        is_cumulative_date_ladder=is_cum_ladder,
+                    )
+                ):
+                    continue
+                if by_topic[topic] >= max_per_topic:
+                    continue
+                if group_key:
+                    seen_groups.add(group_key)
+                if canonical_key:
+                    seen_canonical_keys.add(canonical_key)
+                keep_pairs.add(pair)
+                by_topic[topic] += 1
+                synced_tags = (
+                    {**tags, "proposer_version": existing_tags["proposer_version"]}
+                    if has_proposer_mark
+                    else tags
+                )
+                if (
+                    not existing.active
+                    or existing.topic != topic
+                    or existing.tags != synced_tags
+                ):
+                    # Statement wording stays write-once; only active/topic/tags sync.
+                    existing.topic = topic
+                    existing.tags = synced_tags
+                    existing.active = True
+                    existing.updated_at = now
+                    upserted += 1
+                continue
+
+            # Pre-proposer machine row: re-propose once in place through the Call 179
+            # proposer and door instead of leaving legacy wording permanently locked in.
+            if by_topic[topic] + len(new_by_topic[topic]) >= max_per_topic:
+                continue
+            if group_key:
+                seen_groups.add(group_key)
+            if canonical_key:
+                seen_canonical_keys.add(canonical_key)
             if (
-                (existing.tags or {}).get("rejected_faults")
-                or statement_faults(
+                existing.active
+                and not statement_faults(
                     existing.prompt,
                     existing.sub,
                     market_name=str(market.name or ""),
                     outcome_name=str(selected.name or ""),
                 )
-                or statement_market_faults(
+                and not statement_market_faults(
                     existing.prompt,
                     market_name=str(market.name or ""),
                     outcome_name=str(selected.name or ""),
@@ -816,26 +1004,23 @@ async def refresh_guess_rodeo_cards_bank(
                     is_cumulative_date_ladder=is_cum_ladder,
                 )
             ):
-                continue
-            if by_topic[topic] >= max_per_topic:
-                continue
-            if group_key:
-                seen_groups.add(group_key)
-            if canonical_key:
-                seen_canonical_keys.add(canonical_key)
-            keep_pairs.add(pair)
-            by_topic[topic] += 1
-            if (
-                not existing.active
-                or existing.topic != topic
-                or existing.tags != tags
-            ):
-                # Statement wording stays write-once; only active/topic/tags sync.
-                existing.topic = topic
-                existing.tags = tags
-                existing.active = True
-                existing.updated_at = now
-                upserted += 1
+                keep_pairs.add(pair)
+                unreached_kept_topics[int(existing.id)] = topic
+            new_by_topic[topic].append(
+                {
+                    "existing_id": int(existing.id),
+                    "market": market,
+                    "event": event,
+                    "is_cum_ladder": is_cum_ladder,
+                    "market_id": int(market.id),
+                    "outcome_id": int(selected.id),
+                    "market_name": str(market.name or ""),
+                    "outcome_name": str(selected.name or ""),
+                    "outcomes_count": len(outcomes),
+                    "topic": topic,
+                    "tags": tags,
+                }
+            )
             continue
 
         if by_topic[topic] + len(new_by_topic[topic]) >= max_per_topic:
@@ -853,6 +1038,7 @@ async def refresh_guess_rodeo_cards_bank(
                 "outcome_id": int(selected.id),
                 "market_name": str(market.name or ""),
                 "outcome_name": str(selected.name or ""),
+                "outcomes_count": len(outcomes),
                 "topic": topic,
                 "tags": tags,
             }
@@ -888,6 +1074,7 @@ async def refresh_guess_rodeo_cards_bank(
     cards_written_new = 0
     llm_calls = 0
     llm_rejected = 0
+    llm_skipped = 0
     llm_errors = 0
     budget_exhausted = False
     soft_limit_hit = False
@@ -909,18 +1096,19 @@ async def refresh_guess_rodeo_cards_bank(
                 now=now,
                 event=cand["event"],
                 is_cum_ladder=cand["is_cum_ladder"],
+                outcomes_count=cand.get("outcomes_count"),
             )
             try:
                 result = complete_chat_detailed(
                     "guess_rodeo_writer",
                     client,
-                    max_output_tokens=160,
+                    max_output_tokens=240,
                     temperature=0.1,
                     messages=[{"role": "user", "content": prompt_text}],
                     response_format={"type": "json_object"},
                 )
                 content = result.response.choices[0].message.content or "{}"
-                card_prompt, card_sub = _parse_writer_json(content)
+                card_prompt, card_sub, sub_sources, is_skip, skip_reason = _parse_writer_proposal(content)
             except SoftTimeLimitExceeded:
                 soft_limit_hit = True
                 logger.warning(
@@ -946,39 +1134,87 @@ async def refresh_guess_rodeo_cards_bank(
                     logger.debug("Rollback after Rodeo card writer error: %s", rb_exc)
                 continue
 
+            existing_id = cand.get("existing_id")
+            if is_skip:
+                llm_skipped += 1
+                await _upsert_proposed_card(
+                    db,
+                    existing_id=existing_id,
+                    unreached_kept_topics=unreached_kept_topics,
+                    market_id=cand["market_id"],
+                    outcome_id=cand["outcome_id"],
+                    prompt="<skipped>",
+                    sub=skip_reason[:200],
+                    topic=topic,
+                    tags={
+                        **cand["tags"],
+                        "skip_reason": skip_reason[:120],
+                        "proposer_version": PROPOSER_VERSION,
+                    },
+                    active=False,
+                    now=now,
+                )
+                await db.commit()
+                continue
+
+            handed_inputs = _handed_inputs_for_market(
+                market=cand["market"],
+                outcome_name=cand["outcome_name"],
+                event=cand["event"],
+                outcomes_count=cand.get("outcomes_count"),
+            )
+            raw_sub_before_grounding = card_sub
+            if not rodeo_sub_label_faults(card_sub):
+                card_sub = ground_rodeo_sub(
+                    card_sub,
+                    sub_sources=sub_sources,
+                    handed_inputs=handed_inputs,
+                )
+
+            sub_faults = machine_sub_faults(card_sub)
+            if raw_sub_before_grounding.strip() and not card_sub.strip():
+                sub_faults = ["ungrounded_sub", *[f for f in sub_faults if f != "empty_sub"]]
+
             ev = cand["event"]
             ev_commence = getattr(ev, "commence_time", None) if ev is not None else None
-            faults = statement_faults(
-                card_prompt,
-                card_sub,
-                market_name=cand["market_name"],
-                outcome_name=cand["outcome_name"],
-            ) + statement_market_faults(
-                card_prompt,
-                market_name=cand["market_name"],
-                outcome_name=cand["outcome_name"],
-                resolution_date=getattr(cand["market"], "resolution_date", None),
-                event_commence_time=ev_commence,
-                edition_year=_market_edition_year(cand["market"], now=now),
-                is_cumulative_date_ladder=cand["is_cum_ladder"],
+            faults = (
+                statement_faults(
+                    card_prompt,
+                    card_sub,
+                    market_name=cand["market_name"],
+                    outcome_name=cand["outcome_name"],
+                )
+                + statement_market_faults(
+                    card_prompt,
+                    market_name=cand["market_name"],
+                    outcome_name=cand["outcome_name"],
+                    resolution_date=getattr(cand["market"], "resolution_date", None),
+                    event_commence_time=ev_commence,
+                    edition_year=_market_edition_year(cand["market"], now=now),
+                    is_cumulative_date_ladder=cand["is_cum_ladder"],
+                )
+                + sub_faults
             )
             if faults:
                 llm_rejected += 1
                 # Persist rejected wording as inactive with its fault codes so future runs skip
                 # retrying the same failing market forever while leaving API errors retryable.
-                db.add(
-                    GuessRodeoCard(
-                        market_id=cand["market_id"],
-                        outcome_id=cand["outcome_id"],
-                        prompt=(card_prompt or "<empty>")[:120],
-                        sub=card_sub[:200],
-                        topic=topic,
-                        tags={**cand["tags"], "rejected_faults": faults},
-                        active=False,
-                        version=1,
-                        created_at=now,
-                        updated_at=now,
-                    )
+                await _upsert_proposed_card(
+                    db,
+                    existing_id=existing_id,
+                    unreached_kept_topics=unreached_kept_topics,
+                    market_id=cand["market_id"],
+                    outcome_id=cand["outcome_id"],
+                    prompt=(card_prompt or "<empty>")[:120],
+                    sub=card_sub[:200],
+                    topic=topic,
+                    tags={
+                        **cand["tags"],
+                        "rejected_faults": faults,
+                        "proposer_version": PROPOSER_VERSION,
+                    },
+                    active=False,
+                    now=now,
                 )
                 await db.commit()
                 logger.debug(
@@ -990,24 +1226,26 @@ async def refresh_guess_rodeo_cards_bank(
                 )
                 continue
 
-            db.add(
-                GuessRodeoCard(
-                    market_id=cand["market_id"],
-                    outcome_id=cand["outcome_id"],
-                    prompt=card_prompt,
-                    sub=card_sub,
-                    topic=topic,
-                    tags=cand["tags"],
-                    active=True,
-                    version=1,
-                    created_at=now,
-                    updated_at=now,
-                )
+            await _upsert_proposed_card(
+                db,
+                existing_id=existing_id,
+                unreached_kept_topics=unreached_kept_topics,
+                market_id=cand["market_id"],
+                outcome_id=cand["outcome_id"],
+                prompt=card_prompt,
+                sub=card_sub,
+                topic=topic,
+                tags={**cand["tags"], "proposer_version": PROPOSER_VERSION},
+                active=True,
+                now=now,
             )
             await db.commit()
             by_topic[topic] += 1
             cards_written_new += 1
             upserted += 1
+
+    for utopic in unreached_kept_topics.values():
+        by_topic[utopic] += 1
 
     cards_active = sum(by_topic.values())
     if soft_limit_hit:
@@ -1040,6 +1278,7 @@ async def refresh_guess_rodeo_cards_bank(
         "cards_deactivated": deactivated,
         "llm_calls": llm_calls,
         "llm_rejected": llm_rejected,
+        "llm_skipped": llm_skipped,
         "llm_errors": llm_errors,
         "by_topic": by_topic,
     }

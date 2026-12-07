@@ -235,7 +235,7 @@ async def test_yes_no_picks_yes_side_even_below_50_and_never_flips_to_no():
         client = _fake_client(
             lambda msg: {
                 "prompt": "Apple releases a foldable phone in 2027",
-                "sub": "2027 hardware announcements",
+                "sub": "Apple plans its upcoming hardware lineup.",
             },
             db,
         )
@@ -281,7 +281,7 @@ async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
         valid_client = _fake_client(
             lambda msg: {
                 "prompt": f"Story {msg.split('Market: ')[1].splitlines()[0].rstrip('?')} settles",
-                "sub": "Season outlook",
+                "sub": "The season settles on official league standings.",
             },
             db,
         )
@@ -374,7 +374,7 @@ async def test_per_topic_cap_and_no_fallback_when_llm_fails_or_client_absent():
                         SimpleNamespace(
                             message=SimpleNamespace(
                                 content=json.dumps(
-                                    {"prompt": "SpaceX lands Starship on orbit", "sub": "Spaceflight"}
+                                    {"prompt": "SpaceX lands Starship on orbit", "sub": "SpaceX tests Starship hardware toward orbital flight."}
                                 )
                             )
                         )
@@ -461,7 +461,11 @@ async def test_route_reads_fresh_live_probability_enforces_band_and_503s_when_em
                     if "Artemis" in msg
                     else "The Federal Reserve cuts rates at the next meeting"
                 ),
-                "sub": "Spaceflight" if "Artemis" in msg else "Macro outlook",
+                "sub": (
+                    "NASA schedules the Artemis mission."
+                    if "Artemis" in msg
+                    else "The Federal Reserve reviews interest rates."
+                ),
             },
             db,
         )
@@ -557,7 +561,7 @@ async def test_refresh_stops_at_wall_budget_preserving_saved_cards_as_partial():
             clock["now"] += 46.0
             return {
                 "prompt": f"Event outcome {call_idx['n']} finishes cleanly",
-                "sub": "Season outlook",
+                "sub": "Settlement follows official event reporting.",
             }
 
         client = _fake_client(_distinct_slow_respond, db)
@@ -610,7 +614,7 @@ async def test_refresh_catches_soft_time_limit_outside_llm_errors_and_exits_part
                                 content=json.dumps(
                                     {
                                         "prompt": f"Outcome {self.calls} resolves cleanly",
-                                        "sub": "Season outlook",
+                                        "sub": "Settlement follows official event reporting.",
                                     }
                                 )
                             )
@@ -693,8 +697,8 @@ async def test_one_number_matches_market_route_two_outcome_half_scaled_field_and
 
         def _respond(msg: str) -> dict:
             if "Mark Carney" in msg:
-                return {"prompt": "Mark Carney is named Person of the Year in 2026", "sub": "Annual recognition"}
-            return {"prompt": "Democrats represent the Person of the Year theme in 2026", "sub": "Annual recognition"}
+                return {"prompt": "Mark Carney is named Person of the Year in 2026", "sub": "Time magazine announces its annual award."}
+            return {"prompt": "Democrats represent the Person of the Year theme in 2026", "sub": "Time magazine announces its annual award."}
 
         summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=_fake_client(_respond, db))
         assert summary["cards_written_new"] == 2
@@ -763,7 +767,7 @@ async def test_refuses_started_game_from_event_clock_and_settling_before_next_ru
         sync_db.commit()
 
         client = _fake_client(
-            lambda _m: {"prompt": "The Fed cuts rates on March 25, 2026", "sub": "Monetary policy"},
+            lambda _m: {"prompt": "The Fed cuts rates on March 25, 2026", "sub": "The Federal Reserve meets on March 25, 2026."},
             db,
         )
         summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=client)
@@ -893,7 +897,7 @@ async def test_empty_book_withheld_by_price_screen_refused_on_build_and_serve():
         sync_db.commit()
 
         client = _fake_client(
-            lambda _m: {"prompt": "Director Beta directs the next Bond film", "sub": "Film news"},
+            lambda _m: {"prompt": "Director Beta directs the next Bond film", "sub": "Producers name the director for the next film."},
             db,
         )
         summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=client)

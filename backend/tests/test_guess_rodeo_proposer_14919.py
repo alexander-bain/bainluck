@@ -1,0 +1,538 @@
+"""Tests for Call 179 Rodeo Proposer (#14919) — subject pre-screen, skip persistence, label ban, and sentence grounding."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import sessionmaker
+
+from app.models.models import (
+    Base,
+    Event,
+    FuturesMarket,
+    FuturesOddsSnapshot,
+    FuturesOutcome,
+    GuessDailyEdition,
+    GuessRodeoCard,
+    Sport,
+    Team,
+)
+from app.services.llm_request import MemoryBudgetLedger, set_ledger
+from app.utils import guess_rodeo_bank as bank_mod
+from app.utils.guess_rodeo_bank import refresh_guess_rodeo_cards_bank
+from app.utils.guess_rodeo_rules import (
+    ground_rodeo_sub,
+    is_disallowed_rodeo_subject,
+    machine_sub_faults,
+    rodeo_sub_label_faults,
+    statement_faults,
+)
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(_type, compiler, **_kw):  # pragma: no cover - DDL shim
+    return "JSON"
+
+
+class _SyncAsyncSession:
+    def __init__(self, session):
+        self._session = session
+        self.commits = 0
+
+    def add(self, instance):
+        self._session.add(instance)
+
+    async def commit(self):
+        self._session.commit()
+        self.commits += 1
+
+    async def rollback(self):
+        self._session.rollback()
+
+    async def execute(self, statement, params=None):
+        return self._session.execute(statement, params or {})
+
+    async def scalar(self, statement):
+        return self._session.scalar(statement)
+
+    async def scalars(self, statement):
+        return self._session.scalars(statement)
+
+
+def _make_session():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            Sport.__table__,
+            Event.__table__,
+            Team.__table__,
+            FuturesMarket.__table__,
+            FuturesOutcome.__table__,
+            FuturesOddsSnapshot.__table__,
+            GuessDailyEdition.__table__,
+            GuessRodeoCard.__table__,
+        ],
+    )
+    maker = sessionmaker(bind=engine, expire_on_commit=False)
+    sync_db = maker()
+    return _SyncAsyncSession(sync_db), sync_db
+
+
+def _profile(topic: str) -> dict:
+    return {
+        "discover_llm": {
+            "schema_version": 1,
+            "topic": topic,
+            "subtopic": "major",
+            "archetype": "race",
+            "audience_scope": "broad",
+            "salience_score": 4,
+            "entities": ["specimen"],
+            "junk_flags": [],
+        }
+    }
+
+
+def _seed_market(
+    sync_db,
+    *,
+    market_id: int,
+    name: str,
+    description: str | None = None,
+    topic: str = "sports",
+    last_updated: datetime,
+    resolution_date: datetime | None = None,
+    extra_outcomes: int = 0,
+):
+    m = FuturesMarket(
+        id=market_id,
+        source="kalshi",
+        external_id=f"ext-{market_id}",
+        name=name,
+        description=description,
+        status="open",
+        volume_24h=5000.0,
+        market_metadata=_profile(topic),
+        resolution_date=resolution_date,
+        mutually_exclusive=True,
+    )
+    sync_db.add(m)
+    sync_db.add(
+        FuturesOutcome(
+            id=market_id * 10 + 1,
+            market_id=market_id,
+            external_id=f"out-{market_id}",
+            name="Yes",
+            current_probability=0.38,
+            last_updated=last_updated,
+        )
+    )
+    sync_db.add(
+        FuturesOutcome(
+            id=market_id * 10 + 2,
+            market_id=market_id,
+            external_id=f"out-{market_id}-no",
+            name="No",
+            current_probability=0.62,
+            last_updated=last_updated,
+        )
+    )
+    for idx in range(extra_outcomes):
+        sync_db.add(
+            FuturesOutcome(
+                id=market_id * 10 + 3 + idx,
+                market_id=market_id,
+                external_id=f"out-{market_id}-{idx}",
+                name=f"Contender {idx}",
+                current_probability=0.10,
+                last_updated=last_updated,
+            )
+        )
+    sync_db.commit()
+    return m
+
+
+def _fake_client(responder, db, call_counter: list[str] | None = None):
+    def _create(**kwargs):
+        assert db.commits >= 1
+        assert not db._session.in_transaction()
+        msg = kwargs["messages"][-1]["content"]
+        if call_counter is not None:
+            call_counter.append(msg)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps(responder(msg)))
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=120, completion_tokens=45),
+        )
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_create)))
+
+
+def test_rodeo_sub_label_faults_and_subject_screen_call_179():
+    for bad_label in (
+        "Soccer market outcome",
+        "Award outcome",
+        "Reality TV competition",
+        "Box office results",
+        "Potential geopolitical conflict",
+        "Oscar prediction",
+    ):
+        assert "sub_label" in rodeo_sub_label_faults(bad_label)
+        assert "sub_label" in statement_faults("Taylor Swift wins Album of the Year", bad_label)
+
+    # Full factual sentences are allowed even when clear of label patterns.
+    good_sub = "Academy members vote across all categories in March."
+    assert rodeo_sub_label_faults(good_sub) == []
+    assert statement_faults("Dune wins Best Picture at the Oscars", good_sub) == []
+
+    # Disallowed subjects screened before calling model.
+    assert is_disallowed_rodeo_subject("Next Presidential Election winner") is True
+    assert is_disallowed_rodeo_subject("Russia military action against EU") is True
+    assert is_disallowed_rodeo_subject("Middle East ceasefire agreement") is True
+    assert is_disallowed_rodeo_subject("Severe earthquake strikes region") is True
+    assert is_disallowed_rodeo_subject("Carolina Hurricanes win division", category="NHL hockey") is False
+    assert is_disallowed_rodeo_subject("Rory McIlroy wins the Masters") is False
+
+
+def test_ground_rodeo_sub_drops_ungrounded_sentence_and_keeps_grounded_facts():
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=120)
+    future_year = str(res_dt.year)
+    unhanded_past_year = str(now.year - 2)
+    handed = {
+        "market_name": f"Does Rory McIlroy win the {future_year} Masters?",
+        "outcome_name": "Yes",
+        "description": "Played at Augusta National over four rounds of stroke play.",
+        "resolution_date": res_dt,
+        "field_size": 32,
+    }
+
+    # Sentence 1 is grounded in description & field_size; sentence 2 claims an unhanded year.
+    sub_mixed = (
+        "Thirty-two contenders compete at Augusta National over 4 rounds. "
+        f"McIlroy last won the tournament in {unhanded_past_year}."
+    )
+    kept = ground_rodeo_sub(
+        f"32 contenders compete at Augusta National over four rounds. McIlroy won it in {unhanded_past_year}.",
+        sub_sources=[
+            {"sentence": 1, "inputs": ["description", "field_size"]},
+            {"sentence": 2, "inputs": ["description"]},
+        ],
+        handed_inputs=handed,
+    )
+    assert kept == "32 contenders compete at Augusta National over four rounds."
+
+    # Memory-sourced or missing-date sentence drops completely -> card goes out with empty sub.
+    dropped_all = ground_rodeo_sub(
+        f"McIlroy won it in {unhanded_past_year}.",
+        sub_sources=[{"sentence": 1, "input": "memory"}],
+        handed_inputs=handed,
+    )
+    assert dropped_all == ""
+
+
+@pytest.mark.asyncio
+async def test_proposer_pre_screens_persists_writer_skip_turns_away_labels_with_zero_extra_calls():
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=90)
+    db, sync_db = _make_session()
+    try:
+        # 1. Disallowed election market: never sent to model at all.
+        _seed_market(
+            sync_db,
+            market_id=8101,
+            name="Presidential Election nominee",
+            topic="politics",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        # 2. Niche/unknown subject skipped by writer itself with skip=true -> stored inactive and never retried.
+        _seed_market(
+            sync_db,
+            market_id=8102,
+            name="P vs NP proof solved cleanly",
+            description="Requires peer-reviewed Clay Institute verification across 12 months.",
+            topic="tech",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        # 3. Label sub returned by writer -> turned away at door and stored inactive with sub_label.
+        _seed_market(
+            sync_db,
+            market_id=8103,
+            name="Dune Messiah leads global box office",
+            description="Tracks worldwide ticket totals from opening day.",
+            topic="entertainment",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        # 4. Good subject with 1 grounded sentence + 1 ungrounded sentence -> ungrounded dropped, grounded kept.
+        _seed_market(
+            sync_db,
+            market_id=8104,
+            name="Rory McIlroy wins the Masters",
+            description="Settled on the official leaderboard after 72 holes at Augusta National.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+            extra_outcomes=6,
+        )
+
+        # Prompt check includes Description, Field size, and Call 179 rules + existing required line.
+        built_prompt = bank_mod._build_writer_prompt(
+            market=sync_db.get(FuturesMarket, 8104),
+            outcome_name="Yes",
+            topic="Sports",
+            tags={"subtopic": "golf"},
+            now=now,
+            outcomes_count=8,
+        )
+        assert "Description: Settled on the official leaderboard after 72 holes" in built_prompt
+        assert "Field size: 8 outcomes" in built_prompt
+        assert "Keep every word that narrows the claim" in built_prompt
+        assert "sub_sources" in built_prompt
+
+        unhanded_past_year = str(now.year - 2)
+        calls: list[str] = []
+
+        def _respond(msg: str) -> dict:
+            if "P vs NP" in msg:
+                return {"skip": True, "skip_reason": "Casual fan would not know subject by name"}
+            if "Dune Messiah" in msg:
+                return {"prompt": "Dune Messiah leads global box office", "sub": "Box office results"}
+            return {
+                "prompt": "Rory McIlroy wins the Masters",
+                "sub": f"Settled after 72 holes at Augusta National. McIlroy won it in {unhanded_past_year}.",
+                "sub_sources": [
+                    {"sentence": 1, "input": "description"},
+                    {"sentence": 2, "input": "description"},
+                ],
+            }
+
+        client = _fake_client(_respond, db, calls)
+        first = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=client)
+
+        # Exactly 1 LLM call per queued market (3 queued, 0 added check calls); election market never called.
+        assert first["llm_calls"] == 3
+        assert first["llm_skipped"] == 1
+        assert first["llm_rejected"] == 1
+        assert first["cards_written_new"] == 1
+        assert all("Presidential Election" not in m for m in calls)
+
+        rows = {
+            int(r.market_id): r for r in sync_db.scalars(select(GuessRodeoCard)).all()
+        }
+        assert set(rows) == {8102, 8103, 8104}
+        assert rows[8102].active is False
+        assert "Casual fan" in rows[8102].tags["skip_reason"]
+        assert rows[8103].active is False
+        assert "sub_label" in rows[8103].tags["rejected_faults"]
+        assert rows[8104].active is True
+        assert rows[8104].sub == "Settled after 72 holes at Augusta National."
+
+        # Second run NEVER re-asks skipped (8102), rejected (8103), or already-active (8104) rows.
+        calls.clear()
+        second = await refresh_guess_rodeo_cards_bank(db, now_utc=now + timedelta(hours=1), client=client)
+        assert second["llm_calls"] == 0
+        assert calls == []
+    finally:
+        set_ledger(None)
+        sync_db.close()
+
+
+def test_written_number_words_checked_and_machine_sub_sentence_rule():
+    # Fix 4: written number words (zero..twenty) are grounded identically to digits.
+    handed_bare = {"market_name": "NCAA championship", "outcome_name": "Yes"}
+    assert ground_rodeo_sub("12 teams make the playoff.", handed_inputs=handed_bare) == ""
+    assert ground_rodeo_sub("Twelve teams make the playoff.", handed_inputs=handed_bare) == ""
+
+    handed_with_12 = {
+        "market_name": "NCAA championship",
+        "outcome_name": "Yes",
+        "description": "12 teams qualify for the bracket.",
+    }
+    assert (
+        ground_rodeo_sub("Twelve teams make the playoff.", handed_inputs=handed_with_12)
+        == "Twelve teams make the playoff."
+    )
+
+    # Fix 2: machine_sub_faults requires at least one sentence ending in `.`, keeping sub_label rules.
+    assert "sub_not_sentence" in machine_sub_faults("Season outlook")
+    assert "sub_label" in machine_sub_faults("Box office results.")
+    assert "empty_sub" in machine_sub_faults("")
+    assert machine_sub_faults("Twelve teams make the playoff.") == []
+
+
+@pytest.mark.asyncio
+async def test_pre_proposer_reproposal_and_door_rejections_call_179_fixes():
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=90)
+    unhanded_past_year = str(now.year - 2)
+    db, sync_db = _make_session()
+    try:
+        # 1. Pre-proposer active machine row (no proposer_version) -> re-proposed in place.
+        _seed_market(
+            sync_db,
+            market_id=8201,
+            name="Rory McIlroy wins the Masters",
+            description="Settled after 72 holes at Augusta National.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        # 2. Pre-proposer active machine row on niche market -> skipped in place.
+        _seed_market(
+            sync_db,
+            market_id=8202,
+            name="Obscure theorem solved cleanly",
+            description="Verified after review.",
+            topic="tech",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        # 3. Already-proposed machine row -> NOT re-asked.
+        _seed_market(
+            sync_db,
+            market_id=8203,
+            name="Carlos Alcaraz wins Wimbledon",
+            description="Played on grass courts in London.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        # 4. Brand-new market whose grounded sub strips to empty -> rejected at door with ungrounded_sub.
+        _seed_market(
+            sync_db,
+            market_id=8204,
+            name="SpaceX lands Starship",
+            description="Launched from Boca Chica.",
+            topic="tech",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        # 5. Brand-new market whose machine sub omits trailing period -> rejected with sub_not_sentence.
+        _seed_market(
+            sync_db,
+            market_id=8205,
+            name="Jannik Sinner wins Italian Open",
+            description="Played on clay courts in Rome.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9201,
+                    market_id=8201,
+                    outcome_id=82011,
+                    topic="Sports",
+                    prompt="Rory McIlroy wins the Masters",
+                    sub="Golf major",
+                    tags={"subtopic": "golf"},
+                    active=True,
+                    version=2,
+                ),
+                GuessRodeoCard(
+                    id=9202,
+                    market_id=8202,
+                    outcome_id=82021,
+                    topic="Space and tech",
+                    prompt="Obscure theorem is solved",
+                    sub="Math frontier",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9203,
+                    market_id=8203,
+                    outcome_id=82031,
+                    topic="Sports",
+                    prompt="Carlos Alcaraz wins Wimbledon",
+                    sub="Played on grass courts in London.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        # When client is None, pre-proposer active rows are NOT deactivated prematurely.
+        no_cli = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=None)
+        assert no_cli["cards_active"] == 3
+        assert sync_db.get(GuessRodeoCard, 9201).active is True
+
+        calls: list[str] = []
+
+        def _respond(msg: str) -> dict:
+            if "McIlroy" in msg:
+                return {
+                    "prompt": "Rory McIlroy wins the Masters",
+                    "sub": "Settled after 72 holes at Augusta National.",
+                    "sub_sources": [{"sentence": 1, "input": "description"}],
+                }
+            if "Obscure theorem" in msg:
+                return {"skip": True, "skip_reason": "Casual fan does not know theorem"}
+            if "Starship" in msg:
+                return {
+                    "prompt": "SpaceX lands Starship",
+                    "sub": f"SpaceX first flew the rocket in {unhanded_past_year}.",
+                    "sub_sources": [{"sentence": 1, "input": "description"}],
+                }
+            return {
+                "prompt": "Jannik Sinner wins the Italian Open",
+                "sub": "Played on clay courts in Rome",
+                "sub_sources": [{"sentence": 1, "input": "description"}],
+            }
+
+        cli = _fake_client(_respond, db, calls)
+        res = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=cli)
+        assert res["llm_calls"] == 4
+        assert res["llm_skipped"] == 1
+        assert res["llm_rejected"] == 2
+        assert res["cards_written_new"] == 1
+        assert all("Alcaraz" not in c for c in calls)
+
+        sync_db.expire_all()
+        row_9201 = sync_db.get(GuessRodeoCard, 9201)
+        assert row_9201 is not None and row_9201.active is True
+        assert row_9201.version == 3
+        assert row_9201.sub == "Settled after 72 holes at Augusta National."
+        assert row_9201.tags.get("proposer_version") == bank_mod.PROPOSER_VERSION
+
+        row_9202 = sync_db.get(GuessRodeoCard, 9202)
+        assert row_9202 is not None and row_9202.active is False
+        assert row_9202.version == 2
+        assert row_9202.tags.get("proposer_version") == bank_mod.PROPOSER_VERSION
+        assert "skip_reason" in row_9202.tags
+
+        row_8204 = sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 8204))
+        assert row_8204 is not None and row_8204.active is False
+        assert "ungrounded_sub" in row_8204.tags.get("rejected_faults", [])
+
+        row_8205 = sync_db.scalar(select(GuessRodeoCard).where(GuessRodeoCard.market_id == 8205))
+        assert row_8205 is not None and row_8205.active is False
+        assert "sub_not_sentence" in row_8205.tags.get("rejected_faults", [])
+
+        # Subsequent run performs ZERO LLM calls (re-proposed, skipped, rejected all remembered).
+        calls.clear()
+        res_again = await refresh_guess_rodeo_cards_bank(db, now_utc=now + timedelta(hours=1), client=cli)
+        assert res_again["llm_calls"] == 0
+    finally:
+        set_ledger(None)
+        sync_db.close()
