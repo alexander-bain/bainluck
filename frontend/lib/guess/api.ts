@@ -210,9 +210,9 @@ async function readErrorInfo(res: Response, fallback: string): Promise<{ detail:
   return { detail: fallback, reason: null };
 }
 
-export async function fetchTodayPack(day?: string | null): Promise<DailyEditionResponse> {
+export async function fetchTodayPack(day?: string | null, signal?: AbortSignal): Promise<DailyEditionResponse> {
   const qs = day ? `?day=${encodeURIComponent(day)}` : "";
-  const res = await fetch(`${API_URL}/api/guess/today${qs}`, { cache: "no-store" });
+  const res = await fetch(`${API_URL}/api/guess/today${qs}`, { cache: "no-store", signal });
   if (!res.ok) {
     const info = await readErrorInfo(res, "Today's cards are not ready right now.");
     throw new GuessApiError(res.status, info.detail, info.reason);
