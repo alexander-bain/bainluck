@@ -4051,28 +4051,20 @@
           },
           {
             "id": "e4",
-            "kind": "versus",
+            "kind": "side",
             "topic": "Odd stuff",
-            "emoji": "⏳",
-            "prompt": "Which is more likely?",
-            "short": "Before 2030: Max Verstappen retires from Formula 1, or NASA lands on the moon",
-            "context": "Verstappen is 29 and won his first Formula 1 title in 2021. NASA last landed astronauts on the moon in 1972.",
-            "options": [
-              {
-                "market_id": 8061950,
-                "outcome_name": "Before the 2030 season",
-                "label": "Max Verstappen retires from Formula 1 before the 2030 season",
-                "short": "Verstappen retires",
-                "emoji": "🏎️"
-              },
-              {
-                "market_id": 109473,
-                "outcome_name": "Before 2030",
-                "label": "NASA lands on the moon before 2030",
-                "short": "NASA lands on the moon",
-                "emoji": "🌕"
-              }
-            ]
+            "emoji": "🌡️",
+            "extras": [
+              "☀️",
+              "🌍"
+            ],
+            "prompt": "2026 goes down as the hottest year on record worldwide",
+            "short": "2026 is the world’s hottest year on record",
+            "context": "The record belongs to 2024. Before that it belonged to 2023.",
+            "source": {
+              "market_id": 109358,
+              "outcome_name": "Hottest"
+            }
           },
           {
             "id": "e5",
@@ -4140,7 +4132,7 @@
             ],
             "prompt": "A new interstellar object is confirmed passing through our solar system before 2027",
             "short": "A new interstellar object this year",
-            "context": "Only three have ever been confirmed. The third, a comet, was found in July 2025.",
+            "context": "A comet found in July 2025 was the third interstellar object ever confirmed.",
             "source": {
               "market_id": 109599,
               "outcome_name": "Yes"
@@ -4340,23 +4332,6 @@
             }
           },
           {
-            "id": "se2",
-            "kind": "side",
-            "topic": "Odd stuff",
-            "emoji": "🌡️",
-            "extras": [
-              "☀️",
-              "🌍"
-            ],
-            "prompt": "2026 goes down as the hottest year on record worldwide",
-            "short": "2026 is the world’s hottest year on record",
-            "context": "The record belongs to 2024. Before that it belonged to 2023.",
-            "source": {
-              "market_id": 109358,
-              "outcome_name": "Hottest"
-            }
-          },
-          {
             "id": "sv",
             "kind": "versus",
             "topic": "Sports",
@@ -4410,7 +4385,7 @@
             "market_id": 68948333,
             "prompt": "Which of these teams wins the 2027 women’s college basketball national title?",
             "short": "The 2027 women’s college basketball champion",
-            "context": "Sixty-eight teams make the tournament. It ends with the Final Four in April 2027.",
+            "context": "Seventy-six teams make the tournament. It ends with the Final Four in April 2027.",
             "options": [
               {
                 "outcome_name": "South Carolina",
@@ -4432,8 +4407,8 @@
               },
               {
                 "outcome_name": "USC",
-                "label": "USC",
-                "short": "USC",
+                "label": "Southern California",
+                "short": "Southern Cal",
                 "emoji": "✌️"
               }
             ]
