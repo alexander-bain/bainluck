@@ -14,12 +14,13 @@
 // says so.
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { oneDecimal, type RodeoCard } from "@/lib/guess/rodeo";
 import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
+import { loadRodeo, loadShowdownSeen, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
 import {
   averageMiss,
   dealRound,
@@ -125,9 +126,15 @@ export default function ShowdownPage() {
   const [index, setIndex] = useState(0);
   const [guesses, setGuesses] = useState<number[]>([]);
   const [history, setHistory] = useState<number[][]>([]);
-  // Every card this table has been dealt since the page opened, so the next
-  // round deals the ones it has not seen first.
+  // Every card this device has been dealt, in Showdown or in the Rodeo, so a
+  // round deals the ones it has not seen first (#14964). What the device
+  // remembers arrives after the first paint, as on the Rodeo's page, and well
+  // before anyone can tap "Deal".
   const [seen, setSeen] = useState<string[]>([]);
+  useEffect(() => {
+    const remembered = [...loadShowdownSeen(), ...loadRodeo().plays.map((p) => p.cardId)];
+    if (remembered.length > 0) setSeen((now) => [...remembered, ...now]);
+  }, []);
 
   const players = seats.filter((s) => !s.isLuck).length;
   const card = cards[index];
@@ -138,7 +145,9 @@ export default function ShowdownPage() {
     const dealt = dealRound(BANK_IDS, seen).map((i) => RODEO_BANK[i]);
     setSeats(fresh);
     setCards(dealt);
-    setSeen([...seen, ...dealt.map((c) => c.id)]);
+    const nextSeen = [...seen, ...dealt.map((c) => c.id)];
+    setSeen(nextSeen);
+    saveShowdownSeen(nextSeen);
     setIndex(0);
     setGuesses(names.map(() => PURE_LUCK_GUESS));
     setHistory([winChances(fresh, SHOWDOWN_CARDS, POOL)]);

@@ -33,9 +33,10 @@ import {
   RODEO_WINDOW,
   type RodeoCard,
   type RodeoPlay,
+  yardstickLine,
 } from "@/lib/guess/rodeo";
 import { RODEO_BANK, RODEO_BANK_READ } from "@/lib/guess/rodeoBank";
-import { clearRodeo, loadRodeo, saveRodeo } from "@/lib/guess/rodeoStorage";
+import { clearRodeo, loadRodeo, loadShowdownSeen, saveRodeo } from "@/lib/guess/rodeoStorage";
 
 const PRIMARY =
   "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95";
@@ -109,6 +110,8 @@ export default function RodeoPage() {
       saved.plays,
       saved.best,
       RODEO_BANK.map((c) => c.id),
+      Math.random,
+      loadShowdownSeen(),
     );
     setPlays(saved.plays);
     setBest(resumed.best);
@@ -178,6 +181,7 @@ export default function RodeoPage() {
   const score = useMemo(() => handicap(plays), [plays]);
   const topics = useMemo(() => byTopic(plays), [plays]);
   const insights = useMemo(() => insightLines(plays), [plays]);
+  const yardstick = useMemo(() => yardstickLine(plays), [plays]);
   const counted = Math.min(HANDICAP_CARDS, plays.length);
 
   return (
@@ -264,6 +268,11 @@ export default function RodeoPage() {
                 Average miss over your last {counted === 1 ? "card" : `${counted} cards`}:{" "}
                 <strong className="font-black">{oneDecimal(score)}</strong>. Lower is better.
               </p>
+              {yardstick !== null ? (
+                <p className="text-base font-semibold text-text-primary" data-testid="rodeo-yardstick">
+                  {yardstick}
+                </p>
+              ) : null}
               {insights.length > 0 ? (
                 <ul className="space-y-2" data-testid="rodeo-insights">
                   {insights.map((line) => (

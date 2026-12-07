@@ -15,6 +15,8 @@
 // off (`engine.ts`), so it pays nothing past 20. "Safe" here is "would have
 // scored in the daily game": one idea, two games.
 
+import { COIN_NAME } from "./engine";
+
 /** How far off a guess may be and still keep the run going. Never tightens. */
 export const RODEO_WINDOW = 20;
 /** How many of the most recent cards the handicap reads. */
@@ -73,6 +75,41 @@ export function oneDecimal(value: number): string {
 /** The average miss over the last `HANDICAP_CARDS` cards, or null before the first card. */
 export function handicap(plays: RodeoPlay[]): number | null {
   return mean(plays.slice(-HANDICAP_CARDS).map(missOf));
+}
+
+/** What the coin says on every card: the middle of the slider, as in the other two games. */
+export const LUCK_GUESS = 50;
+
+/**
+ * What saying 50% every time would have missed by, on average, over the same
+ * cards the handicap reads. Null before the first card. It is the yardstick:
+ * a handicap alone told a first-time player nothing about how they were doing
+ * (#14963).
+ */
+export function luckHandicap(plays: RodeoPlay[]): number | null {
+  return mean(plays.slice(-HANDICAP_CARDS).map((p) => Math.abs(LUCK_GUESS - p.answer)));
+}
+
+/**
+ * One plain sentence that sets the handicap beside the coin's on the same
+ * cards, or null before the first card. Both numbers are compared as they are
+ * printed, to one decimal, so the words never disagree with the figures.
+ */
+export function yardstickLine(plays: RodeoPlay[]): string | null {
+  const mine = handicap(plays);
+  const luck = luckHandicap(plays);
+  if (mine === null || luck === null) return null;
+  const counted = Math.min(HANDICAP_CARDS, plays.length);
+  const cards = counted === 1 ? "the same card" : "the same cards";
+  const average = counted === 1 ? "" : " on average";
+  const gap = Number(oneDecimal(luck)) - Number(oneDecimal(mine));
+  const verdict =
+    Math.abs(gap) < 0.05
+      ? "You are level."
+      : gap > 0
+        ? `You are ahead by ${oneDecimal(gap)}.`
+        : `You are behind by ${oneDecimal(Math.abs(gap))}.`;
+  return `${COIN_NAME}, who always says ${LUCK_GUESS}%, missed ${cards} by ${oneDecimal(luck)}${average}. ${verdict}`;
 }
 
 export interface TopicLine {
@@ -228,21 +265,25 @@ export interface RodeoResume {
 
 /**
  * What the page picks back up from what the device remembers. A reload in the
- * middle of a run keeps the run, and the next card is one not yet played.
+ * middle of a run keeps the run, and the next card is one not yet played here
+ * or dealt by Showdown on this device.
  */
 export function resumeRodeo(
   plays: RodeoPlay[],
   savedBest: number,
   bankIds: string[],
   random: () => number = Math.random,
+  alsoSeenIds: string[] = [],
 ): RodeoResume {
   const run = currentRun(plays);
   return {
     run,
     best: Math.max(savedBest, run),
+    // `alsoSeenIds`: cards Showdown has dealt on this device. A person who
+    // plays one game and then the other meets new cards first (#14964).
     order: dealUnplayedFirst(
       bankIds,
-      plays.map((p) => p.cardId),
+      [...plays.map((p) => p.cardId), ...alsoSeenIds],
       random,
     ),
   };
