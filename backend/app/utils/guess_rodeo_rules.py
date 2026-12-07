@@ -56,7 +56,18 @@ _TOPIC_MAP: dict[str, str] = {
     "world_and_money": "World and money",
 }
 
-_PERCENT_OR_DECIMAL_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b|\d+\.\d+)", re.I)
+_PERCENT_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b)", re.I)
+_DECIMAL_RE = re.compile(r"\b\d+\.\d+\b")
+_VERSION_WORD_DECIMAL_RE = re.compile(
+    r"\b(?:v|version\s+|numbered\s+)\d+\.\d+\b"
+    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion)\b)",
+    re.I,
+)
+_MODEL_VERSION_DECIMAL_RE = re.compile(
+    r"\b(?!(?:Above|Below|Over|Under|At|By|In|On|To|Of|Hits?|Reaches?|Exceeds?|Scores?)\b)"
+    r"[A-Z][A-Za-z0-9]*[\s-]+\d+\.\d+\b"
+    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion)\b)"
+)
 _DASH_JOINER_RE = re.compile(r"[—–]")
 _LEADING_NOT_COLON_RE = re.compile(r"^\s*not\s*:", re.I)
 # Intentionally conservative: also drops real titles carrying a colon (e.g. "Avatar: Fire and Ash wins...")
@@ -74,7 +85,10 @@ _RELATIVE_TIME_RE = re.compile(
 )
 _NOMINEE_MARKET_RE = re.compile(r"\bnominees?\b|\bnominated\b", re.I)
 _ORDER_WORD_RE = re.compile(r"\b(first|again|another|only)\b", re.I)
-_BRACKETED_NUM_GROUP_RE = re.compile(r"[\(\[]([^()\[\]]*\d[^()\[\]]*)[\)\]]")
+_PAREN_NARROWING_NUM_RE = re.compile(
+    r"\(\s*(?:v\d+(?:\.\d+)?|\d+\.\d+\+?|\d+\+)\s*\)", re.I
+)
+_SQUARE_BRACKET_NUM_RE = re.compile(r"\[\s*(?:v?\d+(?:\.\d+)?\+?)\s*\]", re.I)
 _NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
 _VERSION_TOKEN_RE = re.compile(r"\b(v\d+(?:\.\d+)?|\d+\.\d+)\b", re.I)
 _WINNER_MARKET_RE = re.compile(r"\bwins?\b|\bwinner\b", re.I)
@@ -255,6 +269,15 @@ def rodeo_topic(profile: Any) -> Optional[str]:
     return None
 
 
+def _has_disallowed_percent_or_decimal(text: str) -> bool:
+    """Ban percentages and rate/odds decimals while sparing named software/model versions."""
+    if _PERCENT_RE.search(text):
+        return True
+    stripped = _VERSION_WORD_DECIMAL_RE.sub(" ", text)
+    stripped = _MODEL_VERSION_DECIMAL_RE.sub(" ", stripped)
+    return bool(_DECIMAL_RE.search(stripped))
+
+
 def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
     """Return a list of faults for a Rodeo statement, or ``[]`` when publication-safe."""
     faults: list[str] = []
@@ -275,7 +298,7 @@ def statement_faults(prompt: Any, sub: Any = "") -> list[str]:
     elif sub_clean and _SENTENCE_SPLIT_RE.search(sub_clean):
         faults.append("multiple_sentences")
 
-    if _PERCENT_OR_DECIMAL_RE.search(combined):
+    if _has_disallowed_percent_or_decimal(combined):
         faults.append("percent_or_decimal")
 
     if _DASH_JOINER_RE.search(combined):
@@ -402,12 +425,13 @@ def statement_market_faults(
             faults.append("missing_order_word")
             break
 
-    # 9. Preserve named version numbers or bracketed numbers from the market name.
+    # 9. Preserve named version numbers or bracketed threshold/version numbers.
     required_version_or_bracketed: list[str] = []
-    for inner in _BRACKETED_NUM_GROUP_RE.findall(market_name or ""):
-        for num in _NUMBER_TOKEN_RE.findall(inner):
-            if num not in required_version_or_bracketed:
-                required_version_or_bracketed.append(num)
+    for bracket_re in (_PAREN_NARROWING_NUM_RE, _SQUARE_BRACKET_NUM_RE):
+        for matched in bracket_re.findall(market_name or ""):
+            for num in _NUMBER_TOKEN_RE.findall(matched):
+                if num not in required_version_or_bracketed:
+                    required_version_or_bracketed.append(num)
     for ver in _VERSION_TOKEN_RE.findall(market_name or ""):
         if ver not in required_version_or_bracketed:
             required_version_or_bracketed.append(ver)

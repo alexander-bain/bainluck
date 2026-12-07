@@ -295,29 +295,33 @@ def test_statement_market_faults_preserves_order_words_and_bracketed_versions():
         == []
     )
 
-    # 9. Named version or bracketed number: Fable's Claude Opus (5.6+) specimen
+    # 9. Named version or bracketed threshold/version number + combined statement_faults check
+    opus_market = "Next Claude Opus (5.6+) released by December 15, 2026?"
+    opus_good = "Claude Opus 5.6 or later is released by December 15, 2026"
+    opus_bad = "Claude AI releases its next major version by December 15, 2026"
+    assert statement_faults(opus_good, "AI releases") == []
+    assert statement_market_faults(opus_good, market_name=opus_market, outcome_name="Yes") == []
     assert "missing_version_or_bracketed_number" in statement_market_faults(
-        "Claude AI releases its next major version by December 15, 2026",
-        market_name="Next Claude Opus (5.6+) released by December 15, 2026?",
-        outcome_name="Yes",
+        opus_bad, market_name=opus_market, outcome_name="Yes"
     )
-    assert (
-        statement_market_faults(
-            "Claude Opus 5.6 or later is released by December 15, 2026",
-            market_name="Next Claude Opus (5.6+) released by December 15, 2026?",
-            outcome_name="Yes",
-        )
-        == []
+
+    # Non-version decimal threshold still fails statement_faults AND dropping it fails market check.
+    goals_market = "Team goals (3.5+) in Arsenal vs Chelsea"
+    assert "percent_or_decimal" in statement_faults("Arsenal scores 3.5 or more goals", "Premier League")
+    assert "missing_version_or_bracketed_number" in statement_market_faults(
+        "Arsenal scores more goals", market_name=goals_market, outcome_name="Yes"
     )
+
     assert "missing_version_or_bracketed_number" in statement_market_faults(
         "SpaceX launches Starship in 2027",
         market_name="SpaceX launches Starship v3 (3+) by June 30, 2027?",
         outcome_name="Yes",
     )
     assert (
-        statement_market_faults(
-            "SpaceX launches Starship v3 or higher by June 30, 2027",
-            market_name="SpaceX launches Starship v3 (3+) by June 30, 2027?",
+        statement_faults("SpaceX launches Starship v3.1 by June 30, 2027", "Space flight") == []
+        and statement_market_faults(
+            "SpaceX launches Starship v3.1 by June 30, 2027",
+            market_name="SpaceX launches Starship v3.1 by June 30, 2027?",
             outcome_name="Yes",
         )
         == []
@@ -332,6 +336,26 @@ def test_statement_market_faults_preserves_order_words_and_bracketed_versions():
             "Federal Reserve makes 2 rate cuts in 2027",
             market_name="Federal Reserve makes [2] rate cuts in 2027?",
             outcome_name="Yes",
+        )
+        == []
+    )
+
+    # Non-narrowing brackets like (2026) or (Game 1) must NOT trip Rule 9.
+    assert statement_faults("The Odyssey wins the Oscar for Best Picture", "Academy Awards") == []
+    assert (
+        statement_market_faults(
+            "The Odyssey wins the Oscar for Best Picture",
+            market_name="Oscars Best Picture (2026)",
+            outcome_name="The Odyssey",
+        )
+        == []
+    )
+    assert statement_faults("Boston Celtics beat the Lakers", "Pro basketball") == []
+    assert (
+        statement_market_faults(
+            "Boston Celtics beat the Lakers",
+            market_name="NBA Matchup (Game 1)",
+            outcome_name="Boston Celtics",
         )
         == []
     )
