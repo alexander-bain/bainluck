@@ -23,6 +23,52 @@ import Foundation
 /// asserted by `frontend/__tests__/ios/periodLabelSingleSource.test.ts`, which
 /// reads the Swift sources.
 enum PeriodLabel {
+    private static func makeRegex(_ pattern: String, caseInsensitive: Bool = false) -> NSRegularExpression {
+        var options: NSRegularExpression.Options = []
+        if caseInsensitive {
+            options.insert(.caseInsensitive)
+        }
+        return try! NSRegularExpression(pattern: pattern, options: options)
+    }
+
+    private static let monthNamesRegex = makeRegex(
+        "January|February|March|April|May|June|July|August|September|October|November|December",
+        caseInsensitive: true
+    )
+    private static let weekdayAtTimeRegex = makeRegex(#"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b.*\bat\b"#, caseInsensitive: true)
+    private static let leadingClockDashRegex = makeRegex(#"^[\d.:]+\s*-\s*"#)
+    private static let endOrStartOfPrefixRegex = makeRegex(#"^(?:end|start)\s+of\s+"#, caseInsensitive: true)
+    private static let numberedOvertimeRegex = makeRegex(#"^(\d+)\w*\s+overtime$"#)
+    private static let numberedQuarterRegex = makeRegex(#"^(\d+)\w*\s+[Qq]uarter$"#)
+    private static let numberedPeriodRegex = makeRegex(#"^(\d+)\w*\s+[Pp]eriod$"#)
+    private static let numberedHalfRegex = makeRegex(#"^(\d+)\w*\s+[Hh]alf$"#)
+    private static let inningHalfPrefixRegex = makeRegex(#"^(?:top|bottom|mid|middle|end)\s+(\d+)"#, caseInsensitive: true)
+    private static let ordinalRegex = makeRegex(#"^(\d+)(?:st|nd|rd|th)$"#, caseInsensitive: true)
+    private static let ordinalInningRegex = makeRegex(#"^(\d+)(?:st|nd|rd|th)\s+inning$"#, caseInsensitive: true)
+    private static let roundShortRegex = makeRegex(#"^R\d$"#, caseInsensitive: true)
+    private static let roundWordRegex = makeRegex(#"^[Rr]ound\s+(\d+)$"#)
+    private static let compactPeriodCodeRegex = makeRegex(#"^(Q\d|P\d|\d+H|OT\d?|HT)$"#, caseInsensitive: true)
+    private static let digitsOnlyRegex = makeRegex(#"^\d+$"#)
+    private static let columnCompactCodeRegex = makeRegex(#"^(?:Q\d+|P\d+|R\d+|\d+H|OT|OT\d+|\d+OT)$"#, caseInsensitive: true)
+    private static let liveInningHalfPrefixRegex = makeRegex(#"^(?:top|bottom|mid|middle|end)\s+\d+"#, caseInsensitive: true)
+
+    private static func firstMatchRange(in string: String, regex: NSRegularExpression) -> Range<String.Index>? {
+        let range = NSRange(string.startIndex..., in: string)
+        guard let match = regex.firstMatch(in: string, options: [], range: range) else {
+            return nil
+        }
+        return Range(match.range, in: string)
+    }
+
+    private struct NormalizeCacheKey: Hashable {
+        let raw: String
+        let sport: String?
+    }
+
+    private static let cacheLock = NSLock()
+    private static let maxCacheEntries = 512
+    private static var normalizeCache: [NormalizeCacheKey: String] = [:]
+    private static var liveBadgeCache: [String: String] = [:]
 
     /// Normalize an ESPN period string to a short, self-explaining chip label.
     ///
@@ -36,21 +82,38 @@ enum PeriodLabel {
     ///   exactly as it did before, so no existing caller changes behaviour by
     ///   not passing one.
     static func normalize(_ raw: String, sport: String? = nil) -> String {
+        let key = NormalizeCacheKey(raw: raw, sport: sport)
+        cacheLock.lock()
+        let cached = normalizeCache[key]
+        cacheLock.unlock()
+        if let cached {
+            return cached
+        }
+        let computed = normalizeUncached(raw, sport: sport)
+        cacheLock.lock()
+        if normalizeCache.count >= maxCacheEntries {
+            normalizeCache.removeAll(keepingCapacity: true)
+        }
+        normalizeCache[key] = computed
+        cacheLock.unlock()
+        return computed
+    }
+
+    static func normalizeUncached(_ raw: String, sport: String? = nil) -> String {
         var s = raw.trimmingCharacters(in: .whitespaces)
 
         // Reject pre-game date strings like "Wed, March 25th at 10:00 PM EDT".
         // These leak from ESPN status_detail during game transitions.
-        let months = "January|February|March|April|May|June|July|August|September|October|November|December"
-        if s.range(of: months, options: [.regularExpression, .caseInsensitive]) != nil { return "" }
-        if s.range(of: #"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b.*\bat\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return "" }
+        if Self.firstMatchRange(in: s, regex: Self.monthNamesRegex) != nil { return "" }
+        if Self.firstMatchRange(in: s, regex: Self.weekdayAtTimeRegex) != nil { return "" }
 
         // Strip clock prefix: "11:05 - 1st Quarter" → "1st Quarter"
-        if let dashRange = s.range(of: #"^[\d.:]+\s*-\s*"#, options: .regularExpression) {
+        if let dashRange = Self.firstMatchRange(in: s, regex: Self.leadingClockDashRegex) {
             s = String(s[dashRange.upperBound...])
         }
 
         // Strip "End of " / "Start of " prefix
-        if let prefixRange = s.range(of: #"^(?:end|start)\s+of\s+"#, options: [.regularExpression, .caseInsensitive]) {
+        if let prefixRange = Self.firstMatchRange(in: s, regex: Self.endOrStartOfPrefixRegex) {
             s = String(s[prefixRange.upperBound...])
         }
 
@@ -61,12 +124,12 @@ enum PeriodLabel {
 
         // Overtime variants
         if lower == "overtime" || lower == "ot" { return "OT" }
-        if let match = lower.range(of: #"^(\d+)\w*\s+overtime$"#, options: .regularExpression) {
+        if let match = Self.firstMatchRange(in: lower, regex: Self.numberedOvertimeRegex) {
             return "OT\(s[match].filter(\.isNumber))"
         }
 
         // Basketball / Football quarters: "1st Quarter" → "Q1"
-        if let match = s.range(of: #"^(\d+)\w*\s+[Qq]uarter$"#, options: .regularExpression) {
+        if let match = Self.firstMatchRange(in: s, regex: Self.numberedQuarterRegex) {
             return "Q\(s[match].filter(\.isNumber))"
         }
         // Plain ordinals for quarters
@@ -76,12 +139,12 @@ enum PeriodLabel {
         if lower == "4th" { return "Q4" }
 
         // Hockey periods: "1st Period" → "P1"
-        if let match = s.range(of: #"^(\d+)\w*\s+[Pp]eriod$"#, options: .regularExpression) {
+        if let match = Self.firstMatchRange(in: s, regex: Self.numberedPeriodRegex) {
             return "P\(s[match].filter(\.isNumber))"
         }
 
         // Soccer halves: "1st Half" → "1H"
-        if let match = s.range(of: #"^(\d+)\w*\s+[Hh]alf$"#, options: .regularExpression) {
+        if let match = Self.firstMatchRange(in: s, regex: Self.numberedHalfRegex) {
             return "\(s[match].filter(\.isNumber))H"
         }
 
@@ -91,12 +154,12 @@ enum PeriodLabel {
         // baseball chart's chip strip read "0 8" — two unlabelled numbers with
         // nothing saying they were innings. An ordinal is one character longer
         // and explains itself.
-        if let match = s.range(of: #"^(?:top|bottom|mid|middle|end)\s+(\d+)"#, options: [.regularExpression, .caseInsensitive]) {
+        if let match = Self.firstMatchRange(in: s, regex: Self.inningHalfPrefixRegex) {
             return inning(s[match].filter(\.isNumber))
         }
 
         // Plain ordinal inning: "3rd" → "3rd"
-        if let match = s.range(of: #"^(\d+)(?:st|nd|rd|th)$"#, options: [.regularExpression, .caseInsensitive]) {
+        if let match = Self.firstMatchRange(in: s, regex: Self.ordinalRegex) {
             return inning(s[match].filter(\.isNumber))
         }
 
@@ -110,15 +173,15 @@ enum PeriodLabel {
         // same noun (`periodMarkers.ts`, the `"End of 8th Inning"` note in #7982).
         // Whole-inning identity is what the chip strip carries; the half is kept
         // for the scrub readout, which reads the raw period string.
-        if let match = s.range(of: #"^(\d+)(?:st|nd|rd|th)\s+inning$"#, options: [.regularExpression, .caseInsensitive]) {
+        if let match = Self.firstMatchRange(in: s, regex: Self.ordinalInningRegex) {
             return inning(s[match].filter(\.isNumber))
         }
 
         // Golf round labels: "R1", "R2", "R3", "R4", "PO" (playoff)
-        if s.range(of: #"^R\d$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        if Self.firstMatchRange(in: s, regex: Self.roundShortRegex) != nil {
             return s.uppercased()
         }
-        if let rMatch = s.range(of: #"^[Rr]ound\s+(\d+)$"#, options: .regularExpression) {
+        if let rMatch = Self.firstMatchRange(in: s, regex: Self.roundWordRegex) {
             return "R\(s[rMatch].filter(\.isNumber))"
         }
         if lower == "playoff" { return "PO" }
@@ -128,10 +191,10 @@ enum PeriodLabel {
         // The bare-integer arm of this pattern is what let a raw "0" through as
         // a chip reading "0" — a period number of zero is "not started", never
         // something to label. `inning()` drops it.
-        if s.range(of: #"^(Q\d|P\d|\d+H|OT\d?|HT)$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        if Self.firstMatchRange(in: s, regex: Self.compactPeriodCodeRegex) != nil {
             return s.uppercased()
         }
-        if s.range(of: #"^\d+$"#, options: .regularExpression) != nil {
+        if Self.firstMatchRange(in: s, regex: Self.digitsOnlyRegex) != nil {
             return barePeriod(s, sport: sport)
         }
 
@@ -170,13 +233,13 @@ enum PeriodLabel {
         if chip.isEmpty || chip == "HT" || chip == "INT" || chip == "PO" { return "" }
 
         // "9th" -> "9". The ordinal is the chart's vocabulary, not the column's.
-        if let match = chip.range(of: #"^\d+(?:st|nd|rd|th)$"#, options: [.regularExpression, .caseInsensitive]) {
+        if let match = Self.firstMatchRange(in: chip, regex: Self.ordinalRegex) {
             return String(chip[match].filter(\.isNumber))
         }
 
         // Everything a period column may legally say. Anything else is a string
         // `normalize` could not name, and is dropped rather than printed.
-        if chip.range(of: #"^(?:Q\d+|P\d+|R\d+|\d+H|OT|OT\d+|\d+OT)$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        if Self.firstMatchRange(in: chip, regex: Self.columnCompactCodeRegex) != nil {
             return chip
         }
         return ""
@@ -195,20 +258,34 @@ enum PeriodLabel {
     /// capsule has room for it, where a 22pt scoreboard column does not. That is
     /// also why this is not just `normalize`, which drops the qualifier.
     static func liveBadgeLabel(_ raw: String) -> String {
+        cacheLock.lock()
+        let cached = liveBadgeCache[raw]
+        cacheLock.unlock()
+        if let cached {
+            return cached
+        }
+        let computed = liveBadgeLabelUncached(raw)
+        cacheLock.lock()
+        if liveBadgeCache.count >= maxCacheEntries {
+            liveBadgeCache.removeAll(keepingCapacity: true)
+        }
+        liveBadgeCache[raw] = computed
+        cacheLock.unlock()
+        return computed
+    }
+
+    static func liveBadgeLabelUncached(_ raw: String) -> String {
         var body = raw.trimmingCharacters(in: .whitespaces)
 
         // The badge prints the clock itself, beside this. Printing it here too is
         // the whole defect.
-        if let clock = body.range(of: #"^[\d.:]+\s*-\s*"#, options: .regularExpression) {
+        if let clock = Self.firstMatchRange(in: body, regex: Self.leadingClockDashRegex) {
             body = String(body[clock.upperBound...])
         }
 
         // "Bottom 7th" / "End 8th" — kept whole. The `\d` is what keeps
         // "End of 1st Quarter" out of this branch and on the shortening path.
-        if body.range(
-            of: #"^(?:top|bottom|mid|middle|end)\s+\d+"#,
-            options: [.regularExpression, .caseInsensitive]
-        ) != nil {
+        if Self.firstMatchRange(in: body, regex: Self.liveInningHalfPrefixRegex) != nil {
             return body
         }
 

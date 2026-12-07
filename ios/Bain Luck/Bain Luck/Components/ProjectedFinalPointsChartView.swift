@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import Charts
 
@@ -29,6 +30,7 @@ struct ProjectedFinalPointsChartView: View {
     /// never disagrees with the headline while the lines show one book's movement.
     var pageProjectedPair: (away: Int, home: Int)? = nil
     var renderExpandedBodyOnly: Bool = false
+    var onPeriodMarkersBuiltForTesting: (() -> Void)? = nil
 
     @State private var expanded = false
     // The card and the full-screen sheet open their details apart, so Done
@@ -36,6 +38,7 @@ struct ProjectedFinalPointsChartView: View {
     @State private var detailsShown = false
     @State private var expandedDetailsShown = false
     @State private var plotWidth: CGFloat = 0
+    @StateObject private var markerCache = GameStateMarkerCache14993()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityDifferentiateWithoutColor) private var accessibilityDifferentiateWithoutColor
 
@@ -78,10 +81,57 @@ struct ProjectedFinalPointsChartView: View {
 
     private var full: ProjectedFinalPointsSeries? { ProjectedFinalPointsSeries.build(input) }
 
+    private final class GameStateMarkerCache14993: ObservableObject {
+        private var lastMarkersPayload: [PeriodMarkerPayload]?
+        private var lastSportKey: String?
+        private var lastStart: Date?
+        private var lastEnd: Date?
+        private var lastPhase: ProjectedFinalPointsSeries.Phase?
+        private var lastFloor: Date?
+        private var cached: [GameStateMarker] = []
+
+        func markers(
+            payload: [PeriodMarkerPayload]?,
+            sportKey: String?,
+            series: ProjectedFinalPointsSeries,
+            floor: Date?,
+            onBuild: (() -> Void)?
+        ) -> [GameStateMarker] {
+            if lastMarkersPayload == payload,
+               lastSportKey == sportKey,
+               lastStart == series.start,
+               lastEnd == series.end,
+               lastPhase == series.phase,
+               lastFloor == floor {
+                return cached
+            }
+            let built = ProjectedFinalPointsChartView.gameStateMarkers(
+                payload,
+                sportKey: sportKey,
+                series: series,
+                floor: floor
+            )
+            onBuild?()
+            lastMarkersPayload = payload
+            lastSportKey = sportKey
+            lastStart = series.start
+            lastEnd = series.end
+            lastPhase = series.phase
+            lastFloor = floor
+            cached = built
+            return built
+        }
+    }
+
     var body: some View {
         if let full {
-            let markers = Self.gameStateMarkers(periodMarkers, sportKey: sportKey, series: full,
-                                                floor: input.kickoffAt ?? input.scoreObservationStartAt)
+            let markers = markerCache.markers(
+                payload: periodMarkers,
+                sportKey: sportKey,
+                series: full,
+                floor: input.kickoffAt ?? input.scoreObservationStartAt,
+                onBuild: onPeriodMarkersBuiltForTesting
+            )
             if renderExpandedBodyOnly {
                 fullscreenChart(full: full, markers: markers)
             } else {
