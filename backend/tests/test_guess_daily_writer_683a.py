@@ -1341,8 +1341,8 @@ def test_write_guess_daily_cards_time_limits_and_client_timeout_684a(monkeypatch
     )
 
     http_lib = _anthropic_http_lib()
-    assert write_guess_daily_cards.soft_time_limit == 1800
-    assert write_guess_daily_cards.time_limit == 1860
+    assert write_guess_daily_cards.soft_time_limit == 3600
+    assert write_guess_daily_cards.time_limit == 3660
 
     monkeypatch.setenv(SCOUT_ANTHROPIC_API_KEY_ENV, "sk-ant-test-key-123")
     client = build_writer_anthropic_client()

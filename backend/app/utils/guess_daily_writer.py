@@ -3265,6 +3265,9 @@ async def write_guess_daily_day(
     built_day_entry: Optional[dict[str, Any]] = None
     builder_retry_step: Optional[str] = None
     truncated_steps: set[str] = set()
+    truncated_between_cards_steps: set[str] = set()
+    write_effort_stepped_down = False
+    write_high_cutoff_retry_step: Optional[str] = None
     budget = JobBudget(max_cost_usd)
     call_day = today or reference_time.date()
     step_cycle = ("easy", "medium", "hard")
@@ -3447,8 +3450,12 @@ async def write_guess_daily_day(
             stopped_reason = "no_candidate_markets"
             break
 
-        # Pick builder-named retry step first, then primaries (<5), then spares (<7).
-        if builder_retry_step in step_cycle:
+        # Pick high-effort cutoff retry step or builder-named retry step first,
+        # then primaries (<5), then spares (<7).
+        if write_high_cutoff_retry_step in step_cycle:
+            target_step = write_high_cutoff_retry_step
+            write_high_cutoff_retry_step = None
+        elif builder_retry_step in step_cycle:
             target_step = builder_retry_step
         elif attempt_idx < len(step_cycle) and needed[step_cycle[attempt_idx]] > 0:
             target_step = step_cycle[attempt_idx]
@@ -3523,16 +3530,16 @@ async def write_guess_daily_day(
                 accepted_market_ids=accepted_market_ids,
             )
 
-        step_was_cutoff = target_step in truncated_steps
+        step_was_between_cards_cutoff = target_step in truncated_between_cards_steps
         step_existing = len(validated_by_step[target_step])
-        if step_was_cutoff or step_existing > 0:
+        if step_was_between_cards_cutoff or step_existing > 0:
             needed_count = max(1, needed[target_step])
         else:
             needed_count = max(5, needed[target_step])
 
         step_max_output_tokens = (
             WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS
-            if step_was_cutoff
+            if step_was_between_cards_cutoff
             else WRITER_STEP_MAX_OUTPUT_TOKENS.get(target_step, WRITER_MAX_OUTPUT_TOKENS)
         )
         remaining_token_budget = max(1, max_tokens - total_tokens)
@@ -3548,8 +3555,13 @@ async def write_guess_daily_day(
             already_accepted_subjects=sorted(accepted_subject_keys),
             recent_rejections=rejection_counts if write_calls > 0 else None,
             recent_refused_cards=refused_cards_feedback if write_calls > 0 else (),
-            retry_missing_only=step_was_cutoff,
+            retry_missing_only=step_was_between_cards_cutoff,
             existing_step_count=step_existing,
+        )
+        current_write_effort = "high" if write_effort_stepped_down else "max"
+        write_model = resolve_model("guess_daily_writer", today=call_day)
+        write_effort_arg = (
+            current_write_effort if MODELS[write_model].provider == "anthropic" else _UNSET
         )
         call_started = time.monotonic()
         try:
@@ -3563,6 +3575,7 @@ async def write_guess_daily_day(
                 job_budget=budget,
                 today=call_day,
                 stream=True,
+                effort_override=write_effort_arg,
                 response_format={"type": "json_object"},
             )
         except LLMCallRefused as exc:
@@ -3596,7 +3609,7 @@ async def write_guess_daily_day(
             chat_res,
             stage="write",
             step=target_step,
-            effort="max",
+            effort=current_write_effort,
             call_elapsed=time.monotonic() - call_started,
         )
         extracted_cards = _extract_json_cards(content)
@@ -3606,18 +3619,36 @@ async def write_guess_daily_day(
             truncated_steps.add(target_step)
             if extracted_cards:
                 truncated_between_cards += 1
+                truncated_between_cards_steps.add(target_step)
                 cutoff_reason = "cut off between cards"
+                logger.warning(
+                    "guess_daily_writer_answer_cut_off day=%s step=%s effort=%s stop_reason=%s cutoff_kind=%r output_tokens=%d",
+                    target_day.isoformat(),
+                    target_step,
+                    current_write_effort,
+                    stop_reason or "max_tokens",
+                    cutoff_reason,
+                    c_tok,
+                )
             else:
                 truncated_before_any_card += 1
                 cutoff_reason = "cut off before any card was written"
-            logger.warning(
-                "guess_daily_writer_answer_cut_off day=%s step=%s stop_reason=%s cutoff_kind=%r output_tokens=%d",
-                target_day.isoformat(),
-                target_step,
-                stop_reason or "max_tokens",
-                cutoff_reason,
-                c_tok,
-            )
+                rejection_counts[cutoff_reason] = rejection_counts.get(cutoff_reason, 0) + 1
+                logger.warning(
+                    "guess_daily_writer_answer_cut_off day=%s step=%s effort=%s stop_reason=%s cutoff_kind=%r output_tokens=%d",
+                    target_day.isoformat(),
+                    target_step,
+                    current_write_effort,
+                    stop_reason or "max_tokens",
+                    cutoff_reason,
+                    c_tok,
+                )
+                if current_write_effort == "max":
+                    write_effort_stepped_down = True
+                    write_high_cutoff_retry_step = target_step
+                    continue
+                stopped_reason = cutoff_reason
+                break
         cutoff_reported_this_call = False
         if truncated and not extracted_cards and cutoff_reason is not None:
             rejection_counts[cutoff_reason] = rejection_counts.get(cutoff_reason, 0) + 1

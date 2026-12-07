@@ -446,3 +446,102 @@ async def test_follow_up_choose_supplies_replacement_markets_when_step_short_cal
     assert 900007 not in {int(c["id"]) for c in choose_calls_seen[1]["candidates"]}
     assert metrics["choose_calls"] == 2
     assert metrics["cards_written"] == 15
+
+
+async def test_write_stage_steps_down_to_high_on_empty_cutoff_and_keeps_high_for_later_steps_call187():
+    from app.tasks import celery_app
+
+    writer_task = celery_app.tasks["app.tasks.write_guess_daily_cards"]
+    assert writer_task.soft_time_limit == 3600
+    assert writer_task.time_limit == 3660
+
+    now = _past_now()
+    target_day = date(2025, 6, 17)
+    details = _market_details_for_sample(now)
+    sample = _sample_written_cards()
+    cands = [
+        {"id": mid, "t": "Sports" if idx % 3 == 0 else ("Stars" if idx % 3 == 1 else "Odd stuff"), "q": d["name"], "end": None, "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]]}
+        for idx, (mid, d) in enumerate(sorted(details.items()))
+    ]
+    plan = _plan_from_cards(sample, cands)
+    seen_requests: list[tuple[str, str, str, int]] = []
+
+    def _msg_create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        effort = (kwargs.get("output_config") or {}).get("effort", "")
+        max_tok = int(kwargs.get("max_tokens", 0))
+        if up.get("stage") == "choose":
+            seen_requests.append(("choose", "all", effort, max_tok))
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=json.dumps({"plan": plan}))],
+                usage=SimpleNamespace(input_tokens=400, output_tokens=300),
+            )
+        step = up["step"]
+        seen_requests.append(("write", step, effort, max_tok))
+        if step == "easy" and effort == "max":
+            return SimpleNamespace(
+                stop_reason="max_tokens",
+                content=[],
+                usage=SimpleNamespace(input_tokens=400, output_tokens=24_000),
+            )
+        batch = sample[:5] if step == "easy" else (sample[5:10] if step == "medium" else sample[10:15])
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps({"cards": batch}))],
+            usage=SimpleNamespace(input_tokens=400, output_tokens=600),
+        )
+
+    entry, metrics = await write_guess_daily_day(
+        target_day=target_day,
+        candidates=cands,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=SimpleNamespace(messages=SimpleNamespace(create=_msg_create)),
+        second_look_enabled=False,
+        max_cost_usd=12.0,
+        today=date(2025, 6, 15),
+    )
+    assert entry is not None
+    assert metrics["cards_written"] == 15
+    assert metrics["write_calls"] == 4
+    write_reqs = [(step, eff, tok) for stg, step, eff, tok in seen_requests if stg == "write"]
+    assert write_reqs[:2] == [
+        ("easy", "max", 24_000),
+        ("easy", "high", 24_000),
+    ]
+    assert set(write_reqs[2:]) == {
+        ("medium", "high", 28_000),
+        ("hard", "high", 24_000),
+    }
+
+    # If the retry at high also cuts off with no card, end cleanly with its reason.
+    def _always_empty_write(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        if up.get("stage") == "choose":
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=json.dumps({"plan": plan}))],
+                usage=SimpleNamespace(input_tokens=300, output_tokens=200),
+            )
+        return SimpleNamespace(
+            stop_reason="max_tokens",
+            content=[],
+            usage=SimpleNamespace(input_tokens=400, output_tokens=24_000),
+        )
+
+    stopped_entry, stopped_metrics = await write_guess_daily_day(
+        target_day=target_day,
+        candidates=cands,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=SimpleNamespace(messages=SimpleNamespace(create=_always_empty_write)),
+        second_look_enabled=False,
+        max_cost_usd=12.0,
+        today=date(2025, 6, 15),
+    )
+    assert stopped_entry is None
+    assert stopped_metrics["stopped_reason"] == "cut off before any card was written"
+    assert stopped_metrics["write_calls"] == 2
