@@ -1295,9 +1295,12 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # #11527 / #14836: `prewarm-calibration-examples` (hourly at `:03` on `background`,
     # clear of `:15–:37` rebuild and `:38–:58` heavy-sync window, 120s budget, single-flight guarded):
     # census over assembled `beat_schedule`: explicit 122, implicit 37, total 159.
-    assert explicit == 122, f"explicitly-routed background beats moved: {explicit}"
+    # #14919 / #14931: `refresh-guess-rodeo-cards` (every 2h at `:20` on `background`,
+    # `soft_time_limit=120` / `time_limit=180`, 90s loop wall budget, <= 40 LLM calls/run):
+    # census over assembled `beat_schedule`: explicit 123, implicit 37, total 160.
+    assert explicit == 123, f"explicitly-routed background beats moved: {explicit}"
     assert implicit == 37, f"default-queue fall-through moved: {implicit}"
-    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 159
+    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 160
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
     # too, so a silent revert cannot restore the count without being noticed.

@@ -95,7 +95,13 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     ///
     /// Keyed by value rather than a per-kind Bool so a ROTATED token
     /// re-registers instead of being mistaken for one already sent.
-    private var registeredTokenByKind: [TokenKind: String] = [:]
+    private struct RegisteredEntry: Equatable {
+        let token: String
+        let userId: Int?
+    }
+
+    private var registeredByKind: [TokenKind: RegisteredEntry] = [:]
+    private var inFlightByKind: [TokenKind: RegisteredEntry] = [:]
 
     typealias RegisterTokenHandler = @Sendable (String, String, Int?, String) async throws -> NotificationRegisterResponse
     typealias UnregisterTokenHandler = @Sendable (String, String, String, String) async throws -> NotificationRegisterResponse
@@ -525,15 +531,18 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         guard changed else { return }
         // Every kind we hold must be re-linked to the new identity, not just
         // the APNS one.
-        registeredTokenByKind.removeAll()
+        registeredByKind.removeAll()
         Task { await registerAllTokens() }
     }
 
     /// Called from the AppDelegate when APNS returns a device token.
     func didRegisterForRemoteNotifications(deviceToken data: Data) {
         let hex = data.map { String(format: "%02x", $0) }.joined()
+        let tokenChanged = self.deviceToken != hex
         self.deviceToken = hex
-        registeredTokenByKind[.apns] = nil
+        if tokenChanged {
+            registeredByKind[.apns] = nil
+        }
         // Success clears the failure: a device that recovers (re-signed build,
         // network back) must not keep reporting the old refusal forever.
         apnsRegistrationFailure = nil
@@ -555,7 +564,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     private func handleFCMToken(_ token: String) {
         guard fcmToken != token else { return }
         fcmToken = token
-        registeredTokenByKind[.fcm] = nil
+        registeredByKind[.fcm] = nil
         logger.info("FCM registration token received (\(token.prefix(8))...)")
         Task { await registerAllTokens() }
     }
@@ -637,7 +646,8 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     func setTokensForTesting(apns: String?, fcm: String?) {
         self.deviceToken = apns
         self.fcmToken = fcm
-        self.registeredTokenByKind.removeAll()
+        self.registeredByKind.removeAll()
+        self.inFlightByKind.removeAll()
     }
     #endif
 
@@ -653,7 +663,8 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         if let fcmToken, !fcmToken.isEmpty {
             tokens.append((fcmToken, .fcm))
         }
-        registeredTokenByKind.removeAll()
+        registeredByKind.removeAll()
+        inFlightByKind.removeAll()
         guard !tokens.isEmpty else { return nil }
 
         let previousDetach = pendingSignOutDetachTask
@@ -702,7 +713,14 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     }
 
     private func register(token: String, kind: TokenKind) async {
-        guard registeredTokenByKind[kind] != token else { return }
+        let entry = RegisteredEntry(token: token, userId: userId)
+        guard registeredByKind[kind] != entry, inFlightByKind[kind] != entry else { return }
+        inFlightByKind[kind] = entry
+        defer {
+            if inFlightByKind[kind] == entry {
+                inFlightByKind[kind] = nil
+            }
+        }
 
         let platform = Self.currentPlatform
 
@@ -710,10 +728,10 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             let _: NotificationRegisterResponse = try await registerHandler(
                 token,
                 platform,
-                userId,
+                entry.userId,
                 kind.rawValue
             )
-            registeredTokenByKind[kind] = token
+            registeredByKind[kind] = entry
             logger.info("Device token registered with backend (kind=\(kind.rawValue))")
         } catch {
             logger.warning(

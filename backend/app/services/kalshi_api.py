@@ -5,8 +5,10 @@ Handles fetching prediction market data from Kalshi's trading API.
 Kalshi markets provide bid/ask spreads and last traded prices.
 """
 
+import asyncio as _asyncio
 import logging
 import os
+import time as _time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Optional, Sequence
 
@@ -1594,12 +1596,86 @@ class KalshiAPIService(BaseAPIClient):
                 parsed.append(market)
         return parsed
 
+    @staticmethod
+    def _candlesticks_retry_delay(
+        response: object,
+        attempt: int,
+        *,
+        base_delay: float = 1.0,
+        max_delay: float = 10.0,
+    ) -> float:
+        """Pause seconds before retrying a 429 candlestick response."""
+        headers = getattr(response, "headers", None)
+        raw = None
+        if headers is not None:
+            raw = headers.get("Retry-After") or headers.get("retry-after")
+        if raw is not None:
+            try:
+                return max(0.1, min(float(raw), max_delay))
+            except (TypeError, ValueError):
+                pass
+        return min(base_delay * (2**attempt), max_delay)
+
+    @staticmethod
+    def _normalize_candle_list(raw_candles: list[dict]) -> list[dict]:
+        """Reduce raw Kalshi candles via candle_yes_price."""
+        normalized = []
+        for c in raw_candles or []:
+            ts = c.get("end_period_ts")
+            if ts is None:
+                continue
+            price = candle_yes_price(c)
+            if price is None:
+                continue
+            normalized.append({"t": ts, "yes_price": price})
+        return normalized
+
+    async def _request_candlesticks(
+        self,
+        *,
+        tickers: Sequence[str],
+        period_interval: int,
+        start_ts: int | None,
+        end_ts: int | None,
+        max_retries: int = 3,
+        deadline: float | None = None,
+    ) -> dict:
+        """Call GET /markets/candlesticks, retrying HTTP 429 with Retry-After/backoff."""
+        if start_ts is None:
+            start_ts = int(_time.time()) - 90 * 86400
+        if end_ts is None:
+            end_ts = int(_time.time())
+        url = f"{self.BASE_URL}/markets/candlesticks"
+        params = {
+            "market_tickers": ",".join(tickers),
+            "period_interval": period_interval,
+            "start_ts": start_ts,
+            "end_ts": end_ts,
+        }
+        for attempt in range(max_retries + 1):
+            response = await self.client.get(url, params=params)
+            if getattr(response, "status_code", 200) == 429 and attempt < max_retries:
+                delay = self._candlesticks_retry_delay(response, attempt)
+                if deadline is not None:
+                    remaining = deadline - _time.monotonic()
+                    if remaining <= 0 or delay >= remaining:
+                        response.raise_for_status()
+                        return response.json()  # pragma: no cover
+                await _asyncio.sleep(delay)
+                continue
+            response.raise_for_status()
+            return response.json()
+        return {}  # pragma: no cover - unreachable
+
     async def get_markets_candlesticks_raw(
         self,
         tickers: list[str],
         period_interval: int = 60,
         start_ts: int | None = None,
         end_ts: int | None = None,
+        *,
+        max_retries: int = 3,
+        deadline: float | None = None,
     ) -> dict[str, list[dict]]:
         """Raw candlesticks for MANY tickers in one request, keyed by ticker.
 
@@ -1624,26 +1700,16 @@ class KalshiAPIService(BaseAPIClient):
         Raises on transport/HTTP failure rather than swallowing, so a chunked
         caller can count the window it lost instead of recording it as "no data".
         """
-        import time as _time
-
         if not tickers:
             return {}
-        if start_ts is None:
-            start_ts = int(_time.time()) - 90 * 86400
-        if end_ts is None:
-            end_ts = int(_time.time())
-
-        response = await self.client.get(
-            f"{self.BASE_URL}/markets/candlesticks",
-            params={
-                "market_tickers": ",".join(tickers),
-                "period_interval": period_interval,
-                "start_ts": start_ts,
-                "end_ts": end_ts,
-            },
+        data = await self._request_candlesticks(
+            tickers=tickers,
+            period_interval=period_interval,
+            start_ts=start_ts,
+            end_ts=end_ts,
+            max_retries=max_retries,
+            deadline=deadline,
         )
-        response.raise_for_status()
-        data = response.json()
         out: dict[str, list[dict]] = {}
         for entry in data.get("markets") or []:
             ticker = entry.get("market_ticker")
@@ -1658,6 +1724,9 @@ class KalshiAPIService(BaseAPIClient):
         period_interval: int = 60,
         start_ts: int | None = None,
         end_ts: int | None = None,
+        *,
+        max_retries: int = 3,
+        deadline: float | None = None,
     ) -> list[dict]:
         """The UNNORMALIZED candlesticks for one market ticker.
 
@@ -1672,23 +1741,14 @@ class KalshiAPIService(BaseAPIClient):
         caller can count the window it lost instead of recording it as "no data"
         (gotcha #53).
         """
-        import time as _time
-        if start_ts is None:
-            start_ts = int(_time.time()) - 90 * 86400
-        if end_ts is None:
-            end_ts = int(_time.time())
-
-        response = await self.client.get(
-            f"{self.BASE_URL}/markets/candlesticks",
-            params={
-                "market_tickers": ticker,
-                "period_interval": period_interval,
-                "start_ts": start_ts,
-                "end_ts": end_ts,
-            },
+        data = await self._request_candlesticks(
+            tickers=[ticker],
+            period_interval=period_interval,
+            start_ts=start_ts,
+            end_ts=end_ts,
+            max_retries=max_retries,
+            deadline=deadline,
         )
-        response.raise_for_status()
-        data = response.json()
         raw_markets = data.get("markets", [])
         if not raw_markets:
             return []
@@ -1700,6 +1760,9 @@ class KalshiAPIService(BaseAPIClient):
         period_interval: int = 60,
         start_ts: int | None = None,
         end_ts: int | None = None,
+        *,
+        max_retries: int = 3,
+        deadline: float | None = None,
     ) -> list[dict]:
         """Get historical candlestick data for a market.
 
@@ -1722,52 +1785,21 @@ class KalshiAPIService(BaseAPIClient):
         candle — both sides of the book AND the trade — still uses
         :meth:`get_market_candlesticks_raw`.
 
-        Args:
-            ticker: Market ticker
-            period_interval: Candle width in minutes (1, 5, 15, 60, 1440)
-            start_ts: Unix timestamp for start of range (default: 90 days ago)
-            end_ts: Unix timestamp for end of range (default: now)
-
-        Returns:
-            List of normalized dicts with "t" (unix_ts) and "yes_price" (0-1 float)
+        Raises on HTTP/transport failure (after bounded 429 retries honoring
+        ``Retry-After``) rather than returning ``[]`` (gotchas #36 and #53).
         """
-        import time as _time
-        if start_ts is None:
-            start_ts = int(_time.time()) - 90 * 86400
-        if end_ts is None:
-            end_ts = int(_time.time())
-
-        try:
-            response = await self.client.get(
-                f"{self.BASE_URL}/markets/candlesticks",
-                params={
-                    "market_tickers": ticker,
-                    "period_interval": period_interval,
-                    "start_ts": start_ts,
-                    "end_ts": end_ts,
-                },
-            )
-            response.raise_for_status()
-            data = response.json()
-
-            raw_markets = data.get("markets", [])
-            if not raw_markets:
-                return []
-
-            raw_candles = raw_markets[0].get("candlesticks", [])
-            normalized = []
-            for c in raw_candles:
-                ts = c.get("end_period_ts")
-                if ts is None:
-                    continue
-                price = candle_yes_price(c)
-                if price is None:
-                    continue
-                normalized.append({"t": ts, "yes_price": price})
-            return normalized
-        except Exception as e:
-            logger.warning("Failed to get candlesticks for %s: %s", ticker, e)
+        data = await self._request_candlesticks(
+            tickers=[ticker],
+            period_interval=period_interval,
+            start_ts=start_ts,
+            end_ts=end_ts,
+            max_retries=max_retries,
+            deadline=deadline,
+        )
+        raw_markets = data.get("markets", [])
+        if not raw_markets:
             return []
+        return self._normalize_candle_list(raw_markets[0].get("candlesticks", []))
 
     async def get_market_trades(
         self,
@@ -1933,55 +1965,36 @@ class KalshiAPIService(BaseAPIClient):
         period_interval: int = 60,
         start_ts: int | None = None,
         end_ts: int | None = None,
+        *,
+        max_retries: int = 3,
+        deadline: float | None = None,
     ) -> dict[str, list[dict]]:
-        """Get candlestick data for multiple markets in one API call.
-
-        Returns dict of ticker → normalized candle list.
+        """Get normalized candlestick data for multiple markets in one API call.
 
         Reduces each candle through the SAME
         :func:`app.utils.kalshi_candle_price.candle_yes_price` as
-        :meth:`get_market_candlesticks`. It carried its own copy of the old
-        ``(bid+ask)/2``-or-either-side rule until CAL-P1084; nothing calls this
-        method today, which is exactly why the copy survived the fix to its
-        singular twin and why it is converged rather than left as the trap the
-        next caller falls into.
+        :meth:`get_market_candlesticks`, and raises on HTTP/transport failure
+        (after bounded 429 retries) instead of returning ``{}`` (gotchas #36/#53).
         """
-        import time as _time
-        if start_ts is None:
-            start_ts = int(_time.time()) - 90 * 86400
-        if end_ts is None:
-            end_ts = int(_time.time())
-
-        try:
-            ticker_str = ",".join(tickers)
-            url = (
-                f"{self.BASE_URL}/markets/candlesticks"
-                f"?market_tickers={ticker_str}"
-                f"&period_interval={period_interval}"
-                f"&start_ts={start_ts}"
-                f"&end_ts={end_ts}"
-            )
-            response = await self.client.get(url)
-            response.raise_for_status()
-            data = response.json()
-
-            results: dict[str, list[dict]] = {}
-            for market in data.get("markets", []):
-                ticker = market.get("market_ticker", "")
-                normalized = []
-                for c in market.get("candlesticks", []):
-                    ts = c.get("end_period_ts")
-                    if ts is None:
-                        continue
-                    price = candle_yes_price(c)
-                    if price is None:
-                        continue
-                    normalized.append({"t": ts, "yes_price": price})
-                results[ticker] = normalized
-            return results
-        except Exception as e:
-            logger.warning("Failed to get batch candlesticks: %s", e)
+        if not tickers:
             return {}
+        data = await self._request_candlesticks(
+            tickers=tickers,
+            period_interval=period_interval,
+            start_ts=start_ts,
+            end_ts=end_ts,
+            max_retries=max_retries,
+            deadline=deadline,
+        )
+        results: dict[str, list[dict]] = {}
+        for market in data.get("markets", []):
+            ticker = market.get("market_ticker", "")
+            if not ticker:
+                continue
+            results[ticker] = self._normalize_candle_list(
+                market.get("candlesticks", [])
+            )
+        return results
 
     async def _discover_series_tickers(
         self,

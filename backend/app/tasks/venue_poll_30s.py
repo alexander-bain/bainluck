@@ -645,7 +645,7 @@ def build_units(venue: str, rows) -> list[Unit]:
             if len(row) > 4 and row[4] is not None:
                 # The stored end date is the linked game's start. Only the
                 # player lines get that deadline exception.
-                from app.routes.events import _classify_game_market
+                from app.utils.game_market_classification import _classify_game_market
 
                 kickoff_player_prop = _classify_game_market(row[4], ext) == "player_prop"
                 if not kickoff_player_prop and row[5]:

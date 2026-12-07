@@ -784,6 +784,43 @@ def _identity_matches_team(
     ) and _side_matches_team(our_away, away_team, names_match, sport_key)
 
 
+def _identity_orientation_team(
+    our_home, our_away, home_team, away_team, *, sport_key=None
+) -> str | None:
+    """Return ``'same'``, ``'swapped'``, or ``None`` for an ESPN event's teams (#14918).
+
+    Neutral-site and international fixtures (e.g. Liga MX on ESPN) can list
+    home/away opposite to our event row while naming the exact same fixture.
+    Callers that admit ``'swapped'`` MUST orient ESPN's scores through
+    :func:`_oriented_espn_scores` before comparing or writing them.
+    """
+    if _identity_matches_team(
+        our_home, our_away, home_team, away_team, sport_key=sport_key
+    ):
+        return "same"
+    if _identity_matches_team(
+        our_home, our_away, away_team, home_team, sport_key=sport_key
+    ):
+        return "swapped"
+    return None
+
+
+def _oriented_espn_scores(
+    our_home, our_away, ee, *, sport_key=None
+) -> tuple[int | None, int | None]:
+    """Orient ``ee`` final scores onto our ``(home, away)`` slots (#14918)."""
+    orientation = _identity_orientation_team(
+        our_home,
+        our_away,
+        getattr(ee, "home_team", None),
+        getattr(ee, "away_team", None),
+        sport_key=sport_key,
+    )
+    if orientation == "swapped":
+        return ee.away_score, ee.home_score
+    return ee.home_score, ee.away_score
+
+
 def espn_date_matches(our_game_date, espn_dt) -> bool:
     """Does this ESPN game fall on the SAME calendar day as our event?
 
@@ -976,17 +1013,19 @@ def same_fixture_games(
             game_date, getattr(g, "date", None)
         ):
             continue
-        if _side_matches_team(
-            home_team_name,
-            getattr(g, "home_team", None),
-            _names_match_strict,
-            sport_key,
+        home_team = getattr(g, "home_team", None)
+        away_team = getattr(g, "away_team", None)
+        same_order = _side_matches_team(
+            home_team_name, home_team, _names_match_strict, sport_key
         ) and _side_matches_team(
-            away_team_name,
-            getattr(g, "away_team", None),
-            _names_match_strict,
-            sport_key,
-        ):
+            away_team_name, away_team, _names_match_strict, sport_key
+        )
+        swapped_order = _side_matches_team(
+            home_team_name, away_team, _names_match_strict, sport_key
+        ) and _side_matches_team(
+            away_team_name, home_team, _names_match_strict, sport_key
+        )
+        if same_order or swapped_order:
             out.append(g)
     return out
 
@@ -1096,13 +1135,13 @@ def classify_espn_link(
             "espn_id resolves to a game on a DIFFERENT date than this row's own",
         )
 
-    if not _identity_matches_team(
+    if _identity_orientation_team(
         home_team_name,
         away_team_name,
         getattr(held, "home_team", None),
         getattr(held, "away_team", None),
         sport_key=sport_key,
-    ):
+    ) is None:
         return (
             ESPN_ID_DRIFTED,
             sibs[0] if len(sibs) == 1 else None,
@@ -1351,11 +1390,11 @@ async def repair(
                 elif not espn_date_matches(r.game_date, held.date):
                     stats["date_blocked"] += 1
                     action = "skip_espn_id_wrong_date"
-                elif not _identity_matches_team(
+                elif _identity_orientation_team(
                     r.home_team_name, r.away_team_name,
                     held.home_team, held.away_team,
                     sport_key=sport_key,
-                ):
+                ) is None:
                     stats["identity_blocked"] += 1
                     action = "skip_identity_mismatch"
                 else:
@@ -1384,10 +1423,11 @@ async def repair(
                     )
                     entry["espn_date"] = held.date.isoformat() if held.date else None
                 if target is not None:
-                    entry["proposed_espn_id"] = str(target.espn_id)
-                    entry["proposed_espn_final"] = (
-                        f"{target.home_score}-{target.away_score}"
+                    prop_home, prop_away = _oriented_espn_scores(
+                        r.home_team_name, r.away_team_name, target, sport_key=sport_key
                     )
+                    entry["proposed_espn_id"] = str(target.espn_id)
+                    entry["proposed_espn_final"] = f"{prop_home}-{prop_away}"
                     entry["proposed_espn_start"] = (
                         target.date.isoformat() if target.date else None
                     )
@@ -1402,8 +1442,11 @@ async def repair(
                 stats["espn_not_final"] += 1
                 continue
 
+            espn_home_score, espn_away_score = _oriented_espn_scores(
+                r.home_team_name, r.away_team_name, ee, sport_key=sport_key
+            )
             stale = score_is_stale(
-                r.home_score, r.away_score, ee.home_score, ee.away_score, is_final
+                r.home_score, r.away_score, espn_home_score, espn_away_score, is_final
             )
             needs_completed_at = r.completed_at is None
 
@@ -1416,7 +1459,7 @@ async def repair(
             # rows this repair just fixed.
             post_final = [
                 sn for sn in post_final_snaps.get(r.event_id, ())
-                if snapshot_contradicts_final(sn, ee.home_score, ee.away_score)
+                if snapshot_contradicts_final(sn, espn_home_score, espn_away_score)
             ]
 
             if not stale and not needs_completed_at and not post_final:
@@ -1448,10 +1491,10 @@ async def repair(
             if stale:
                 stats["score_defects"] += 1
                 old_res = resolved_home_from_score(r.home_score, r.away_score)
-                new_res = resolved_home_from_score(ee.home_score, ee.away_score)
+                new_res = resolved_home_from_score(espn_home_score, espn_away_score)
                 entry.update({
                     "stored_score": f"{r.home_score}-{r.away_score}",
-                    "espn_final": f"{ee.home_score}-{ee.away_score}",
+                    "espn_final": f"{espn_home_score}-{espn_away_score}",
                     "winner_flip": old_res != new_res,
                     "action": "fix_score",
                     # The espn_id was PROVEN this row's own game above, which is
@@ -1484,7 +1527,7 @@ async def repair(
                     }
                     for sn in post_final
                 ]
-                entry["espn_final"] = f"{ee.home_score}-{ee.away_score}"
+                entry["espn_final"] = f"{espn_home_score}-{espn_away_score}"
                 entry["snapshot_defect_class"] = POST_FINAL_SNAPSHOT
                 entry["snapshot_remedy"] = DEFECT_REMEDY[POST_FINAL_SNAPSHOT]
 
@@ -1505,7 +1548,7 @@ async def repair(
             if post_final:
                 snap_ids = [sn.id for sn in post_final]
                 await bank_post_final_snapshots(
-                    s, snap_ids, f"{ee.home_score}-{ee.away_score}"
+                    s, snap_ids, f"{espn_home_score}-{espn_away_score}"
                 )
                 snap_recon = await reconcile_snapshot_backup(s, snap_ids)
                 if not backup_is_exact(snap_recon):
@@ -1535,8 +1578,8 @@ async def repair(
             # event at all, and a write with no banked row has no undo.
             await bank_prior_state(
                 s, r.event_id,
-                ee.home_score if stale else r.home_score,
-                ee.away_score if stale else r.away_score,
+                espn_home_score if stale else r.home_score,
+                espn_away_score if stale else r.away_score,
             )
             recon = await reconcile_backup(s, [r.event_id])
             if not backup_is_exact(recon):
@@ -1551,8 +1594,8 @@ async def repair(
             if stale:
                 await s.execute(text(_FIX_SCORE_SQL), {
                     "event_id": r.event_id,
-                    "home_score": ee.home_score,
-                    "away_score": ee.away_score,
+                    "home_score": espn_home_score,
+                    "away_score": espn_away_score,
                 })
                 stats["scores_repaired"] += 1
                 group_writes += 1
@@ -1560,7 +1603,7 @@ async def repair(
                 # The staleness net already graded the blend off the WRONG score.
                 # Restamp it from the corrected one via the existing shape-safe
                 # helper (#1000) — no weight or blend-math change.
-                new_res = resolved_home_from_score(ee.home_score, ee.away_score)
+                new_res = resolved_home_from_score(espn_home_score, espn_away_score)
                 old_res = resolved_home_from_score(r.home_score, r.away_score)
                 if old_res != new_res:
                     from sqlalchemy import select, update as sql_update

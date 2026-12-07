@@ -1361,9 +1361,14 @@ class TestTheRealPostgresRailExists:
             "adding it here means it has never once executed."
         )
 
-    def test_every_gate_step_still_fails_on_a_silent_skip(self):
+    def test_every_gate_step_still_fails_on_a_silent_skip(self, tmp_path):
         """`pytest` exits 0 when every test skips. Each gate step must detect that
-        itself; otherwise a dropped service container reads as a pass."""
+        itself (inline or via run-pg-junit-gate.sh, which is executed here and in
+        tests/test_ci_workflow_file_size.py::test_run_pg_junit_gate_script_enforces_count_skip_and_grep);
+        otherwise a dropped service container reads as a pass."""
+        import pathlib
+        import subprocess
+
         steps = self._job().get("steps") or []
         gate_steps = [
             s for s in steps
@@ -1372,10 +1377,56 @@ class TestTheRealPostgresRailExists:
         assert len(gate_steps) >= 2, (
             f"expected both real-Postgres gate steps, found {len(gate_steps)}"
         )
+        gate_script_path = (
+            pathlib.Path(__file__).resolve().parents[2]
+            / ".github"
+            / "scripts"
+            / "run-pg-junit-gate.sh"
+        )
+        gate_script_verified_on_skip: bool | None = None
         for step in gate_steps:
-            assert "skipped" in step["run"], (
-                f"step {step.get('name')!r} does not fail on an all-skipped run"
-            )
+            run = step["run"]
+            if "run-pg-junit-gate.sh" in run:
+                if gate_script_verified_on_skip is None:
+                    assert gate_script_path.is_file(), (
+                        f"step {step.get('name')!r} calls missing {gate_script_path}"
+                    )
+                    skip_test = tmp_path / "test_all_skipped.py"
+                    skip_test.write_text(
+                        "import pytest\n\n@pytest.mark.skip(reason='no db')\ndef test_s():\n    pass\n",
+                        encoding="utf-8",
+                    )
+                    res = subprocess.run(
+                        [
+                            "bash",
+                            str(gate_script_path),
+                            "--label",
+                            "skip-check",
+                            "--junit",
+                            str(tmp_path / "skip.xml"),
+                            "--log",
+                            str(tmp_path / "skip.txt"),
+                            "--expected",
+                            "1",
+                            "--",
+                            str(skip_test),
+                            "-p",
+                            "no:cacheprovider",
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    gate_script_verified_on_skip = (
+                        res.returncode != 0 and "SKIPPED 1 test(s)" in (res.stdout + res.stderr)
+                    )
+                assert gate_script_verified_on_skip, (
+                    f"step {step.get('name')!r} relies on run-pg-junit-gate.sh, which did not "
+                    "fail on an all-skipped run (see test_ci_workflow_file_size.py)"
+                )
+            else:
+                assert "skipped" in run, (
+                    f"step {step.get('name')!r} does not fail on an all-skipped run"
+                )
 
 
 # ---------------------------------------------------------------------------

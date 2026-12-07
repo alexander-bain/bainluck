@@ -1137,6 +1137,11 @@ _roundup_read_failures: deque[tuple[float, str, str, str]] = deque(maxlen=5000)
 _roundup_nothing_to_show_local: dict[tuple[str, Any], tuple[float, Optional[str]]] = {}
 #: Local companion marker for fixed-member settled round-ups retired from Discover (#13718).
 _roundup_settled_retired_local: dict[tuple[str, Any], float] = {}
+#: Local companion marker for computed round-ups whose anchor itself settled (#14880).
+_roundup_settled_anchor_retired_local: dict[tuple[str, Any], float] = {}
+#: Deduplicated `(slug, reason_text)` refusal warnings emitted by `_produce_and_store` (#14880).
+_LOGGED_ROUNDUP_REFUSALS: set[tuple[str, str]] = set()
+_MAX_LOGGED_ROUNDUP_REFUSALS = 2000
 #: Local per-key cooldown timestamp recorded on producer timeout (#11259).
 #: Kept separate from ``_roundup_local_cache`` so an expired valid local copy
 #: remains intact while still throttling repeat Postgres attempts on this dyno
@@ -1272,9 +1277,34 @@ def reset_roundup_cache_for_tests() -> None:
     _roundup_local_cache.clear()
     _roundup_nothing_to_show_local.clear()
     _roundup_settled_retired_local.clear()
+    _roundup_settled_anchor_retired_local.clear()
+    _LOGGED_ROUNDUP_REFUSALS.clear()
     _roundup_timeout_cooldown_local.clear()
     _roundup_read_failures.clear()
     _reset_roundup_swr_state_for_tests()
+
+
+_ANCHOR_SETTLED_REASONS = frozenset({
+    "anchor_deadline_passed",
+    "status_resolved",
+    "status_settled",
+    "status_completed",
+    "status_final",
+    "status_finished",
+    "status_graded",
+})
+
+
+def _is_settled_anchor_refusal(reasons: Sequence[Any]) -> bool:
+    """Return True when a roundup refused because its anchor market settled/expired (#14880)."""
+    for item in reasons:
+        if isinstance(item, str) and item.strip().lower() == "anchor_deadline_passed":
+            return True
+        if isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == "anchor":
+            reason_code = str(item[-1] or "").strip().lower()
+            if reason_code in _ANCHOR_SETTLED_REASONS:
+                return True
+    return False
 
 
 _TRANSIENT_REFUSAL_TOKENS = (
@@ -2732,6 +2762,16 @@ async def evaluate_roundup_producer(
         "live" if isinstance(db, AsyncSession) else id(db),
     )
 
+    if not force_refresh and not is_fixture_seq and isinstance(db, AsyncSession):
+        settled_anchor_ts = _roundup_settled_anchor_retired_local.get(cache_key)
+        if settled_anchor_ts is not None:
+            if (ts - float(settled_anchor_ts)) < ROUNDUP_SETTLED_RETIRED_TTL_S:
+                if outcome_meta is not None:
+                    outcome_meta["clean_empty"] = True
+                    outcome_meta["reason"] = "anchor_settled_retired"
+                return None, None
+            _roundup_settled_anchor_retired_local.pop(cache_key, None)
+
     swr_limit = (
         float(stale_while_revalidate_seconds)
         if stale_while_revalidate_seconds is not None and stale_while_revalidate_seconds > 0
@@ -2989,17 +3029,31 @@ async def evaluate_roundup_producer(
         if outcome is None or isinstance(outcome, RoundupRefusal):
             reasons = list(outcome.reasons) if isinstance(outcome, RoundupRefusal) else []
             cacheable = _is_cacheable_refusal(reasons)
+            settled_anchor = _is_settled_anchor_refusal(reasons)
             reason_text = ",".join(str(r) for r in reasons if r) or (
                 "clean_empty_refusal" if cacheable else "transient_refusal"
             )
             if local_meta is not None:
                 local_meta["clean_empty"] = bool(cacheable)
                 local_meta["reason"] = reason_text
-            logger.warning(
-                "flow_sentinel matching_defect: roundup %s refused reasons=%s",
-                producer.slug,
-                reasons,
-            )
+            if settled_anchor and not is_fixture_seq and isinstance(db, AsyncSession):
+                _roundup_settled_anchor_retired_local[cache_key] = ts
+            refusal_log_key = (producer.slug, reason_text)
+            if refusal_log_key not in _LOGGED_ROUNDUP_REFUSALS:
+                if len(_LOGGED_ROUNDUP_REFUSALS) >= _MAX_LOGGED_ROUNDUP_REFUSALS:
+                    _LOGGED_ROUNDUP_REFUSALS.clear()
+                _LOGGED_ROUNDUP_REFUSALS.add(refusal_log_key)
+                logger.warning(
+                    "flow_sentinel matching_defect: roundup %s refused reasons=%s",
+                    producer.slug,
+                    reasons,
+                )
+            else:
+                logger.debug(
+                    "flow_sentinel matching_defect: roundup %s refused reasons=%s",
+                    producer.slug,
+                    reasons,
+                )
             if use_cache and cacheable:
                 await _store_roundup_cache_entry(
                     cache_key,
@@ -3183,6 +3237,9 @@ async def evaluate_roundup_producer(
             await _store_roundup_cache_entry(
                 cache_key, producer.slug, ts, feed_item, container_payload, db
             )
+
+        for logged_key in [k for k in _LOGGED_ROUNDUP_REFUSALS if k[0] == producer.slug]:
+            _LOGGED_ROUNDUP_REFUSALS.discard(logged_key)
 
         return feed_item, container_payload, local_meta
 

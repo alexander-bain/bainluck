@@ -453,3 +453,50 @@ def test_real_repo_venue_poll_and_14551_set_trigger_db_groups_while_non_pg_does_
         REPO_ROOT, ["backend/app/services/pexels_service.py"], scope="full"
     )
     assert non_pg_only["run_db_groups"] is False
+
+
+def test_script_changes_under_backend_or_root_scripts_include_outbound_tag_guard(tmp_path):
+    """Any change under backend/scripts/ or scripts/ must run test_agent_origin_outbound_tag.py
+    even when AST dependency placement selects a bounded PR subset (#14855 follow-up)."""
+    root = _plant_repo(tmp_path)
+    (root / "backend" / "scripts").mkdir(parents=True, exist_ok=True)
+    (root / "scripts").mkdir(parents=True, exist_ok=True)
+    (root / "backend" / "scripts" / "sample_probe.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (root / "backend" / "tests" / "test_sample_probe.py").write_text(
+        "from scripts import sample_probe\n", encoding="utf-8"
+    )
+    (root / "backend" / "tests" / "test_agent_origin_outbound_tag.py").write_text(
+        "def test_ok():\n    pass\n", encoding="utf-8"
+    )
+
+    backend_script_subset = pr_impact.analyze_pr_impact(
+        root, ["backend/scripts/sample_probe.py"], scope="full"
+    )
+    assert backend_script_subset["pr_mode"] == "subset"
+    assert "tests/test_sample_probe.py" in backend_script_subset["pr_tests"]
+    assert "tests/test_agent_origin_outbound_tag.py" in backend_script_subset["pr_tests"]
+
+    # Non-script backend edits must NOT pull test_agent_origin_outbound_tag.py into subset.
+    app_subset = pr_impact.analyze_pr_impact(
+        root, ["backend/app/services/widget_alpha.py"], scope="full"
+    )
+    assert "tests/test_agent_origin_outbound_tag.py" not in app_subset["pr_tests"]
+
+    # #14855 exact file regression on the real repository graph.
+    real_14855 = pr_impact.analyze_pr_impact(
+        REPO_ROOT,
+        [
+            "backend/scripts/plan_2288_polymarket_mlb_props.py",
+            "backend/tests/test_plan_2288_polymarket_mlb_props.py",
+        ],
+        scope="full",
+    )
+    assert real_14855["pr_mode"] == "subset"
+    assert "tests/test_plan_2288_polymarket_mlb_props.py" in real_14855["pr_tests"]
+    assert "tests/test_agent_origin_outbound_tag.py" in real_14855["pr_tests"]
+
+    # Root scripts/ (if unplaced -> full_pr, which runs all shards incl. outbound tag;
+    # and if placed via path reference -> subset still includes outbound tag).
+    (root / "scripts" / "root_probe.py").write_text("X = 1\n", encoding="utf-8")
+    root_script_out = pr_impact.analyze_pr_impact(root, ["scripts/root_probe.py"], scope="full")
+    assert root_script_out["pr_mode"] == "full_pr"

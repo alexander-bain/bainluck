@@ -71,13 +71,29 @@ enum TeamDetailTeamColour {
     }
 }
 
+/// #14911 — distinguishes genuine 404 missing-team responses from refused/failed
+/// reads (429 / 5xx / timeout) so the Team Page never labels a rate-limit refusal "Team Not Found".
+enum TeamPageLoadError14911: Equatable {
+    case notFound
+    case loadFailed
+
+    static func classify(_ error: Error) -> TeamPageLoadError14911 {
+        if let apiError = error as? APIError,
+           case .httpError(let statusCode, _) = apiError,
+           statusCode == 404 {
+            return .notFound
+        }
+        return .loadFailed
+    }
+}
+
 struct TeamDetailView: View {
     let slug: String
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var data: TeamPageResponse?
     @State private var loading = true
-    @State private var error: String?
+    @State private var loadError: TeamPageLoadError14911?
     /// #9368 — best-effort, like the web page: a failed or absent grid hides the
     /// Division Race and changes nothing else.
     @State private var race: TeamDivisionRace.Race?
@@ -159,9 +175,48 @@ struct TeamDetailView: View {
         Group {
             if loading {
                 ProgressView()
-            } else if let error {
-                ContentUnavailableView("Team Not Found", systemImage: "person.crop.circle.badge.questionmark", description: Text(error))
+            } else if let loadError {
+                switch loadError {
+                case .notFound:
+                    ContentUnavailableView(
+                        "Team not found",
+                        systemImage: "person.crop.circle.badge.questionmark",
+                        description: Text("We couldn't find that team.")
+                    )
+                case .loadFailed:
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.title2)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .accessibilityHidden(true)
+                            Text("Couldn't load team")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DS.textPrimary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Try again in a moment.")
+                                .font(.caption)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Try again") {
+                                Task { await loadTeam() }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .buttonStyle(.borderedProminent)
+                            .tint(DS.blueReadable)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("team-detail-retry-button")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 60)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(DS.surface)
                     .noteReviewPromptTrouble12304()
+                }
             } else if let activeData = retryController.pageOverride ?? data {
                 teamContent(activeData)
             }
@@ -179,6 +234,8 @@ struct TeamDetailView: View {
     @MainActor
     private func loadTeam() async {
         guard !skipNetworkLoad else { return }
+        loading = true
+        loadError = nil
         let currentSlug = slug
         let pageFetcher = teamPageFetchOverride
         let gridFetcher = championshipGridFetchOverride
@@ -231,7 +288,8 @@ struct TeamDetailView: View {
             loading = false
         } catch {
             guard !Task.isCancelled else { return }
-            self.error = "Could not load team"
+            if DiscoverViewModel.isCancellation(error) { return }
+            self.loadError = TeamPageLoadError14911.classify(error)
             loading = false
         }
     }

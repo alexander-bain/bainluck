@@ -316,6 +316,130 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
 
+    // MARK: - 429: A Gap 3 — Two-Slider Duo (roastFlip & roastFar)
+
+    func testDuoCardDecodesRoastFlipAndRoastFar() throws {
+        let json = """
+        {
+          "id": "duo-decode",
+          "kind": "duo",
+          "flavor": "duo",
+          "ours": true,
+          "topic": "Sports",
+          "emoji": "⚖️",
+          "prompt": "Compare two synthetic club outcomes",
+          "short": "Club duo",
+          "context": "Synthetic two-slider fixture.",
+          "parts": [
+            { "label": "North FC wins title", "short": "North", "emoji": "⚽", "answer": 35 },
+            { "label": "South FC wins title", "short": "South", "emoji": "⚽", "answer": 65 }
+          ],
+          "roastFlip": "{n} flipped the order on this pair ({d} off).",
+          "roastFar": "{n} missed {part} at {g} vs {w} (off by {d})."
+        }
+        """
+        let card = try JSONDecoder().decode(DailyGameCard12619.self, from: Data(json.utf8))
+        XCTAssertEqual(card.kind, .duo)
+        XCTAssertEqual(card.parts.count, 2)
+        XCTAssertEqual(card.roastFlip, "{n} flipped the order on this pair ({d} off).")
+        XCTAssertEqual(card.roastFar, "{n} missed {part} at {g} vs {w} (off by {d}).")
+    }
+
+    func testDuoCardEarnsLineOnZeroPointsOrMissAtLeast40AndUsesRoastFlipWhenReversed() {
+        let duoCard = DailyGameCard12619(
+            id: "duo-roast",
+            kind: .duo,
+            flavor: "duo",
+            ours: true,
+            topic: "Sports",
+            emoji: "⚖️",
+            prompt: "Compare two synthetic club outcomes",
+            short: "Club duo",
+            context: "Synthetic two-slider fixture.",
+            parts: [
+                DailyGameAnswerPart12619(label: "North FC wins title", short: "North", emoji: "⚽", percent: nil, answer: 30),
+                DailyGameAnswerPart12619(label: "South FC wins title", short: "South", emoji: "⚽", percent: nil, answer: 70),
+            ],
+            roastFlip: "{n} had them backwards ({d} off).",
+            roastFar: "{n} had {part} at {g} vs {w} ({d} off)."
+        )
+
+        // Close enough to score on both sliders (worst miss = 15 < 40) -> nil.
+        XCTAssertNil(DailyGameRoast14803.renderLine(for: duoCard, guess: 45 * 101 + 85, playerName: "Sam"))
+
+        // Part 0 exact (20 pts) + Part 1 miss = 40 (0 pts -> average 10 pts, worstMiss = 40 >= 40) -> earns roastFar on part 1.
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: duoCard, guess: 30 * 101 + 30, playerName: "Sam"),
+            "Sam had South at 30% vs 70% (40 off)."
+        )
+
+        // Zero points overall with worstMiss < 40 (misses 25 & 25 -> 0 pts each) -> earns roastFar; ties pick part 0.
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: duoCard, guess: 5 * 101 + 45, playerName: nil),
+            "You had North at 5% vs 30% (25 off)."
+        )
+
+        // Reversed order (a > b while wa < wb) while earning line -> roastFlip.
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: duoCard, guess: 80 * 101 + 20, playerName: "Quinn"),
+            "Quinn had them backwards (50 off)."
+        )
+
+        // Equal guess on both sliders (a == b) is not flipped -> roastFar on worse part.
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: duoCard, guess: 20 * 101 + 20, playerName: "Quinn"),
+            "Quinn had South at 20% vs 70% (50 off)."
+        )
+
+        // Missing roastFlip when reversed falls back to roastFar.
+        let noFlipCard = DailyGameCard12619(
+            id: "duo-no-flip",
+            kind: .duo,
+            flavor: "duo",
+            ours: true,
+            topic: "Sports",
+            emoji: "⚖️",
+            prompt: "Compare two synthetic club outcomes",
+            short: "Club duo",
+            context: "Synthetic two-slider fixture.",
+            parts: duoCard.parts,
+            roastFlip: nil,
+            roastFar: duoCard.roastFar
+        )
+        XCTAssertEqual(
+            DailyGameRoast14803.renderLine(for: noFlipCard, guess: 80 * 101 + 30, playerName: "Sam"),
+            "Sam had North at 80% vs 30% (50 off)."
+        )
+
+        // Malformed unknown token in roastFlip fails closed to nil instead of falling through to roastFar.
+        let brokenFlipCard = DailyGameCard12619(
+            id: "duo-broken-flip",
+            kind: .duo,
+            flavor: "duo",
+            ours: true,
+            topic: "Sports",
+            emoji: "⚖️",
+            prompt: "Compare two synthetic club outcomes",
+            short: "Club duo",
+            context: "Synthetic two-slider fixture.",
+            parts: duoCard.parts,
+            roastFlip: "{n} flipped {unknown}.",
+            roastFar: duoCard.roastFar
+        )
+        XCTAssertNil(DailyGameRoast14803.renderLine(for: brokenFlipCard, guess: 80 * 101 + 20, playerName: "Sam"))
+
+        // Multi-player group duo picks the worst-missing player and emits first-word spokenName.
+        let groupLine = DailyGameRoast14803.renderLine(
+            for: duoCard,
+            cardIndex: 0,
+            players: [
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [40 * 101 + 80]),
+                DailyGameRoastPlayer14803(name: "Alex Chen", guesses: [80 * 101 + 20]),
+            ]
+        )
+        XCTAssertEqual(groupLine, "Alex had them backwards (50 off).")
+    }
+
     // MARK: - 429: A Gap 2 — Exact Hits & Count Cards
 
     func testExactHitCalloutRotatesThreeLinesAndFormatsChancePercentVsRawCount() {

@@ -568,3 +568,64 @@ def test_the_line_format_is_pinned():
         "live_moved_p99_ms", "live_moved_max_ms", "live_moved_worst", "live_moved_late",
     ]
     assert pr.PREVIEW_RECEIPT_FORMAT.startswith("blend_preview[%s]: preview-receipt run=%s ")
+
+
+def test_close_emits_partial_minute_once_and_ignores_unopened_receipt(caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    clock = Clock()
+    counts = {}
+
+    empty = receipt(clock, counts)
+    empty.close()
+    assert lines(caplog) == []
+    assert empty.lines == 0
+
+    r = receipt(clock, counts)
+    r.committed({1: mark(1, clock.mono, seq=1)})
+    counts["published"] = 3
+    clock.advance(0.125)
+    r.published(valued(1, 0.55), None, ("published",))
+    clock.advance(24.875)  # 25 s into the open minute, 30 s before rollover
+    r.close()
+
+    emitted = lines(caplog)
+    assert len(emitted) == 1
+    assert r.lines == 1
+    f = fields(emitted[0])
+    assert f["window_s"] == "25.000"
+    assert (f["published"], f["committed"], f["measured"], f["max_ms"]) == ("3", "1", "1", "125")
+
+    # Idempotent: a second close (or teardown after close) never double-prints.
+    clock.advance(5.0)
+    r.close()
+    assert len(lines(caplog)) == 1
+    assert r.lines == 1
+
+
+def test_close_crossing_minute_boundary_flushes_full_minute_then_tail(caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    clock = Clock()
+    counts = {}
+    r = receipt(clock, counts)
+    r.committed({1: mark(1, clock.mono, seq=1)})  # starts at T0 (+5 s into minute)
+    clock.advance(60.0)  # now +5 s into the next minute without an intermediate roll()
+    r.close()
+
+    emitted = lines(caplog)
+    assert len(emitted) == 2
+    assert fields(emitted[0])["window_s"] == "55.000"
+    assert fields(emitted[1])["window_s"] == "5.000"
+
+
+def test_ws_shutdown_closes_preview_receipt_alongside_tail_receipts():
+    from pathlib import Path
+
+    tasks_dir = Path(__file__).resolve().parent.parent / "app" / "tasks"
+    for name in ("kalshi_ws.py", "polymarket_ws.py"):
+        src = (tasks_dir / name).read_text()
+        tail_idx = src.index("tail_receipts.close_all(")
+        close_idx = src.index("preview_receipt.close()", tail_idx)
+        assert close_idx > tail_idx
+        span_idx = src.index("observed_spans.close_all(", tail_idx)
+        assert close_idx < span_idx
+

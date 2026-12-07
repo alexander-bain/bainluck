@@ -2951,6 +2951,7 @@ async def _process_live_sport(
         espn_pregame_filler,
         espn_scheduled_demotes_live,
         espn_scheduled_marks_not_started,
+        orient_espn_event_to_row,
         play_evidence,
         stamp_authority_not_started,
     )
@@ -3187,11 +3188,15 @@ async def _process_live_sport(
 
         # #9482: a spelling-only difference takes ESPN's name first, so the
         # side resolves (and #1918 binds) to ESPN's id-anchored team row.
-        apply_espn_respelling(event, ee, team_cache, stats, source="espn_live")
+        # #14879: orient ESPN's home/away competitors onto our row's sides before
+        # name respelling, team upsert, and ESPN ID registration so swapped boards
+        # (e.g. neutral-site games) do not trigger #7441 identity refusals.
+        team_ee = orient_espn_event_to_row(event, ee)
+        apply_espn_respelling(event, team_ee, team_cache, stats, source="espn_live")
 
         # Upsert team records with ESPN data (colors, logos)
-        home_team = await upsert_team_fn(session, event.home_team_name, ee.home_team, event.sport_id, team_cache, stats)
-        away_team = await upsert_team_fn(session, event.away_team_name, ee.away_team, event.sport_id, team_cache, stats)
+        home_team = await upsert_team_fn(session, event.home_team_name, team_ee.home_team, event.sport_id, team_cache, stats)
+        away_team = await upsert_team_fn(session, event.away_team_name, team_ee.away_team, event.sport_id, team_cache, stats)
         # #1918. This path is name-keyed and sound by construction today (`upsert_team`
         # resolves within `event.sport_id` from the event's own name), but it OVERWRITES
         # an existing id rather than only filling NULLs — so it is the one site where a
@@ -3223,7 +3228,7 @@ async def _process_live_sport(
 
         # Register ESPN team identities
         await register_identities_fn(
-            session, home_team, away_team, ee, sport_key, identity_cache,
+            session, home_team, away_team, team_ee, sport_key, identity_cache,
         )
 
         # Update clock, scores, broadcast, importance, commence_time.
