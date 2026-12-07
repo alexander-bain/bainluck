@@ -409,6 +409,10 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
                     roast_good INTEGER NOT NULL DEFAULT 0,
                     roast_funny INTEGER NOT NULL DEFAULT 0,
                     roast_too_good INTEGER NOT NULL DEFAULT 0,
+                    down_unknown_subject INTEGER NOT NULL DEFAULT 0,
+                    down_too_obvious INTEGER NOT NULL DEFAULT 0,
+                    down_confusing INTEGER NOT NULL DEFAULT 0,
+                    down_not_interesting INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (day_pt, card_id)
                 )
                 """
@@ -423,7 +427,8 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
                     day_pt DATE NOT NULL,
                     card_id VARCHAR(80) NOT NULL,
                     target VARCHAR(16) NOT NULL,
-                    vote VARCHAR(16) NOT NULL
+                    vote VARCHAR(16) NOT NULL,
+                    reason VARCHAR(32)
                 )
                 """
             )
@@ -454,10 +459,10 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
     db.execute(
         text(
             """
-            INSERT INTO guess_card_ratings (day_pt, card_id, card_up, card_down, roast_no, roast_okay, roast_good, roast_funny, roast_too_good)
+            INSERT INTO guess_card_ratings (day_pt, card_id, card_up, card_down, roast_no, roast_okay, roast_good, roast_funny, roast_too_good, down_unknown_subject, down_too_obvious, down_confusing, down_not_interesting)
             VALUES
-              ('2026-12-05', 'card_side_1', 10, 2, 0, 0, 0, 0, 0),
-              ('2026-12-05', 'card_chance_1', 2, 1, 1, 0, 2, 3, 2)
+              ('2026-12-05', 'card_side_1', 10, 2, 0, 0, 0, 0, 0, 1, 0, 1, 0),
+              ('2026-12-05', 'card_chance_1', 2, 1, 1, 0, 2, 3, 2, 0, 1, 0, 0)
             """
         )
     )
@@ -491,6 +496,14 @@ async def test_quality_aggregates_ratings_owner_votes_and_zero_pii(guess_quality
     assert l3["card_up"] == 12
     assert l3["card_down"] == 3
     assert l3["card_up_share"] == pytest.approx(0.8)
+    assert l3["down_unknown_subject"] == 1
+    assert l3["down_too_obvious"] == 1
+    assert l3["down_confusing"] == 1
+    assert l3["down_not_interesting"] == 0
+    assert body["summary"]["down_unknown_subject"] == 1
+    assert body["summary"]["down_too_obvious"] == 1
+    assert body["summary"]["down_confusing"] == 1
+    assert body["summary"]["down_not_interesting"] == 0
     assert l3["roast_no"] == 1
     assert l3["roast_good"] == 2
     assert l3["roast_funny"] == 3

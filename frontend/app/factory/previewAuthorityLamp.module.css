@@ -1,0 +1,24 @@
+.lamp {
+  --lamp-color: var(--secondary);
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin-block: 4px 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.lamp[data-preview-lamp="on"] { --lamp-color: var(--green); }
+.lamp[data-preview-lamp="off"] { --lamp-color: var(--amber); }
+.lamp[data-preview-lamp="stopped"] { --lamp-color: var(--red); }
+
+.label { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px; }
+.label i { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--lamp-color); }
+.lamp > span + span { color: var(--secondary); }
+.lamp time { white-space: nowrap; }
