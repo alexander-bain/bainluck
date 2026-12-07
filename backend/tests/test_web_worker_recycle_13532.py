@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest.mock import patch
@@ -600,14 +601,26 @@ async def app(scope, receive, send):
     return app_file
 
 
-def _fetch_pid(port: int, *, timeout: float = 4.0) -> int | None:
+def _probe_pid(port: int, *, timeout: float = 4.0) -> tuple[int | None, str]:
+    """Return ``(pid, "")`` on HTTP 200, ``(None, "timeout")`` on timeout, or ``(None, "connection_error")`` on refused/reset/HTTP error."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/pid", timeout=timeout) as resp:
             if resp.status == 200:
-                return int(resp.read().decode("ascii").strip())
+                return int(resp.read().decode("ascii").strip()), ""
+    except (TimeoutError, socket.timeout):
+        return None, "timeout"
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            return None, "timeout"
+        return None, "connection_error"
     except Exception:
-        return None
-    return None
+        return None, "connection_error"
+    return None, "connection_error"
+
+
+def _fetch_pid(port: int, *, timeout: float = 4.0) -> int | None:
+    pid, _kind = _probe_pid(port, timeout=timeout)
+    return pid
 
 
 def _run_real_supervisor(
@@ -747,23 +760,27 @@ class TestRealProcessStaggeredSupervisor13532:
             saw_abort = False
             saw_complete = False
             successful_polls = 0
-            consecutive_poll_failures = 0
-            max_consecutive_poll_failures = 0
+            connection_errors = 0
+            consecutive_timeouts = 0
+            max_consecutive_timeouts = 0
             wait_deadline = time.monotonic() + 25.0
             while time.monotonic() < wait_deadline:
                 assert proc.poll() is None, log_file.read_text(encoding="utf-8", errors="replace")
-                pid = _fetch_pid(port)
-                if pid is None:
-                    consecutive_poll_failures += 1
-                    max_consecutive_poll_failures = max(
-                        max_consecutive_poll_failures,
-                        consecutive_poll_failures,
-                    )
-                else:
+                pid, err_kind = _probe_pid(port, timeout=4.0)
+                if pid is not None:
                     successful_polls += 1
-                    consecutive_poll_failures = 0
+                    consecutive_timeouts = 0
                     if pid not in initial_pids:
                         recovered_pid = pid
+                elif err_kind == "timeout":
+                    consecutive_timeouts += 1
+                    max_consecutive_timeouts = max(
+                        max_consecutive_timeouts,
+                        consecutive_timeouts,
+                    )
+                else:
+                    connection_errors += 1
+                    consecutive_timeouts = 0
                 logs_now = log_file.read_text(encoding="utf-8", errors="replace")
                 if "Staggered clock recycle aborted:" in logs_now:
                     saw_abort = True
@@ -777,13 +794,17 @@ class TestRealProcessStaggeredSupervisor13532:
             assert saw_complete, log_file.read_text(encoding="utf-8", errors="replace")
             assert recovered_pid is not None, log_file.read_text(encoding="utf-8", errors="replace")
             assert successful_polls >= 3, log_file.read_text(encoding="utf-8", errors="replace")
-            # Tolerate at most one isolated transient poll miss (e.g. runner CPU pause
-            # or a retiring worker closing its accept loop) while proving no outage.
-            assert max_consecutive_poll_failures <= 1, (
-                f"max_consecutive_poll_failures={max_consecutive_poll_failures}\n"
+            # Refused / reset connections stay at zero always; only an isolated 4s runner timeout is tolerated once in a row.
+            assert connection_errors == 0, (
+                f"connection_errors={connection_errors}\n"
                 + log_file.read_text(encoding="utf-8", errors="replace")
             )
-            assert _fetch_pid(port) is not None, log_file.read_text(encoding="utf-8", errors="replace")
+            assert max_consecutive_timeouts <= 1, (
+                f"max_consecutive_timeouts={max_consecutive_timeouts}\n"
+                + log_file.read_text(encoding="utf-8", errors="replace")
+            )
+            post_pid, post_err = _probe_pid(port, timeout=4.0)
+            assert post_pid is not None and post_err == "", log_file.read_text(encoding="utf-8", errors="replace")
 
             rc_code = _stop_real_supervisor(proc)
             assert rc_code == 0, log_file.read_text(encoding="utf-8", errors="replace")
