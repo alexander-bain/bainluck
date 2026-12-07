@@ -726,3 +726,57 @@ async def test_post_15_card_spare_cap_and_twice_refused_market_block_call187():
     assert 900091 in sent_to_easy[0] and 900091 in sent_to_easy[1]
     assert len(sent_to_easy) >= 3
     assert 900091 not in sent_to_easy[2]
+
+
+async def test_choose_max_to_high_retry_fits_under_12_dollar_job_budget_call187(monkeypatch):
+    monkeypatch.setenv("LLM_DAILY_BUDGET_USD", "25")
+
+    now = _past_now()
+    target_day = date(2025, 6, 17)
+    details = _market_details_for_sample(now)
+    sample = _sample_written_cards()
+    cands = [
+        {"id": mid, "t": "Sports" if idx % 3 == 0 else ("Stars" if idx % 3 == 1 else "Odd stuff"), "q": d["name"], "end": None, "o": [[o["name"], int(o["rendered_percent"])] for o in d["outcomes"]]}
+        for idx, (mid, d) in enumerate(sorted(details.items()))
+    ]
+    plan = _plan_from_cards(sample, cands)
+
+    def _msg_create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        effort = (kwargs.get("output_config") or {}).get("effort", "")
+        if up.get("stage") == "choose":
+            if effort == "max":
+                return SimpleNamespace(
+                    stop_reason="max_tokens",
+                    content=[],
+                    usage=SimpleNamespace(input_tokens=23_000, output_tokens=64_000),
+                )
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=json.dumps({"plan": plan}))],
+                usage=SimpleNamespace(input_tokens=23_000, output_tokens=10_000),
+            )
+        step = up["step"]
+        batch = sample[:5] if step == "easy" else (sample[5:10] if step == "medium" else sample[10:15])
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=json.dumps({"cards": batch}))],
+            usage=SimpleNamespace(input_tokens=8_000, output_tokens=6_000),
+        )
+
+    entry, metrics = await write_guess_daily_day(
+        target_day=target_day,
+        candidates=cands,
+        market_details=details,
+        played_fps=set(),
+        reference_time=now,
+        client=SimpleNamespace(messages=SimpleNamespace(create=_msg_create)),
+        second_look_enabled=False,
+        max_cost_usd=MAX_WRITER_COST_USD_PER_NIGHT,
+        today=date(2025, 6, 15),
+    )
+    assert entry is not None
+    assert metrics["cards_written"] == 15
+    assert metrics["choose_calls"] == 2
+    assert metrics["write_calls"] == 3
+    assert metrics["stopped_reason"] is None
