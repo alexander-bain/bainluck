@@ -412,13 +412,25 @@ async def test_pg_existing_group_entry_refuses_schedule_override_and_logs_error_
                 kept = await get_or_freeze_daily_edition(
                     s2, today, now_utc=now + timedelta(minutes=10), schedule=sched_now
                 )
-        assert kept.pack_json["cards"][0]["prompt"].startswith("WriterA:")
-        assert kept.frozen_at == orig_frozen_at
-        assert extract_edition_writer_meta(kept).get("draft_used") is True
-        assert any(
-            rec.levelno >= logging.ERROR and "GuessGroupEntry" in rec.getMessage()
+            # Subsequent reads within 10 minutes reuse process cooldown without extra error logs.
+            async with maker() as s3:
+                kept_2 = await get_or_freeze_daily_edition(
+                    s3, today, now_utc=now + timedelta(minutes=11), schedule=sched_now
+                )
+            async with maker() as s4:
+                kept_3 = await get_or_freeze_daily_edition(
+                    s4, today, now_utc=now + timedelta(minutes=12), schedule=sched_now
+                )
+        for edition in (kept, kept_2, kept_3):
+            assert edition.pack_json["cards"][0]["prompt"].startswith("WriterA:")
+            assert edition.frozen_at == orig_frozen_at
+            assert extract_edition_writer_meta(edition).get("draft_used") is True
+        err_logs = [
+            rec
             for rec in caplog.records
-        )
+            if rec.levelno >= logging.ERROR and "GuessGroupEntry" in rec.getMessage()
+        ]
+        assert len(err_logs) == 1
     finally:
         await _cleanup(pg_engine, [today])
 
