@@ -125,18 +125,11 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
                     ellipses.isEmpty,
                     "Unexpected ellipsis at 390 \(s.tag) \(tag): \(ellipses) (all lines: \(lines))"
                 )
-                let rawJoined = lines
-                    .joined(separator: " ")
+                let normalized = OCRTestText.normalize(lines.joined(separator: " "))
                     .lowercased()
-                    .replacingOccurrences(of: "›", with: " ")
-                    .replacingOccurrences(of: "- ", with: "")
                     .replacingOccurrences(of: "getaheads", with: "get a heads")
                     .replacingOccurrences(of: "heads-up", with: "headsup")
                     .replacingOccurrences(of: "geta heads", with: "get a heads")
-                let joined = rawJoined
-                    .components(separatedBy: .whitespacesAndNewlines)
-                    .filter { !$0.isEmpty }
-                    .joined(separator: " ")
                 for token in [
                     "getting started",
                     "1 of 5 done",
@@ -147,7 +140,7 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
                     "get a headsup",
                 ] {
                     XCTAssertTrue(
-                        joined.contains(token),
+                        OCRTestText.contains(normalized, phrase: token, caseInsensitive: true),
                         "Missing wrapped token '\(token)' at 390 \(s.tag) \(tag) in \(lines)"
                     )
                 }
