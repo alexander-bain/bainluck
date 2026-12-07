@@ -8,13 +8,18 @@ from datetime import date, datetime, timezone
 import httpx
 import pytest
 from sqlalchemy import create_engine, select
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
 
 from app.dependencies import auth as auth_deps
 from app.main import app
 from app.models.models import (
+    Base,
+    Container,
+    EventEdge,
+    FuturesMarket,
+    FuturesOutcome,
     GuessGroupEntry,
     GuessUserAnswer,
     GuessUserGame,
@@ -26,6 +31,11 @@ from app.services.database import get_db, get_db_rw
 
 @compiles(JSONB, "sqlite")
 def _compile_jsonb_sqlite(_type, _compiler, **_kw):  # pragma: no cover - DDL shim
+    return "JSON"
+
+
+@compiles(ARRAY, "sqlite")
+def _compile_array_sqlite(_type, _compiler, **_kw):  # pragma: no cover - DDL shim
     return "JSON"
 
 
@@ -70,13 +80,24 @@ class _SyncAsyncSession:
 
 def _setup_db():
     engine = create_engine("sqlite:///:memory:")
-    for table in (
+    pending = [
         User.__table__,
         GuessGroupEntry.__table__,
         GuessUserGame.__table__,
         GuessUserAnswer.__table__,
-    ):
-        table.create(bind=engine, checkfirst=True)
+        FuturesMarket.__table__,
+        FuturesOutcome.__table__,
+        Container.__table__,
+        EventEdge.__table__,
+    ]
+    seen: dict[str, object] = {}
+    while pending:
+        table = pending.pop()
+        if table.key in seen:
+            continue
+        seen[table.key] = table
+        pending.extend(fk.column.table for fk in table.foreign_keys)
+    Base.metadata.create_all(bind=engine, tables=list(seen.values()), checkfirst=True)
     sess = sessionmaker(bind=engine)()
     return engine, sess, _SyncAsyncSession(sess)
 
@@ -266,9 +287,10 @@ async def test_guess_me_games_save_carry_in_read_and_streak_sqlite(monkeypatch):
             )
             assert r_save.status_code == 200
             assert r_save.json()["status"] == "saved"
+            assert "answers" not in r_save.json()["game"]
             saved_id = r_save.json()["game"]["id"]
 
-            # 2. Idempotent repeat save returns already_saved with same id
+            # 2. Idempotent repeat save returns already_saved with same id and no answers echo
             r_repeat = await client.post(
                 "/api/guess/me/games",
                 headers={"Authorization": "Bearer tok-u1"},
@@ -286,6 +308,7 @@ async def test_guess_me_games_save_carry_in_read_and_streak_sqlite(monkeypatch):
             assert r_repeat.json()["status"] == "already_saved"
             assert r_repeat.json()["game"]["id"] == saved_id
             assert r_repeat.json()["game"]["score"] == 880
+            assert "answers" not in r_repeat.json()["game"]
 
             # 3. Carry-in batch on another device for u1:
             #    - day Daily (different client_game_id, board_entry_id=51) -> kept_existing_daily
@@ -346,6 +369,8 @@ async def test_guess_me_games_save_carry_in_read_and_streak_sqlite(monkeypatch):
             assert carry["results"][0]["status"] == "kept_existing_daily"
             assert carry["results"][0]["game"]["id"] == saved_id
             assert carry["results"][1]["game"]["board_entry_id"] is None
+            for res_item in carry["results"]:
+                assert "answers" not in res_item["game"]
 
             # Device's board entry row 51 must be completely untouched
             board_row_51 = db_sess.scalar(
@@ -355,7 +380,7 @@ async def test_guess_me_games_save_carry_in_read_and_streak_sqlite(monkeypatch):
             assert board_row_51.nickname == "Sam"
             assert board_row_51.hidden_at is None
 
-            # 4. Read today's games for u1
+            # 4. Read today's games for u1 (Daily has answers; Rodeo is summary-only)
             r_read_u1 = await client.get(
                 "/api/guess/me/games",
                 headers={"Authorization": "Bearer tok-u1"},
@@ -367,8 +392,34 @@ async def test_guess_me_games_save_carry_in_read_and_streak_sqlite(monkeypatch):
             assert data_u1["daily_game"]["score"] == 880
             assert len(data_u1["daily_game"]["answers"]) == 2
             assert len(data_u1["games"]) == 2  # daily + rodeo
+            rodeo_summary = next(g for g in data_u1["games"] if g["game_kind"] == "rodeo")
+            assert "answers" not in rodeo_summary
             assert data_u1["daily_days_played"] == 3
             assert data_u1["daily_streak"] == 2
+
+            # Named game answers available on request via answers_for_game_id or /{game_id}
+            rodeo_id = rodeo_summary["id"]
+            r_named = await client.get(
+                f"/api/guess/me/games?answers_for_game_id={rodeo_id}",
+                headers={"Authorization": "Bearer tok-u1"},
+            )
+            assert r_named.status_code == 200
+            rodeo_named = next(g for g in r_named.json()["games"] if g["id"] == rodeo_id)
+            assert len(rodeo_named["answers"]) == 2
+
+            r_detail = await client.get(
+                f"/api/guess/me/games/{rodeo_id}",
+                headers={"Authorization": "Bearer tok-u1"},
+            )
+            assert r_detail.status_code == 200
+            assert len(r_detail.json()["game"]["answers"]) == 2
+
+            # Other user cannot read u1's game detail
+            r_detail_u2 = await client.get(
+                f"/api/guess/me/games/{rodeo_id}",
+                headers={"Authorization": "Bearer tok-u2"},
+            )
+            assert r_detail_u2.status_code == 404
 
             # 5. User u2 sees nothing from u1
             r_read_u2 = await client.get(
@@ -381,6 +432,266 @@ async def test_guess_me_games_save_carry_in_read_and_streak_sqlite(monkeypatch):
             assert data_u2["daily_game"] is None
             assert data_u2["games"] == []
             assert data_u2["daily_streak"] == 0
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_guess_me_games_bounds_daily_run_cap_and_server_categories(monkeypatch):
+    engine, db_sess, async_db = _setup_db()
+    day = date(2025, 11, 15)
+    next_day = date(2025, 11, 16)
+    db_sess.add_all(
+        [
+            User(id=101, firebase_uid="uid-u1", email="u1@example.com", access_level="user"),
+            User(id=102, firebase_uid="uid-u2", email="u2@example.com", access_level="user"),
+            FuturesMarket(
+                id=441,
+                source="kalshi",
+                external_id="KX-441",
+                name="NBA Championship",
+                category="awards",
+                llm_sport_category="basketball",
+                llm_league="NBA",
+                category_tags=["basketball", "finals"],
+                market_metadata={"event_concept": "nba-finals-2026"},
+                status="open",
+            ),
+            FuturesMarket(
+                id=442,
+                source="kalshi",
+                external_id="KX-442",
+                name="Other Market",
+                category="sports",
+                status="open",
+            ),
+            FuturesOutcome(
+                id=991,
+                market_id=441,
+                external_id="yes",
+                name="Boston Celtics",
+                current_probability=0.35,
+            ),
+            FuturesOutcome(
+                id=992,
+                market_id=442,
+                external_id="yes",
+                name="Wrong Market Outcome",
+                current_probability=0.5,
+            ),
+            Container(
+                id=501,
+                kind="season",
+                name="NBA Season Hub",
+                slug="nba-2026",
+                category="sports",
+                status="live",
+            ),
+            EventEdge(
+                id=601,
+                parent_id=501,
+                parent_type="container",
+                child_id=441,
+                child_type="market",
+                kind="contains",
+                edge_class="futures",
+                source="assembly",
+                confidence=1.0,
+            ),
+        ]
+    )
+    db_sess.commit()
+
+    async def _override():
+        yield async_db
+
+    app.dependency_overrides[get_db] = _override
+    app.dependency_overrides[get_db_rw] = _override
+    monkeypatch.setattr(guess_sync_routes, "today_pt", lambda now=None: day)
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {
+            "tok-u1": {"uid": "uid-u1"},
+            "tok-u2": {"uid": "uid-u2"},
+        }.get(token),
+    )
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. meta_json size limit (<= 2000 bytes ok, > 2000 bytes -> 422)
+            r_bad_meta = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-u1"},
+                json={
+                    "game_kind": "rodeo",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "meta-too-big",
+                    "meta_json": {"blob": "x" * 2001},
+                    "answers": [],
+                },
+            )
+            assert r_bad_meta.status_code == 422
+
+            r_ok_meta = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-u1"},
+                json={
+                    "game_kind": "rodeo",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "meta-just-right",
+                    "meta_json": {"device": "ios", "ver": "1.1"},
+                    "answers": [
+                        {
+                            "card_index": 0,
+                            "card_id": "srv-1",
+                            "card_kind": "chance",
+                            "market_id": 441,
+                            "outcome_id": 991,
+                            "topic": "Sports",
+                            "categories_snapshot": ["spoofed:tag", "fake:category"],
+                            "guess_value": 42,
+                            "answer_value": 35,
+                            "points": 80,
+                        },
+                        {
+                            "card_index": 1,
+                            "card_id": "srv-2",
+                            "card_kind": "chance",
+                            "market_id": 441,
+                            "outcome_id": 992,  # belongs to market 442, must be ignored
+                            "topic": "Sports",
+                            "categories_snapshot": [],
+                            "guess_value": 50,
+                            "answer_value": 35,
+                            "points": 50,
+                        },
+                        {
+                            "card_index": 2,
+                            "card_id": "no-mkt",
+                            "card_kind": "side",
+                            "market_id": None,
+                            "outcome_id": None,
+                            "topic": "Tech",
+                            "categories_snapshot": ["client:must-not-stick"],
+                            "guess_value": 60,
+                            "answer_value": 55,
+                            "points": 100,
+                        },
+                    ],
+                },
+            )
+            assert r_ok_meta.status_code == 200
+            assert "answers" not in r_ok_meta.json()["game"]
+            rodeo_gid = r_ok_meta.json()["game"]["id"]
+
+            # 5. Server filled categories_snapshot and ignored client input
+            r_detail = await client.get(
+                f"/api/guess/me/games/{rodeo_gid}",
+                headers={"Authorization": "Bearer tok-u1"},
+            )
+            assert r_detail.status_code == 200
+            saved_answers = r_detail.json()["game"]["answers"]
+            snaps0 = saved_answers[0]["categories_snapshot"]
+            assert "spoofed:tag" not in snaps0
+            assert "fake:category" not in snaps0
+            assert "category:awards" in snaps0
+            assert "sport:basketball" in snaps0
+            assert "league:NBA" in snaps0
+            assert "tag:finals" in snaps0
+            assert "concept:nba-finals-2026" in snaps0
+            assert "hub:nba-2026" in snaps0
+            assert "concept:season:nba-2026" in snaps0
+            assert "outcome:Boston Celtics" in snaps0
+            assert not any("Wrong Market Outcome" in s for s in saved_answers[1]["categories_snapshot"])
+            assert saved_answers[2]["categories_snapshot"] == []
+
+            # 4. 200 Rodeo/Showdown runs per account per day ceiling (1 already saved -> add 199 more)
+            for start in range(1, 200, 50):
+                batch_games = [
+                    {
+                        "game_kind": "showdown" if i % 2 == 0 else "rodeo",
+                        "day_pt": day.isoformat(),
+                        "client_game_id": f"cap-run-{i}",
+                        "score": 10,
+                        "correct_count": 0,
+                        "cards_count": 0,
+                        "answers": [],
+                    }
+                    for i in range(start, min(start + 50, 200))
+                ]
+                r_batch = await client.post(
+                    "/api/guess/me/games/carry-in",
+                    headers={"Authorization": "Bearer tok-u1"},
+                    json={"games": batch_games},
+                )
+                assert r_batch.status_code == 200, r_batch.text
+
+            # Duplicate retry at 200 still succeeds with already_saved
+            r_dup_at_cap = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-u1"},
+                json={
+                    "game_kind": "rodeo",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "meta-just-right",
+                    "answers": [],
+                },
+            )
+            assert r_dup_at_cap.status_code == 200
+            assert r_dup_at_cap.json()["status"] == "already_saved"
+
+            # 201st distinct Rodeo/Showdown run same day for same account -> 429
+            r_over_cap = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-u1"},
+                json={
+                    "game_kind": "showdown",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "cap-run-201",
+                    "answers": [],
+                },
+            )
+            assert r_over_cap.status_code == 429
+
+            # Daily on same day, Rodeo on next day, and u2 on same day still succeed
+            for body_ok, tok in (
+                (
+                    {
+                        "game_kind": "daily",
+                        "day_pt": day.isoformat(),
+                        "client_game_id": "daily-still-ok",
+                        "answers": [],
+                    },
+                    "tok-u1",
+                ),
+                (
+                    {
+                        "game_kind": "rodeo",
+                        "day_pt": next_day.isoformat(),
+                        "client_game_id": "next-day-ok",
+                        "answers": [],
+                    },
+                    "tok-u1",
+                ),
+                (
+                    {
+                        "game_kind": "rodeo",
+                        "day_pt": day.isoformat(),
+                        "client_game_id": "u2-still-ok",
+                        "answers": [],
+                    },
+                    "tok-u2",
+                ),
+            ):
+                r_other = await client.post(
+                    "/api/guess/me/games",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json=body_ok,
+                )
+                assert r_other.status_code == 200
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

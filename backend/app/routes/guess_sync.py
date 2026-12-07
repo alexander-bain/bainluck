@@ -10,16 +10,21 @@ entry row in `guess_group_entries` is never modified).
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+import json
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies.auth import get_current_user
 from app.models.models import (
+    Container,
+    EventEdge,
+    FuturesMarket,
+    FuturesOutcome,
     GuessGroupEntry,
     GuessUserAnswer,
     GuessUserGame,
@@ -31,6 +36,11 @@ from app.utils.guess_daily import today_pt
 router = APIRouter(prefix="/api/guess/me", tags=["guess"])
 
 _MIN_DAY_PT = date(2025, 1, 1)
+_MAX_META_JSON_BYTES = 2000
+_MAX_RUNS_PER_DAY = 200
+_MAX_CATEGORIES_SNAPSHOT_ITEMS = 24
+_MAX_CATEGORIES_SNAPSHOT_ITEM_LEN = 64
+_MAX_CATEGORIES_SNAPSHOT_BYTES = 1024
 
 
 class GuessUserAnswerIn(BaseModel):
@@ -86,6 +96,137 @@ def _clean_client_game_id(raw: str) -> str:
     if not cleaned:
         raise HTTPException(status_code=422, detail="client_game_id is required")
     return cleaned
+
+
+def _validate_meta_json(meta: dict[str, Any]) -> None:
+    try:
+        encoded = json.dumps(meta or {}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError) as err:
+        raise HTTPException(status_code=422, detail="meta_json must be JSON-serializable") from err
+    if len(encoded) > _MAX_META_JSON_BYTES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"meta_json exceeds {_MAX_META_JSON_BYTES} byte limit",
+        )
+
+
+def _append_snapshot_token(
+    tokens: list[str],
+    seen: set[str],
+    raw: Any,
+    *,
+    prefix: str,
+) -> None:
+    if not isinstance(raw, str):
+        return
+    clean = " ".join(raw.split()).strip()
+    if not clean:
+        return
+    item = f"{prefix}:{clean}"[:_MAX_CATEGORIES_SNAPSHOT_ITEM_LEN]
+    key = item.lower()
+    if key in seen or len(tokens) >= _MAX_CATEGORIES_SNAPSHOT_ITEMS:
+        return
+    candidate = tokens + [item]
+    if len(json.dumps(candidate, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > _MAX_CATEGORIES_SNAPSHOT_BYTES:
+        return
+    seen.add(key)
+    tokens.append(item)
+
+
+async def _build_server_categories_snapshots(
+    db: AsyncSession,
+    answers: list[GuessUserAnswerIn],
+) -> list[list[str]]:
+    """Derive subject categories_snapshot server-side from market/outcome/container records."""
+    market_ids = sorted({int(ans.market_id) for ans in answers if ans.market_id is not None})
+    if not market_ids:
+        return [[] for _ in answers]
+    outcome_ids = sorted({int(ans.outcome_id) for ans in answers if ans.outcome_id is not None})
+
+    markets_by_id: dict[int, FuturesMarket] = {}
+    try:
+        async with db.begin_nested():
+            m_rows = (
+                await db.scalars(
+                    select(FuturesMarket).where(FuturesMarket.id.in_(market_ids))
+                )
+            ).all()
+            markets_by_id = {int(m.id): m for m in m_rows}
+    except (OperationalError, DBAPIError):
+        markets_by_id = {}
+
+    outcomes_by_id: dict[int, FuturesOutcome] = {}
+    if outcome_ids and markets_by_id:
+        try:
+            async with db.begin_nested():
+                o_rows = (
+                    await db.scalars(
+                        select(FuturesOutcome).where(FuturesOutcome.id.in_(outcome_ids))
+                    )
+                ).all()
+                outcomes_by_id = {int(o.id): o for o in o_rows}
+        except (OperationalError, DBAPIError):
+            outcomes_by_id = {}
+
+    containers_by_market: dict[int, list[Container]] = {}
+    if markets_by_id:
+        try:
+            async with db.begin_nested():
+                c_rows = (
+                    await db.execute(
+                        select(EventEdge.child_id, Container)
+                        .join(Container, EventEdge.parent_id == Container.id)
+                        .where(
+                            EventEdge.parent_type == "container",
+                            EventEdge.child_type == "market",
+                            EventEdge.child_id.in_(list(markets_by_id.keys())),
+                            EventEdge.kind == "contains",
+                        )
+                        .order_by(Container.slug.asc(), Container.id.asc())
+                    )
+                ).all()
+                for child_id, container in c_rows:
+                    containers_by_market.setdefault(int(child_id), []).append(container)
+        except (OperationalError, DBAPIError):
+            containers_by_market = {}
+
+    out: list[list[str]] = []
+    for ans in answers:
+        if ans.market_id is None:
+            out.append([])
+            continue
+        market = markets_by_id.get(int(ans.market_id))
+        if market is None:
+            out.append([])
+            continue
+        tokens: list[str] = []
+        seen: set[str] = set()
+        _append_snapshot_token(tokens, seen, market.category, prefix="category")
+        _append_snapshot_token(tokens, seen, market.llm_sport_category, prefix="sport")
+        _append_snapshot_token(tokens, seen, market.llm_league, prefix="league")
+        for tag in market.category_tags or ():
+            _append_snapshot_token(tokens, seen, tag, prefix="tag")
+        meta = market.market_metadata if isinstance(market.market_metadata, dict) else {}
+        for key in ("event_concept", "event_concept_key", "concept_key"):
+            _append_snapshot_token(tokens, seen, meta.get(key), prefix="concept")
+        for key in ("hub_slug", "container_slug"):
+            _append_snapshot_token(tokens, seen, meta.get(key), prefix="hub")
+        for container in containers_by_market.get(int(market.id), ()):
+            _append_snapshot_token(tokens, seen, container.slug, prefix="hub")
+            if container.kind and container.slug:
+                _append_snapshot_token(
+                    tokens,
+                    seen,
+                    f"{container.kind}:{container.slug}",
+                    prefix="concept",
+                )
+            _append_snapshot_token(tokens, seen, container.category, prefix="hub_category")
+        if ans.outcome_id is not None:
+            outcome = outcomes_by_id.get(int(ans.outcome_id))
+            if outcome is not None and int(outcome.market_id) == int(market.id):
+                _append_snapshot_token(tokens, seen, outcome.name, prefix="outcome")
+        out.append(tokens)
+    return out
 
 
 def _validate_answers(answers: list[GuessUserAnswerIn]) -> None:
@@ -239,6 +380,7 @@ async def _save_user_game(
 ) -> tuple[str, dict[str, Any]]:
     _validate_day_pt(payload.day_pt)
     clean_client_id = _clean_client_game_id(payload.client_game_id)
+    _validate_meta_json(payload.meta_json)
     _validate_answers(payload.answers)
 
     existing = await _find_existing_game(
@@ -250,24 +392,32 @@ async def _save_user_game(
     )
     if existing is not None:
         status_label, existing_game = existing
-        answers_map = await _load_game_answers(
-            db, user_id=user_id, game_ids=[int(existing_game.id)]
+        return (status_label, _serialize_game(existing_game))
+
+    if payload.game_kind in ("rodeo", "showdown"):
+        existing_runs = await db.scalar(
+            select(func.count(GuessUserGame.id)).where(
+                GuessUserGame.user_id == user_id,
+                GuessUserGame.day_pt == payload.day_pt,
+                GuessUserGame.game_kind.in_(("rodeo", "showdown")),
+            )
         )
-        return (
-            status_label,
-            _serialize_game(existing_game, answers_map.get(int(existing_game.id), [])),
-        )
+        if (existing_runs or 0) >= _MAX_RUNS_PER_DAY:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Daily run limit of {_MAX_RUNS_PER_DAY} reached",
+            )
 
     safe_board_entry_id = await _resolve_safe_board_entry_id(
         db, board_entry_id=payload.board_entry_id, day_pt=payload.day_pt
     )
+    snapshots = await _build_server_categories_snapshots(db, payload.answers)
     now_utc = datetime.now(timezone.utc)
     completed_at = payload.completed_at or now_utc
     if completed_at.tzinfo is None:
         completed_at = completed_at.replace(tzinfo=timezone.utc)
 
     created_game: Optional[GuessUserGame] = None
-    created_answers: list[GuessUserAnswer] = []
     try:
         async with db.begin_nested():
             created_game = GuessUserGame(
@@ -288,7 +438,7 @@ async def _save_user_game(
             db.add(created_game)
             await db.flush()
 
-            for ans in payload.answers:
+            for idx, ans in enumerate(payload.answers):
                 ans_time = ans.answered_at or completed_at
                 if ans_time.tzinfo is None:
                     ans_time = ans_time.replace(tzinfo=timezone.utc)
@@ -303,11 +453,7 @@ async def _save_user_game(
                     market_id=ans.market_id,
                     outcome_id=ans.outcome_id,
                     topic=ans.topic.strip(),
-                    categories_snapshot=[
-                        str(cat).strip()[:40]
-                        for cat in ans.categories_snapshot
-                        if str(cat).strip()
-                    ],
+                    categories_snapshot=snapshots[idx],
                     guess_value=int(ans.guess_value),
                     answer_value=int(ans.answer_value),
                     abs_error=ans.abs_error,
@@ -317,7 +463,6 @@ async def _save_user_game(
                     answered_at=ans_time,
                 )
                 db.add(row)
-                created_answers.append(row)
             await db.flush()
     except IntegrityError:
         existing_after_race = await _find_existing_game(
@@ -329,19 +474,11 @@ async def _save_user_game(
         )
         if existing_after_race is not None:
             status_label, existing_game = existing_after_race
-            answers_map = await _load_game_answers(
-                db, user_id=user_id, game_ids=[int(existing_game.id)]
-            )
-            return (
-                status_label,
-                _serialize_game(
-                    existing_game, answers_map.get(int(existing_game.id), [])
-                ),
-            )
+            return (status_label, _serialize_game(existing_game))
         raise HTTPException(status_code=409, detail="Game save conflict")
 
     assert created_game is not None
-    return ("saved", _serialize_game(created_game, created_answers))
+    return ("saved", _serialize_game(created_game))
 
 
 @router.post("/games", status_code=200)
@@ -403,6 +540,7 @@ async def get_my_guess_games(
     day: Optional[date] = Query(default=None),
     game_kind: Optional[Literal["daily", "rodeo", "showdown"]] = Query(default=None),
     include_answers: bool = Query(default=True),
+    answers_for_game_id: Optional[int] = Query(default=None, ge=1),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -420,18 +558,26 @@ async def get_my_guess_games(
     stmt = stmt.order_by(GuessUserGame.completed_at.asc(), GuessUserGame.id.asc())
 
     day_games = list((await db.scalars(stmt)).all())
+    answer_game_ids = {
+        int(game.id)
+        for game in day_games
+        if (include_answers and game.game_kind == "daily")
+        or (answers_for_game_id is not None and int(game.id) == answers_for_game_id)
+    }
     answers_by_game: dict[int, list[GuessUserAnswer]] = {}
-    if include_answers and day_games:
+    if answer_game_ids:
         answers_by_game = await _load_game_answers(
             db,
             user_id=uid,
-            game_ids=[int(g.id) for g in day_games],
+            game_ids=sorted(answer_game_ids),
         )
 
     serialized_games = [
         _serialize_game(
             game,
-            answers_by_game.get(int(game.id), []) if include_answers else None,
+            answers_by_game.get(int(game.id), [])
+            if int(game.id) in answer_game_ids
+            else None,
         )
         for game in day_games
     ]
@@ -461,3 +607,23 @@ async def get_my_guess_games(
         "daily_days_played": len(daily_days),
         "daily_streak": _compute_daily_streak(daily_days, anchor_day=anchor_today),
     }
+
+
+@router.get("/games/{game_id}", status_code=200)
+async def get_my_guess_game_detail(
+    game_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Read one synced game and its answers for the authenticated user."""
+    uid = int(current_user.id)
+    game = await db.scalar(
+        select(GuessUserGame).where(
+            GuessUserGame.id == game_id,
+            GuessUserGame.user_id == uid,
+        )
+    )
+    if game is None:
+        raise HTTPException(status_code=404, detail="Game not found")
+    answers_map = await _load_game_answers(db, user_id=uid, game_ids=[int(game.id)])
+    return {"game": _serialize_game(game, answers_map.get(int(game.id), []))}
