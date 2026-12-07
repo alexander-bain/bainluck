@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -131,13 +131,17 @@ def _seed_market(
     event_id: int | None = None,
     market_commence_time: datetime | None = None,
     group_type: str | None = None,
+    group_id: str | None = None,
+    canonical_market_key: str | None = None,
+    source: str = "kalshi",
+    external_id: str | None = None,
     yes_bid: float | None = None,
     yes_ask: float | None = None,
 ) -> FuturesOutcome:
     market = FuturesMarket(
         id=market_id,
-        source="kalshi",
-        external_id=f"ext-{market_id}",
+        source=source,
+        external_id=external_id or f"ext-{market_id}",
         name=name,
         status=status,
         llm_sport_category=sport_cat,
@@ -147,6 +151,8 @@ def _seed_market(
         event_id=event_id,
         commence_time=market_commence_time,
         group_type=group_type,
+        group_id=group_id,
+        canonical_market_key=canonical_market_key,
         mutually_exclusive=True,
     )
     outcome = FuturesOutcome(
@@ -1476,9 +1482,9 @@ async def test_rodeo_route_default_stock_only_all_param_and_cleared_flag(monkeyp
 
 
 def test_real_daily_schedule_chance_stock_loader():
-    """Verify daily_schedule.json chance stock count (46 after #14986 removals)."""
-    cards = bank_mod._load_daily_stock_chance_cards()
-    assert len(cards) == 46
+    """Verify daily_schedule.json chance stock count (60 total including 2026-12-07 & 2026-12-08)."""
+    cards = bank_mod._load_daily_stock_chance_cards(today_pt=date(2027, 1, 1))
+    assert len(cards) == 60
     assert all(len(c["prompt"]) <= 90 for c in cards)
     assert all(len(c["sub"]) <= 200 for c in cards)
 
@@ -1699,5 +1705,251 @@ async def test_future_schedule_days_excluded_from_rodeo_stock_until_next_day_150
         assert summary_after["stock_cards_synced"] == 3
         served_after = await load_served_rodeo_cards(db, now_utc=day_after)
         assert {c["market_id"] for c in served_after["cards"]} == {7401, 7402, 7403}
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_stock_keeps_distinct_markets_sharing_coarse_canonical_key_15008():
+    """Call 181 (#15008): stock keeps distinct markets/groups sharing a coarse canonical key;
+
+    same group_id is still deduped for stock and machine loop still enforces seen_canonical_keys.
+    """
+    now = datetime(2026, 3, 14, 20, 0, 0, tzinfo=timezone.utc)
+    res_dt = now + timedelta(days=300)
+    db, sync_db = _make_session()
+    try:
+        # Pair 1: distinct Grammy markets & group_ids sharing entertainment:AWARDS:championship:2027.
+        _seed_market(
+            sync_db,
+            market_id=7501,
+            name="Grammy Country Album 2027",
+            probability=0.41,
+            metadata=_profile("entertainment"),
+            last_updated=now,
+            resolution_date=res_dt,
+            group_id="kalshi:KXGRAMMY-BCCA69",
+            canonical_market_key="entertainment:AWARDS:championship:2027",
+        )
+        _seed_market(
+            sync_db,
+            market_id=7502,
+            name="Grammy Pop Vocal Album 2027",
+            probability=0.33,
+            metadata=_profile("entertainment"),
+            last_updated=now,
+            resolution_date=res_dt,
+            group_id="kalshi:KXGRAMMY-BPVA69",
+            canonical_market_key="entertainment:AWARDS:championship:2027",
+        )
+        # Same group_id as 7501 must still be deduped in stock.
+        _seed_market(
+            sync_db,
+            market_id=7503,
+            name="Grammy Country Album Alt Market 2027",
+            probability=0.52,
+            metadata=_profile("entertainment"),
+            last_updated=now,
+            resolution_date=res_dt,
+            group_id="kalshi:KXGRAMMY-BCCA69",
+            canonical_market_key="entertainment:AWARDS:championship:2027",
+        )
+        # Pair 2: distinct Roblox markets & group_ids sharing economics::economics:2026.
+        _seed_market(
+            sync_db,
+            market_id=7511,
+            name="Roblox daily users fiscal 2026",
+            probability=0.44,
+            metadata=_profile("economics"),
+            last_updated=now,
+            resolution_date=res_dt,
+            group_id="kalshi:KXRBLXA-27FEBDAU",
+            canonical_market_key="economics::economics:2026",
+        )
+        _seed_market(
+            sync_db,
+            market_id=7512,
+            name="Roblox hours engaged fiscal 2026",
+            probability=0.29,
+            metadata=_profile("economics"),
+            last_updated=now,
+            resolution_date=res_dt,
+            group_id="kalshi:KXRBLXA-27FEBHOURS",
+            canonical_market_key="economics::economics:2026",
+        )
+        # Non-stock machine candidates sharing one coarse key still dedup in machine loop.
+        _seed_market(
+            sync_db,
+            market_id=7521,
+            name="NBA Finals winner 2027",
+            probability=0.25,
+            metadata=_profile("sports"),
+            last_updated=now,
+            resolution_date=res_dt,
+            volume=5000.0,
+            group_id="kalshi:KXNBA-27-A",
+            canonical_market_key="sports:NBA:championship:2027",
+        )
+        _seed_market(
+            sync_db,
+            market_id=7522,
+            name="NBA Eastern Conference winner 2027",
+            probability=0.38,
+            metadata=_profile("sports"),
+            last_updated=now,
+            resolution_date=res_dt,
+            volume=4000.0,
+            group_id="kalshi:KXNBA-27-B",
+            canonical_market_key="sports:NBA:championship:2027",
+        )
+
+        stock_cards = [
+            {
+                "market_id": 7501,
+                "outcome_name": "Yes",
+                "prompt": "Country album winner takes home the 2027 Grammy",
+                "sub": "One of the music awards.",
+                "daily_topic": "Stars",
+            },
+            {
+                "market_id": 7502,
+                "outcome_name": "Yes",
+                "prompt": "Pop album winner takes home the 2027 Grammy",
+                "sub": "Another music award.",
+                "daily_topic": "Stars",
+            },
+            {
+                "market_id": 7503,
+                "outcome_name": "Yes",
+                "prompt": "Duplicate group country album takes home the 2027 Grammy",
+                "sub": "Same market group should be skipped.",
+                "daily_topic": "Stars",
+            },
+            {
+                "market_id": 7511,
+                "outcome_name": "Yes",
+                "prompt": "Roblox tops 135 million daily users for 2026",
+                "sub": "Daily player count metric.",
+                "daily_topic": "Odd stuff",
+            },
+            {
+                "market_id": 7512,
+                "outcome_name": "Yes",
+                "prompt": "Roblox tops 125 billion hours engaged for 2026",
+                "sub": "Total hours engaged metric.",
+                "daily_topic": "Odd stuff",
+            },
+        ]
+
+        def _respond(user_msg: str) -> dict:
+            if "Eastern Conference" in user_msg:
+                return {"prompt": "NBA East pick wins in 2027", "sub": "Conference market."}
+            return {"prompt": "NBA Finals pick wins in 2027", "sub": "League title."}
+
+        summary = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=_fake_client(_respond, db),
+            stock_cards=stock_cards,
+        )
+        assert summary["stock_cards_synced"] == 4
+        assert summary["cards_written_new"] == 1
+
+        active_rows = sync_db.scalars(
+            select(GuessRodeoCard).where(GuessRodeoCard.active.is_(True))
+        ).all()
+        assert {c.market_id for c in active_rows} == {7501, 7502, 7511, 7512, 7521}
+
+        served = await load_served_rodeo_cards(db, now_utc=now)
+        assert {c["market_id"] for c in served["cards"]} == {7501, 7502, 7511, 7512}
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_load_served_rodeo_cards_passes_edition_year_and_refuses_ungrounded_year_14992():
+    """Route door check passes verified odds_api edition_year while still refusing ungrounded years (#14992)."""
+    now = datetime(2026, 3, 14, 20, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        anchor_meta = {
+            **_profile("sports"),
+            "odds_api_current_event": {
+                "scope": "current_quotes_only",
+                "sport_key": "golf_the_open_championship_winner",
+                "event_id": "evt-open-2027",
+                "commence_time": "2027-07-15T06:00:00+00:00",
+                "polled_at": now.isoformat(),
+            },
+        }
+        _seed_market(
+            sync_db,
+            market_id=7601,
+            source="odds_api",
+            external_id="golf_the_open_championship_winner",
+            name="The Open Winner",
+            outcome_name="Rory McIlroy",
+            probability=0.08,
+            metadata=anchor_meta,
+            last_updated=now,
+            resolution_date=None,
+        )
+        bad_anchor_meta = {
+            **_profile("sports"),
+            "odds_api_current_event": {
+                "scope": "current_quotes_only",
+                "sport_key": "golf_the_open_championship_winner_other",
+                "event_id": "evt-open-2027-other",
+                "commence_time": "2027-07-15T06:00:00+00:00",
+                "polled_at": now.isoformat(),
+            },
+        }
+        bad_out = _seed_market(
+            sync_db,
+            market_id=7602,
+            source="odds_api",
+            external_id="golf_the_open_championship_winner_other",
+            name="The Open Winner",
+            outcome_name="Tommy Fleetwood",
+            probability=0.06,
+            metadata=bad_anchor_meta,
+            last_updated=now,
+            resolution_date=None,
+        )
+
+        stock_cards = [
+            {
+                "market_id": 7601,
+                "outcome_name": "Rory McIlroy",
+                "prompt": "Rory McIlroy wins the 2027 Open Championship",
+                "sub": "The Open is played at St Andrews.",
+                "daily_topic": "Sports",
+            }
+        ]
+        summary = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=None, stock_cards=stock_cards
+        )
+        assert summary["stock_cards_synced"] == 1
+
+        # Ungrounded year (2028 when market edition_year is 2027) directly active in DB must stay refused on serve.
+        sync_db.add(
+            GuessRodeoCard(
+                market_id=7602,
+                outcome_id=bad_out.id,
+                prompt="Tommy Fleetwood wins the 2028 Open Championship",
+                sub="The Open is played every summer.",
+                topic="Sports",
+                tags={"source": bank_mod.DAILY_STOCK_TAG_SOURCE},
+                active=True,
+                version=1,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        sync_db.commit()
+
+        served = await load_served_rodeo_cards(db, now_utc=now)
+        assert [c["market_id"] for c in served["cards"]] == [7601]
+        assert served["cards"][0]["answer"] == 8
     finally:
         sync_db.close()

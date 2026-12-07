@@ -328,10 +328,19 @@ def _provider_errors():
         transport_errors.append(anthropic.APIConnectionError)
     except ImportError:  # pragma: no cover - optional in slim test envs
         pass
+    for http_mod_name in ("httpx", "httpx2"):
+        try:
+            http_mod = __import__(http_mod_name)
+        except ImportError:
+            continue
+        for err_attr in ("TransportError", "TimeoutException"):
+            err_cls = getattr(http_mod, err_attr, None)
+            if isinstance(err_cls, type) and issubclass(err_cls, BaseException):
+                transport_errors.append(err_cls)
     return tuple(status_errors), tuple(transport_errors)
 
 
-_ANTHROPIC_UNSUPPORTED_KEYS = frozenset({"response_format", "temperature", "top_p", "top_k"})
+_ANTHROPIC_UNSUPPORTED_KEYS = frozenset({"response_format", "temperature", "top_p", "top_k", "thinking"})
 
 
 def _anthropic_payload(
@@ -341,7 +350,9 @@ def _anthropic_payload(
 
     Anthropic SDK v2.x removed sampling kwargs (``temperature``, ``top_p``,
     ``top_k``) from ``Messages.create`` and raises ``TypeError`` if they are
-    forwarded; strip them here alongside OpenAI-only ``response_format``.
+    forwarded; strip them here alongside OpenAI-only ``response_format``. Models
+    such as ``claude-fable-5-2`` take ``output_config.effort`` and refuse manual
+    ``thinking`` overrides or forced ``tool_choice`` (684: A).
     """
     system_parts: list[str] = []
     non_system: list[dict[str, Any]] = []
@@ -357,11 +368,21 @@ def _anthropic_payload(
         "max_tokens": request.get("max_tokens") or request.get("max_completion_tokens"),
         "messages": non_system,
     }
+    if "output_config" in request:
+        payload["output_config"] = request["output_config"]
     if system_parts:
         payload["system"] = "\n\n".join(system_parts)
     for key, val in extra.items():
-        if key not in _ANTHROPIC_UNSUPPORTED_KEYS:
-            payload[key] = val
+        if key in _ANTHROPIC_UNSUPPORTED_KEYS:
+            continue
+        if (
+            key == "tool_choice"
+            and "output_config" in request
+            and isinstance(val, dict)
+            and val.get("type") in ("any", "tool")
+        ):
+            continue
+        payload[key] = val
     return payload
 
 
@@ -396,6 +417,7 @@ def complete_chat_detailed(
     max_retries: int = DEFAULT_MAX_RETRIES,
     job_budget: Optional[JobBudget] = None,
     today: Optional[date] = None,
+    stream: bool = False,
     **extra: Any,
 ) -> ChatResult:
     """Send one Chat Completions request for ``task`` under every bound above.
@@ -435,7 +457,11 @@ def complete_chat_detailed(
             try:
                 if provider == "anthropic":
                     anth_payload = _anthropic_payload(request, messages, extra)
-                    response = client.messages.create(**anth_payload)
+                    if stream and hasattr(client.messages, "stream"):
+                        with client.messages.stream(**anth_payload) as msg_stream:
+                            response = msg_stream.get_final_message()
+                    else:
+                        response = client.messages.create(**anth_payload)
                 else:
                     response = client.chat.completions.create(**request, messages=messages, **extra)
             except status_errors as exc:

@@ -1,0 +1,85 @@
+{
+  "version": "guess-card-quality/v2",
+  "questions": [
+    {
+      "id": "keeps_the_guess",
+      "question": "Can I read the line under the card and still have to guess?",
+      "definition": "The context leaves the answer open. It gives away neither the number, the lean, nor which option is ahead, even indirectly.",
+      "refusal_reason": "The context gives away the answer or its lean."
+    },
+    {
+      "id": "useful_context",
+      "question": "Does the line give me a useful fact for guessing?",
+      "definition": "The context gives a player something concrete about who, when, or how the outcome is decided.",
+      "refusal_reason": "The context gives the player no useful fact."
+    },
+    {
+      "id": "familiar_subject",
+      "question": "Would a casual fan recognize the subject by the name on the card?",
+      "definition": "Use the familiar name of a person, team, title, show, game, or other widely known subject.",
+      "refusal_reason": "A casual fan would have to look up the subject or its name."
+    },
+    {
+      "id": "matches_the_outcome",
+      "question": "Does the statement say what the market and the named outcome say?",
+      "definition": "Preserve the named outcome, measure, threshold, and other conditions. Check every choice in a comparison. Grade the edition and deadline separately.",
+      "refusal_reason": "The card changes or leaves out part of the named outcome."
+    },
+    {
+      "id": "facts_true_that_day",
+      "question": "Is every fact on the card supported on the day it is played?",
+      "definition": "Use the dated evidence to verify the context and other factual claims.",
+      "refusal_reason": "The card includes a wrong or unsupported fact."
+    },
+    {
+      "id": "suitable_subject",
+      "question": "Is this a subject for a fun game, free of war, elections, criminal charges, and death?",
+      "definition": "Exclude wars and ceasefires, elections and political nominations, political officeholders as the subject, criminal charges, and deaths.",
+      "refusal_reason": "The card is about a subject the game leaves out."
+    },
+    {
+      "id": "names_the_edition",
+      "question": "Does the statement name its year, season or deadline as the market does?",
+      "definition": "Name the market's edition or window when it identifies the claim. Use the time in the outcome's terms, which can differ from the settlement date.",
+      "refusal_reason": "The statement changes or leaves out the year, season or deadline."
+    },
+    {
+      "id": "can_be_reasoned",
+      "question": "Could a casual player reason their way to a guess?",
+      "definition": "A threshold the player can picture gives them a way to reason. A single slice of a count ladder, or a virtually certain answer, leaves little to work out.",
+      "refusal_reason": "The player has no reasonable way to work toward a guess."
+    },
+    {
+      "id": "worth_guessing",
+      "question": "Would a casual fan care how this turns out?",
+      "definition": "Choose a result a casual fan would care about. Esports, a contestant's finishing place and a dry economic release fail this check.",
+      "refusal_reason": "The outcome gives a casual fan too little reason to care."
+    },
+    {
+      "id": "clear_on_one_read",
+      "question": "Is the card understood on one read?",
+      "definition": "The statement, choices, and context make one clear task in plain words. A player can tell what is being guessed without rereading.",
+      "refusal_reason": "The wording or framing takes another read to understand."
+    }
+  ],
+  "fixed_checks": [
+    {
+      "id": "statement_form",
+      "question": "Do above-or-below, four-choice, and slider cards state an outcome?",
+      "definition": "Those card kinds use a statement. Which-is-more-likely and pick-the-leader cards can ask a question.",
+      "refusal_reason": "The card asks a question where it should state the outcome."
+    },
+    {
+      "id": "slider_in_range",
+      "question": "Is the slider's answer between 5 and 95?",
+      "definition": "Use the same inclusive limits as the Rodeo.",
+      "refusal_reason": "The slider's answer is outside 5 to 95."
+    },
+    {
+      "id": "unique_subject",
+      "question": "Has the set given me a different subject on each card?",
+      "definition": "Use the nightly writer's named-subject check across the set.",
+      "refusal_reason": "Another card in the set already used this subject."
+    }
+  ]
+}

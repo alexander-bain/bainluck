@@ -713,12 +713,7 @@ async def refresh_guess_rodeo_cards_bank(
 
         pair = (int(market.id), int(selected.id))
         group_key = (market.group_id or "").strip()
-        canonical_key = (getattr(market, "canonical_market_key", None) or "").strip()
-        if (
-            pair in keep_pairs
-            or (group_key and group_key in seen_groups)
-            or (canonical_key and canonical_key in seen_canonical_keys)
-        ):
+        if pair in keep_pairs or (group_key and group_key in seen_groups):
             continue
 
         outcome_names = [out.name for out in outcomes]
@@ -739,8 +734,6 @@ async def refresh_guess_rodeo_cards_bank(
 
         if group_key:
             seen_groups.add(group_key)
-        if canonical_key:
-            seen_canonical_keys.add(canonical_key)
         keep_pairs.add(pair)
         by_topic[topic] += 1
         stock_cards_synced += 1
@@ -1211,6 +1204,7 @@ async def load_served_rodeo_cards(
             outcome_name=str(outcome.name or ""),
             resolution_date=getattr(market, "resolution_date", None),
             event_commence_time=ev_commence,
+            edition_year=_market_edition_year(market, now=now),
             is_cumulative_date_ladder=_is_cumulative_date_ladder(market, outcomes),
         ):
             continue

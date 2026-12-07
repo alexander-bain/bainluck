@@ -246,17 +246,40 @@ enum DailyGameCopy12619 {
     static let notNowCTA = "Not now"
     static let postResultDoneNote = "You're all set for today."
 
-    // MARK: - Group Board Name Prompt & Actions (`654: B`)
+    // MARK: - Group Board Name Prompt & Actions (`654: B` + `#15024` promise 2)
     static let boardNameSheetTitle = "Choose your board name"
     static let boardNameSheetBody = "Shown on your group's standings. Up to 12 characters."
     static let boardNameFieldPlaceholder = "Your name"
     static let boardNameCancelCTA = "Cancel"
     static let boardAddMyScoreCTA = "Add my score"
     static let boardTryAgainCTA = "Try again"
+    static let boardChangeNameCTA = "Change name"
+    static let boardSaveNameCTA = "Save name"
+    static let boardSenderBadge = "sent the link"
+    static let boardJoinHeading = "Join a friend's board"
+    static let boardJoinPlaceholder = "Paste friend's link or code"
+    static let boardJoinCTA = "Join"
+    static let boardJoinInvalidError = "Paste a challenge link or group code from a friend."
+
+    static func boardCurrentNameLine(_ nickname: String) -> String {
+        "On today's board as \(nickname)"
+    }
+
+    static func boardSavedForNextNote(_ nickname: String) -> String {
+        "Saved as \(nickname) for your next board."
+    }
 
     static func boardNameConfirmCTA(forChallenge: Bool) -> String {
-        forChallenge ? challengeShareCTA : boardAddMyScoreCTA
+        forChallenge ? challengeShareCTA : boardSaveNameCTA
     }
+
+    // MARK: - Decision 640: A (Crown Home Screen Icon Offer)
+    static let crownOfferTitle = "Top of the board."
+    static let crownOfferBody = "Wear the crown on your Home Screen."
+    static let crownOfferButton = "Wear the crown"
+    static let crownOfferAppliedNote = "Wearing the crown."
+    static let crownOfferFootnote = "Change it any time in Preferences."
+    static let crownOfferError = "Couldn't switch the app icon right now."
 
     // MARK: - Public Board (`GET /api/guess/board`)
     static let publicBoardHeading = "Everyone who played today"
@@ -284,4 +307,9 @@ enum DailyGameCopy12619 {
     static func publicBoardPageLabel(page: Int, totalPages: Int) -> String {
         "Page \(page) of \(totalPages)"
     }
+
+    // MARK: - Daily Reveal Card Rating (`#15018`)
+    static let cardRatingPrompt = "Was this a good card?"
+    static let cardRatingUpAccessibilityLabel = "Good card"
+    static let cardRatingDownAccessibilityLabel = "Not a good card"
 }

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -61,9 +62,9 @@ class _SyncAsyncSession:
 async def test_cutoff_step_gets_10k_tokens_and_retries_only_missing_cards():
     set_ledger(MemoryBudgetLedger())
     assert MAX_WRITER_CALLS_PER_NIGHT == 5
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 48_000
-    assert WRITER_STEP_MAX_OUTPUT_TOKENS["medium"] == 10_000
-    assert WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS == 10_000
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 200_000
+    assert WRITER_STEP_MAX_OUTPUT_TOKENS["medium"] == 28_000
+    assert WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS == 32_000
 
     now = datetime.now(timezone.utc).replace(hour=3, minute=0, second=0, microsecond=0)
     target_day = (now + timedelta(days=1)).date()
@@ -142,11 +143,11 @@ async def test_cutoff_step_gets_10k_tokens_and_retries_only_missing_cards():
 
         medium_calls = [c for c in recorded_calls if c["step"] == "medium"]
         assert len(medium_calls) >= 2
-        assert medium_calls[0]["max_tokens"] == 10_000
+        assert medium_calls[0]["max_tokens"] == 28_000
         assert medium_calls[0]["count_requested"] == 7
 
-        # Cut-off retry asks ONLY for the 4 missing cards (not max(5, 4)) and keeps 10,000 token room.
-        assert medium_calls[1]["max_tokens"] == 10_000
+        # Cut-off retry asks ONLY for the 4 missing cards (not max(5, 4)) and expands to 32,000 token room.
+        assert medium_calls[1]["max_tokens"] == 32_000
         assert medium_calls[1]["count_requested"] == 4
         assert medium_calls[1]["retry_missing_only"] is True
         assert medium_calls[1]["existing_step_cards"] == 3
@@ -255,12 +256,16 @@ async def test_failed_writer_stages_reason_for_morning_fallback_heartbeat_log_an
         bank_details = _build_full_bank_details(
             sched, stamp=(now_morning - timedelta(hours=1)).isoformat()
         )
+        fallback_sched = {
+            **sched,
+            "days": {k: v for k, v in sched["days"].items() if k != target_day.isoformat()},
+        }
         orig_freeze = gd_mod.get_or_freeze_daily_edition
         monkeypatch.setattr(
             guess_tasks,
             "get_or_freeze_daily_edition",
             lambda db, req_day, now_utc=None: orig_freeze(
-                db, req_day, now_utc=now_utc, schedule=sched, market_details=bank_details
+                db, req_day, now_utc=now_utc, schedule=fallback_sched, market_details=bank_details
             ),
         )
 
@@ -367,12 +372,16 @@ async def test_no_client_night_stages_reason_for_morning_fallback_and_preserves_
         bank_details = _build_full_bank_details(
             sched, stamp=(now_morning - timedelta(hours=1)).isoformat()
         )
+        fallback_sched = {
+            **sched,
+            "days": {k: v for k, v in sched["days"].items() if k != target_day.isoformat()},
+        }
         orig_freeze = gd_mod.get_or_freeze_daily_edition
         monkeypatch.setattr(
             guess_tasks,
             "get_or_freeze_daily_edition",
             lambda db, req_day, now_utc=None: orig_freeze(
-                db, req_day, now_utc=now_utc, schedule=sched, market_details=bank_details
+                db, req_day, now_utc=now_utc, schedule=fallback_sched, market_details=bank_details
             ),
         )
         monkeypatch.setattr(
@@ -427,5 +436,361 @@ async def test_no_client_night_stages_reason_for_morning_fallback_and_preserves_
         assert kept_pack["draft_day_entry"] == staged_entry
         assert "writer_failure_reason" not in kept_pack
     finally:
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_scheduled_day_overrides_writer_frozen_edition_until_group_entry_exists_676(
+    caplog,
+):
+    """676: A — scheduled day overrides writer/fallback today edition unless GuessGroupEntry exists."""
+    from app.models.models import GuessGroupEntry
+    from tests.test_guess_daily_auto_bank_14358 import _build_full_bank_details
+
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    GuessGroupEntry.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    try:
+        now = datetime.now(timezone.utc).replace(hour=18, minute=0, second=0, microsecond=0)
+        today = gd_mod.today_pt(now)
+        sched = gd_mod.load_daily_schedule()
+        sched_template = sched["days"][sorted(sched["days"])[0]]
+        details = _build_full_bank_details(sched, stamp=(now - timedelta(hours=1)).isoformat())
+        cards = [
+            {**card, "id": f"w{idx}"}
+            for idx, card in enumerate(_sample_written_cards(), start=1)
+        ]
+        draft_details = _market_details_for_sample(now)
+        merged_details = {**draft_details, **details}
+
+        draft_entry = {
+            "steps": sched_template["steps"],
+            "topics": sched_template["topics"],
+            "step_cards": {"easy": cards[:5], "medium": cards[5:10], "hard": cards[10:15]},
+            "spares": {"easy": [], "medium": [], "hard": []},
+        }
+        await gd_mod.stage_written_daily_draft(
+            async_db, today, draft_entry, written_at=now - timedelta(hours=12)
+        )
+        frozen_writer = await gd_mod.get_or_freeze_daily_edition(
+            async_db,
+            today,
+            now_utc=now - timedelta(hours=2),
+            schedule={"days": {}},
+            market_details=merged_details,
+        )
+        writer_first_id = frozen_writer.pack_json["cards"][0]["id"]
+
+        # Schedule holds today and 0 entries exist -> replaced by scheduled set, idempotent thereafter.
+        today_sched = {"days": {today.isoformat(): sched_template}}
+        overridden = await gd_mod.get_or_freeze_daily_edition(
+            async_db,
+            today,
+            now_utc=now,
+            schedule=today_sched,
+            market_details=merged_details,
+        )
+        assert overridden.pack_json["cards"][0]["id"] == sched_template["step_cards"]["easy"][0]["id"]
+        assert overridden.pack_json["cards"][0]["id"] != writer_first_id
+        assert gd_mod.extract_edition_writer_meta(overridden).get("scheduled_override") is True
+
+        # Reset back to writer-frozen on today + store 1 GuessGroupEntry -> refuses override & logs ERROR.
+        overridden.pack_json = {**overridden.pack_json, "cards": [{**overridden.pack_json["cards"][0], "id": "writer_keep"}]}
+        overridden.source_snapshot = [{"_writer_meta": True, "status": "frozen", "draft_used": True, "fallback_used": False}]
+        db_sess.add(
+            GuessGroupEntry(
+                day_pt=today,
+                group_code="GRP676",
+                nickname="PlayerOne",
+                nickname_lower="playerone",
+                answers=[],
+                step_times=[1, 1, 1],
+            )
+        )
+        db_sess.commit()
+
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            refused = await gd_mod.get_or_freeze_daily_edition(
+                async_db,
+                today,
+                now_utc=now + timedelta(minutes=10),
+                schedule=today_sched,
+                market_details=merged_details,
+            )
+        assert refused.pack_json["cards"][0]["id"] == "writer_keep"
+        assert any(
+            rec.levelno >= logging.ERROR and "GuessGroupEntry" in rec.getMessage()
+            for rec in caplog.records
+        )
+    finally:
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_schedule_override_unavailable_keeps_stored_edition_and_logs_error_676(
+    caplog,
+):
+    """Unbuildable scheduled day never crashes today's read: serves stored row and logs once."""
+    from app.models.models import GuessGroupEntry
+    from tests.test_guess_daily_auto_bank_14358 import _build_full_bank_details
+
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    GuessGroupEntry.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    try:
+        now = datetime.now(timezone.utc).replace(hour=18, minute=0, second=0, microsecond=0)
+        today = gd_mod.today_pt(now)
+        sched = gd_mod.load_daily_schedule()
+        sched_template = sched["days"][sorted(sched["days"])[0]]
+        merged_details = {
+            **_market_details_for_sample(now),
+            **_build_full_bank_details(sched, stamp=(now - timedelta(hours=1)).isoformat()),
+        }
+        cards = [
+            {**card, "id": f"w{idx}"}
+            for idx, card in enumerate(_sample_written_cards(), start=1)
+        ]
+        draft_entry = {
+            "steps": sched_template["steps"],
+            "topics": sched_template["topics"],
+            "step_cards": {"easy": cards[:5], "medium": cards[5:10], "hard": cards[10:15]},
+            "spares": {"easy": [], "medium": [], "hard": []},
+        }
+        await gd_mod.stage_written_daily_draft(
+            async_db, today, draft_entry, written_at=now - timedelta(hours=12)
+        )
+        writer_frozen = await gd_mod.get_or_freeze_daily_edition(
+            async_db,
+            today,
+            now_utc=now - timedelta(hours=1),
+            schedule={"days": {}},
+            market_details=merged_details,
+        )
+        broken_sched = {
+            "days": {
+                today.isoformat(): {
+                    "steps": sched_template["steps"],
+                    "topics": sched_template["topics"],
+                    "step_cards": {"easy": [], "medium": [], "hard": []},
+                    "spares": {"easy": [], "medium": [], "hard": []},
+                }
+            }
+        }
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            first = await gd_mod.get_or_freeze_daily_edition(
+                async_db, today, now_utc=now, schedule=broken_sched, market_details=merged_details
+            )
+            second = await gd_mod.get_or_freeze_daily_edition(
+                async_db,
+                today,
+                now_utc=now + timedelta(minutes=2),
+                schedule=broken_sched,
+                market_details=merged_details,
+            )
+        assert first.pack_json["cards"][0]["id"] == writer_frozen.pack_json["cards"][0]["id"]
+        assert second.pack_json["cards"][0]["id"] == writer_frozen.pack_json["cards"][0]["id"]
+        err_logs = [
+            rec
+            for rec in caplog.records
+            if rec.levelno >= logging.ERROR
+            and "GuessEditionUnavailableError" in rec.getMessage()
+            and today.isoformat() in rec.getMessage()
+        ]
+        assert len(err_logs) == 1
+    finally:
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_schedule_override_refusal_cooldown_avoids_repeat_count_and_log_676(
+    caplog,
+):
+    """Reads after a GuessGroupEntry refusal skip lock/count/error log for 10 minutes."""
+    from app.models.models import GuessGroupEntry
+    from tests.test_guess_daily_auto_bank_14358 import _build_full_bank_details
+
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    GuessGroupEntry.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    count_queries = 0
+
+    class _CountingAsyncSession(_SyncAsyncSession):
+        async def scalar(self, statement):
+            nonlocal count_queries
+            if "guess_group_entries" in str(statement):
+                count_queries += 1
+            return await super().scalar(statement)
+
+    async_db = _CountingAsyncSession(db_sess)
+    try:
+        now = datetime.now(timezone.utc).replace(hour=18, minute=0, second=0, microsecond=0)
+        today = gd_mod.today_pt(now)
+        sched = gd_mod.load_daily_schedule()
+        sched_template = sched["days"][sorted(sched["days"])[0]]
+        merged_details = {
+            **_market_details_for_sample(now),
+            **_build_full_bank_details(sched, stamp=(now - timedelta(hours=1)).isoformat()),
+        }
+        cards = [
+            {**card, "id": f"w{idx}"}
+            for idx, card in enumerate(_sample_written_cards(), start=1)
+        ]
+        draft_entry = {
+            "steps": sched_template["steps"],
+            "topics": sched_template["topics"],
+            "step_cards": {"easy": cards[:5], "medium": cards[5:10], "hard": cards[10:15]},
+            "spares": {"easy": [], "medium": [], "hard": []},
+        }
+        await gd_mod.stage_written_daily_draft(
+            async_db, today, draft_entry, written_at=now - timedelta(hours=12)
+        )
+        frozen = await gd_mod.get_or_freeze_daily_edition(
+            async_db,
+            today,
+            now_utc=now - timedelta(hours=1),
+            schedule={"days": {}},
+            market_details=merged_details,
+        )
+        db_sess.add(
+            GuessGroupEntry(
+                day_pt=today,
+                group_code="ALPHA676",
+                nickname="PlayerTwo",
+                nickname_lower="playertwo",
+                answers=[],
+                step_times=[1, 1, 1],
+            )
+        )
+        db_sess.commit()
+
+        today_sched = {"days": {today.isoformat(): sched_template}}
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            r1 = await gd_mod.get_or_freeze_daily_edition(
+                async_db, today, now_utc=now, schedule=today_sched, market_details=merged_details
+            )
+            r2 = await gd_mod.get_or_freeze_daily_edition(
+                async_db,
+                today,
+                now_utc=now + timedelta(minutes=2),
+                schedule=today_sched,
+                market_details=merged_details,
+            )
+            r3 = await gd_mod.get_or_freeze_daily_edition(
+                async_db,
+                today,
+                now_utc=now + timedelta(minutes=5),
+                schedule=today_sched,
+                market_details=merged_details,
+            )
+        assert r1.edition_code == frozen.edition_code
+        assert r2.edition_code == frozen.edition_code
+        assert r3.edition_code == frozen.edition_code
+        assert count_queries == 1
+        err_logs = [
+            rec
+            for rec in caplog.records
+            if rec.levelno >= logging.ERROR and "GuessGroupEntry" in rec.getMessage()
+        ]
+        assert len(err_logs) == 1
+
+        # After 10 minutes the refusal retries once.
+        with caplog.at_level(logging.ERROR):
+            await gd_mod.get_or_freeze_daily_edition(
+                async_db,
+                today,
+                now_utc=now + timedelta(minutes=11),
+                schedule=today_sched,
+                market_details=merged_details,
+            )
+        assert count_queries == 2
+        assert (
+            len(
+                [
+                    rec
+                    for rec in caplog.records
+                    if rec.levelno >= logging.ERROR and "GuessGroupEntry" in rec.getMessage()
+                ]
+            )
+            == 2
+        )
+    finally:
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_writer_frozen_read_without_scheduled_day_opens_schedule_file_at_most_once_676(
+    tmp_path,
+    monkeypatch,
+):
+    """Repeated reads of a writer-frozen edition open the schedule file at most once per mtime."""
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    try:
+        now = datetime.now(timezone.utc).replace(hour=18, minute=0, second=0, microsecond=0)
+        today = gd_mod.today_pt(now)
+        sched = gd_mod.load_daily_schedule()
+        sched_template = sched["days"][sorted(sched["days"])[0]]
+        sched_path = tmp_path / "daily_schedule.json"
+        sched_path.write_text(json.dumps({"version": 1, "days": {}}), encoding="utf-8")
+
+        cards = [
+            {**card, "id": f"w{idx}"}
+            for idx, card in enumerate(_sample_written_cards(), start=1)
+        ]
+        draft_entry = {
+            "steps": sched_template["steps"],
+            "topics": sched_template["topics"],
+            "step_cards": {"easy": cards[:5], "medium": cards[5:10], "hard": cards[10:15]},
+            "spares": {"easy": [], "medium": [], "hard": []},
+        }
+        await gd_mod.stage_written_daily_draft(
+            async_db, today, draft_entry, written_at=now - timedelta(hours=12)
+        )
+        details = _market_details_for_sample(now)
+        await gd_mod.get_or_freeze_daily_edition(
+            async_db,
+            today,
+            now_utc=now - timedelta(hours=1),
+            schedule={"days": {}},
+            market_details=details,
+        )
+
+        gd_mod._SCHEDULE_CACHE.clear()
+        monkeypatch.setattr(gd_mod, "SCHEDULE_PATH", sched_path)
+        open_calls = 0
+        orig_open = Path.open
+
+        def _counting_open(self, *args, **kwargs):
+            nonlocal open_calls
+            if self == sched_path:
+                open_calls += 1
+            return orig_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", _counting_open)
+        for offset in (0, 1, 2):
+            res = await gd_mod.get_or_freeze_daily_edition(
+                async_db,
+                today,
+                now_utc=now + timedelta(minutes=offset),
+                market_details=details,
+            )
+            assert res.pack_json["cards"][0]["id"] == "w1"
+        assert open_calls == 1
+    finally:
+        gd_mod._SCHEDULE_CACHE.clear()
         db_sess.close()
         engine.dispose()
