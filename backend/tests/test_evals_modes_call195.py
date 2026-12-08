@@ -945,3 +945,164 @@ def test_call205_default_writer_high_to_medium_and_levels_keeps_five():
     assert "eval_levels_none_completed completed=0 of 5" in out_none
     assert (STRONGEST_MODEL, "max") in levels_efforts_seen
     assert (STRONGEST_MODEL, "high") in levels_efforts_seen
+
+
+def test_call209_stream_preserves_message_delta_advisor_usage_and_settle(monkeypatch, caplog):
+    import anthropic
+    from app.services.llm_models import MODELS, extract_advisor_iteration_tokens
+    from app.utils.guess_daily_writer import _anthropic_http_lib
+
+    def _sse_payload(body_json: str, *, include_advisor_blocks: bool = False) -> bytes:
+        events: list[str] = [
+            f"event: message_start\ndata: {json.dumps({'type': 'message_start', 'message': {'id': 'msg_call209', 'type': 'message', 'role': 'assistant', 'model': CLAUDE_SONNET_MODEL, 'content': [], 'stop_reason': None, 'stop_sequence': None, 'usage': {'input_tokens': 100, 'output_tokens': 0}}})}\n\n",
+        ]
+        idx = 0
+        if include_advisor_blocks:
+            events.append(
+                f"event: content_block_start\ndata: {json.dumps({'type': 'content_block_start', 'index': idx, 'content_block': {'type': 'server_tool_use', 'id': 'srvtoolu_1', 'name': 'advisor', 'input': {}}})}\n\n"
+            )
+            events.append(
+                f"event: content_block_stop\ndata: {json.dumps({'type': 'content_block_stop', 'index': idx})}\n\n"
+            )
+            idx += 1
+            events.append(
+                f"event: content_block_start\ndata: {json.dumps({'type': 'content_block_start', 'index': idx, 'content_block': {'type': 'advisor_tool_result', 'tool_use_id': 'srvtoolu_1', 'content': {'type': 'advisor_result', 'text': 'Focus on clarity.'}}})}\n\n"
+            )
+            events.append(
+                f"event: content_block_stop\ndata: {json.dumps({'type': 'content_block_stop', 'index': idx})}\n\n"
+            )
+            idx += 1
+        events.extend(
+            [
+                f"event: content_block_start\ndata: {json.dumps({'type': 'content_block_start', 'index': idx, 'content_block': {'type': 'text', 'text': ''}})}\n\n",
+                f"event: content_block_delta\ndata: {json.dumps({'type': 'content_block_delta', 'index': idx, 'delta': {'type': 'text_delta', 'text': body_json}})}\n\n",
+                f"event: content_block_stop\ndata: {json.dumps({'type': 'content_block_stop', 'index': idx})}\n\n",
+                f"event: message_delta\ndata: {json.dumps({'type': 'message_delta', 'delta': {'stop_reason': 'end_turn', 'stop_sequence': None}, 'usage': {'input_tokens': 1000, 'output_tokens': 250, 'server_tool_use': {'advisor_requests': 1 if include_advisor_blocks else 0, 'web_fetch_requests': 0, 'web_search_requests': 0}, 'iterations': [{'type': 'advisor_message', 'input_tokens': 220, 'output_tokens': 90, 'model': STRONGEST_MODEL}]}})}\n\n",
+                "event: message_stop\ndata: {\"type\": \"message_stop\"}\n\n",
+            ]
+        )
+        return "".join(events).encode("utf-8")
+
+    plan_json = json.dumps(
+        {
+            "plan": {
+                "easy": [{"kind": "side", "market_id": 1, "outcome_name": "Yes", "reason": "a"}],
+                "medium": [],
+                "hard": [],
+            }
+        }
+    )
+    cards_json = json.dumps({"cards": [{"kind": "side", "market_id": 1}]})
+    http_lib = _anthropic_http_lib()
+
+    def _transport(request):
+        body = json.loads(request.content.decode("utf-8"))
+        user_payload = json.loads(body["messages"][-1]["content"])
+        stage = user_payload.get("stage", "write")
+        if stage == "choose":
+            raw = _sse_payload(plan_json, include_advisor_blocks=False)
+        else:
+            raw = _sse_payload(cards_json, include_advisor_blocks=bool(body.get("tools")))
+        return http_lib.Response(
+            200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            content=raw,
+        )
+
+    sdk_client = anthropic.Anthropic(
+        api_key="sk-test-call209",
+        http_client=http_lib.Client(transport=http_lib.MockTransport(_transport)),
+        max_retries=0,
+    )
+
+    # 1) Direct stream call returns usage.iterations and settles advisor cost into ledger + JobBudget.
+    ledger = MemoryBudgetLedger()
+    set_ledger(ledger)
+    jb = JobBudget(5.0)
+    res = complete_chat_detailed(
+        "guess_daily_writer",
+        sdk_client,
+        messages=[
+            {"role": "system", "content": "Brief"},
+            {"role": "user", "content": json.dumps({"stage": "advisor_smoke"})},
+        ],
+        max_output_tokens=1024,
+        temperature=0.0,
+        job_budget=jb,
+        today=date(2025, 6, 15),
+        stream=True,
+        model_override=CLAUDE_SONNET_MODEL,
+        effort_override=None,
+        tools=[
+            {
+                "type": "advisor_20260301",
+                "name": "advisor",
+                "model": STRONGEST_MODEL,
+                "max_uses": 1,
+                "max_tokens": 1024,
+            }
+        ],
+        extra_headers={"anthropic-beta": "advisor-tool-2026-03-01"},
+        response_format={"type": "json_object"},
+    )
+    assert extract_advisor_iteration_tokens(res.response.usage) == (220, 90)
+    exec_spec = MODELS[CLAUDE_SONNET_MODEL]
+    adv_spec = MODELS[STRONGEST_MODEL]
+    exec_only_cost = (1000 * exec_spec.input_per_m + 250 * exec_spec.output_per_m) / 1_000_000
+    adv_cost = (220 * adv_spec.input_per_m + 90 * adv_spec.output_per_m) / 1_000_000
+    expected_total = exec_only_cost + adv_cost
+    assert res.cost_usd == pytest.approx(expected_total)
+    assert res.cost_usd > exec_only_cost
+    assert jb.spent_usd == pytest.approx(expected_total)
+
+    # 2) Smoke runner prints advisor_in=220 advisor_out=90 from the real SDK stream response.
+    monkeypatch.setenv(runner.EVALS_ANTHROPIC_API_KEY_ENV, "sk-test-call209")
+    pool = {
+        "target_day": "2025-06-16",
+        "candidates": [
+            {
+                "id": 1,
+                "t": "Sports",
+                "cat": "basketball",
+                "q": "Team A wins 2025 title?",
+                "end": "2025-07-15",
+                "o": [["Yes", 60], ["No", 40]],
+            }
+        ],
+    }
+    rc, rows, out = runner.run_smoke_mode(
+        pool,
+        step="easy",
+        client=sdk_client,
+        call_day=date(2025, 6, 15),
+    )
+    assert rc == 0
+    adv_rows = [r for r in rows if r.get("stage") == "advisor_smoke"]
+    assert len(adv_rows) == 1
+    assert adv_rows[0]["advisor_input_tokens"] == 220
+    assert adv_rows[0]["advisor_output_tokens"] == 90
+    assert "advisor_in=220 advisor_out=90" in out
+
+    # 3) If setting usage or an extra key fails, emit explicit warning instead of silently dropping it.
+    from app.services.llm_request import _merge_stream_delta_usage
+
+    class _FrozenUsage:
+        iterations = None
+
+        def __setattr__(self, name: str, value: object) -> None:
+            raise AttributeError("immutable usage")
+
+    class _FrozenResponse:
+        usage = None
+
+        def __setattr__(self, name: str, value: object) -> None:
+            raise AttributeError("immutable response")
+
+    delta_usage = {"iterations": [{"type": "advisor_message", "input_tokens": 220, "output_tokens": 90}]}
+    with caplog.at_level("WARNING", logger="app.services.llm_request"):
+        _merge_stream_delta_usage(SimpleNamespace(usage=_FrozenUsage()), delta_usage)
+        _merge_stream_delta_usage(_FrozenResponse(), delta_usage)
+
+    warnings = [r.getMessage() for r in caplog.records if "llm_stream_usage_carry_failed" in r.getMessage()]
+    assert any("key=iterations err=AttributeError" in w for w in warnings)
+    assert any("key=usage err=AttributeError" in w for w in warnings)

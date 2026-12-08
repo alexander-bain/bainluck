@@ -2547,6 +2547,7 @@ async def get_machinery_proposal_feedback(
     return {
         "today": today,
         "today_verdicts": today_verdicts,
+        "latest_verdicts": summary["latest_by_grouping"],
         "by_day": summary["by_day"],
         "overall": summary["overall"],
         "total_rows": len(raw_rows),

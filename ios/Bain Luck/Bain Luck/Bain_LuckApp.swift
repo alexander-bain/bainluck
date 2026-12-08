@@ -60,6 +60,8 @@ struct Bain_LuckApp: App {
 
 
     init() {
+        // #15087: Block production network access before any client or session initializes under XCTest.
+        ProductionNetworkBlockerURLProtocol15087.installIfRunningUnderXCTest()
         // Pin the launch reference as early as app code can run, so "cold" means
         // time since launch rather than time since whichever screen happened to
         // measure itself first (latency/121).
@@ -370,6 +372,7 @@ struct Bain_LuckApp: App {
                         remainingCount: DailyLabelingStore14562.shared.remainingDailyCount
                     )
                     await DailyGameMorningReminder14725.shared.syncFromDeviceState()
+                    await PlayDoorExamplesStore14966.shared.prefetch()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in

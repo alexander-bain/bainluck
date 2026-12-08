@@ -87,6 +87,7 @@ from app.utils.guess_daily import (
     GuessInvalidGroupCodeError,
     GuessInvalidSubmissionError,
 )
+from app.utils.guess_examples import resolve_first_screen_examples
 from app.utils.guess_rodeo_bank import (
     RodeoBankUnavailableError,
     load_served_rodeo_cards,
@@ -107,7 +108,10 @@ _RATE_LIMIT = 60
 _RATE_DEDUP_WINDOW_S = 86400
 _SALT_TTL_S = 172800
 _PUBLIC_BOARD_CACHE_TTL_S = 60
-_PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v1:"
+_PUBLIC_BOARD_CACHE_TTL_S = 60
+_PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v2:"
+_EXAMPLES_CACHE_TTL_S = 600
+_EXAMPLES_CACHE_PREFIX = "guess_pub:examples:v1:"
 
 # Process-local cache of `(day_key, salt, from_redis)` plus bounded in-memory
 # fallbacks when Redis is unavailable (never logged or returned to clients).
@@ -116,6 +120,7 @@ _FALLBACK_SALTS: dict[str, str] = {}
 _MEM_BUCKETS: dict[str, tuple[int, int]] = {}
 _DAILY_CEILING_LOGGED_DAYS: set[date] = set()
 _PUBLIC_BOARD_MEM_CACHE: dict[str, tuple[float, dict]] = {}
+_EXAMPLES_MEM_CACHE: dict[str, tuple[float, dict]] = {}
 
 
 def _reset_rate_limits_for_tests() -> None:
@@ -126,6 +131,7 @@ def _reset_rate_limits_for_tests() -> None:
     _MEM_BUCKETS.clear()
     _DAILY_CEILING_LOGGED_DAYS.clear()
     _PUBLIC_BOARD_MEM_CACHE.clear()
+    _EXAMPLES_MEM_CACHE.clear()
 
 
 async def _get_cached_public_board(day_key: str) -> Optional[dict]:
@@ -2116,4 +2122,76 @@ async def get_guess_rodeo_cards(
         )
 
     response.headers["Cache-Control"] = "public, max-age=60"
+    return payload
+
+
+async def _get_cached_first_screen_examples(day_key: str) -> Optional[dict]:
+    redis_cli = _get_async_rl_redis()
+    if redis_cli is not None:
+        try:
+            raw = await asyncio.wait_for(
+                redis_cli.get(f"{_EXAMPLES_CACHE_PREFIX}{day_key}"),
+                timeout=1.0,
+            )
+            decoded = _decode_redis_str(raw)
+            if decoded:
+                parsed = json.loads(decoded)
+                if isinstance(parsed, dict) and isinstance(parsed.get("examples"), list):
+                    return parsed
+        except Exception as exc:
+            logger.warning("guess_first_screen_examples_cache_read_failed day=%s: %s", day_key, exc)
+    cached = _EXAMPLES_MEM_CACHE.get(day_key)
+    if cached is not None:
+        exp_mono, payload = cached
+        if time.monotonic() < exp_mono:
+            return payload
+        _EXAMPLES_MEM_CACHE.pop(day_key, None)
+    return None
+
+
+async def _store_cached_first_screen_examples(day_key: str, payload: dict) -> None:
+    redis_cli = _get_async_rl_redis()
+    if redis_cli is not None:
+        try:
+            await asyncio.wait_for(
+                redis_cli.set(
+                    f"{_EXAMPLES_CACHE_PREFIX}{day_key}",
+                    json.dumps(payload, separators=(",", ":")),
+                    ex=_EXAMPLES_CACHE_TTL_S,
+                ),
+                timeout=1.0,
+            )
+            return
+        except Exception as exc:
+            logger.warning("guess_first_screen_examples_cache_write_failed day=%s: %s", day_key, exc)
+    _EXAMPLES_MEM_CACHE[day_key] = (time.monotonic() + _EXAMPLES_CACHE_TTL_S, payload)
+
+
+@router.get("/examples")
+async def get_guess_first_screen_examples(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve three live market probability examples for the Play first screen (#15061, 695: A)."""
+    day_val = today_pt()
+    day_key = day_val.isoformat()
+    cached = await _get_cached_first_screen_examples(day_key)
+    if cached is not None:
+        response.headers["Cache-Control"] = f"public, max-age={_EXAMPLES_CACHE_TTL_S}"
+        return cached
+
+    read_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        examples = await resolve_first_screen_examples(db, today_pt=day_val)
+    except (OperationalError, ProgrammingError) as exc:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        logger.warning("GET /api/guess/examples database failure: %s", exc)
+        response.headers["Cache-Control"] = "no-store"
+        return {"examples": [], "read_at": read_at}
+
+    payload = {"examples": examples, "read_at": read_at}
+    await _store_cached_first_screen_examples(day_key, payload)
+    response.headers["Cache-Control"] = f"public, max-age={_EXAMPLES_CACHE_TTL_S}"
     return payload
