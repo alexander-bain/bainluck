@@ -76,7 +76,7 @@ def _clone_day_with_market_base(
 ) -> tuple[dict, dict[int, list[str]]]:
     """Clone the first checked-in schedule day step structure with remapped synthetic IDs."""
     days_map = load_daily_schedule()["days"]
-    template = copy.deepcopy(days_map[sorted(days_map)[0]])
+    template = copy.deepcopy(days_map[sorted(days_map)[-1]])
     day_entry = {
         "steps": template["steps"],
         "topics": template["topics"],
@@ -95,7 +95,8 @@ def _clone_day_with_market_base(
         for raw_card in template["step_cards"][step]:
             card = copy.deepcopy(raw_card)
             card["id"] = f"{prompt_tag}_{card['id']}"
-            card["prompt"] = f"{prompt_tag}: {card['prompt']}"[:88]
+            if card.get("kind") != "versus":
+                card["prompt"] = f"{prompt_tag}: {card['prompt']}"[:88]
             src = card.get("source")
             if isinstance(src, dict) and "market_id" in src:
                 new_mid = _next_mid()
