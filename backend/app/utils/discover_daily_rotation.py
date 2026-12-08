@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime, timezone
 import logging
+import math
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -123,7 +124,7 @@ def _to_unit_prob(raw: Any) -> float | None:
         val = float(raw)
     except (TypeError, ValueError):
         return None
-    if val != val:  # NaN
+    if math.isnan(val):
         return None
     if val > 1.0 and val <= 100.0:
         val = val / 100.0
@@ -139,7 +140,7 @@ def _to_float(raw: Any) -> float | None:
         val = float(raw)
     except (TypeError, ValueError):
         return None
-    return val if val == val else None
+    return None if math.isnan(val) else val
 
 
 def _pick_leading_outcome(outcomes: Any) -> tuple[str | None, float | None, float | None]:
@@ -242,11 +243,18 @@ def extract_card_rotation_state(item: Any, now: datetime) -> dict[str, Any]:
                     settles_within_48h = True
                     break
 
+            roundup_obj = data.get("roundup") if isinstance(data.get("roundup"), dict) else None
+            machinery_card = (
+                roundup_obj.get("machinery_card")
+                if roundup_obj and isinstance(roundup_obj.get("machinery_card"), dict)
+                else None
+            )
             members = (
                 data.get("items")
                 or data.get("markets")
                 or data.get("members")
                 or data.get("rows")
+                or (machinery_card.get("rows") if machinery_card else None)
             )
             if isinstance(members, Sequence) and not isinstance(members, (str, bytes)):
                 best_m_name = leader_name
@@ -266,7 +274,11 @@ def extract_card_rotation_state(item: Any, now: datetime) -> dict[str, Any]:
                             else (
                                 m_data.get("current_probability")
                                 if m_data.get("current_probability") is not None
-                                else m_data.get("leader_probability")
+                                else (
+                                    m_data.get("leader_probability")
+                                    if m_data.get("leader_probability") is not None
+                                    else m_data.get("rendered_percent")
+                                )
                             )
                         )
                         if m_name is None:

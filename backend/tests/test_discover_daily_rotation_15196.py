@@ -28,6 +28,7 @@ from app.utils.discover_daily_rotation import (
     MAX_GROUPINGS_IN_FIRST_20,
     apply_discover_daily_rotation,
     build_daily_first_page_snapshot,
+    daily_rotation_card_key,
     daily_rotation_day_keys,
 )
 
@@ -232,6 +233,51 @@ def test_call_238_and_239_grouping_seat_cap_both_directions():
     # Unchanged yesterday groupings yield to fresh groupings.
     assert all(str(it["data"]["id"]).startswith("grp-5") for it in first_20_groupings)
     assert meta["groupings_in_first_20"] == 9
+
+
+def test_roundup_machinery_card_rows_extract_leader_and_rotate():
+    """Machinery groupings using data.roundup.machinery_card.rows rotate via Call 238 & cap at 9."""
+    def _machinery_roundup(slug: str, prob: float) -> dict:
+        return {
+            "type": "roundup",
+            "score": 88,
+            "data": {
+                "id": slug,
+                "is_roundup": True,
+                "roundup": {
+                    "slug": slug,
+                    "machinery_card": {
+                        "rows": [
+                            {"name": "Outcome A", "probability": prob},
+                            {"name": "Outcome B", "probability": round(1.0 - prob, 4)},
+                        ]
+                    },
+                },
+            },
+        }
+
+    yday_unchanged = _machinery_roundup("machinery-unchanged", 0.50)
+    yday_moved = _machinery_roundup("machinery-moved", 0.50)
+    yday_snap = build_daily_first_page_snapshot(
+        [_futures_card(10), yday_unchanged, yday_moved] + [_futures_card(11 + i) for i in range(17)],
+        now=FIXED_NOW - timedelta(days=1),
+    )
+
+    today_pool = (
+        [
+            _machinery_roundup("machinery-unchanged", 0.50),
+            _machinery_roundup("machinery-moved", 0.54),
+        ]
+        + [_futures_card(300 + i) for i in range(19)]
+    )
+    rotated, _ = apply_discover_daily_rotation(
+        today_pool, now=FIXED_NOW, yesterday_snapshot=yday_snap
+    )
+    first_20_keys = {
+        daily_rotation_card_key(it) for it in rotated[:20]
+    }
+    assert "roundup:machinery-moved" in first_20_keys
+    assert "roundup:machinery-unchanged" not in first_20_keys
 
 
 def test_malformed_item_never_empties_or_raises():
