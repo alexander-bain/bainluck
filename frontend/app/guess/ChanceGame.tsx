@@ -3810,18 +3810,18 @@ export default function ChanceGame({
           <div className="text-center">
             {!boardLeaderAhead && (
               <>
-                <div className="flex justify-center">
-                  <PureLuckFace
-                    pose={
-                      winners.length === 1 && winners[0] === COIN_NAME
-                        ? "right"
-                        : winners.includes(COIN_NAME)
-                          ? "idle"
-                          : "wrong"
-                    }
-                    size={56}
-                  />
-                </div>
+                {winners.includes(COIN_NAME) ? (
+                  <div className="flex justify-center">
+                    <PureLuckFace
+                      pose={winners.length === 1 && winners[0] === COIN_NAME ? "right" : "idle"}
+                      size={56}
+                    />
+                  </div>
+                ) : (
+                  <div className="text-5xl" aria-hidden="true">
+                    🏆
+                  </div>
+                )}
                 <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
                   {winners.length === 1 && winners[0] === COIN_NAME
                     ? "Pure Luck wins. Ouch."

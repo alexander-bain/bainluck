@@ -193,7 +193,7 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     const choicesFace = host.querySelector('[data-testid="choices"] [data-testid="pure-luck-face"]');
     expect(choicesFace?.getAttribute("data-pose")).toBe(pose);
 
-    // Results when player beats Pure Luck -> wrong face + Random pill idle face
+    // Results when player beats Pure Luck -> trophy (not wrong face) + Random pill idle face
     saveGame({
       packId: GUESS_PACK.id,
       phase: "results",
@@ -207,7 +207,8 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="results"] [data-testid="pure-luck-face"][data-pose="wrong"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="results"]')?.textContent).toContain("🏆");
+    expect(host.querySelector('[data-testid="results"] [data-testid="pure-luck-face"][data-pose="wrong"]')).toBeNull();
     const pill = host.querySelector('[data-testid="public-board-pure-luck-pill"]');
     expect(pill?.textContent).toBe("Random");
     expect(pill?.querySelector('[data-testid="pure-luck-face"][data-pose="idle"]')).not.toBeNull();
