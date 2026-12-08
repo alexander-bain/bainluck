@@ -592,6 +592,7 @@ _PLACEHOLDER_TEAM_RE = re.compile(
 # 38-item ladder to the 3 meaningful lines on event 14961907).
 _SPREAD_DEEP_OTM_FLOOR = 0.02
 from app.utils.event_twin_fold import fold_twin_events, team_name_fold_key
+from app.utils.team_search_dedupe import dedupe_generic_womens_team_rows
 from app.utils.kalshi_expiration_start import (
     KALSHI_EXPIRATION_RECOVERY_STAMP,
     recover_kalshi_expiration_starts,
@@ -3473,10 +3474,18 @@ def _team_card_keyed(
     """
     from app.utils.search_match_class import rank_with_keys
 
+    filtered_rows = dedupe_generic_womens_team_rows(
+        team_rows or (),
+        get_name=lambda row: getattr(row, "name", None),
+        get_sport_key=lambda row: getattr(row, "sport_key", None),
+        get_logo=lambda row: (
+            getattr(row, "logo_url_small", None) or getattr(row, "logo_url", None)
+        ),
+    )
     rows = sorted(
         _pick_team_row_per_name(_sort_matched_team_rows(
             _dedupe_prefix_duplicate_team_rows(_drop_stem_only_team_rows([
-                row for row in (team_rows or ())
+                row for row in filtered_rows
                 if not _is_individual_sport(row.sport_key)
             ], query))
         )),
