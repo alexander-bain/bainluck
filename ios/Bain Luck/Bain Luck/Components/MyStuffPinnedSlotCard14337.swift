@@ -161,9 +161,25 @@ struct MyStuffPinnedSlotCard14337: View {
                         .foregroundStyle(DS.textSecondaryReadable)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    if let prob = leader.probability {
+                    let leaderDisplay = FuturesRungDisplay.value(
+                        isWinner: leader.isWinner,
+                        resolutionSource: leader.resolutionSource,
+                        marketResolved: futures.status == "resolved",
+                        probability: leader.probability,
+                        renderedPercent: leader.renderedPercent
+                    )
+                    if let verdict = leaderDisplay?.verdict {
+                        Text(verdict.label)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(
+                                verdict == .won
+                                    ? (colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                                    : DS.textSecondaryReadable
+                            )
+                            .lineLimit(1)
+                    } else if let prob = leader.probability {
                         HStack(spacing: 4) {
-                            Text(formatProbability(prob, renderedPercent: leader.renderedPercent))
+                            Text(leaderDisplay?.text ?? formatProbability(prob, renderedPercent: leader.renderedPercent))
                                 .font(.title3.weight(.bold).monospacedDigit())
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)

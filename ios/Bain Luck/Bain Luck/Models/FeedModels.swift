@@ -1384,8 +1384,28 @@ nonisolated struct MatchedOutcome: Decodable, Identifiable, Sendable {
     let rank: Int?
     let movement: Double?
     var sourceMark: SourceMark? = nil
+    var isWinner: Bool? = nil
+    var resolutionSource: String? = nil
 
     var id: String { name }
+
+    init(
+        name: String,
+        probability: Double?,
+        rank: Int?,
+        movement: Double?,
+        sourceMark: SourceMark? = nil,
+        isWinner: Bool? = nil,
+        resolutionSource: String? = nil
+    ) {
+        self.name = name
+        self.probability = probability
+        self.rank = rank
+        self.movement = movement
+        self.sourceMark = sourceMark
+        self.isWinner = isWinner
+        self.resolutionSource = resolutionSource
+    }
 }
 
 /// Top outcome summary shown on a futures feed card.
@@ -1400,6 +1420,8 @@ nonisolated struct FeedFuturesOutcome: Decodable, Identifiable, Sendable {
     /// #11920 / #12581 (137-A): server-owned per-outcome source attribution mark.
     var sourceMark: SourceMark? = nil
     var sortKey: Double? = nil
+    var isWinner: Bool? = nil
+    var resolutionSource: String? = nil
 
     init(
         id: Int,
@@ -1409,11 +1431,14 @@ nonisolated struct FeedFuturesOutcome: Decodable, Identifiable, Sendable {
         movement: Double?,
         priceObservedAt: String? = nil,
         sourceMark: SourceMark? = nil,
-        sortKey: Double? = nil
+        sortKey: Double? = nil,
+        isWinner: Bool? = nil,
+        resolutionSource: String? = nil
     ) {
         self.id = id; self.name = name; self.probability = probability
         self.rank = rank; self.movement = movement; self.priceObservedAt = priceObservedAt
         self.sourceMark = sourceMark; self.sortKey = sortKey
+        self.isWinner = isWinner; self.resolutionSource = resolutionSource
     }
 
 }

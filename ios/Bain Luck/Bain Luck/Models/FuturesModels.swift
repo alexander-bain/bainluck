@@ -458,6 +458,8 @@ nonisolated struct RelatedFuture: Decodable, Identifiable, Sendable {
     let allSources: [String]?
     let matchedPlayer: MatchedPlayer?
     var sourceMark: SourceMark? = nil
+    var isWinner: Bool? = nil
+    var resolutionSource: String? = nil
 
     var id: Int { outcomeId }
 
@@ -468,7 +470,7 @@ nonisolated struct RelatedFuture: Decodable, Identifiable, Sendable {
         case probabilityChange24h = "probabilityChange24H"
         case openingProbability, rank, relevanceScore, relevanceReason
         case lastUpdated, nextUpdateExpected, resolutionDate, bookmakerCount
-        case allSources, matchedPlayer, sourceMark
+        case allSources, matchedPlayer, sourceMark, isWinner, resolutionSource
     }
 }
 
