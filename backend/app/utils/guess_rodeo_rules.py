@@ -20,7 +20,10 @@ RODEO_SUB_MAX_SENTENCES = 2
 RODEO_MIN_LIVE_CARDS = 60
 RODEO_MIN_PER_TOPIC = 10
 RODEO_MAX_PER_TOPIC = 50
-RODEO_MAX_NEW_CARDS_PER_RUN = 40
+# Call 226 / 687: A: hold at most 6 new proposer cards per run until machine cards are
+# cleared to be dealt, because Rodeo shares the card writers' daily stop (resetting
+# at 4:00 PM PT) with the Daily nightly writer.
+RODEO_MAX_NEW_CARDS_PER_RUN = 6
 
 RODEO_TOPICS: tuple[str, ...] = (
     "Sports",
