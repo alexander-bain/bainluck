@@ -34,7 +34,7 @@ from app.utils.team_active_streaks import select_team_active_streaks
 from app.utils.window_events_closest import select_closest_window_events, sports_day_window
 from app.utils.window_events_upsets import select_window_events_upsets
 
-NOW = datetime(2026, 11, 13, 16, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2025, 11, 13, 16, 0, 0, tzinfo=timezone.utc)
 NOW_ISO = NOW.isoformat().replace("+00:00", "Z")
 
 
@@ -46,7 +46,7 @@ def _binary_market(
     prior_prob: float | None = None,
     category: str = "entertainment",
     sport: str | None = None,
-    resolution_date: str = "2026-12-31T23:59:00+00:00",
+    resolution_date: str = "2025-12-31T23:59:00+00:00",
     group_id: str | None = None,
 ) -> dict[str, Any]:
     change = (prob - prior_prob) if prior_prob is not None else 0.0
@@ -135,7 +135,7 @@ def _game(
     sport: str,
     home_prob: float,
     *,
-    commence_time: str = "2026-11-14T01:00:00+00:00",
+    commence_time: str = "2025-11-14T01:00:00+00:00",
     pregame_home: float | None = None,
     status: str = "scheduled",
 ) -> dict[str, Any]:
@@ -240,9 +240,9 @@ def test_window_events_closest_guards_team_trait_both_ways():
     w_start, w_end = sports_day_window(NOW)
     # Multi-day NBA slate: 2 Lakers games + 1 Celtics vs Knicks -> narrows to Lakers & names Lakers
     lopsided = [
-        _game(901, "Los Angeles Lakers", "Phoenix Suns", "basketball_nba", 0.52, commence_time="2026-11-14T00:00:00+00:00"),
-        _game(902, "Los Angeles Lakers", "Denver Nuggets", "basketball_nba", 0.54, commence_time="2026-11-14T03:00:00+00:00"),
-        _game(903, "Boston Celtics", "New York Knicks", "basketball_nba", 0.56, commence_time="2026-11-14T01:00:00+00:00"),
+        _game(901, "Los Angeles Lakers", "Phoenix Suns", "basketball_nba", 0.52, commence_time="2025-11-14T00:00:00+00:00"),
+        _game(902, "Los Angeles Lakers", "Denver Nuggets", "basketball_nba", 0.54, commence_time="2025-11-14T03:00:00+00:00"),
+        _game(903, "Boston Celtics", "New York Knicks", "basketball_nba", 0.56, commence_time="2025-11-14T01:00:00+00:00"),
     ]
     res = select_closest_window_events(
         lopsided,
@@ -259,7 +259,7 @@ def test_window_events_closest_guards_team_trait_both_ways():
 
     # 2 Lakers + 2 Celtics (2+2) -> stays intact with all 4
     balanced = lopsided + [
-        _game(904, "Boston Celtics", "Miami Heat", "basketball_nba", 0.58, commence_time="2026-11-14T02:00:00+00:00"),
+        _game(904, "Boston Celtics", "Miami Heat", "basketball_nba", 0.58, commence_time="2025-11-14T02:00:00+00:00"),
     ]
     res_bal = select_closest_window_events(
         balanced,
@@ -368,13 +368,13 @@ def test_same_deadline_board_guards_lopsided_league_and_preserves_balanced():
     # 4 top-ranked items with non-overlapping subjects across 3 categories, where 3 share
     # sport=basketball_nba -> diversifies with politics fallback so <=2 share NBA.
     items = [
-        _binary_market(4001, "Will Lakers lead West by December 31?", 0.85, category="sports", sport="basketball_nba"),
-        _binary_market(4002, "Will Celtics finish top seed by December 31?", 0.78, category="world", sport="basketball_nba"),
-        _binary_market(4003, "Will Denver Nuggets stay undefeated at home by December 31?", 0.72, category="culture", sport="basketball_nba"),
-        _binary_market(4004, "Will GTA VI launch trailer two by December 31?", 0.65, category="tech"),
-        _binary_market(4005, "Will Gavin Newsom veto budget bill by December 31?", 0.55, category="politics"),
+        _binary_market(4001, "Will Lakers lead West by December 31, 2025?", 0.85, category="sports", sport="basketball_nba"),
+        _binary_market(4002, "Will Celtics finish top seed by December 31, 2025?", 0.78, category="world", sport="basketball_nba"),
+        _binary_market(4003, "Will Denver Nuggets stay undefeated at home by December 31, 2025?", 0.72, category="culture", sport="basketball_nba"),
+        _binary_market(4004, "Will GTA VI launch trailer two by December 31, 2025?", 0.65, category="tech"),
+        _binary_market(4005, "Will Gavin Newsom veto budget bill by December 31, 2025?", 0.55, category="politics"),
     ]
-    res = select_same_deadline_board(items, deadline="2026-12-31", now=NOW, min_members=4, card_rows=4, min_categories=3)
+    res = select_same_deadline_board(items, deadline="2025-12-31", now=NOW, min_members=4, card_rows=4, min_categories=3)
     assert isinstance(res, RoundupMembers)
     ids = [r["market_id"] for r in res.rows]
     assert 4005 in ids
@@ -382,7 +382,7 @@ def test_same_deadline_board_guards_lopsided_league_and_preserves_balanced():
 
     # Without non-NBA fallback -> refuses
     unrepairable = items[:4]
-    res_ref = select_same_deadline_board(unrepairable, deadline="2026-12-31", now=NOW, min_members=4, card_rows=4, min_categories=3)
+    res_ref = select_same_deadline_board(unrepairable, deadline="2025-12-31", now=NOW, min_members=4, card_rows=4, min_categories=3)
     assert isinstance(res_ref, RoundupRefusal)
 
 
@@ -416,7 +416,7 @@ def test_cross_domain_yardsticks_guards_lopsided_person_and_preserves_distinct()
 
 
 def test_team_active_streaks_guards_league_lopsided_and_keeps_balanced():
-    now_str = "2026-11-15T22:00:00+00:00"
+    now_str = "2025-11-15T22:00:00+00:00"
     # 3 NBA + 1 NHL -> narrows to 3 NBA and names NBA
     payload = {
         "team_streaks": [
@@ -432,7 +432,7 @@ def test_team_active_streaks_guards_league_lopsided_and_keeps_balanced():
             _game(6004, "Anaheim Ducks", "Edmonton Oilers", "icehockey_nhl", 0.35, commence_time=now_str),
         ],
     }
-    res = select_team_active_streaks(payload, now=datetime(2026, 11, 13, 16, 0, tzinfo=timezone.utc), min_members=3, max_card_rows=4)
+    res = select_team_active_streaks(payload, now=datetime(2025, 11, 13, 16, 0, tzinfo=timezone.utc), min_members=3, max_card_rows=4)
     assert isinstance(res, RoundupMembers)
     assert "NBA" in (res.title or "")
     assert len(res.rows) == 3
@@ -452,7 +452,7 @@ def test_team_active_streaks_guards_league_lopsided_and_keeps_balanced():
             _game(6014, "Buffalo Sabres", "Boston Bruins", "icehockey_nhl", 0.4, commence_time=now_str),
         ],
     }
-    res_bal = select_team_active_streaks(balanced_payload, now=datetime(2026, 11, 13, 16, 0, tzinfo=timezone.utc), min_members=3, max_card_rows=4)
+    res_bal = select_team_active_streaks(balanced_payload, now=datetime(2025, 11, 13, 16, 0, tzinfo=timezone.utc), min_members=3, max_card_rows=4)
     assert isinstance(res_bal, RoundupMembers)
     assert res_bal.title == "Four winning streaks on the line"
 
@@ -629,9 +629,9 @@ def test_discover_bundles_all_five_assemblers_enforce_call_217(monkeypatch: pyte
         return it
 
     dl_uniform = [
-        _make_dl_item(8401, "Will GTA VI release by June 30?", "2026-06-30T00:00:00Z", 0.30),
-        _make_dl_item(8402, "Will GTA VI release by September 30?", "2026-09-30T00:00:00Z", 0.50),
-        _make_dl_item(8403, "Will GTA VI release by December 31?", "2026-12-31T00:00:00Z", 0.80),
+        _make_dl_item(8401, "Will GTA VI release by June 30, 2025?", "2025-06-30T00:00:00Z", 0.30),
+        _make_dl_item(8402, "Will GTA VI release by September 30, 2025?", "2025-09-30T00:00:00Z", 0.50),
+        _make_dl_item(8403, "Will GTA VI release by December 31, 2025?", "2025-12-31T00:00:00Z", 0.80),
     ]
     monkeypatch.setattr(
         db_mod,
@@ -656,9 +656,51 @@ def test_discover_bundles_all_five_assemblers_enforce_call_217(monkeypatch: pyte
     assert any(x.get("type") == "bundle" for x in out_dl_ok)
 
     dl_lopsided = [
-        _make_dl_item(8411, "Will GTA VI release by June 30?", "2026-06-30T00:00:00Z", 0.30),
-        _make_dl_item(8412, "Will GTA VI ship DLC by September 30?", "2026-09-30T00:00:00Z", 0.50),
-        _make_dl_item(8413, "Will Switch 2 release by December 31?", "2026-12-31T00:00:00Z", 0.80),
+        _make_dl_item(8411, "Will GTA VI release by June 30, 2025?", "2025-06-30T00:00:00Z", 0.30),
+        _make_dl_item(8412, "Will GTA VI ship DLC by September 30, 2025?", "2025-09-30T00:00:00Z", 0.50),
+        _make_dl_item(8413, "Will Switch 2 release by December 31, 2025?", "2025-12-31T00:00:00Z", 0.80),
     ]
     out_dl_bad = assemble_deadline_family_bundles(dl_lopsided, min_items=3, now=NOW)
     assert all(x.get("type") != "bundle" for x in out_dl_bad)
+
+
+@pytest.mark.asyncio
+async def test_container_machinery_field_races_leading_same_film_not_flagged_lopsided():
+    # Box-office showdown mixes head-to-head and multi-movie field races where leading outcome
+    # (`subject`) may repeat without the market questions being about that one film.
+    defn = {
+        "slug": "machinery-2026-box-office-showdown",
+        "name": "Box Office Showdown",
+        "kind": "roundup",
+        "category": "entertainment",
+        "section_title": "Box Office Contenders",
+        "footer": "",
+        "membership": "machinery",
+        "rule": {
+            "producer": "container_machinery",
+            "sections": [
+                {
+                    "key": "box_office",
+                    "title": "Box Office Contenders",
+                    "kind": "markets",
+                    "min_items": 3,
+                    "max_items": 3,
+                    "initial_visible": 3,
+                    "atom_query": {
+                        "categories": ["entertainment"],
+                        "require_live": False,
+                        "order_by": "lead_prob_desc",
+                    },
+                }
+            ],
+        },
+    }
+    m1 = _binary_market(9101, "Will Dune 3 or Avengers: Doomsday gross more?", 0.98)
+    m1["outcomes"][0]["name"] = "Avengers: Doomsday"
+    m2 = _binary_market(9102, "Highest grossing movie of the year?", 0.91)
+    m2["outcomes"][0]["name"] = "Spider-Man: Brand New Day"
+    m3 = _binary_market(9103, "Which movie has biggest opening weekend?", 0.90)
+    m3["outcomes"][0]["name"] = "Avengers: Doomsday"
+    res = await produce_container_machinery({"events": [], "markets": [m1, m2, m3]}, defn, now=NOW)
+    assert isinstance(res, RoundupMembers)
+    assert [m["id"] for m in res.members] == [9101, 9102, 9103]

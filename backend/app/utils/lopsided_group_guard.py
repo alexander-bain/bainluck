@@ -586,7 +586,7 @@ def extract_row_traits(
     layers = _row_mappings(row)
     result: dict[str, list[tuple[str, str]]] = {t: [] for t in traits}
 
-    texts = _all_fields(layers, "market_name", "name", "title", "subject", "label")
+    texts = _all_fields(layers, "market_name", "name", "title", "label")
     combined_text = " | ".join(texts)
 
     if "league" in result:
