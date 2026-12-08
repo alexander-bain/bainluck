@@ -763,3 +763,45 @@ def test_call_217_does_not_misclassify_leading_outcome_or_shorthand_person():
         {"market_id": 109633, "raw_title": "Next Superman film: Will Elon Musk be cast?"},
     ]
     assert find_lopsided_trait(elon_rows) is None
+
+
+@pytest.mark.asyncio
+async def test_container_machinery_events_narrowing_keeps_two_team_slate_when_min_items_is_three():
+    defn = {
+        "slug": "machinery-college-basketball-slate",
+        "name": "College Basketball Slate",
+        "kind": "roundup",
+        "category": "basketball",
+        "section_title": "Upcoming Matchups",
+        "footer": "",
+        "membership": "machinery",
+        "rule": {
+            "producer": "container_machinery",
+            "sections": [
+                {
+                    "key": "upcoming_matchups",
+                    "title": "Upcoming Matchups",
+                    "kind": "events",
+                    "min_items": 3,
+                    "max_items": 8,
+                    "initial_visible": 3,
+                    "atom_query": {
+                        "kind": "events",
+                        "sport_key": "basketball_ncaab",
+                        "order_by": "kickoff_asc",
+                        "min_items": 3,
+                        "max_items": 8,
+                    },
+                }
+            ],
+        },
+    }
+    events = [
+        _game(9201, "Houston Cougars", "Duke Blue Devils", "basketball_ncaab", 0.54, commence_time="2025-11-14T00:00:00+00:00"),
+        _game(9202, "Kansas Jayhawks", "Florida Gators", "basketball_ncaab", 0.63, commence_time="2025-11-14T06:00:00+00:00"),
+        _game(9203, "Duke Blue Devils", "Florida Gators", "basketball_ncaab", 0.71, commence_time="2025-11-14T16:00:00+00:00"),
+    ]
+    res = await produce_container_machinery({"events": events, "markets": []}, defn, now=NOW)
+    assert isinstance(res, RoundupMembers)
+    assert len(res.members) == 2
+    assert "Duke Blue Devils" in res.sections[0]["title"] or "Florida Gators" in res.sections[0]["title"]

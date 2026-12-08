@@ -5722,7 +5722,8 @@ async def produce_container_machinery(
                         (("container_machinery", f"lopsided_{repaired_ev_hit.trait}:{sec_key}"),)
                     )
                 ev_items = repaired_ev
-            if len(ev_items) < min_items:
+            eff_min_ev = min(2, min_items) if repaired_ev_hit is not None else min_items
+            if len(ev_items) < eff_min_ev:
                 return RoundupRefusal((("container_machinery", f"too_few_events:{sec_key}"),))
             # Games-in-play dynamic heading rule (Fable 2026-11-18):
             # Never show live games under "Upcoming Matchups".
