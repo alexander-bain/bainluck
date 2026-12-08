@@ -308,3 +308,60 @@ struct DailyGameScoreCurveCard704A: View {
         .accessibilityIdentifier("dailyGame.scoreCurveCard")
     }
 }
+
+/// Holds the vertical space of `DailyGameScoreCurveCard704A` while `GET /api/guess/board`
+/// is loading so views below the score summary do not jump when the curve arrives.
+/// Collapses immediately if the loaded board has no curve or the request fails.
+struct DailyGameScoreCurvePlaceholderCard704A: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .leading) {
+                Text("83% of 10,000 random results shown.")
+                    .font(.headline.weight(.bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .hidden()
+                    .accessibilityHidden(true)
+
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(DS.surface)
+                    .frame(width: 210, height: 14)
+            }
+
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(DS.surface)
+                .frame(maxWidth: .infinity)
+                .frame(height: 100)
+
+            ZStack(alignment: .leading) {
+                Text("0")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .hidden()
+                    .accessibilityHidden(true)
+
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(DS.surface)
+                        .frame(width: 18, height: 8)
+                    Spacer(minLength: 8)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(DS.surface)
+                        .frame(width: 22, height: 8)
+                    Spacer(minLength: 8)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(DS.surface)
+                        .frame(width: 26, height: 8)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityHidden(true)
+    }
+}

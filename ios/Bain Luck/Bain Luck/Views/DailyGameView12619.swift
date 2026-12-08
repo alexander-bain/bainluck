@@ -1357,15 +1357,21 @@ struct DailyGameView12619: View {
                     .stroke(DS.border, lineWidth: 1.5)
             )
 
-            if case .loaded(let board) = publicBoardVM.state,
-               let scoreCurve = board.scoreCurve,
-               let curveModel = DailyGameScoreCurveModel704A.build(
-                   scoreCurve: scoreCurve,
-                   playerScore: vm.totalPoints,
-                   possibleTopScore: vm.maxPossiblePoints,
-                   excludedOwnScore: board.me?.points
-               ) {
-                DailyGameScoreCurveCard704A(model: curveModel)
+            switch publicBoardVM.state {
+            case .idle, .loading:
+                DailyGameScoreCurvePlaceholderCard704A()
+            case .loaded(let board):
+                if let scoreCurve = board.scoreCurve,
+                   let curveModel = DailyGameScoreCurveModel704A.build(
+                       scoreCurve: scoreCurve,
+                       playerScore: vm.totalPoints,
+                       possibleTopScore: vm.maxPossiblePoints,
+                       excludedOwnScore: board.me?.points
+                   ) {
+                    DailyGameScoreCurveCard704A(model: curveModel)
+                }
+            case .failed:
+                EmptyView()
             }
 
             backTomorrowCard
