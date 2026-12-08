@@ -298,7 +298,106 @@ interface BoardRow {
 }
 
 /** The board that is always there: every player's points, and our estimate of their chance to win. */
-function Board({ rows }: { rows: BoardRow[] }) {
+function buildChartData(pack: GamePack, people: PlayerEntry[], board: PlayerEntry[], playedCount: number) {
+  const clamped = Math.max(0, Math.min(pack.cards.length, playedCount));
+  const charted = standings(pack, board, clamped).slice(0, CHART_LINES).map((s) => s.entry);
+  const colorOf = (entry: PlayerEntry) => {
+    if (entry.from === "house") return HOUSE_LINE;
+    const i = people.findIndex((p) => p.name === entry.name);
+    return LINES[(i < 0 ? 0 : i) % LINES.length];
+  };
+  const pointSeries: ChartSeries[] = charted.map((entry) => {
+    const by = pointsByCard(pack, entry).slice(0, clamped);
+    const running = [0];
+    by.forEach((p) => running.push(running[running.length - 1] + p));
+    return { name: entry.name, values: running, color: colorOf(entry), dashed: entry.from === "house" };
+  });
+  const history = winChanceHistory(pack, board, clamped);
+  const chanceSeries: ChartSeries[] = charted.map((entry) => {
+    const at = board.findIndex((b) => b.name === entry.name);
+    return { name: entry.name, values: history.map((h) => (h[at] ?? 0) * 100), color: colorOf(entry), dashed: entry.from === "house" };
+  });
+  const topPoints = Math.max(20, ...pointSeries.map((s) => s.values[s.values.length - 1] ?? 0));
+  return { pointSeries, chanceSeries, topPoints };
+}
+
+function GameChartsPair({
+  pointSeries,
+  chanceSeries,
+  topPoints,
+  roundAt,
+  showChance,
+}: {
+  pointSeries: ChartSeries[];
+  chanceSeries: ChartSeries[];
+  topPoints: number;
+  roundAt: number;
+  showChance: boolean;
+}) {
+  return (
+    <>
+      <LineChart title="Points, card by card" series={pointSeries} yMax={topPoints} yLabel={(v) => String(Math.round(v))} roundAt={roundAt} />
+      {showChance && (
+        <LineChart
+          title="Chance of winning, card by card"
+          note="Our estimate after each card, from the cards played so far."
+          series={chanceSeries}
+          yMax={100}
+          yLabel={(v) => `${Math.round(v)}%`}
+          roundAt={roundAt}
+        />
+      )}
+    </>
+  );
+}
+
+function GameBoardWithGraphs({
+  rows,
+  pack,
+  people,
+  board,
+  done,
+  canToggle,
+  open,
+  onToggle,
+}: {
+  rows: BoardRow[];
+  pack: GamePack;
+  people: PlayerEntry[];
+  board: PlayerEntry[];
+  done: number;
+  canToggle: boolean;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const chartData = canToggle && open ? buildChartData(pack, people, board, done) : null;
+  return (
+    <>
+      <Board rows={rows} onToggleGraphs={canToggle ? onToggle : undefined} graphsOpen={open} />
+      {chartData && (
+        <div className="space-y-2" data-testid="board-graphs-panel">
+          <GameChartsPair
+            pointSeries={chartData.pointSeries}
+            chanceSeries={chartData.chanceSeries}
+            topPoints={chartData.topPoints}
+            roundAt={pack.perRound}
+            showChance={board.length > 1}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
+function Board({
+  rows,
+  onToggleGraphs,
+  graphsOpen,
+}: {
+  rows: BoardRow[];
+  onToggleGraphs?: () => void;
+  graphsOpen?: boolean;
+}) {
   if (rows.length === 0) return null;
   return (
     <ol
@@ -306,24 +405,47 @@ function Board({ rows }: { rows: BoardRow[] }) {
       data-testid="board"
       aria-label="The board"
     >
-      {rows.map((row) => (
-        <li
-          key={row.name}
-          className={`flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3 ${
-            row.turn ? "border-text-primary" : "border-surface-border"
-          }`}
-          data-turn={row.turn ? "yes" : undefined}
-        >
-          <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
-          <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
-          <span className="text-sm font-black tabular-nums text-text-primary">{row.points}</span>
-          {row.chance !== null && (
-            <span className="whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary">
-              {percent(row.chance)} to win
-            </span>
-          )}
-        </li>
-      ))}
+      {rows.map((row, idx) => {
+        const chipContent = (
+          <>
+            <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
+            <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
+            <span className="text-sm font-black tabular-nums text-text-primary">{row.points}</span>
+            {row.chance !== null && (
+              <span className="whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary">
+                {percent(row.chance)} to win
+              </span>
+            )}
+          </>
+        );
+        const pillClass = `flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3 ${
+          row.turn ? "border-text-primary" : "border-surface-border"
+        }`;
+        if (onToggleGraphs) {
+          return (
+            <li key={row.name} className="shrink-0" data-turn={row.turn ? "yes" : undefined}>
+              <button
+                type="button"
+                onClick={onToggleGraphs}
+                aria-expanded={Boolean(graphsOpen)}
+                data-testid={idx === 0 ? "board-chip-toggle" : `board-chip-${idx}`}
+                className={`${pillClass} cursor-pointer transition-transform active:scale-95`}
+              >
+                {chipContent}
+              </button>
+            </li>
+          );
+        }
+        return (
+          <li
+            key={row.name}
+            className={pillClass}
+            data-turn={row.turn ? "yes" : undefined}
+          >
+            {chipContent}
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -1287,6 +1409,11 @@ export default function ChanceGame({
   const auth = useOptionalAuthContext();
   const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask">("hidden");
   const [betCheckAnswer, setBetCheckAnswer] = useState<"yes" | "no" | null>(null);
+  const [boardGraphsOpen, setBoardGraphsOpen] = useState(false);
+
+  useEffect(() => {
+    setBoardGraphsOpen(false);
+  }, [game.index]);
 
   const handleBetCheck = useCallback((answer: "yes" | "no") => {
     saveBetCheckAnswer(answer);
@@ -2754,7 +2881,16 @@ export default function ChanceGame({
               }}
             />
           )}
-          <Board rows={rows} />
+          <GameBoardWithGraphs
+            rows={rows}
+            pack={pack}
+            people={people}
+            board={board}
+            done={done}
+            canToggle={game.index > 0}
+            open={boardGraphsOpen}
+            onToggle={() => setBoardGraphsOpen((open) => !open)}
+          />
           <CardProgressMarks
             pack={pack}
             guesses={game.here[0]?.guesses ?? []}
@@ -2862,7 +2998,16 @@ export default function ChanceGame({
               }}
             />
           )}
-          <Board rows={rows} />
+          <GameBoardWithGraphs
+            rows={rows}
+            pack={pack}
+            people={people}
+            board={board}
+            done={done}
+            canToggle={game.index > 0}
+            open={boardGraphsOpen}
+            onToggle={() => setBoardGraphsOpen((open) => !open)}
+          />
           <CardProgressMarks
             pack={pack}
             guesses={game.here[0]?.guesses ?? []}
@@ -3039,6 +3184,20 @@ export default function ChanceGame({
               </p>
             )}
           </div>
+          {!last && (() => {
+            const chartData = buildChartData(pack, people, board, game.index + 1);
+            return (
+              <div className="space-y-3" data-testid="step-end-graphs">
+                <GameChartsPair
+                  pointSeries={chartData.pointSeries}
+                  chanceSeries={chartData.chanceSeries}
+                  topPoints={chartData.topPoints}
+                  roundAt={pack.perRound}
+                  showChance={board.length > 1}
+                />
+              </div>
+            );
+          })()}
           <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
             {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
           </button>
@@ -3079,24 +3238,7 @@ export default function ChanceGame({
           (solo && Boolean(publicBoard.me && publicBoard.me.rank > 1))),
     );
 
-  const charted = final.slice(0, CHART_LINES).map((s) => s.entry);
-  const colorOf = (entry: PlayerEntry) => {
-    if (entry.from === "house") return HOUSE_LINE;
-    const i = people.findIndex((p) => p.name === entry.name);
-    return LINES[(i < 0 ? 0 : i) % LINES.length];
-  };
-  const pointSeries: ChartSeries[] = charted.map((entry) => {
-    const by = pointsByCard(pack, entry);
-    const running = [0];
-    by.forEach((p) => running.push(running[running.length - 1] + p));
-    return { name: entry.name, values: running, color: colorOf(entry), dashed: entry.from === "house" };
-  });
-  const history = winChanceHistory(pack, board, total);
-  const chanceSeries: ChartSeries[] = charted.map((entry) => {
-    const at = board.findIndex((b) => b.name === entry.name);
-    return { name: entry.name, values: history.map((h) => (h[at] ?? 0) * 100), color: colorOf(entry), dashed: entry.from === "house" };
-  });
-  const topPoints = Math.max(20, ...pointSeries.map((s) => s.values[s.values.length - 1]));
+  const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, people, board, total);
 
   const challengeScore = me
     ? totalPoints(pack, me)
@@ -3505,17 +3647,13 @@ export default function ChanceGame({
           </section>
         )}
 
-        <LineChart title="Points, card by card" series={pointSeries} yMax={topPoints} yLabel={(v) => String(Math.round(v))} roundAt={pack.perRound} />
-        {board.length > 1 && (
-          <LineChart
-            title="Chance of winning, card by card"
-            note="Our estimate after each card, from the cards played so far."
-            series={chanceSeries}
-            yMax={100}
-            yLabel={(v) => `${Math.round(v)}%`}
-            roundAt={pack.perRound}
-          />
-        )}
+        <GameChartsPair
+          pointSeries={pointSeries}
+          chanceSeries={chanceSeries}
+          topPoints={topPoints}
+          roundAt={pack.perRound}
+          showChance={board.length > 1}
+        />
 
         <section className={PANEL} data-testid="good-cards">
           <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
