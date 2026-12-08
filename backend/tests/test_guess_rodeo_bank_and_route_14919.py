@@ -1397,6 +1397,18 @@ async def test_rodeo_route_default_stock_only_all_param_and_cleared_flag(monkeyp
     from app.services.database import get_db
 
     now = datetime(2026, 12, 6, 22, 0, tzinfo=timezone.utc)
+
+    # The route reads the bank module's own clock and drops any outcome older
+    # than MAX_OUTCOME_AGE (48 hours). These rows are stamped at the fixed
+    # ``now`` above, so the route must be asked at that same moment, or the
+    # test starts answering 503 forty-eight hours after that date (it did, at
+    # 2026-12-08 22:00 UTC). Same freeze as the sibling route test above.
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(bank_mod, "datetime", _FrozenDatetime)
     db, sync_db = _make_session()
     try:
         _seed_market(
@@ -1484,9 +1496,21 @@ async def test_rodeo_route_default_stock_only_all_param_and_cleared_flag(monkeyp
 
 
 def test_real_daily_schedule_chance_stock_loader():
-    """Verify daily_schedule.json chance stock count (59 total including 2026-12-07..2026-12-08)."""
-    cards = bank_mod._load_daily_stock_chance_cards(today_pt=date(2027, 1, 1))
-    assert len(cards) == 59
+    """Verify daily_schedule.json chance stock count dynamically across all scheduled days."""
+    raw = json.loads(bank_mod.SCHEDULE_PATH.read_text(encoding="utf-8"))
+    days = raw.get("days") or {}
+    first_unscheduled = max(date.fromisoformat(dk) for dk in days) + timedelta(days=1)
+    expected_keys = {
+        (int(card["source"]["market_id"]), str(card["source"]["outcome_name"]).strip().lower())
+        for day_key, day_obj in days.items()
+        if date.fromisoformat(day_key) < first_unscheduled
+        for bucket in ("step_cards", "spares")
+        for step in ("easy", "medium", "hard")
+        for card in (day_obj.get(bucket) or {}).get(step) or ()
+        if card.get("kind") == "chance"
+    }
+    cards = bank_mod._load_daily_stock_chance_cards(today_pt=first_unscheduled)
+    assert len(cards) == len(expected_keys) > 0
     assert all(len(c["prompt"]) <= 90 for c in cards)
     assert all(len(c["sub"]) <= 200 for c in cards)
 
@@ -1955,3 +1979,251 @@ async def test_load_served_rodeo_cards_passes_edition_year_and_refuses_ungrounde
         assert served["cards"][0]["answer"] == 8
     finally:
         sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_does_not_start_call_past_soft_limit_minus_call_timeout_and_passes_timeout():
+    """Call 227 (#15160): no model call starts past soft_limit - call_timeout, and calls pass explicit timeout."""
+    now = datetime(2026, 12, 8, 14, 0, 0, tzinfo=timezone.utc)
+    soft_limit = getattr(bank_mod, "RODEO_REFRESH_SOFT_LIMIT_S", 120.0)
+    call_timeout = getattr(bank_mod, "RODEO_WRITER_CALL_TIMEOUT_S", 45.0)
+    save_reserve = getattr(bank_mod, "RODEO_REFRESH_SAVE_RESERVE_S", 10.0)
+    latest_start = (
+        bank_mod.rodeo_latest_call_start_s()
+        if hasattr(bank_mod, "rodeo_latest_call_start_s")
+        else min(90.0, soft_limit - call_timeout - save_reserve)
+    )
+
+    # Part A: clock sits at latest_start + 1 s when the writer loop begins -> no call starts.
+    db, sync_db = _make_session()
+    try:
+        for idx, topic in enumerate(("sports", "tech"), start=1):
+            _seed_market(
+                sync_db,
+                market_id=8100 + idx,
+                name=f"Will milestone {idx} resolve before deadline?",
+                probability=0.45,
+                metadata=_profile(topic),
+                last_updated=now - timedelta(minutes=5),
+            )
+
+        ticks = iter([100.0])
+        past_gate = 100.0 + latest_start + 1.0
+
+        def _late_mono() -> float:
+            return next(ticks, past_gate)
+
+        recorded_timeouts: list[object] = []
+
+        class _RecordingCompletions:
+            def __init__(self):
+                self.calls = 0
+
+            def create(self, **kwargs):
+                self.calls += 1
+                recorded_timeouts.append(kwargs.get("timeout"))
+                return SimpleNamespace(
+                    content=[
+                        SimpleNamespace(
+                            type="text",
+                            text=json.dumps(
+                                {
+                                    "prompt": f"Outcome {self.calls} resolves cleanly",
+                                    "sub": "Settlement follows official reporting.",
+                                }
+                            ),
+                        )
+                    ],
+                    usage=SimpleNamespace(input_tokens=60, output_tokens=15),
+                )
+
+        late_cli = SimpleNamespace(messages=_RecordingCompletions())
+        summary = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=late_cli,
+            wall_budget_s=90.0,
+            monotonic=_late_mono,
+        )
+        assert summary["llm_calls"] == 0
+        assert late_cli.messages.calls == 0
+        assert summary["terminal"] == "partial"
+        assert summary["reason"] == "wall_budget:90s"
+        assert verdict_for("refresh_guess_rodeo_cards", summary).verdict == PARTIAL
+    finally:
+        sync_db.close()
+
+    # Part B: clock is under the gate -> model call runs and receives explicit timeout == call_timeout.
+    db2, sync_db2 = _make_session()
+    try:
+        _seed_market(
+            sync_db2,
+            market_id=8110,
+            name="Will milestone 10 resolve before deadline?",
+            probability=0.52,
+            metadata=_profile("sports"),
+            last_updated=now - timedelta(minutes=5),
+        )
+        ok_cli = SimpleNamespace(messages=_RecordingCompletions())
+        summary2 = await refresh_guess_rodeo_cards_bank(
+            db2,
+            now_utc=now,
+            client=ok_cli,
+            wall_budget_s=90.0,
+            monotonic=lambda: 100.0,
+        )
+        assert summary2["llm_calls"] == 1
+        assert bank_mod.RODEO_REFRESH_SOFT_LIMIT_S == 120.0
+        assert bank_mod.RODEO_WRITER_CALL_TIMEOUT_S > 0
+        assert recorded_timeouts == [bank_mod.RODEO_WRITER_CALL_TIMEOUT_S]
+    finally:
+        sync_db2.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_does_not_retry_connection_error_caused_by_soft_time_limit(monkeypatch):
+    """Call 227 (#15160): connection error caused by SoftTimeLimitExceeded is never retried."""
+    import anthropic
+    import httpx
+    from app.services import llm_request
+
+    monkeypatch.setattr(llm_request, "_sleep", lambda _s: None)
+    now = datetime(2026, 12, 8, 14, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        for idx, topic in enumerate(("sports", "tech"), start=1):
+            _seed_market(
+                sync_db,
+                market_id=8200 + idx,
+                name=f"Will milestone {idx} beat soft limit?",
+                probability=0.48,
+                metadata=_profile(topic),
+                last_updated=now - timedelta(minutes=5),
+            )
+
+        class _CausedBySoftLimitCompletions:
+            def __init__(self):
+                self.calls = 0
+
+            def create(self, **_kwargs):
+                self.calls += 1
+                req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+                raise anthropic.APIConnectionError(request=req) from SoftTimeLimitExceeded()
+
+        soft_cli = SimpleNamespace(messages=_CausedBySoftLimitCompletions())
+        summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=soft_cli)
+        assert soft_cli.messages.calls == 1
+        assert summary["llm_calls"] == 1
+        assert summary["llm_errors"] == 0
+        assert summary["terminal"] == "partial"
+        assert summary["reason"] == "soft_time_limit"
+        assert verdict_for("refresh_guess_rodeo_cards", summary).verdict == PARTIAL
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_timeout_near_gate_never_retries_past_latest_start(monkeypatch):
+    """Fable #15160 item 1: a timed-out call near the gate makes 1 attempt (max_retries=0) and never starts another past latest_start."""
+    import anthropic
+    import httpx
+    from app.services import llm_request
+
+    monkeypatch.setattr(llm_request, "_sleep", lambda _s: None)
+    now = datetime(2026, 12, 8, 14, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        for idx, topic in enumerate(("sports", "tech"), start=1):
+            _seed_market(
+                sync_db,
+                market_id=8300 + idx,
+                name=f"Will milestone {idx} hit timeout near gate?",
+                probability=0.47,
+                metadata=_profile(topic),
+                last_updated=now - timedelta(minutes=5),
+            )
+
+        latest_start = (
+            bank_mod.rodeo_latest_call_start_s()
+            if hasattr(bank_mod, "rodeo_latest_call_start_s")
+            else 65.0
+        )
+        call_timeout = getattr(bank_mod, "RODEO_WRITER_CALL_TIMEOUT_S", 45.0)
+        clock = {"now": 100.0, "reads": 0}
+        recorded_starts: list[float] = []
+
+        def _probe_mono() -> float:
+            clock["reads"] += 1
+            if clock["reads"] == 2:
+                clock["now"] = 100.0 + latest_start - 1.0
+            return clock["now"]
+
+        class _TimeoutOnceCompletions:
+            def __init__(self):
+                self.calls = 0
+
+            def create(self, **_kwargs):
+                self.calls += 1
+                recorded_starts.append(clock["now"] - 100.0)
+                clock["now"] += call_timeout
+                req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+                raise anthropic.APITimeoutError(request=req)
+
+        cli = SimpleNamespace(messages=_TimeoutOnceCompletions())
+        summary = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=cli,
+            wall_budget_s=90.0,
+            monotonic=_probe_mono,
+        )
+        assert cli.messages.calls == 1
+        assert len(recorded_starts) == 1
+        assert recorded_starts[0] < latest_start
+        assert summary["llm_calls"] == 1
+        assert summary["llm_errors"] == 1
+        assert summary["terminal"] == "partial"
+        assert summary["reason"] == "wall_budget:90s"
+    finally:
+        sync_db.close()
+
+
+def test_rodeo_soft_limit_constant_matches_celery_task_and_fits_call_plus_reserve():
+    """Fable #15160 items 2 & 3: constant matches task soft_time_limit and latest_start + timeout + reserve <= soft_time_limit."""
+    from app.tasks import refresh_guess_rodeo_cards
+
+    task_soft_limit = float(refresh_guess_rodeo_cards.soft_time_limit)
+    assert bank_mod.RODEO_REFRESH_SOFT_LIMIT_S == task_soft_limit
+    assert bank_mod.RODEO_REFRESH_SAVE_RESERVE_S >= 10.0
+    latest_start = bank_mod.rodeo_latest_call_start_s()
+    assert (
+        latest_start
+        + bank_mod.RODEO_WRITER_CALL_TIMEOUT_S
+        + bank_mod.RODEO_REFRESH_SAVE_RESERVE_S
+        <= task_soft_limit
+    )
+
+
+def test_every_test_here_that_asks_the_rodeo_route_freezes_the_bank_clock():
+    """Class guard for the Dec 8 2026 red: rows stamped at a fixed date + a route on the real clock.
+
+    Any test in this file that requests the Rodeo cards route must freeze
+    ``bank_mod.datetime`` (the route's clock), or it passes only until its
+    fixed date is 48 hours old and then fails on every branch at once.
+    """
+    import ast
+    from pathlib import Path
+
+    source = Path(__file__).read_text(encoding="utf-8")
+    route = "/api/guess/" + "rodeo/cards"
+    freeze = 'monkeypatch.setattr(bank_mod, "datetime"'
+    unpinned = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not node.name.startswith("test_"):
+            continue
+        body = ast.get_source_segment(source, node) or ""
+        if route in body and freeze not in body:
+            unpinned.append(node.name)
+    assert unpinned == []

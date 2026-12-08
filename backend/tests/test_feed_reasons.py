@@ -515,7 +515,7 @@ def test_futures_context_summary_avoids_repeating_market_title_prefix():
     assert summary == "Resolves within a month"
 
 
-def test_event_reason_uses_category_tag_context_when_odds_reason_absent():
+def test_event_reason_ignores_ai_tag_context_when_odds_reason_absent():
     reason = generate_event_reason(
         home_team="Liberty",
         away_team="Aces",
@@ -524,7 +524,7 @@ def test_event_reason_uses_category_tag_context_when_odds_reason_absent():
         event_tags=["stakes:elimination"],
     )
 
-    assert reason == "Elimination game"
+    assert reason == ""
 
 
 def test_event_reason_prefers_odds_movement_over_category_tag_context():

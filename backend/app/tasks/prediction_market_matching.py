@@ -5753,6 +5753,14 @@ def _is_cross_sport_link(
     """
     if not market_sport or not event_sport_key:
         return False
+    # KXUCLGAME inherits the futures ticker's spelling for the men's main draw.
+    # Match the event's exact league key so women's and qualifying games still
+    # need their own competition evidence (#15125).
+    if (
+        market_sport == "soccer_uefa_champions_league"
+        and event_sport_key == "soccer_uefa_champs_league"
+    ):
+        return False
     if event_sport_key.startswith(market_sport):
         return False  # same key, or the market names only the family
     family = _sport_family(market_sport)

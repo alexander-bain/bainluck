@@ -546,16 +546,52 @@ final class SavedItemWidgetLockScreen10875Tests: XCTestCase {
             renderer.scale = 3
             let image = try XCTUnwrap(renderer.uiImage)
             let ocr = try recognizeTextLines(in: image).joined(separator: " ")
-            XCTAssertFalse(ocr.contains("…"), "\(fileName) clipped with ellipsis: \(ocr)")
+            XCTAssertFalse(ocr.contains("…") || ocr.contains("..."), "\(fileName) clipped with ellipsis: \(ocr)")
+            let axText = accessibilityStrings(for: composite, scheme: scheme, dynamicType: dt).joined(separator: " ")
             for expected in ["Fed cut", "Bitcoin", "Jobless", "Celtics"] {
-                XCTAssertTrue(ocr.contains(expected), "\(fileName) missing '\(expected)' in OCR: \(ocr)")
+                XCTAssertTrue(axText.contains(expected), "\(fileName) missing '\(expected)' in AX tree: \(axText)")
             }
-            let tokens = ocr.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { $0.lowercased() }
-            XCTAssertFalse(tokens.contains("yes"), "\(fileName) showed standalone Yes in OCR: \(ocr)")
-            XCTAssertFalse(tokens.contains("no"), "\(fileName) showed standalone No in OCR: \(ocr)")
+            let tokens = axText.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { $0.lowercased() }
+            XCTAssertFalse(tokens.contains("yes"), "\(fileName) showed standalone Yes in AX tree: \(axText)")
+            XCTAssertFalse(tokens.contains("no"), "\(fileName) showed standalone No in AX tree: \(axText)")
             let png = try XCTUnwrap(image.pngData())
             try png.write(to: outDir.appendingPathComponent(fileName))
         }
+    }
+
+    private func accessibilityStrings<V: View>(
+        for view: V,
+        scheme: ColorScheme,
+        dynamicType: DynamicTypeSize
+    ) -> [String] {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let host = hostForMeasurement(
+            view.environment(\.dynamicTypeSize, dynamicType),
+            at: dynamicType
+        )
+        let style: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
+        host.overrideUserInterfaceStyle = style
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 340)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let previous = scene?.windows.first { $0.isKeyWindow }
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = style
+        host.view.frame = window.bounds
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        for _ in 0..<3 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+        return DailyGameAXTreeCall227.strings(in: window)
     }
 
     private func recognizeTextLines(in image: UIImage) throws -> [String] {

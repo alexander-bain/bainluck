@@ -88,6 +88,54 @@ def _make_detail(
     }
 
 
+@pytest.mark.parametrize(
+    ("edition", "date_key", "deadline", "playable"),
+    [
+        ("", "resolution_date", "2027-02-07T15:00:00+00:00", True),
+        ("", "end_date", "2027-02-07T15:00:00+00:00", True),
+        ("", "resolution_date", "2026-02-07T15:00:00+00:00", False),
+        (" 2026", "resolution_date", "2027-02-07T15:00:00+00:00", False),
+    ],
+)
+def test_daily_reads_the_coming_edition_of_a_yearless_market(
+    edition, date_key, deadline, playable
+):
+    now = datetime(2026, 12, 8, 14, tzinfo=timezone.utc)
+    title = f"A qualifier plays in the Australian Open{edition}"
+    detail = _make_detail(
+        1,
+        [("Yes", 0.64)],
+        name=title,
+        llm_sport_category="tennis",
+        last_updated=now.isoformat(),
+    )
+    detail[date_key] = deadline
+    template = {
+        "id": "yearless-fixture",
+        "kind": "chance",
+        "topic": "Sports",
+        "emoji": "🎾",
+        "prompt": title,
+        "short": "A qualifier plays",
+        "context": "Qualifying is held before the main event.",
+        "extras": ["🎾", "🏆"],
+        "source": {"market_id": 1, "outcome_name": "Yes"},
+        "roastHigh": "{g} is too high.",
+        "roastLow": "{g} is too low.",
+    }
+    refusals: list[str] = []
+    result = resolve_card_from_markets(
+        template, {1: detail}, now, day_seed="2026-12-08", refusal_reasons_out=refusals
+    )
+    if playable:
+        assert result is not None
+        assert result[0]["answer"] == 64
+        assert refusals == []
+    else:
+        assert result is None
+        assert refusals == ["market_not_playable:1"]
+
+
 def _fixture_schedule() -> dict:
     """In-memory synthetic schedule for tests (never leaks into checked-in data)."""
     day_27 = {
@@ -167,7 +215,7 @@ def _fixture_schedule() -> dict:
                     "emoji": "🏈",
                     "independent": False,
                     "market_id": 1008,
-                    "prompt": "Which club is favored for the trophy?",
+                    "prompt": "Which club is most likely to win the trophy?",
                     "short": "Trophy favorite",
                     "context": "Synthetic leader fixture.",
                     "options": [
@@ -196,7 +244,7 @@ def _fixture_schedule() -> dict:
                     "emoji": "🎬",
                     "independent": False,
                     "market_id": 1010,
-                    "prompt": "Which nominee leads the awards race?",
+                    "prompt": "Which nominee is most likely to win the awards race?",
                     "short": "Awards race favorite",
                     "context": "Synthetic second leader fixture.",
                     "options": [
@@ -225,7 +273,7 @@ def _fixture_schedule() -> dict:
                     "emoji": "🧠",
                     "independent": False,
                     "market_id": 1012,
-                    "prompt": "Which lab leads end-of-year benchmarks?",
+                    "prompt": "Which lab is most likely to top end-of-year benchmarks?",
                     "short": "Lab leader",
                     "context": "Synthetic third leader fixture.",
                     "options": [
@@ -348,7 +396,7 @@ def _fixture_schedule() -> dict:
                     "emoji": "📚",
                     "independent": True,
                     "market_id": 1023,
-                    "prompt": "Which author wins a major honor this fall?",
+                    "prompt": "Which author is most likely to win a major honor this fall?",
                     "short": "Fall book honor",
                     "context": "Spare independent leader.",
                     "options": [
@@ -584,7 +632,7 @@ def test_rendered_percent_uses_site_value_fallback_and_rejects_extremes():
             "kind": "versus",
             "topic": "World",
             "emoji": "A",
-            "prompt": "Compare pair",
+            "prompt": "Which is more likely?",
             "short": "Pair",
             "context": "C",
             "options": [
@@ -1278,3 +1326,129 @@ def test_stale_48h_last_updated_guards_primaries_spares_multi_outcome_and_missin
     assert pack_cm["cards"][10]["id"] == "sh1"
     assert sh1_prov["swapped_from_slot"] == "h1"
     assert sh1_prov["swapped_reason"].startswith("missing_or_invalid_last_updated:1013:")
+
+
+def test_leader_wrong_form_prompt_refused_and_spare_dealt_714():
+    """Ruling 714 (#15174): wrong-form leader prompt is refused and spare is dealt."""
+    import copy
+
+    day_sched = copy.deepcopy(_fixture_schedule()["days"]["2026-11-27"])
+    for tmpl in day_sched["step_cards"]["medium"] + day_sched["spares"]["medium"]:
+        if tmpl.get("kind") == "leader":
+            tmpl["prompt"] = "Which of these options is most likely to take first?"
+    day_sched["step_cards"]["medium"][0]["prompt"] = "Which of these teams wins the 2027 cup?"
+    day_sched["spares"]["medium"] = [day_sched["spares"]["medium"][1]]
+    day_sched["spares"]["medium"][0]["prompt"] = "Which of these teams is most likely to win the 2027 cup?"
+
+    details = _baseline_details()
+    freeze_at = datetime(2026, 11, 27, 8, 5, tzinfo=timezone.utc)
+    reasons: list[str] = []
+    assert (
+        resolve_card_from_markets(
+            day_sched["step_cards"]["medium"][0],
+            details,
+            freeze_at,
+            day_seed="2026-11-27",
+            refusal_reasons_out=reasons,
+        )
+        is None
+    )
+    assert reasons == ["leader_prompt_wrong_form:m1"]
+
+    pack, prov = build_daily_pack(date(2026, 11, 27), day_sched, details, freeze_at)
+    assert pack["cards"][5]["id"] == "sm2"
+    sm2_prov = next(p for p in prov if p["card_id"] == "sm2")
+    assert sm2_prov["swapped_from_slot"] == "m1"
+    assert sm2_prov["swapped_reason"] == "leader_prompt_wrong_form:m1"
+
+
+def test_leader_accepted_phrasings_are_kept_714():
+    """Ruling 714 (#15174): every short accepted leader phrasing passes on the same made-up card."""
+    import copy
+    from app.utils import guess_daily as gd_mod
+
+    assert gd_mod.LEADER_PROMPT_ACCEPTED_PHRASES == (
+        "most likely",
+        "likeliest",
+        "the highest chance",
+        "the best chance",
+    )
+    template = copy.deepcopy(_fixture_schedule()["days"]["2026-11-27"]["step_cards"]["medium"][0])
+    details = _baseline_details()
+    freeze_at = datetime(2026, 11, 27, 8, 5, tzinfo=timezone.utc)
+    prompts = (
+        "Which of these teams is most likely to win the 2027 cup?",
+        "Which of these teams is the likeliest to win the 2027 cup?",
+        "Which of these teams has the highest chance to win the 2027 cup?",
+        "Which of these teams has the best chance to win the 2027 cup?",
+    )
+    for prompt in prompts:
+        cand = {**template, "prompt": prompt}
+        reasons: list[str] = []
+        built = resolve_card_from_markets(
+            cand, details, freeze_at, day_seed="2026-11-27", refusal_reasons_out=reasons
+        )
+        assert built is not None, (prompt, reasons)
+        assert built[0]["prompt"] == prompt
+
+
+def test_versus_prompt_is_pinned_to_which_is_more_likely_714():
+    """Ruling 714 (#15174): versus cards must ask exactly 'Which is more likely?'."""
+    import copy
+
+    template = copy.deepcopy(_fixture_schedule()["days"]["2026-11-27"]["step_cards"]["easy"][1])
+    details = _baseline_details()
+    freeze_at = datetime(2026, 11, 27, 8, 5, tzinfo=timezone.utc)
+
+    ok_reasons: list[str] = []
+    kept = resolve_card_from_markets(
+        {**template, "prompt": "Which is more likely?"},
+        details,
+        freeze_at,
+        day_seed="2026-11-27",
+        refusal_reasons_out=ok_reasons,
+    )
+    assert kept is not None, ok_reasons
+
+    bad_reasons: list[str] = []
+    refused = resolve_card_from_markets(
+        {**template, "prompt": "Which one happens?"},
+        details,
+        freeze_at,
+        day_seed="2026-11-27",
+        refusal_reasons_out=bad_reasons,
+    )
+    assert refused is None
+    assert bad_reasons == ["versus_prompt_wrong_form:e2"]
+
+
+def test_every_scheduled_day_leader_and_versus_prompts_follow_ruling_714():
+    """Ruling 714 (#15174): scan every day in daily_schedule.json for leader/versus prompt compliance."""
+    from app.utils.guess_daily import (
+        VERSUS_REQUIRED_PROMPT,
+        leader_prompt_is_valid,
+        versus_prompt_is_valid,
+    )
+
+    sched = load_daily_schedule(SCHEDULE_PATH)
+    bad: list[str] = []
+    seen_leader = 0
+    seen_versus = 0
+    for day_key, day_obj in sorted(sched["days"].items()):
+        for bucket in ("step_cards", "spares"):
+            for step_key in ("easy", "medium", "hard"):
+                for tmpl in (day_obj.get(bucket) or {}).get(step_key) or ():
+                    kind = tmpl.get("kind")
+                    prompt = str(tmpl.get("prompt") or "")
+                    if kind == "leader":
+                        seen_leader += 1
+                        if not leader_prompt_is_valid(prompt):
+                            bad.append(f"{day_key}.{bucket}.{step_key}.{tmpl.get('id')}: {prompt!r}")
+                    elif kind == "versus":
+                        seen_versus += 1
+                        if not versus_prompt_is_valid(prompt):
+                            bad.append(
+                                f"{day_key}.{bucket}.{step_key}.{tmpl.get('id')}: expected {VERSUS_REQUIRED_PROMPT!r}, got {prompt!r}"
+                            )
+    assert seen_leader > 0 and seen_versus > 0
+    assert not bad, f"Wrong-form leader/versus prompts in daily_schedule.json: {bad}"

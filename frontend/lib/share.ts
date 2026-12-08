@@ -150,7 +150,10 @@ export function buildOutgoingShareUrl({
  * `components/` to keep it that way — a second spelling is exactly how the copy
  * this deletes came to exist.
  */
-export function formatShareProbability(probability: number | null | undefined): string | null {
+export function formatShareProbability(
+  probability: number | null | undefined,
+  options?: { rendered?: number | null },
+): string | null {
   if (
     probability === null ||
     probability === undefined ||
@@ -159,7 +162,7 @@ export function formatShareProbability(probability: number | null | undefined): 
   ) {
     return null;
   }
-  return formatProbabilityPercent(probability);
+  return formatProbabilityPercent(probability, options);
 }
 
 /**
@@ -168,6 +171,7 @@ export function formatShareProbability(probability: number | null | undefined): 
  */
 export function formatOpenShareProbability(
   probability: number | null | undefined,
+  options?: { rendered?: number | null },
 ): string | null {
   if (
     probability === null ||
@@ -180,7 +184,7 @@ export function formatOpenShareProbability(
   if (probability >= 1) {
     return ABOVE_NINETY_NINE_PERCENT;
   }
-  return formatShareProbability(probability);
+  return formatShareProbability(probability, options);
 }
 
 /**

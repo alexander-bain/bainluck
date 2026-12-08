@@ -151,7 +151,7 @@
             "emoji": "🏜️",
             "independent": false,
             "market_id": 68365233,
-            "prompt": "How big is Dune: Part Three’s opening weekend?",
+            "prompt": "Which range is most likely for Dune: Part Three’s opening weekend?",
             "short": "Dune: Part Three’s opening",
             "context": "Dune: Part Three opens in December, on the same weekend as Avengers: Doomsday.",
             "options": [
@@ -206,7 +206,7 @@
             "emoji": "⚽",
             "independent": false,
             "market_id": 59156924,
-            "prompt": "Who finishes as the Premier League’s top scorer?",
+            "prompt": "Who is most likely to finish as the Premier League’s top scorer?",
             "short": "Premier League top scorer",
             "context": "The season runs until May. The top scorer wins the Golden Boot.",
             "options": [
@@ -562,7 +562,7 @@
             "emoji": "🐺",
             "independent": false,
             "market_id": 70239581,
-            "prompt": "Which film wins the Golden Globe for best animated movie?",
+            "prompt": "Which film is most likely to win the Golden Globe for best animated movie?",
             "short": "Best animated movie",
             "context": "Wildwood comes from Laika, the studio that made Coraline. Hoppers is Pixar’s.",
             "options": [
@@ -617,7 +617,7 @@
             "emoji": "🎮",
             "independent": false,
             "market_id": 71652308,
-            "prompt": "Which video game’s music wins the Grammy?",
+            "prompt": "Which video game’s music is most likely to win the Grammy?",
             "short": "Grammy for video game music",
             "context": "The Grammys have had an award for video game music since 2023.",
             "options": [
@@ -1012,7 +1012,7 @@
             "emoji": "🌍",
             "independent": false,
             "market_id": 52755533,
-            "prompt": "Which country hosts the 2038 World Cup?",
+            "prompt": "Which country is most likely to host the 2038 World Cup?",
             "short": "The 2038 World Cup host",
             "context": "The 2030 World Cup is in Spain, Portugal and Morocco. The 2034 one is in Saudi Arabia.",
             "options": [
@@ -1049,7 +1049,7 @@
             "emoji": "📺",
             "independent": false,
             "market_id": 70239568,
-            "prompt": "Which show wins the Golden Globe for best TV comedy?",
+            "prompt": "Which show is most likely to win the Golden Globe for best TV comedy?",
             "short": "Best TV comedy",
             "context": "Hacks and The Bear have both won this award. The Golden Globes are handed out in January.",
             "options": [
@@ -1265,7 +1265,7 @@
             "emoji": "🏈",
             "independent": false,
             "market_id": 61470,
-            "prompt": "Who wins the Bear Bryant Award as college football’s coach of the year?",
+            "prompt": "Who is most likely to win the Bear Bryant Award as college football’s coach of the year?",
             "short": "Coach of the year",
             "context": "The award is named for Alabama’s Bear Bryant. It is handed out in January.",
             "options": [
@@ -1524,7 +1524,7 @@
             "emoji": "🏈",
             "independent": false,
             "market_id": 62368087,
-            "prompt": "Which division does the NFL’s MVP play in?",
+            "prompt": "Which division is the NFL’s MVP most likely to play in?",
             "short": "The MVP’s division",
             "context": "The AFC North is the Bengals, Ravens, Steelers and Browns. The MVP is named in February.",
             "options": [
@@ -1561,7 +1561,7 @@
             "emoji": "🎭",
             "independent": false,
             "market_id": 71652294,
-            "prompt": "Which cast album wins the Grammy for best musical theater album?",
+            "prompt": "Which cast album is most likely to win the Grammy for best musical theater album?",
             "short": "Best musical theater album",
             "context": "Cast recordings of stage musicals compete for this one. The Grammys are in February.",
             "options": [
@@ -1777,7 +1777,7 @@
             "emoji": "🥋",
             "independent": false,
             "market_id": 59693486,
-            "prompt": "Who holds the UFC featherweight title at the end of 2027?",
+            "prompt": "Who is most likely to hold the UFC featherweight title at the end of 2027?",
             "short": "The featherweight belt in 2027",
             "context": "Featherweights fight at 145 pounds. A belt can change hands at any title fight.",
             "options": [
@@ -2053,7 +2053,7 @@
             "emoji": "🏅",
             "independent": false,
             "market_id": 67804426,
-            "prompt": "Who is TIME’s Athlete of the Year?",
+            "prompt": "Who is most likely to be TIME’s Athlete of the Year?",
             "short": "TIME’s Athlete of the Year",
             "context": "TIME picks one every December. Caitlin Clark won in 2024.",
             "options": [
@@ -2090,7 +2090,7 @@
             "emoji": "🍸",
             "independent": false,
             "market_id": 70894050,
-            "prompt": "Who plays the female lead in the next James Bond film?",
+            "prompt": "Who is most likely to play the female lead in the next James Bond film?",
             "short": "The next Bond film’s female lead",
             "context": "Denis Villeneuve is directing the next Bond film, the first one made by Amazon.",
             "options": [
@@ -2306,7 +2306,7 @@
             "emoji": "🌍",
             "independent": false,
             "market_id": 70208637,
-            "prompt": "Which album wins the Grammy for best global music album?",
+            "prompt": "Which album is most likely to win the Grammy for best global music album?",
             "short": "Best global music album",
             "context": "The Grammys are handed out in February.",
             "options": [
@@ -2564,7 +2564,7 @@
             "emoji": "⚽",
             "independent": false,
             "market_id": 179,
-            "prompt": "Which club does Cristiano Ronaldo join next?",
+            "prompt": "Which club is Cristiano Ronaldo most likely to join next?",
             "short": "Ronaldo’s next club",
             "context": "Ronaldo turns 42 in February. He started his career at Sporting, in Lisbon.",
             "options": [
@@ -2601,7 +2601,7 @@
             "emoji": "🩺",
             "independent": false,
             "market_id": 70239565,
-            "prompt": "Which show wins the Golden Globe for best TV drama?",
+            "prompt": "Which show is most likely to win the Golden Globe for best TV drama?",
             "short": "Best TV drama",
             "context": "The Pitt is set in a Pittsburgh emergency room. The Golden Globes are handed out in January.",
             "options": [
@@ -2638,7 +2638,7 @@
             "emoji": "💿",
             "independent": false,
             "market_id": 71652277,
-            "prompt": "Which soundtrack wins the Grammy for best compilation soundtrack?",
+            "prompt": "Which soundtrack is most likely to win the Grammy for best compilation soundtrack?",
             "short": "Best soundtrack album",
             "context": "This one is for albums of songs from a movie or show. The Grammys are in February.",
             "options": [
@@ -2854,7 +2854,7 @@
             "emoji": "⚽",
             "independent": false,
             "market_id": 55674269,
-            "prompt": "Which club wins Mexico’s fall soccer championship?",
+            "prompt": "Which club is most likely to win Mexico’s fall soccer championship?",
             "short": "Mexico’s fall champion",
             "context": "Mexico’s top league crowns two champions a year. The fall final is in December.",
             "options": [
@@ -3130,7 +3130,7 @@
             "emoji": "🛡️",
             "independent": false,
             "market_id": 56933332,
-            "prompt": "Who is the NFL’s Defensive Rookie of the Year?",
+            "prompt": "Who is most likely to be the NFL’s Defensive Rookie of the Year?",
             "short": "Defensive Rookie of the Year",
             "context": "The award goes to the best first-year defender. It is handed out in February.",
             "options": [
@@ -3167,7 +3167,7 @@
             "emoji": "⭐",
             "independent": false,
             "market_id": 60607786,
-            "prompt": "Which team finishes first in the Champions League’s league phase?",
+            "prompt": "Which team is most likely to finish first in the Champions League’s league phase?",
             "short": "Top of the Champions League table",
             "context": "Thirty-six teams each play eight games. The league phase ends in January.",
             "options": [
@@ -3383,7 +3383,7 @@
             "emoji": "⚽",
             "independent": false,
             "market_id": 55674192,
-            "prompt": "Which club wins Mexico’s spring soccer championship?",
+            "prompt": "Which club is most likely to win Mexico’s spring soccer championship?",
             "short": "Mexico’s spring champion",
             "context": "Mexico’s top league crowns two champions a year, one in the fall and one in the spring.",
             "options": [
@@ -4146,7 +4146,7 @@
             "emoji": "🏀",
             "independent": false,
             "market_id": 20569230,
-            "prompt": "Which of these teams wins the 2027 NBA title?",
+            "prompt": "Which of these teams is most likely to win the 2027 NBA title?",
             "short": "The 2027 NBA champion",
             "context": "Thirty teams started the season. The Finals are in June 2027.",
             "options": [
@@ -4183,7 +4183,7 @@
             "emoji": "🍸",
             "independent": true,
             "market_id": 108263,
-            "prompt": "Which of these actresses is cast as a Bond girl in the next James Bond film?",
+            "prompt": "Which of these actresses is most likely to be cast as a Bond girl in the next James Bond film?",
             "short": "The next Bond girl",
             "context": "Denis Villeneuve, who made the Dune films, is directing the next James Bond film.",
             "options": [
@@ -4383,7 +4383,7 @@
             "emoji": "🏆",
             "independent": false,
             "market_id": 68948333,
-            "prompt": "Which of these teams wins the 2027 women’s college basketball national title?",
+            "prompt": "Which of these teams is most likely to win the 2027 women’s college basketball national title?",
             "short": "The 2027 women’s college basketball champion",
             "context": "Seventy-six teams make the tournament. It ends with the Final Four in April 2027.",
             "options": [
@@ -4451,6 +4451,499 @@
             "source": {
               "market_id": 25922484,
               "outcome_name": "Before the 2028 season"
+            }
+          }
+        ]
+      }
+    },
+    "2026-12-09": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "extras": [
+              "🥇",
+              "🌉"
+            ],
+            "prompt": "The 49ers finish this season as the NFC’s No. 1 seed",
+            "short": "49ers get the NFC’s top seed",
+            "context": "San Francisco is 11-1 with five games left. Chicago is one game back. The top seed skips a playoff round.",
+            "source": {
+              "market_id": 52755859,
+              "outcome_name": "San Francisco"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "prompt": "Which is more likely?",
+            "short": "This season’s College Football Playoff semifinals: Texas gets there, or Notre Dame does",
+            "context": "Texas is the No. 5 seed and must win twice. Notre Dame is the No. 3 seed and must win once.",
+            "options": [
+              {
+                "market_id": 58426728,
+                "outcome_name": "Texas",
+                "label": "Texas reaches this season’s College Football Playoff semifinals",
+                "short": "Texas gets there",
+                "emoji": "🤘"
+              },
+              {
+                "market_id": 58426728,
+                "outcome_name": "Notre Dame",
+                "label": "Notre Dame reaches this season’s College Football Playoff semifinals",
+                "short": "Notre Dame gets there",
+                "emoji": "☘️"
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🌊",
+            "extras": [
+              "💿",
+              "🎧"
+            ],
+            "prompt": "Frank Ocean releases a new album in 2026",
+            "short": "A new Frank Ocean album this year",
+            "context": "His last album, Blonde, came out in 2016. Fans have been waiting ever since.",
+            "source": {
+              "market_id": 114043,
+              "outcome_name": "Frank Ocean"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "versus",
+            "topic": "Odd stuff",
+            "emoji": "🌡️",
+            "prompt": "Which is more likely?",
+            "short": "2026 goes down as the hottest year on record, or Myspace relaunches before the year is out",
+            "context": "November was the hottest month ever measured. Myspace’s owners said in August that they want to bring it back.",
+            "options": [
+              {
+                "market_id": 109358,
+                "outcome_name": "Hottest",
+                "label": "2026 goes down as the hottest year on record",
+                "short": "2026 is the hottest year",
+                "emoji": "🌡️"
+              },
+              {
+                "market_id": 58461708,
+                "outcome_name": "Yes",
+                "label": "Myspace relaunches in 2026",
+                "short": "Myspace relaunches",
+                "emoji": "💾"
+              }
+            ]
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "📈",
+            "extras": [
+              "🔔",
+              "💵"
+            ],
+            "prompt": "The S&P 500 finishes 2026 higher than it started",
+            "short": "Stocks finish 2026 higher",
+            "context": "The S&P 500 tracks 500 big U.S. companies. It rose in each of the last three years.",
+            "source": {
+              "market_id": 109483,
+              "outcome_name": "Positive Growth"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "⛳",
+            "extras": [
+              "🏆",
+              "🇺🇸"
+            ],
+            "prompt": "Jordan Spieth wins a major in 2027",
+            "short": "Spieth wins a major in 2027",
+            "context": "Spieth won three majors by the age of 23 and none since 2017. A PGA Championship would finish his career Grand Slam.",
+            "source": {
+              "market_id": 67792270,
+              "outcome_name": "1+ major championship wins"
+            },
+            "answer_slot": 0
+          },
+          {
+            "id": "m2",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🐕",
+            "extras": [
+              "🌕",
+              "🛰️"
+            ],
+            "prompt": "DOGE-1, a moon mission paid for in Dogecoin, launches before 2028",
+            "short": "The Dogecoin moon mission launches",
+            "context": "DOGE-1 is a small satellite meant to orbit the moon. It was first set to launch in 2022.",
+            "source": {
+              "market_id": 114304,
+              "outcome_name": "December 31, 2027"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "📱",
+            "extras": [
+              "🍎",
+              "📅"
+            ],
+            "prompt": "Apple releases the iPhone 18 before April 2027",
+            "short": "The iPhone 18 is out before April",
+            "context": "Apple launched the iPhone 18 Pro in September 2026 and held the regular iPhone 18 back.",
+            "source": {
+              "market_id": 109349,
+              "outcome_name": "Before April 2027"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m4",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🦸",
+            "extras": [
+              "🎬",
+              "🍿"
+            ],
+            "prompt": "Avengers: Doomsday has the biggest opening weekend of any movie in 2026",
+            "short": "Avengers has the year’s biggest opening",
+            "context": "It opens December 18. Robert Downey Jr. is back, this time as the villain Doctor Doom.",
+            "source": {
+              "market_id": 113356,
+              "outcome_name": "Avengers: Doomsday"
+            },
+            "answer_slot": 3
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏈",
+            "independent": false,
+            "market_id": 7266302,
+            "prompt": "Which of these quarterbacks is most likely to lead the NFL in passing yards this season?",
+            "short": "Most likely passing yards leader",
+            "context": "Each team plays 17 games. The regular season ends on January 10, 2027.",
+            "options": [
+              {
+                "outcome_name": "Joe Burrow",
+                "label": "Joe Burrow",
+                "short": "Burrow",
+                "emoji": "🐅"
+              },
+              {
+                "outcome_name": "Jordan Love",
+                "label": "Jordan Love",
+                "short": "Love",
+                "emoji": "🧀"
+              },
+              {
+                "outcome_name": "Dak Prescott",
+                "label": "Dak Prescott",
+                "short": "Prescott",
+                "emoji": "⭐"
+              },
+              {
+                "outcome_name": "Patrick Mahomes",
+                "label": "Patrick Mahomes",
+                "short": "Mahomes",
+                "emoji": "🏹"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "💿",
+            "extras": [
+              "🎤",
+              "🏆"
+            ],
+            "prompt": "Olivia Rodrigo wins Album of the Year at the 2027 Grammys",
+            "short": "Rodrigo wins Album of the Year",
+            "context": "Her album is one of eight nominees. She was up for Album of the Year twice before and did not win.",
+            "roastHigh": "{n} said {g}%. {n} {has} the acceptance speech memorized.",
+            "roastLow": "{n} said {g}%. Careful, her fans can drive now.",
+            "source": {
+              "market_id": 52755801,
+              "outcome_name": "you seem pretty sad for a girl so in love"
+            }
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "⛵",
+            "extras": [
+              "🏆",
+              "🎬"
+            ],
+            "prompt": "The Odyssey wins best drama at the 2027 Golden Globes",
+            "short": "The Odyssey wins best drama",
+            "context": "Christopher Nolan’s film has more Golden Globe nominations than any other. The ceremony is on January 10.",
+            "roastHigh": "{n} said {g}%. {n} {has} the sails up already.",
+            "roastLow": "{n} said {g}%. Homer has had a 2,700-year run.",
+            "source": {
+              "market_id": 70160308,
+              "outcome_name": "The Odyssey"
+            }
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🚀",
+            "extras": [
+              "🚗",
+              "🤝"
+            ],
+            "prompt": "Tesla and SpaceX officially announce a merger by June 30, 2027",
+            "short": "Tesla and SpaceX announce a merger by June",
+            "context": "Elon Musk runs both companies. On December 7, 2026, they called off merger talks, unable to agree on terms.",
+            "roastHigh": "{n} said {g}%. {n} {has} the new logo sketched.",
+            "roastLow": "{n} said {g}%. Musk has changed his mind before.",
+            "source": {
+              "market_id": 115374,
+              "outcome_name": "June 30, 2027"
+            }
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "extras": [
+              "🇺🇸",
+              "🏆"
+            ],
+            "prompt": "Ben Shelton wins a Grand Slam title in 2027",
+            "short": "Shelton wins a Grand Slam",
+            "context": "No American man has won a Grand Slam singles title since Andy Roddick in 2003. Shelton lost this year’s U.S. Open final.",
+            "roastHigh": "{n} said {g}%. {n} {has} the stars and stripes ironed.",
+            "roastLow": "{n} said {g}%. That serve says otherwise.",
+            "source": {
+              "market_id": 61097148,
+              "outcome_name": "Ben Shelton"
+            }
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🕷️",
+            "extras": [
+              "🏆",
+              "🎬"
+            ],
+            "prompt": "Andrew Garfield wins best supporting actor at the 2027 Oscars",
+            "short": "Garfield wins best supporting actor",
+            "context": "Garfield, a former Spider-Man, has never won an Oscar. His movie this year is Artificial.",
+            "roastHigh": "{n} said {g}%. {n} {has} a web spun around the statue.",
+            "roastLow": "{n} said {g}%. Never count out a Spider-Man.",
+            "source": {
+              "market_id": 52755611,
+              "outcome_name": "Andrew Garfield"
+            }
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🏒",
+            "extras": [
+              "🥅",
+              "🏆"
+            ],
+            "prompt": "Connor McDavid wins the Hart Trophy as the NHL’s most valuable player this season",
+            "short": "McDavid is the NHL’s MVP",
+            "context": "Hockey writers vote for the Hart Trophy when the regular season ends in April 2027.",
+            "source": {
+              "market_id": 62878237,
+              "outcome_name": "Connor McDavid"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "📉",
+            "extras": [
+              "🏦",
+              "📊"
+            ],
+            "prompt": "The U.S. economy falls into a recession in 2027",
+            "short": "A U.S. recession in 2027",
+            "context": "The last U.S. recession was in 2020. It lasted two months, the shortest on record.",
+            "source": {
+              "market_id": 12924898,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "sv",
+            "kind": "versus",
+            "topic": "Stars",
+            "emoji": "🏆",
+            "prompt": "Which is more likely?",
+            "short": "Jean Smart wins a 2027 Golden Globe for Hacks, or Anne Hathaway wins the 2027 Oscar for best supporting actress",
+            "context": "The Golden Globes are on January 10 and the Oscars are in March. Hathaway won this Oscar in 2013.",
+            "options": [
+              {
+                "market_id": 70160303,
+                "outcome_name": "Jean Smart",
+                "label": "Jean Smart wins best actress in a TV comedy at the 2027 Golden Globes",
+                "short": "Smart wins the Golden Globe",
+                "emoji": "🎤"
+              },
+              {
+                "market_id": 58492240,
+                "outcome_name": "Anne Hathaway",
+                "label": "Anne Hathaway wins best supporting actress at the 2027 Oscars",
+                "short": "Hathaway wins the Oscar",
+                "emoji": "👑"
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🤠",
+            "extras": [
+              "🎸",
+              "🏆"
+            ],
+            "prompt": "Ella Langley’s Choosin’ Texas wins Song of the Year at the 2027 Grammys",
+            "short": "Choosin’ Texas wins Song of the Year",
+            "context": "Song of the Year goes to the songwriters. Eight songs are nominated, and the Grammys are on February 7, 2027.",
+            "source": {
+              "market_id": 71652319,
+              "outcome_name": "Choosin' Texas"
+            }
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Sports",
+            "emoji": "🏀",
+            "independent": false,
+            "market_id": 66031970,
+            "prompt": "Which of these players is most likely to win the NBA’s Most Valuable Player award this season?",
+            "short": "Most likely NBA MVP",
+            "context": "A panel of reporters votes when the regular season ends in April 2027. Only the regular season counts.",
+            "options": [
+              {
+                "outcome_name": "Victor Wembanyama",
+                "label": "Victor Wembanyama",
+                "short": "Wembanyama",
+                "emoji": "🇫🇷"
+              },
+              {
+                "outcome_name": "Luka Doncic",
+                "label": "Luka Dončić",
+                "short": "Dončić",
+                "emoji": "🇸🇮"
+              },
+              {
+                "outcome_name": "Nikola Jokic",
+                "label": "Nikola Jokić",
+                "short": "Jokić",
+                "emoji": "🇷🇸"
+              },
+              {
+                "outcome_name": "Giannis Antetokounmpo",
+                "label": "Giannis Antetokounmpo",
+                "short": "Giannis",
+                "emoji": "🇬🇷"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🏎️",
+            "extras": [
+              "🏁",
+              "🇳🇱"
+            ],
+            "prompt": "Max Verstappen retires from Formula 1 before the 2030 season",
+            "short": "Verstappen retires before 2030",
+            "context": "Verstappen won four straight world titles from 2021 to 2024. He will be 32 when the 2030 season starts.",
+            "roastHigh": "{n} said {g}%. {n} {has} the farewell lap planned.",
+            "roastLow": "{n} said {g}%. He does keep bringing it up, {n}.",
+            "source": {
+              "market_id": 8061950,
+              "outcome_name": "Before the 2030 season"
+            }
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "extras": [
+              "🇷🇸",
+              "🏆"
+            ],
+            "prompt": "Novak Djokovic wins a 25th major title in 2027",
+            "short": "Djokovic wins major No. 25",
+            "context": "Djokovic has 24 major titles, the most of any man. He turns 40 in May.",
+            "roastHigh": "{n} said {g}%. {n} {has} the trophy shelf cleared.",
+            "roastLow": "{n} said {g}%. He has heard that before, 24 times.",
+            "source": {
+              "market_id": 60207193,
+              "outcome_name": "Yes"
             }
           }
         ]

@@ -233,7 +233,7 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
     });
     await remount(<ChanceGame pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
     const savedNotice = findByTestId(container, "saved-game")?.textContent ?? "";
-    expect(savedNotice).toContain("A game for Jordan and Taylor is waiting.");
+    expect(savedNotice).toContain("A game for Jordan and Taylor is waiting in this browser.");
     expect(savedNotice).not.toMatch(/phone/i);
 
     // 3. Render card 0 directly for two players to inspect turn banner ("Take turns: ...")

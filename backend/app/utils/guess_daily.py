@@ -65,6 +65,28 @@ REAL_PLAYERS_CURVE_THRESHOLD = 30
 GROUP_CODE_RE = re.compile(r"^[a-z0-9]{8,24}$")
 
 _TAP_KINDS = frozenset({"side", "versus", "four", "leader"})
+LEADER_PROMPT_ACCEPTED_PHRASES: tuple[str, ...] = (
+    "most likely",
+    "likeliest",
+    "the highest chance",
+    "the best chance",
+)
+_LEADER_PROMPT_ACCEPTED_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(phrase) for phrase in LEADER_PROMPT_ACCEPTED_PHRASES) + r")\b",
+    re.IGNORECASE,
+)
+VERSUS_REQUIRED_PROMPT: str = "Which is more likely?"
+
+
+def leader_prompt_is_valid(prompt: str) -> bool:
+    """Return True iff a pick-the-favorite ``leader`` prompt asks which option is most likely (ruling 714)."""
+    text = str(prompt or "").strip()
+    return bool(text and _LEADER_PROMPT_ACCEPTED_RE.search(text))
+
+
+def versus_prompt_is_valid(prompt: str) -> bool:
+    """Return True iff a ``versus`` prompt uses the pinned 'Which is more likely?' phrasing (ruling 714)."""
+    return str(prompt or "").strip() == VERSUS_REQUIRED_PROMPT
 _RESERVED_NICKNAMES = frozenset({"the coin", "together"})
 _EXTRA_LATIN_FOLDS = str.maketrans(
     {
@@ -808,14 +830,20 @@ def _norm_outcome_name(name: Any) -> str:
 def _detail_is_open(detail: Mapping[str, Any], reference_time: datetime) -> bool:
     if detail.get("status") != "open":
         return False
-    for key in ("end_date", "resolution_date"):
-        dt = _parse_utc_datetime(detail.get(key))
-        if dt is not None and dt <= reference_time:
-            return False
-    sport_cat = detail.get("sport_category") or detail.get("llm_sport_category")
-    if is_title_implied_stale(detail.get("name"), sport_cat, reference_time) is not None:
+    end_date = _parse_utc_datetime(detail.get("end_date"))
+    resolution_date = _parse_utc_datetime(detail.get("resolution_date"))
+    if any(
+        deadline is not None and deadline <= reference_time
+        for deadline in (end_date, resolution_date)
+    ):
         return False
-    return True
+    sport_cat = detail.get("sport_category") or detail.get("llm_sport_category")
+    return is_title_implied_stale(
+        detail.get("name"),
+        sport_cat,
+        reference_time,
+        resolution_date=resolution_date or end_date,
+    ) is None
 
 
 def _read_outcome_percent(
@@ -1054,6 +1082,9 @@ def resolve_card_from_markets(
         return card, provenance
 
     if kind == "versus":
+        if not versus_prompt_is_valid(card["prompt"]):
+            _reject_card(f"versus_prompt_wrong_form:{card['id']}")
+            return None
         raw_opts = template.get("options") or []
         if len(raw_opts) != 2:
             _reject_card(f"invalid_options:{card['id']}")
@@ -1151,6 +1182,9 @@ def resolve_card_from_markets(
         return card, provenance
 
     if kind == "leader":
+        if not leader_prompt_is_valid(card["prompt"]):
+            _reject_card(f"leader_prompt_wrong_form:{card['id']}")
+            return None
         market_id = int(template["market_id"])
         raw_opts = template.get("options") or []
         if len(raw_opts) != 4:

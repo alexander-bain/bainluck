@@ -31,6 +31,7 @@ import {
 import type { HostCue } from "@/lib/sameFixtureHostCue";
 import { providerGameNumber } from "@/lib/teamGames";
 import { PinIcon } from "@/components/PinButton";
+import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 import { cardProjectedFinal, liveCardProjectedFinal, projectedFinalLabel } from "@/lib/projectedFinalPair";
 import ProjectedFinalLine from "@/components/ProjectedFinalLine";
 import { finalForecastComparison, finalScorePeriod } from "@/lib/finalForecastComparison";
@@ -231,6 +232,7 @@ export default function EventCard({
   hostCue = null,
 }: EventCardProps) {
   const { trackEventCardClick } = useAnalytics();
+  const pinNote = useFirstTapNote("pin");
   if (isWebGameCard183AEnabled()) {
     return (
       <EventCard183A
@@ -249,7 +251,8 @@ export default function EventCard({
   const handlePinClick = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (onPinToggle) {
+    if ((!pinDisabled || isPinned) && onPinToggle) {
+      if (!isPinned) pinNote.trigger();
       onPinToggle(event.id);
     }
   };
@@ -867,21 +870,29 @@ export default function EventCard({
               )}
               {/* Pin button */}
               {onPinToggle && (
-                <button
-                  onClick={handlePinClick}
-                  disabled={pinDisabled && !isPinned}
-                  className={cn(
-                    "p-1 rounded transition-all",
-                    isPinned
-                      ? 'text-accent-warning'
-                      : 'text-text-muted/30 hover:text-text-muted group-hover/card:text-text-muted/50',
-                    pinDisabled && !isPinned && 'cursor-not-allowed opacity-30',
-                  )}
-                  title={isPinned ? 'Unpin' : pinDisabled ? 'Max 6 pins' : 'Pin'}
-                  aria-label={isPinned ? 'Unpin event' : 'Pin event'}
-                >
-                  <PinIcon filled={isPinned} className="w-3.5 h-3.5" />
-                </button>
+                <span className="relative inline-flex shrink-0">
+                  <button
+                    onClick={handlePinClick}
+                    disabled={pinDisabled && !isPinned}
+                    className={cn(
+                      "p-1 rounded transition-all",
+                      isPinned
+                        ? 'text-accent-warning'
+                        : 'text-text-muted/30 hover:text-text-muted group-hover/card:text-text-muted/50',
+                      pinDisabled && !isPinned && 'cursor-not-allowed opacity-30',
+                    )}
+                    title={isPinned ? 'Unpin' : pinDisabled ? 'Max 6 pins' : 'Pin'}
+                    aria-label={isPinned ? 'Unpin event' : 'Pin event'}
+                  >
+                    <PinIcon filled={isPinned} className="w-3.5 h-3.5" />
+                  </button>
+                  <FirstTapActionNote
+                    kind="pin"
+                    visible={pinNote.visible}
+                    fading={pinNote.fading}
+                    placement="below-right"
+                  />
+                </span>
               )}
             </div>
           </div>

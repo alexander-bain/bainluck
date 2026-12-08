@@ -8,6 +8,7 @@ import { SPORT_CATEGORIES, getLeagueDisplay, getEmojiForLeague } from "@/lib/spo
 import type { TeamSearchResult, OnboardingSubmission, UserFavoriteItem } from "@/lib/types";
 import { usePageTracking, useScrollDepth, useEngagementTime, useAnalytics } from "@/hooks";
 import { trackFollowTeam } from "@/lib/analytics/followPin";
+import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 
 const STEP_NAMES = ['location', 'follow', 'alma_maters', 'interests', 'rivals'] as const;
 
@@ -109,6 +110,7 @@ export default function OnboardingPage() {
   const [locationSearchError, setLocationSearchError] = useState(false);
 
   // Step 2: Follow (favorite teams, any location)
+  const followNote = useFirstTapNote("follow");
   const [followQuery, setFollowQuery] = useState("");
   const [followResults, setFollowResults] = useState<TeamSearchResult[]>([]);
   const [followTeams, setFollowTeams] = useState<SelectedTeam[]>([]);
@@ -352,6 +354,7 @@ export default function OnboardingPage() {
   const addFollowTeam = (team: TeamSearchResult) => {
     if (followTeams.some((t) => t.id === team.id)) return;
 
+    followNote.trigger();
     setFollowTeams((prev) => [
       ...prev,
       {
@@ -701,6 +704,8 @@ export default function OnboardingPage() {
             onRemove={removeFollowTeam}
             searching={followSearching}
             searchError={followSearchError}
+            followNoteVisible={followNote.visible}
+            followNoteFading={followNote.fading}
           />
         )}
 
@@ -914,6 +919,8 @@ function StepFollow({
   onRemove,
   searching,
   searchError,
+  followNoteVisible,
+  followNoteFading,
 }: {
   query: string;
   onSearch: (q: string) => void;
@@ -923,6 +930,8 @@ function StepFollow({
   onRemove: (teamId: number) => void;
   searching: boolean;
   searchError: boolean;
+  followNoteVisible: boolean;
+  followNoteFading: boolean;
 }) {
   return (
     <div>
@@ -968,17 +977,27 @@ function StepFollow({
         )}
       </div>
 
-      {searching && <p className="text-xs text-text-secondary mt-3">Searching...</p>}
+      {/* Room already held below the search control so the first-tap note never shifts chips */}
+      <div className="mt-1.5 min-h-[20px] flex items-center">
+        <FirstTapActionNote
+          kind="follow"
+          visible={followNoteVisible}
+          fading={followNoteFading}
+          inline
+        />
+      </div>
+
+      {searching && <p className="text-xs text-text-secondary mt-1">Searching...</p>}
 
       {!searching && searchError && (
-        <p className="text-sm text-text-primary mt-3" data-testid="follow-search-error">
+        <p className="text-sm text-text-primary mt-1" data-testid="follow-search-error">
           Couldn&apos;t load suggestions.
         </p>
       )}
 
       {/* Selected teams */}
       {selected.length > 0 && (
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="mt-1.5 flex flex-wrap gap-2">
           {selected.map((team) => (
             <span
               key={team.id}

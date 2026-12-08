@@ -207,6 +207,7 @@ async def _gather_digest_candidates(session, redis, *, pool_size=CANDIDATE_POOL_
                 volume_24h=float(m.volume_24h) if m.volume_24h is not None else None,
                 category=m.llm_sport_category,
                 dedup_key=m.canonical_market_key or m.group_id or m.name,
+                resolution_date=m.resolution_date,
             )
         )
     return candidates

@@ -12,6 +12,11 @@ import {
   type CardDownReason,
   type CardVote,
 } from "@/lib/guess/api";
+import {
+  clearFailedCardRating,
+  enqueueFailedCardRating,
+  flushPendingCardRatings,
+} from "@/lib/guess/ratingRetry";
 import { scrollExpandedChoicesIntoView } from "@/lib/guess/revealIntoView";
 
 export default function CardRatingBar({
@@ -25,10 +30,16 @@ export default function CardRatingBar({
 }) {
   const [votes, setVotes] = useState<Record<string, CardVote>>({});
   const [reasons, setReasons] = useState<Record<string, CardDownReason>>({});
+  const [quietDismissed, setQuietDismissed] = useState<Record<string, boolean>>({});
   const barRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollRef = useRef(false);
 
   const key = `${day}:${cardId}`;
+
+  useEffect(() => {
+    if (skipNetwork) return;
+    void flushPendingCardRatings(day);
+  }, [cardId, day, skipNetwork]);
 
   const currentVote = useMemo<CardVote | null>(() => {
     const local = votes[key];
@@ -41,35 +52,57 @@ export default function CardRatingBar({
     return reasons[key] ?? loadCardDownReason(day, cardId);
   }, [cardId, day, key, reasons]);
 
+  const isQuietDismissed = Boolean(quietDismissed[key]);
+
   const handleVote = useCallback(
     (vote: CardVote) => {
       if (currentVote !== null) return;
-      saveCardVote(day, cardId, "card", vote);
       if (vote === "down") {
         pendingScrollRef.current = true;
       }
       setVotes((prev) => ({ ...prev, [key]: vote }));
-      if (!skipNetwork) {
-        void submitCardRating({ day, cardId, target: "card", vote }).catch(() => {});
+      if (skipNetwork) {
+        saveCardVote(day, cardId, "card", vote);
+        return;
       }
+      void submitCardRating({ day, cardId, target: "card", vote })
+        .then(() => {
+          saveCardVote(day, cardId, "card", vote);
+          clearFailedCardRating(day, cardId, "card");
+        })
+        .catch(() => {
+          enqueueFailedCardRating({ day, cardId, target: "card", vote });
+        });
     },
     [cardId, currentVote, day, key, skipNetwork],
   );
 
   const handleReason = useCallback(
     (reason: CardDownReason) => {
-      if (currentVote !== "down" || currentReason !== null) return;
-      saveCardDownReason(day, cardId, reason);
-      setReasons((prev) => ({ ...prev, [key]: reason }));
-      if (!skipNetwork) {
-        void submitCardRating({ day, cardId, target: "card", vote: "down", reason }).catch(() => {});
+      if (currentVote !== "down" || currentReason !== null || isQuietDismissed) return;
+      if (skipNetwork) {
+        saveCardVote(day, cardId, "card", "down");
+        saveCardDownReason(day, cardId, reason);
+        setReasons((prev) => ({ ...prev, [key]: reason }));
+        return;
       }
+      void submitCardRating({ day, cardId, target: "card", vote: "down", reason })
+        .then(() => {
+          saveCardVote(day, cardId, "card", "down");
+          saveCardDownReason(day, cardId, reason);
+          clearFailedCardRating(day, cardId, "card");
+          setReasons((prev) => ({ ...prev, [key]: reason }));
+        })
+        .catch(() => {
+          enqueueFailedCardRating({ day, cardId, target: "card", vote: "down", reason });
+          setQuietDismissed((prev) => ({ ...prev, [key]: true }));
+        });
     },
-    [cardId, currentReason, currentVote, day, key, skipNetwork],
+    [cardId, currentReason, currentVote, day, isQuietDismissed, key, skipNetwork],
   );
 
   useEffect(() => {
-    if (!pendingScrollRef.current || currentVote !== "down" || currentReason !== null) return;
+    if (!pendingScrollRef.current || currentVote !== "down" || currentReason !== null || isQuietDismissed) return;
     pendingScrollRef.current = false;
     const node = barRef.current;
     if (!node) return;
@@ -81,7 +114,7 @@ export default function CardRatingBar({
     }
     scrollExpandedChoicesIntoView(node);
     return undefined;
-  }, [currentReason, currentVote]);
+  }, [currentReason, currentVote, isQuietDismissed]);
 
   if (currentVote === "down" && currentReason !== null) {
     return (
@@ -97,7 +130,7 @@ export default function CardRatingBar({
     );
   }
 
-  if (currentVote === "down") {
+  if (currentVote === "down" && !isQuietDismissed) {
     return (
       <div
         ref={barRef}
