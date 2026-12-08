@@ -195,16 +195,34 @@ final class EventPropsMatrixFinalSheet10486Tests: XCTestCase {
 
     private func sheetLines(_ host: UIViewController, _ name: String) throws -> [String] {
         let sheet = try XCTUnwrap(host.presentedViewController, "\(name): the question sheet is open")
+        sheet.overrideUserInterfaceStyle = .light
         let view = try XCTUnwrap(sheet.view)
-        let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
-            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        let window = try XCTUnwrap(view.window, "\(name): sheet must be attached to a window")
+        let sheetFrameInWindow = view.convert(view.bounds, to: window)
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = true
+        let fullWindow = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(window.bounds)
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
+        let scale = fullWindow.scale
+        let cropRect = CGRect(
+            x: max(0, sheetFrameInWindow.origin.x * scale),
+            y: max(0, sheetFrameInWindow.origin.y * scale),
+            width: min(CGFloat(fullWindow.cgImage?.width ?? 0), sheetFrameInWindow.size.width * scale),
+            height: min(CGFloat(fullWindow.cgImage?.height ?? 0), sheetFrameInWindow.size.height * scale)
+        )
+        let cgImage = try XCTUnwrap(fullWindow.cgImage?.cropping(to: cropRect))
+        let image = UIImage(cgImage: cgImage, scale: scale, orientation: .up)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("props-final-sheet-10486-\(name).png")
         try XCTUnwrap(image.pngData()).write(to: url)
         print("Final sheet rendered evidence (#10486, route-harness data): \(url.path)")
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        try VNImageRequestHandler(cgImage: cgImage).perform([request])
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
 
@@ -224,7 +242,11 @@ final class EventPropsMatrixFinalSheet10486Tests: XCTestCase {
         let feed = Feed(during: try during())
         let host = hostForMeasurement(Presenter(feed: feed))
         host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let window = UIWindow(frame: host.view.frame)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: host.view.frame)
+        window.frame = host.view.frame
+        window.overrideUserInterfaceStyle = .light
+        host.overrideUserInterfaceStyle = .light
         window.rootViewController = host; window.makeKeyAndVisible()
         defer { host.dismiss(animated: false); window.isHidden = true }
         settle(host, 0.3)
