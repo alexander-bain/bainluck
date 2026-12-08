@@ -185,7 +185,7 @@ final class DailyGame12619Tests: XCTestCase {
         vm.advanceClock(by: 45)
         XCTAssertEqual(vm.phase, .playingCard, "703: A must never auto-lock at 30s")
         XCTAssertEqual(vm.cardElapsedSeconds, 45)
-        vm.selectTapOption(1) // wrong pick -> 0 pts
+        vm.selectTapOption(0) // wrong pick (49ers 31% vs Warriors 62%) -> 0 pts
         vm.lockInCurrentAnswer()
         guard case .revealedCard(let revealPastThirty) = vm.phase else {
             return XCTFail("Expected card past 30s to remain answerable")

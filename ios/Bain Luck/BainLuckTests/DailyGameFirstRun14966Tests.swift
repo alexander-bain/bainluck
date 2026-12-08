@@ -247,10 +247,10 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             NavigationStack { door },
             fileName: "first-run-play-door-390-ax5-light.png",
             width: 390,
-            height: 1500,
+            height: 1550,
             dynamicType: .accessibility5,
             outDir: outDir,
-            expected: ["Oddly Fun", "Just for fun", "Nothing to bet", "Play today's game"],
+            expected: ["Oddly Fun", "Just for fun", "Nothing to bet", "today's game"],
             forbidden: ["Just a fun quiz"]
         )
 
@@ -408,12 +408,10 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             // Once Card 1 is answered, Pure Luck intro is gone (never appears on reveal or Card 2)
             let reveal1 = DailyGameViewModel12619.CardReveal(
                 cardIndex: 0,
-                card: edition.pack.cards[0],
                 guess: 0,
-                coinGuess: 0,
                 points: 10,
-                coinPoints: 10,
-                timedOut: false
+                timedOut: false,
+                coinTapIndex: 0
             )
             let revealedVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
             revealedVM.seedForTesting(

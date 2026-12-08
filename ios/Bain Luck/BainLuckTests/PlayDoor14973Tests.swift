@@ -109,7 +109,7 @@ final class PlayDoor14973Tests: XCTestCase {
             view: signedInView,
             fileName: "play-door-signin-signed-in-390-ax5-light.png",
             dynamicType: .accessibility5,
-            height: 2100,
+            height: 2800,
             expectedWords: ["Oddly Fun", "Play today's game", "Keep going: the Rodeo", "Showdown"],
             forbiddenWords: ["Already have an account", "Sign in."],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"

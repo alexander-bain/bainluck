@@ -344,7 +344,68 @@ struct DailyGameView12619: View {
         )
 
         let markSize: CGFloat = dynamicTypeSize.isAccessibilitySize ? 14 : 12
-        let marksView = HStack(alignment: .top, spacing: dynamicTypeSize.isAccessibilitySize ? 10 : 8) {
+        let dotsRow: (Int, Int) -> AnyView = { start, end in
+            AnyView(
+                HStack(spacing: 2) {
+                    ForEach(start..<end, id: \.self) { idx in
+                        let card = pack.cards[idx]
+                        let isPlayed = currentPlayed ? idx <= activeIndex : idx < activeIndex
+                        let isCurrent = !currentPlayed && idx == activeIndex
+                        if isPlayed {
+                            let guess = idx < vm.answers.count ? vm.answers[idx] : nil
+                            let right = DailyGameScoring12619.isCardMarkRight(card, guess: guess)
+                            if right {
+                                ZStack {
+                                    Circle()
+                                        .fill(DS.greenReadable)
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: markSize * 0.62, weight: .bold))
+                                        .foregroundStyle(Color.white)
+                                }
+                                .frame(width: markSize, height: markSize)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityAddTraits(.isStaticText)
+                                .accessibilityLabel(DailyGameCopy12619.cardProgressMarkAccessibilityLabel(cardNumber: idx + 1, state: "right"))
+                                .accessibilityIdentifier("dailyGame12619.progressMark.\(idx + 1)")
+                            } else {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .fill(DS.danger)
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: markSize * 0.62, weight: .bold))
+                                        .foregroundStyle(Color.white)
+                                }
+                                .frame(width: markSize, height: markSize)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityAddTraits(.isStaticText)
+                                .accessibilityLabel(DailyGameCopy12619.cardProgressMarkAccessibilityLabel(cardNumber: idx + 1, state: "missed"))
+                                .accessibilityIdentifier("dailyGame12619.progressMark.\(idx + 1)")
+                            }
+                        } else if isCurrent {
+                            Circle()
+                                .fill(DS.cardBg)
+                                .overlay(Circle().stroke(DS.textPrimary, lineWidth: 2))
+                                .frame(width: markSize, height: markSize)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityAddTraits(.isStaticText)
+                                .accessibilityLabel(DailyGameCopy12619.cardProgressMarkAccessibilityLabel(cardNumber: idx + 1, state: "in play"))
+                                .accessibilityIdentifier("dailyGame12619.progressMark.\(idx + 1)")
+                        } else {
+                            Circle()
+                                .fill(DS.cardBg)
+                                .overlay(Circle().stroke(DS.border, lineWidth: 1))
+                                .frame(width: markSize, height: markSize)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityAddTraits(.isStaticText)
+                                .accessibilityLabel(DailyGameCopy12619.cardProgressMarkAccessibilityLabel(cardNumber: idx + 1, state: "not played yet"))
+                                .accessibilityIdentifier("dailyGame12619.progressMark.\(idx + 1)")
+                        }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+            )
+        }
+        let horizontalMarks = HStack(alignment: .top, spacing: dynamicTypeSize.isAccessibilitySize ? 10 : 8) {
             ForEach(0..<max(1, pack.steps.count), id: \.self) { groupIdx in
                 let start = groupIdx * perRound
                 let end = min(total, start + perRound)
@@ -352,63 +413,7 @@ struct DailyGameView12619: View {
                 let isCurrentStep = groupIdx == stepIdx
                 VStack(alignment: .center, spacing: 3) {
                     if start < end {
-                        HStack(spacing: 2) {
-                            ForEach(start..<end, id: \.self) { idx in
-                                let card = pack.cards[idx]
-                                let isPlayed = currentPlayed ? idx <= activeIndex : idx < activeIndex
-                                let isCurrent = !currentPlayed && idx == activeIndex
-                                if isPlayed {
-                                    let guess = idx < vm.answers.count ? vm.answers[idx] : nil
-                                    let right = DailyGameScoring12619.isCardMarkRight(card, guess: guess)
-                                    if right {
-                                        ZStack {
-                                            Circle()
-                                                .fill(DS.greenReadable)
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: markSize * 0.62, weight: .bold))
-                                                .foregroundStyle(Color.white)
-                                        }
-                                        .frame(width: markSize, height: markSize)
-                                        .accessibilityElement(children: .ignore)
-                                        .accessibilityAddTraits(.isStaticText)
-                                        .accessibilityLabel(DailyGameCopy12619.cardProgressMarkAccessibilityLabel(cardNumber: idx + 1, state: "right"))
-                                        .accessibilityIdentifier("dailyGame12619.progressMark.\(idx + 1)")
-                                    } else {
-                                        ZStack {
-                                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                                .fill(DS.danger)
-                                            Image(systemName: "xmark")
-                                                .font(.system(size: markSize * 0.62, weight: .bold))
-                                                .foregroundStyle(Color.white)
-                                        }
-                                        .frame(width: markSize, height: markSize)
-                                        .accessibilityElement(children: .ignore)
-                                        .accessibilityAddTraits(.isStaticText)
-                                        .accessibilityLabel(DailyGameCopy12619.cardProgressMarkAccessibilityLabel(cardNumber: idx + 1, state: "missed"))
-                                        .accessibilityIdentifier("dailyGame12619.progressMark.\(idx + 1)")
-                                    }
-                                } else if isCurrent {
-                                    Circle()
-                                        .fill(DS.cardBg)
-                                        .overlay(Circle().stroke(DS.textPrimary, lineWidth: 2))
-                                        .frame(width: markSize, height: markSize)
-                                        .accessibilityElement(children: .ignore)
-                                        .accessibilityAddTraits(.isStaticText)
-                                        .accessibilityLabel(DailyGameCopy12619.cardProgressMarkAccessibilityLabel(cardNumber: idx + 1, state: "in play"))
-                                        .accessibilityIdentifier("dailyGame12619.progressMark.\(idx + 1)")
-                                } else {
-                                    Circle()
-                                        .fill(DS.cardBg)
-                                        .overlay(Circle().stroke(DS.border, lineWidth: 1))
-                                        .frame(width: markSize, height: markSize)
-                                        .accessibilityElement(children: .ignore)
-                                        .accessibilityAddTraits(.isStaticText)
-                                        .accessibilityLabel(DailyGameCopy12619.cardProgressMarkAccessibilityLabel(cardNumber: idx + 1, state: "not played yet"))
-                                        .accessibilityIdentifier("dailyGame12619.progressMark.\(idx + 1)")
-                                }
-                            }
-                        }
-                        .accessibilityElement(children: .contain)
+                        dotsRow(start, end)
                     }
 
                     if !groupStepName.isEmpty {
@@ -420,6 +425,30 @@ struct DailyGameView12619: View {
                     }
                 }
             }
+        }
+        let stackedMarks = VStack(alignment: .leading, spacing: 6) {
+            ForEach(0..<max(1, pack.steps.count), id: \.self) { groupIdx in
+                let start = groupIdx * perRound
+                let end = min(total, start + perRound)
+                let groupStepName = pack.steps.indices.contains(groupIdx) ? pack.steps[groupIdx].name : ""
+                let isCurrentStep = groupIdx == stepIdx
+                HStack(spacing: 8) {
+                    if start < end {
+                        dotsRow(start, end)
+                    }
+                    if !groupStepName.isEmpty {
+                        Text(groupStepName)
+                            .font(.caption2.weight(isCurrentStep ? .bold : .medium))
+                            .foregroundStyle(isCurrentStep ? DS.textPrimary : DS.textSecondaryReadable)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+        }
+        let marksView = ViewThatFits(in: .horizontal) {
+            horizontalMarks
+            stackedMarks
         }
         .accessibilityElement(children: .contain)
         let labelView = Text(stepLabel)
