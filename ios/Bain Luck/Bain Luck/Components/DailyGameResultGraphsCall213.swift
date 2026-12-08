@@ -19,11 +19,14 @@ nonisolated struct DailyGameResultGraphPointCall213: Identifiable, Equatable, Se
     let isPureLuck: Bool
 }
 
-/// Deterministic series builder for Call 213, computed directly from the same scoring and
-/// Monte Carlo win-chance helpers used by the live bar above the cards (`DailyGameWinChanceA9`).
+/// Deterministic series builder for Calls 213 and 218, computed directly from the same scoring
+/// and Monte Carlo win-chance helpers used by the live bar above the cards (`DailyGameWinChanceA9`).
+/// Passing `completedCount` builds the exact "so far" prefix for between-step screens and
+/// in-play taps on the scores bar; `nil` builds the full game.
 nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
     let playerName: String
     let totalCards: Int
+    let completedCount: Int
     let perRound: Int
     let roundDividerIndices: [Int]
     let playerPoints: [Int]
@@ -105,11 +108,13 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
         pack: DailyGamePack12619,
         playerAnswers: [Int?],
         playerName: String = "You",
-        coinSliders: [Int?]? = nil
+        coinSliders: [Int?]? = nil,
+        completedCount: Int? = nil
     ) -> DailyGameResultGraphsModelCall213 {
         let trimmedName = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = trimmedName.isEmpty ? "You" : trimmedName
         let total = pack.cards.count
+        let resolvedDone = max(0, min(completedCount ?? total, total))
 
         let paddedPlayer: [Int?] = (0..<total).map { idx in
             idx < playerAnswers.count ? playerAnswers[idx] : nil
@@ -131,10 +136,10 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
 
         var runningPlayer: [Int] = [0]
         var runningCoin: [Int] = [0]
-        runningPlayer.reserveCapacity(total + 1)
-        runningCoin.reserveCapacity(total + 1)
+        runningPlayer.reserveCapacity(resolvedDone + 1)
+        runningCoin.reserveCapacity(resolvedDone + 1)
 
-        for idx in 0..<total {
+        for idx in 0..<resolvedDone {
             let card = pack.cards[idx]
             let playerCardPts = DailyGameScoring12619.pointsFor(card, guess: paddedPlayer[idx])
             let coinCardPts = DailyGameScoring12619.pointsFor(card, guess: coinGuesses[idx])
@@ -155,10 +160,10 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
 
         var playerPct: [Double] = []
         var coinPct: [Double] = []
-        playerPct.reserveCapacity(total + 1)
-        coinPct.reserveCapacity(total + 1)
+        playerPct.reserveCapacity(resolvedDone + 1)
+        coinPct.reserveCapacity(resolvedDone + 1)
 
-        for step in 0...total {
+        for step in 0...resolvedDone {
             let chances = DailyGameWinChanceA9.winChances(
                 pack: pack,
                 entries: [playerEntry, coinEntry],
@@ -171,6 +176,7 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
         return DailyGameResultGraphsModelCall213(
             playerName: resolvedName,
             totalCards: total,
+            completedCount: resolvedDone,
             perRound: pack.perRound,
             roundDividerIndices: dividers,
             playerPoints: runningPlayer,
@@ -182,7 +188,8 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
     }
 }
 
-/// Call 213 stacked post-game result graphs: `Points, card by card` and `Chance of winning, card by card`.
+/// Calls 213 & 218 stacked Daily graphs: `Points, card by card` and `Chance of winning, card by card`
+/// (supports both full-game results and `completedCount` "so far" views between steps or mid-game).
 struct DailyGameResultGraphsViewCall213: View {
     let model: DailyGameResultGraphsModelCall213
 
@@ -190,13 +197,15 @@ struct DailyGameResultGraphsViewCall213: View {
         pack: DailyGamePack12619,
         playerAnswers: [Int?],
         playerName: String = "You",
-        coinSliders: [Int?]? = nil
+        coinSliders: [Int?]? = nil,
+        completedCount: Int? = nil
     ) {
         self.model = DailyGameResultGraphsModelCall213.build(
             pack: pack,
             playerAnswers: playerAnswers,
             playerName: playerName,
-            coinSliders: coinSliders
+            coinSliders: coinSliders,
+            completedCount: completedCount
         )
     }
 

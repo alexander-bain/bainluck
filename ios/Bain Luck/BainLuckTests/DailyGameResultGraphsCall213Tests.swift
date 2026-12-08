@@ -189,6 +189,49 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
         XCTAssertEqual(DailyGameResultGraphsCopyCall213.pureLuckLabel, "Pure Luck")
     }
 
+    func testSoFarSeriesTruncatesAtCompletedCountWhileKeepingFullAxisAndStepParity() throws {
+        let coinTaps: [Int?] = [1, 1, 1, 1, 1, 0, 0, 0, 0, 0, nil, nil, nil, nil, nil]
+        let pack = makeFifteenCardPack(coinTaps: coinTaps)
+        let answers: [Int?] = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+        let full = DailyGameResultGraphsModelCall213.build(pack: pack, playerAnswers: answers)
+
+        for done in [1, 5, 10] {
+            let partial = DailyGameResultGraphsModelCall213.build(
+                pack: pack,
+                playerAnswers: answers,
+                completedCount: done
+            )
+            XCTAssertEqual(partial.completedCount, done)
+            XCTAssertEqual(partial.totalCards, 15)
+            XCTAssertEqual(partial.roundDividerIndices, [5, 10])
+            XCTAssertEqual(partial.playerPoints, Array(full.playerPoints.prefix(done + 1)))
+            XCTAssertEqual(partial.pureLuckPoints, Array(full.pureLuckPoints.prefix(done + 1)))
+            XCTAssertEqual(partial.playerWinChancePct.count, done + 1)
+            XCTAssertEqual(partial.pureLuckWinChancePct.count, done + 1)
+            for idx in 0...done {
+                XCTAssertEqual(partial.playerWinChancePct[idx], full.playerWinChancePct[idx], accuracy: 0.0001)
+                XCTAssertEqual(partial.pureLuckWinChancePct[idx], full.pureLuckWinChancePct[idx], accuracy: 0.0001)
+            }
+        }
+
+        let soFarView = DailyGameResultGraphsViewCall213(
+            pack: pack,
+            playerAnswers: answers,
+            playerName: "Taylor",
+            completedCount: 5
+        )
+        .frame(width: 390)
+        .padding(.vertical, 8)
+        .background(DS.surface)
+
+        #if canImport(UIKit)
+        let renderer = ImageRenderer(content: soFarView)
+        renderer.proposedSize = ProposedViewSize(width: 390, height: nil)
+        renderer.scale = 2.0
+        XCTAssertNotNil(renderer.uiImage)
+        #endif
+    }
+
     func testViewRendersAt390Width() {
         let pack = makeFifteenCardPack()
         let answers: [Int?] = [0, 1, 0, 0, 1, 1, 0, 1, 2, 1, 72, 65, 50, 72, 80]
