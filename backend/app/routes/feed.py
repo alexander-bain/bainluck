@@ -7752,7 +7752,10 @@ async def get_feed(
                 try:
                     feed_items, _ = apply_first_page_grouping_cap(feed_items)
                 except Exception:
-                    pass
+                    logger.debug(
+                        "Discover daily rotation: fallback grouping cap failed",
+                        exc_info=True,
+                    )
                 _previous_at = _record_feed_timing(
                     _timings, _started_at, _previous_at, "daily_rotation_error"
                 )
