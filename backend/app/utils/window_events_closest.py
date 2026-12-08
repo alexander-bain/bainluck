@@ -262,6 +262,40 @@ class _CandidateGame:
     card: dict[str, Any]
 
 
+def _candidate_sport_key(candidate: _CandidateGame) -> str:
+    return str(candidate.card.get("sport") or candidate.card.get("sport_key") or "").strip().lower()
+
+
+def _drop_singleton_league_outlier(
+    candidates: list[_CandidateGame],
+    *,
+    fallback_pool: list[_CandidateGame] | tuple[_CandidateGame, ...] = (),
+    target_count: Optional[int] = None,
+) -> list[_CandidateGame]:
+    """Leave out one odd-league game when all other games share one league."""
+    if len(candidates) < 3:
+        return list(candidates)
+    from collections import Counter
+
+    counts = Counter(_candidate_sport_key(c) for c in candidates)
+    top_sport, top_count = counts.most_common(1)[0]
+    if not top_sport or top_count != len(candidates) - 1:
+        return list(candidates)
+
+    kept = [c for c in candidates if _candidate_sport_key(c) == top_sport]
+    if target_count is not None and len(kept) < target_count:
+        seen_ids = {c.event_id for c in kept}
+        for c in fallback_pool:
+            if c.event_id in seen_ids:
+                continue
+            if _candidate_sport_key(c) == top_sport:
+                kept.append(c)
+                seen_ids.add(c.event_id)
+                if len(kept) >= target_count:
+                    break
+    return kept
+
+
 def select_closest_window_events(
     event_cards: Sequence[Mapping[str, Any]],
     *,
@@ -336,10 +370,19 @@ def select_closest_window_events(
             (("window", f"eligible_{total_eligible}_below_minimum_{required}"),)
         )
 
-    closest = sorted(
+    ranked = sorted(
         eligible,
         key=lambda g: (g.leader_prob, g.commence_iso, g.event_id),
-    )[: int(count)]
+    )
+    closest = _drop_singleton_league_outlier(
+        ranked[: int(count)],
+        fallback_pool=ranked[int(count) :],
+        target_count=int(count),
+    )
+    if len(closest) < 2:
+        return _rc().RoundupRefusal(
+            (("window", f"eligible_{len(closest)}_below_minimum_2"),)
+        )
     shown = sorted(
         closest,
         key=lambda g: (-g.leader_prob, g.commence_iso, g.event_id),
@@ -370,6 +413,8 @@ def select_closest_window_events(
         if footer_template
         else ""
     )
+    if len(shown) != int(count) and footer.startswith(f"The {int(count)} "):
+        footer = f"The {len(shown)} " + footer[len(f"The {int(count)} ") :]
     return _rc().RoundupMembers(members=members, rows=rows, footer=footer)
 
 

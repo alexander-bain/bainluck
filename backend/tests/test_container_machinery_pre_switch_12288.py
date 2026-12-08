@@ -824,3 +824,37 @@ async def test_closeness_to_50_excludes_started_games_and_never_uses_coin_flip_f
         == "matchup_slate"
     )
 
+
+def test_15084_singleton_league_guard_both_ways_in_container_machinery() -> None:
+    """When all but one member share a league, leave the odd game out; keep balanced multi-league groups (#15084)."""
+    nba1 = {"event_id": 1, "sport": "basketball_nba"}
+    nba2 = {"event_id": 2, "sport": "basketball_nba"}
+    nba3 = {"event_id": 3, "sport": "basketball_nba"}
+    nba4 = {"event_id": 4, "sport": "basketball_nba"}
+    ncaab1 = {"event_id": 5, "sport": "basketball_ncaab"}
+    nhl1 = {"event_id": 6, "sport": "icehockey_nhl"}
+    nhl2 = {"event_id": 7, "sport": "icehockey_nhl"}
+
+    # 3 NBA + 1 NCAAB without refill -> 3 NBA
+    assert cm._drop_singleton_league_outlier_events([nba1, nba2, ncaab1, nba3], target_count=4) == [
+        nba1,
+        nba2,
+        nba3,
+    ]
+    # 3 NBA + 1 NCAAB with 4th NBA refill -> 4 NBA
+    assert cm._drop_singleton_league_outlier_events(
+        [nba1, nba2, ncaab1, nba3],
+        fallback_pool=[nba4],
+        target_count=4,
+    ) == [nba1, nba2, nba3, nba4]
+    # 2 NBA + 1 NCAAB -> 2 NBA
+    assert cm._drop_singleton_league_outlier_events([nba1, ncaab1, nba2], target_count=3) == [nba1, nba2]
+    # Balanced 2 NBA + 2 NHL -> keeps all 4
+    assert cm._drop_singleton_league_outlier_events([nba1, nhl1, nba2, nhl2], target_count=4) == [
+        nba1,
+        nhl1,
+        nba2,
+        nhl2,
+    ]
+
+
