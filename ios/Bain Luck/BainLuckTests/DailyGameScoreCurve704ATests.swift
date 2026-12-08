@@ -390,5 +390,383 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
         }
         return parts.joined(separator: " ")
     }
+
+    func testPlaceholderMatchesCurveCardHeightAt390DefaultAndAX5() throws {
+        let model = try XCTUnwrap(DailyGameScoreCurveModel704A.build(
+            source: "random_games",
+            counts: [40: 2_500, 70: 5_000, 100: 2_500],
+            randomGamesCount: 10_000,
+            playerCount: 5,
+            playerScore: 85,
+            possibleTopScore: 150
+        ))
+
+        for size in [DynamicTypeSize.large, DynamicTypeSize.accessibility5] {
+            let realHost = hostForMeasurement(
+                DailyGameScoreCurveCard704A(model: model)
+                    .padding(16)
+                    .frame(width: 390, alignment: .leading)
+                    .environment(\.horizontalSizeClass, .compact),
+                at: size
+            )
+            let placeholderHost = hostForMeasurement(
+                DailyGameScoreCurvePlaceholderCard704A()
+                    .padding(16)
+                    .frame(width: 390, alignment: .leading)
+                    .environment(\.horizontalSizeClass, .compact),
+                at: size
+            )
+            let realHeight = realHost.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude)).height
+            let placeholderHeight = placeholderHost.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude)).height
+            XCTAssertLessThanOrEqual(
+                abs(placeholderHeight - realHeight),
+                2.0,
+                "Placeholder height \(placeholderHeight) diverged from real curve card height \(realHeight) at \(size)"
+            )
+        }
+    }
+
+    func testFinishedScreenHoldsPlaceWhileBoardLoadsAndCollapsesWithoutCurveOrOnError() async throws {
+        let edition = try Self.makeFinishedEdition()
+        let answers: [Int?] = [0, 1, 0, 0, 1, 1, 0, 2, 0, 1, 64, 38, 70, 77, 81]
+        let curve = DailyGamePublicBoardScoreCurve12619(
+            source: "random_games",
+            sampleCount: 10_000,
+            playerCount: 5,
+            playerThreshold: 30,
+            randomGamesCount: 10_000,
+            randomCounts: ["40": 2_500, "70": 5_000, "100": 2_500]
+        )
+
+        let devonEntry = DailyGamePublicBoardEntry12619(entryId: 901, rank: 2, nickname: "Devon", points: 92)
+        let boardWithCurve = DailyGamePublicBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "4M",
+            totalCount: 5,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [devonEntry],
+            me: devonEntry,
+            scoreCurve: curve
+        )
+        let boardWithoutCurve = DailyGamePublicBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "4M",
+            totalCount: 5,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [devonEntry],
+            me: devonEntry,
+            scoreCurve: nil
+        )
+
+        // 1) Loading -> loaded with curve holds `backTomorrowCard` in place (<= 2pt).
+        do {
+            let suiteName = "ScoreCurvePlaceholder.Hold.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
+
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            let groupVM = DailyGameGroupBoardViewModel12619(
+                loader: { _, _ in throw URLError(.cannotLoadFromNetwork) },
+                submitter: { _, _ in throw URLError(.cannotLoadFromNetwork) }
+            )
+
+            var loaderContinuation: CheckedContinuation<DailyGamePublicBoardResponse12619, Error>?
+            let pubVM = DailyGamePublicBoardViewModel12619 { _, _, _, _ in
+                try await withCheckedThrowingContinuation { cont in
+                    loaderContinuation = cont
+                }
+            }
+
+            let root = NavigationStack {
+                DailyGameView12619(
+                    vm: vm,
+                    isSignedIn: false,
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    boardAutoSender: DailyGameBoardAutoSenderCall211(
+                        store: store,
+                        tracker: tracker,
+                        submitter: { _, _ in throw URLError(.cannotLoadFromNetwork) }
+                    )
+                )
+            }
+            .frame(width: 390, height: 844, alignment: .top)
+            .background(DS.surface)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.colorScheme, .light)
+
+            let host = hostForMeasurement(root, at: .large)
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            host.traitOverrides.horizontalSizeClass = .compact
+            host.traitOverrides.preferredContentSizeCategory = .large
+
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let window: UIWindow
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                window = UIWindow(windowScene: scene)
+            } else {
+                window = UIWindow(frame: bounds)
+            }
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.frame = bounds
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            for _ in 0..<12 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 25_000_000)
+                if case .loading = pubVM.state, loaderContinuation != nil {
+                    break
+                }
+            }
+            for _ in 0..<6 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+
+            let loadingBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
+            XCTAssertFalse(Self.accessibilityText(in: host).contains("of 10,000 random games"))
+            if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_704A_PLACEHOLDER_DIR"], !outDir.isEmpty {
+                let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+                try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                let fmt = UIGraphicsImageRendererFormat()
+                fmt.scale = 2.0
+                let img = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
+                    if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+                        window.layer.render(in: ctx.cgContext)
+                    }
+                }
+                try XCTUnwrap(img.pngData()).write(to: dirURL.appendingPathComponent("704a-placeholder-loading-390.png"))
+            }
+
+            loaderContinuation?.resume(returning: boardWithCurve)
+            loaderContinuation = nil
+            for _ in 0..<12 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 25_000_000)
+                if case .loaded = pubVM.state {
+                    break
+                }
+            }
+            for _ in 0..<6 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+
+            let loadedBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
+            XCTAssertTrue(Self.accessibilityText(in: host).contains("of 10,000 random games"))
+            if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_704A_PLACEHOLDER_DIR"], !outDir.isEmpty {
+                let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+                let fmt = UIGraphicsImageRendererFormat()
+                fmt.scale = 2.0
+                let img = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
+                    if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+                        window.layer.render(in: ctx.cgContext)
+                    }
+                }
+                try XCTUnwrap(img.pngData()).write(to: dirURL.appendingPathComponent("704a-placeholder-loaded-390.png"))
+            }
+            XCTAssertLessThanOrEqual(
+                abs(loadedBackFrame.minY - loadingBackFrame.minY),
+                2.0,
+                "backTomorrowCard shifted from \(loadingBackFrame.minY) to \(loadedBackFrame.minY) when score curve arrived"
+            )
+        }
+
+        // 2) Loading -> loaded without curve, and Loading -> failed: placeholder closes cleanly.
+        for outcome in [Result<DailyGamePublicBoardResponse12619, Error>.success(boardWithoutCurve), .failure(URLError(.timedOut))] {
+            let suiteName = "ScoreCurvePlaceholder.Collapse.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
+
+            let store = DailyGameGroupStore12619(defaults: defaults)
+            let groupVM = DailyGameGroupBoardViewModel12619(
+                loader: { _, _ in throw URLError(.cannotLoadFromNetwork) },
+                submitter: { _, _ in throw URLError(.cannotLoadFromNetwork) }
+            )
+
+            var loaderContinuation: CheckedContinuation<DailyGamePublicBoardResponse12619, Error>?
+            let pubVM = DailyGamePublicBoardViewModel12619 { _, _, _, _ in
+                try await withCheckedThrowingContinuation { cont in
+                    loaderContinuation = cont
+                }
+            }
+
+            let root = NavigationStack {
+                DailyGameView12619(
+                    vm: vm,
+                    isSignedIn: false,
+                    groupBoardVM: groupVM,
+                    groupStore: store,
+                    publicBoardVM: pubVM,
+                    boardAutoSender: DailyGameBoardAutoSenderCall211(
+                        store: store,
+                        tracker: tracker,
+                        submitter: { _, _ in throw URLError(.cannotLoadFromNetwork) }
+                    )
+                )
+            }
+            .frame(width: 390, height: 844, alignment: .top)
+            .background(DS.surface)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.colorScheme, .light)
+
+            let host = hostForMeasurement(root, at: .large)
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            host.traitOverrides.horizontalSizeClass = .compact
+            host.traitOverrides.preferredContentSizeCategory = .large
+
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let window: UIWindow
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                window = UIWindow(windowScene: scene)
+            } else {
+                window = UIWindow(frame: bounds)
+            }
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.frame = bounds
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            for _ in 0..<12 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 25_000_000)
+                if case .loading = pubVM.state, loaderContinuation != nil {
+                    break
+                }
+            }
+            for _ in 0..<6 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            let loadingBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
+
+            switch outcome {
+            case .success(let resp):
+                loaderContinuation?.resume(returning: resp)
+            case .failure(let err):
+                loaderContinuation?.resume(throwing: err)
+            }
+            loaderContinuation = nil
+            for _ in 0..<12 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 25_000_000)
+                if case .loading = pubVM.state { continue }
+                break
+            }
+            for _ in 0..<6 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+
+            let collapsedBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
+            XCTAssertFalse(Self.accessibilityText(in: host).contains("of 10,000 random games"))
+            XCTAssertLessThan(
+                collapsedBackFrame.minY,
+                loadingBackFrame.minY - 120.0,
+                "Placeholder did not close when board finished without a curve or failed: before=\(loadingBackFrame.minY), after=\(collapsedBackFrame.minY)"
+            )
+        }
+    }
+
+    private static func accessibilityFrame(matchingText text: String, in root: NSObject) -> CGRect? {
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if let label = current.accessibilityLabel, label.contains(text) {
+                if let view = current as? UIView {
+                    return view.convert(view.bounds, to: view.window)
+                }
+                return current.accessibilityFrame
+            }
+            for child in accessibilityChildren(of: current) {
+                let id = ObjectIdentifier(child)
+                if visited.insert(id).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func makeFinishedEdition() throws -> DailyGameEdition12619 {
+        let json = """
+        {
+          "day": "2026-12-07",
+          "today_day": "2026-12-07",
+          "is_today": true,
+          "edition_code": "4M",
+          "frozen_at": "2026-12-07T14:00:00Z",
+          "pack": {
+            "id": "2026-12-07",
+            "code": "4M",
+            "asOf": "Mon Dec 7, 6:00 AM PT",
+            "perRound": 5,
+            "steps": [
+              {"name": "Easy", "how": "Pick higher or lower."},
+              {"name": "Medium", "how": "Pick one of four."},
+              {"name": "Hard", "how": "Slide to the number."}
+            ],
+            "coinTaps": [0, 1, 0, 1, 0, 2, 1, 0, 3, 1, null, null, null, null, null],
+            "topics": ["Sports", "Stars", "Odd stuff"],
+            "cards": [
+              {"id":"e1","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"⚽","extras":["🥅"],"prompt":"Home side wins opening match","short":"Home opener","context":"Fixture line.","answer":24},
+              {"id":"e2","kind":"versus","flavor":"versus","ours":true,"topic":"Sports","emoji":"🏀","prompt":"Which is more likely?","short":"A or B","context":"Season projections.","options":[{"label":"Team A wins","short":"Team A","emoji":"🏀","percent":31},{"label":"Team B wins","short":"Team B","emoji":"⚾","percent":62}]},
+              {"id":"e3","kind":"side","flavor":"side","ours":false,"topic":"Odd stuff","emoji":"🛰️","extras":["🚀"],"prompt":"Launch occurs before Friday","short":"Rocket launch","context":"Manifest.","answer":12},
+              {"id":"e4","kind":"versus","flavor":"versus","ours":true,"topic":"Stars","emoji":"🎬","prompt":"Which happens first?","short":"Film vs Show","context":"Box office.","options":[{"label":"Film tops $100M","short":"Film","emoji":"🍿","percent":70},{"label":"Show wins award","short":"Show","emoji":"🏆","percent":18}]},
+              {"id":"e5","kind":"side","flavor":"side","ours":false,"topic":"Stars","emoji":"🎵","extras":["🎤"],"prompt":"Tour opens in June","short":"Summer tour","context":"Schedule.","answer":74},
+              {"id":"m1","kind":"four","flavor":"four","ours":false,"topic":"Sports","emoji":"⛳","extras":["🏆"],"prompt":"Player wins tournament","short":"Golf open","context":"Odds.","answer":15,"options":[7,15,28,42]},
+              {"id":"m2","kind":"leader","flavor":"leader","ours":false,"topic":"Sports","emoji":"🏈","prompt":"Pick the conference favorite","short":"Favorite","context":"Odds.","independent":false,"options":[{"label":"North","short":"North","emoji":"🔴","percent":32},{"label":"South","short":"South","emoji":"🔵","percent":26},{"label":"East","short":"East","emoji":"🟣","percent":18},{"label":"West","short":"West","emoji":"🟠","percent":11}]},
+              {"id":"m3","kind":"four","flavor":"four","ours":false,"topic":"Odd stuff","emoji":"❄️","extras":["🌡️"],"prompt":"First snow before month end","short":"First snow","context":"Forecast.","answer":68,"options":[35,51,68,84]},
+              {"id":"m4","kind":"leader","flavor":"leader","ours":false,"topic":"Stars","emoji":"📺","prompt":"Highest rated finale","short":"Finale","context":"Ratings.","independent":false,"options":[{"label":"One","short":"One","emoji":"⭐","percent":41},{"label":"Two","short":"Two","emoji":"🌙","percent":24},{"label":"Three","short":"Three","emoji":"🎬","percent":19},{"label":"Four","short":"Four","emoji":"🎭","percent":10}]},
+              {"id":"m5","kind":"four","flavor":"four","ours":false,"topic":"Odd stuff","emoji":"🚆","extras":["🗺️"],"prompt":"Ridership exceeds target","short":"Transit","context":"Report.","answer":21,"options":[9,21,36,52]},
+              {"id":"h1","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"🏒","extras":["🥅"],"prompt":"Home club reaches playoffs","short":"Playoffs","context":"Standings.","answer":64,"roastHigh":"Bullish.","roastLow":"Conservative."},
+              {"id":"h2","kind":"chance","flavor":"straight","ours":false,"topic":"Odd stuff","emoji":"⚡","extras":["🔋"],"prompt":"Grid share tops 12%","short":"Grid share","context":"Quarterly data.","answer":38,"roastHigh":"Optimistic.","roastLow":"Cautious."},
+              {"id":"h3","kind":"chance","flavor":"straight","ours":false,"topic":"Stars","emoji":"🎮","extras":["📀"],"prompt":"Game ships 10M copies","short":"10M copies","context":"Tracking.","answer":73,"roastHigh":"Confident.","roastLow":"Reserved."},
+              {"id":"h4","kind":"chance","flavor":"straight","ours":false,"topic":"Sports","emoji":"⚾","extras":["🏟️"],"prompt":"Club repeats division title","short":"Division title","context":"Projection.","answer":77,"roastHigh":"Steady.","roastLow":"Longshot take."},
+              {"id":"h5","kind":"chance","flavor":"straight","ours":false,"topic":"Odd stuff","emoji":"🌧️","extras":["☔"],"prompt":"Rain measured Friday","short":"Friday rain","context":"Forecast.","answer":81,"roastHigh":"Likely wet.","roastLow":"Dry bet."}
+            ]
+          }
+        }
+        """
+        let data = try XCTUnwrap(json.data(using: .utf8))
+        return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
+    }
     #endif
 }
