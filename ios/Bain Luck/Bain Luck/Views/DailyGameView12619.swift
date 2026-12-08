@@ -23,6 +23,7 @@ struct DailyGameView12619: View {
     @StateObject private var cardRatingController: DailyGameCardRatingController15018
     private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
+    private let boardAutoSender: DailyGameBoardAutoSenderCall211
 
     @Environment(\.followManager295A) private var followManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -78,7 +79,9 @@ struct DailyGameView12619: View {
         crownSwitch: DailyGameWinnerCrownSwitch640A = .shared,
         publicBoardVM: DailyGamePublicBoardViewModel12619? = nil,
         boardReportController: DailyGameBoardReportController15010? = nil,
-        cardRatingController: DailyGameCardRatingController15018? = nil
+        cardRatingController: DailyGameCardRatingController15018? = nil,
+        boardAutoSender: DailyGameBoardAutoSenderCall211? = nil,
+        initialShowInPlayGraphsCall218: Bool = false
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -97,9 +100,11 @@ struct DailyGameView12619: View {
         self._cardRatingController = StateObject(wrappedValue: cardRatingController ?? DailyGameCardRatingController15018())
         self.groupStore = groupStore
         self.crownSwitch = crownSwitch
+        self.boardAutoSender = boardAutoSender ?? DailyGameBoardAutoSenderCall211(store: groupStore)
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
         self._savedBoardNameState = State(initialValue: groupStore.boardName)
         self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
+        self._showInPlayGraphsCall218 = State(initialValue: initialShowInPlayGraphsCall218)
     }
 
     var body: some View {
@@ -2170,24 +2175,45 @@ struct DailyGameView12619: View {
     }
 
     @MainActor
-    private func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
+    func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
         guard !vm.isPracticeReplay else { return }
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
-        let result = await groupBoardVM.autoAddFinishedScore(
+        let outcome = await boardAutoSender.sendFinishedGame(
             dayPT: dayPT,
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
-            incomingGroupCode: incoming,
-            store: groupStore
+            incomingGroupCode: incoming
         )
-        keptGroupCodeState = result.groupCode
-        activeBoardNicknameState = result.nickname
+
+        let syncedCode: String
+        let syncedNickname: String?
+        let explicitEntryId: Int?
+        switch outcome {
+        case .sent(let code, let nickname, let entryId):
+            syncedCode = code
+            syncedNickname = nickname
+            explicitEntryId = entryId
+        case .alreadySent(let code, let nickname):
+            syncedCode = code
+            syncedNickname = nickname
+            explicitEntryId = nil
+        case .skippedIncomplete, .skippedNoSavedGame, .failed:
+            return
+        }
+
+        keptGroupCodeState = syncedCode
+        activeBoardNicknameState = syncedNickname
         canReloadExistingBoard = true
-        lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
+        lastLoadedBoardKey = "\(syncedCode)|\(dayPT)"
+        await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
         syncWinnerCrownFromLoadedBoard()
-        await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
+        await publicBoardVM.load(
+            day: dayPT,
+            page: 1,
+            entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
+        )
     }
 
     @MainActor
