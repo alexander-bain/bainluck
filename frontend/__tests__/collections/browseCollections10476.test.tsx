@@ -429,7 +429,7 @@ describe("#12090 desktop and phone Browse retain hubs without collection entries
     forceOpen.value = false;
     for (const html of [renderToStaticMarkup(<DesktopNav />), renderToStaticMarkup(<BottomNav />)]) {
       expect(hrefsIn(html).filter((h) => h.startsWith("/collections/"))).toEqual([]);
-      expect(hrefsIn(html)).toEqual(["/", "/sports", "/guess", "/my-stuff"]);
+      expect(hrefsIn(html)).toEqual(["/", "/sports", "/guess/start", "/my-stuff"]);
       expect(html).toContain('aria-expanded="false"');
       expect(html).not.toContain("aria-controls");
     }

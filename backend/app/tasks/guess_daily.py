@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
@@ -26,6 +27,7 @@ from app.utils.guess_daily import (
 )
 from app.utils.guess_daily_writer import (
     collect_all_played_fingerprints,
+    is_candidate_load_statement_timeout,
     load_candidate_markets_for_writer,
     write_guess_daily_day,
 )
@@ -46,6 +48,8 @@ async def run_write_guess_daily_cards(
     target_day: Optional[date] = None,
     client: Any = None,
     second_look_client: Any = None,
+    candidate_load_max_attempts: int = 2,
+    candidate_load_retry_delay_s: float = 5.0,
 ) -> dict[str, Any]:
     """Write and stage tomorrow's PT /guess card draft under #14482 (574: A)."""
     now = now_utc or datetime.now(timezone.utc)
@@ -132,11 +136,78 @@ async def run_write_guess_daily_cards(
 
     try:
         # Point 5: read candidates & played claims, close DB session, THEN call model.
-        async with get_task_session() as db:
-            played_fps = await collect_all_played_fingerprints(db, day)
-            candidates, market_details = await load_candidate_markets_for_writer(
-                db, reference_time=now, target_day=day, played_fps=played_fps
-            )
+        max_attempts = max(1, int(candidate_load_max_attempts))
+        for attempt in range(1, max_attempts + 1):
+            try:
+                async with get_task_session() as db:
+                    played_fps = await collect_all_played_fingerprints(db, day)
+                    candidates, market_details = await load_candidate_markets_for_writer(
+                        db, reference_time=now, target_day=day, played_fps=played_fps
+                    )
+                break
+            except Exception as exc:
+                if not is_candidate_load_statement_timeout(exc):
+                    raise
+                if attempt < max_attempts:
+                    logger.warning(
+                        "write_guess_daily_cards candidate load statement_timeout for %s PT (attempt %d/%d); retrying in %.1fs",
+                        day.isoformat(),
+                        attempt,
+                        max_attempts,
+                        candidate_load_retry_delay_s,
+                    )
+                    if candidate_load_retry_delay_s > 0:
+                        await asyncio.sleep(candidate_load_retry_delay_s)
+                    continue
+
+                reason = "candidate_load_statement_timeout"
+                load_timeout_metrics: dict[str, Any] = {
+                    "stopped_reason": reason,
+                    "cards_written": 0,
+                    "spares_written": 0,
+                    "our_cards_count": "not measured",
+                    "plain_restatement_share": "not measured",
+                    "llm_calls": 0,
+                    "writer_prompt_tokens": 0,
+                    "writer_completion_tokens": 0,
+                    "writer_total_tokens": 0,
+                    "writer_cost_usd": 0.0,
+                    "second_look_prompt_tokens": 0,
+                    "second_look_completion_tokens": 0,
+                    "second_look_total_tokens": 0,
+                    "second_look_cost_usd": 0.0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                }
+                logger.error(
+                    "write_guess_daily_cards FAILED for %s PT: reason=%s (after %d attempts)",
+                    day.isoformat(),
+                    reason,
+                    max_attempts,
+                )
+                try:
+                    async with get_task_session() as db:
+                        await stage_written_daily_failure(
+                            db,
+                            day,
+                            reason=reason,
+                            written_at=now,
+                            writer_metrics=load_timeout_metrics,
+                        )
+                except Exception as stage_exc:
+                    logger.warning(
+                        "write_guess_daily_cards could not stage failure row for %s PT (%s)",
+                        day.isoformat(),
+                        type(stage_exc).__name__,
+                    )
+                return {
+                    "terminal": "failed",
+                    "reason": reason,
+                    "target_day": day.isoformat(),
+                    **load_timeout_metrics,
+                }
 
         day_entry, metrics = await write_guess_daily_day(
             target_day=day,

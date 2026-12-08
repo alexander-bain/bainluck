@@ -245,7 +245,8 @@ async def test_two_stage_writer_end_to_end_scopes_write_to_plan_and_logs_calls_c
 
         assert len(choose_reqs) == 1
         assert choose_reqs[0]["body"]["max_tokens"] == 64_000
-        assert choose_reqs[0]["body"]["output_config"] == {"effort": "max"}
+        assert choose_reqs[0]["body"]["output_config"] == {"effort": "high"}
+        assert all((r["body"].get("output_config") or {}).get("effort") != "max" for r in [*choose_reqs, *write_reqs])
         choose_pool_ids = {int(c["id"]) for c in choose_reqs[0]["user"]["candidates"]}
         assert decoy_ids <= choose_pool_ids
 
@@ -298,7 +299,7 @@ async def test_choose_cutoff_retries_once_at_high_then_ends_cleanly_call187(capl
     plan_by_step = _plan_from_cards(sample, cands)
     http_lib = _anthropic_http_lib()
 
-    # Case 1: max cut off -> retries once at high -> high returns plan -> completes!
+    # Case 1: high cut off -> retries once at medium -> medium returns plan -> completes! Never sends max.
     choose_efforts_1: list[str] = []
 
     def _transport_retry_succeeds(request):
@@ -307,7 +308,7 @@ async def test_choose_cutoff_retries_once_at_high_then_ends_cleanly_call187(capl
         if user_payload.get("stage") == "choose":
             eff = body["output_config"]["effort"]
             choose_efforts_1.append(eff)
-            if eff == "max":
+            if eff == "high":
                 return http_lib.Response(
                     200,
                     headers={"content-type": "text/event-stream; charset=utf-8"},
@@ -340,11 +341,11 @@ async def test_choose_cutoff_retries_once_at_high_then_ends_cleanly_call187(capl
             today=date(2025, 6, 15),
         )
     assert entry1 is not None
-    assert choose_efforts_1 == ["max", "high"]
+    assert choose_efforts_1 == ["high", "medium"]
     assert metrics1["choose_calls"] == 2
     assert any("thinking_chars=21" in r.getMessage() and "answer_chars=0" in r.getMessage() and "stop_reason=max_tokens" in r.getMessage() for r in caplog.records)
 
-    # Case 2: BOTH max and high cut off -> stops cleanly after 2 choose calls and 0 write calls.
+    # Case 2: BOTH high and medium cut off -> stops cleanly after 2 choose calls and 0 write calls.
     choose_efforts_2: list[str] = []
 
     def _transport_both_cutoff(request):
@@ -372,7 +373,7 @@ async def test_choose_cutoff_retries_once_at_high_then_ends_cleanly_call187(capl
         today=date(2025, 6, 15),
     )
     assert entry2 is None
-    assert choose_efforts_2 == ["max", "high"]
+    assert choose_efforts_2 == ["high", "medium"]
     assert metrics2["choose_calls"] == 2
     assert metrics2["write_calls"] == 0
     assert metrics2["stopped_reason"] == "cut off before any plan was written"
@@ -479,7 +480,7 @@ async def test_write_stage_steps_down_to_high_on_empty_cutoff_and_keeps_high_for
             )
         step = up["step"]
         seen_requests.append(("write", step, effort, max_tok))
-        if step == "easy" and effort == "max":
+        if step == "easy" and effort == "high":
             return SimpleNamespace(
                 stop_reason="max_tokens",
                 content=[],
@@ -508,15 +509,15 @@ async def test_write_stage_steps_down_to_high_on_empty_cutoff_and_keeps_high_for
     assert metrics["write_calls"] == 4
     write_reqs = [(step, eff, tok) for stg, step, eff, tok in seen_requests if stg == "write"]
     assert write_reqs[:2] == [
-        ("easy", "max", 24_000),
         ("easy", "high", 24_000),
+        ("easy", "medium", 24_000),
     ]
     assert set(write_reqs[2:]) == {
-        ("medium", "high", 28_000),
-        ("hard", "high", 24_000),
+        ("medium", "medium", 28_000),
+        ("hard", "medium", 24_000),
     }
 
-    # If the retry at high also cuts off with no card, end cleanly with its reason.
+    # If the retry at medium also cuts off with no card, end cleanly with its reason.
     def _always_empty_write(**kwargs):
         up = json.loads(kwargs["messages"][-1]["content"])
         if up.get("stage") == "choose":
@@ -587,7 +588,7 @@ async def test_post_15_card_spare_cap_and_twice_refused_market_block_call187():
         source={"market_id": 900092, "outcome_name": "Yes"},
     )
 
-    # Case 1: un-refused spare markets on medium get AT MOST ONE spare write call at effort='high' after 15 primaries.
+    # Case 1: un-refused spare markets on medium get AT MOST ONE spare write call at effort='medium' after 15 primaries.
     write_reqs_1: list[tuple[str, str, list[int]]] = []
 
     def _case1_create(**kwargs):
@@ -629,7 +630,7 @@ async def test_post_15_card_spare_cap_and_twice_refused_market_block_call187():
     assert metrics1["cards_written"] == 15
     assert metrics1["write_calls"] == 4
     assert write_reqs_1[3][0] == "medium"
-    assert write_reqs_1[3][1] == "high"
+    assert write_reqs_1[3][1] == "medium"
     assert write_reqs_1[3][2] == [900091, 900092]
 
     # Case 2: if those two spare markets were ALREADY refused during medium's initial write, 0 spare calls happen.
@@ -745,7 +746,7 @@ async def test_choose_max_to_high_retry_fits_under_12_dollar_job_budget_call187(
         up = json.loads(kwargs["messages"][-1]["content"])
         effort = (kwargs.get("output_config") or {}).get("effort", "")
         if up.get("stage") == "choose":
-            if effort == "max":
+            if effort == "high":
                 return SimpleNamespace(
                     stop_reason="max_tokens",
                     content=[],

@@ -20,7 +20,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
-import StartPage from "@/app/guess/start/page";
+import StartPage from "@/app/guess/start/StartPageClient";
 import { pacificTodayPackId } from "@/lib/guess/storage";
 
 jest.mock("@/hooks", () => ({
@@ -174,11 +174,12 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "start-today")?.textContent).toBe("Play today's game");
       expect(byTestId(host, "start-more-ways")).toBeUndefined();
       expect(byTestId(host, "start-open-more")).toBeUndefined();
-      expect(host.textContent).not.toMatch(/Rodeo|Showdown|Other ways to play|Sign in/);
+      expect(host.textContent).not.toMatch(/Rodeo|Showdown|Other ways to play/);
       expect(host.textContent).toContain("Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
       expect(host.textContent).toContain("Nothing to bet, nothing to buy.");
       expect(host.textContent).not.toContain("Just a fun quiz.");
       expect(host.textContent).toContain("Free. No account. A new set every day.");
+      expect(byTestId(host, "start-existing-account-sign-in")?.textContent).toBe("Already have an account? Sign in.");
     });
 
     it("after today's game, a person not signed in sees the two games marked 'Sign in', and today's game together unmarked", async () => {
@@ -196,6 +197,17 @@ describe("the first screen under 674: A", () => {
       mockAuth = auth({ isAuthenticated: true });
       await mount(<StartPage />);
       expect(byTestId(host, "start-way-rodeo")).toBeDefined();
+      expect(byTestId(host, "start-way-rodeo-sign-in")).toBeUndefined();
+      expect(byTestId(host, "start-way-showdown-sign-in")).toBeUndefined();
+    });
+
+    it("Call 210: before today's game is played, a signed-in person sees the Rodeo and Showdown on /guess/start while signed out stays unchanged", async () => {
+      mockAuth = auth({ isAuthenticated: true });
+      await mount(<StartPage />);
+      expect(byTestId(host, "start-today")?.textContent).toBe("Play today's game");
+      expect(byTestId(host, "start-more-ways")).toBeDefined();
+      expect(byTestId(host, "start-way-rodeo")).toBeDefined();
+      expect(byTestId(host, "start-way-showdown")).toBeDefined();
       expect(byTestId(host, "start-way-rodeo-sign-in")).toBeUndefined();
       expect(byTestId(host, "start-way-showdown-sign-in")).toBeUndefined();
     });

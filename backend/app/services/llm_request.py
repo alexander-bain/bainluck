@@ -449,6 +449,47 @@ def _retry_delay(attempt: int, exc: Any) -> float:
     return random.uniform(0, min(BACKOFF_CAP_S, BACKOFF_BASE_S * (2 ** attempt)))
 
 
+def _extract_advisor_tool_spec(extra: dict[str, Any]) -> tuple[Optional[str], int, int]:
+    """Return ``(advisor_model, max_uses, advisor_max_tokens)`` if an ``advisor_20260301`` tool is attached."""
+    raw_tools = extra.get("tools")
+    if not isinstance(raw_tools, (list, tuple)):
+        return None, 0, 0
+    for tool in raw_tools:
+        if isinstance(tool, dict) and tool.get("type") == "advisor_20260301":
+            adv_model = tool.get("model") or None
+            try:
+                max_uses = max(0, int(tool.get("max_uses", 1) or 0))
+            except (TypeError, ValueError):
+                max_uses = 1
+            try:
+                adv_max_tokens = max(0, int(tool.get("max_tokens", 0) or 0))
+            except (TypeError, ValueError):
+                adv_max_tokens = 0
+            return adv_model, max_uses, adv_max_tokens
+    return None, 0, 0
+
+
+def _call_upper_bound_usd(
+    model: str,
+    messages: list,
+    max_output_tokens: int,
+    extra: dict[str, Any],
+) -> float:
+    """Upper bound on call cost including attached ``advisor_20260301`` reads and outputs."""
+    bound = cost_upper_bound_usd(model, messages, max_output_tokens)
+    advisor_model, max_uses, adv_max_tokens = _extract_advisor_tool_spec(extra)
+    if advisor_model and max_uses > 0:
+        adv_spec = MODELS.get(advisor_model)
+        adv_in_per_m = adv_spec.input_per_m if adv_spec is not None else 0.0
+        exec_output_bound = max(0, int(max_output_tokens))
+        # Each advisor invocation reads the prompt plus what the executor writes.
+        bound += max_uses * (
+            cost_upper_bound_usd(advisor_model, messages, adv_max_tokens)
+            + (exec_output_bound * adv_in_per_m) / 1_000_000
+        )
+    return bound
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -456,6 +497,40 @@ def _utc_now() -> datetime:
 # --------------------------------------------------------------------------
 # The one entry point
 # --------------------------------------------------------------------------
+
+
+def _merge_stream_delta_usage(response: Any, last_delta_usage: Any) -> None:
+    """Carry ``message_delta.usage`` breakdown (e.g. ``iterations``) onto ``response.usage`` (Call 209)."""
+    if last_delta_usage is None:
+        return
+    final_usage = getattr(response, "usage", None)
+    if final_usage is None:
+        try:
+            setattr(response, "usage", last_delta_usage)
+        except Exception as exc:
+            logger.warning("llm_stream_usage_carry_failed key=usage err=%s", type(exc).__name__)
+        return
+    extra_items: dict[str, Any] = {}
+    if isinstance(last_delta_usage, dict):
+        extra_items.update(last_delta_usage)
+    else:
+        model_extra = getattr(last_delta_usage, "model_extra", None)
+        if isinstance(model_extra, dict):
+            extra_items.update(model_extra)
+        iterations = getattr(last_delta_usage, "iterations", None)
+        if iterations is not None:
+            extra_items["iterations"] = iterations
+    for key, val in extra_items.items():
+        if val is None:
+            continue
+        if isinstance(final_usage, dict):
+            if key == "iterations" or final_usage.get(key) is None:
+                final_usage[key] = val
+        elif key == "iterations" or getattr(final_usage, key, None) is None:
+            try:
+                setattr(final_usage, key, val)
+            except Exception as exc:
+                logger.warning("llm_stream_usage_carry_failed key=%s err=%s", key, type(exc).__name__)
 
 
 def complete_chat_detailed(
@@ -469,6 +544,7 @@ def complete_chat_detailed(
     job_budget: Optional[JobBudget] = None,
     today: Optional[date] = None,
     stream: bool = False,
+    model_override: Optional[str] = None,
     effort_override: Any = _UNSET,
     **extra: Any,
 ) -> ChatResult:
@@ -481,15 +557,18 @@ def complete_chat_detailed(
     """
     # Refuse an unregistered task or unpriced model before waiting for a slot.
     # The request is built again per attempt below, on that attempt's day.
-    cost_upper_bound_usd(
+    _call_upper_bound_usd(
         chat_request_kwargs(
             task,
             max_output_tokens=max_output_tokens,
             temperature=temperature,
             today=today,
+            model_override=model_override,
             effort_override=effort_override,
         )["model"],
-        messages, max_output_tokens,
+        messages,
+        max_output_tokens,
+        extra,
     )
     cap = daily_budget_micros_for_task(task)
     retries = max(0, min(int(max_retries), MAX_RETRIES_CEILING))
@@ -510,18 +589,27 @@ def complete_chat_detailed(
                 max_output_tokens=max_output_tokens,
                 temperature=temperature,
                 today=day,
+                model_override=model_override,
                 effort_override=effort_override,
             )
             model = request["model"]
             provider = MODELS[model].provider
-            reservation = _to_micros(cost_upper_bound_usd(model, messages, max_output_tokens))
+            reservation = _to_micros(_call_upper_bound_usd(model, messages, max_output_tokens, extra))
             hold = _reserve(task, reservation, cap, job_budget, day.isoformat())
             try:
                 if provider == "anthropic":
                     anth_payload = _anthropic_payload(request, messages, extra)
                     if stream and hasattr(client.messages, "stream"):
                         with client.messages.stream(**anth_payload) as msg_stream:
+                            last_delta_usage = None
+                            if hasattr(msg_stream, "__iter__"):
+                                for event in msg_stream:
+                                    if getattr(event, "type", None) == "message_delta":
+                                        ev_usage = getattr(event, "usage", None)
+                                        if ev_usage is not None:
+                                            last_delta_usage = ev_usage
                             response = msg_stream.get_final_message()
+                        _merge_stream_delta_usage(response, last_delta_usage)
                     else:
                         response = client.messages.create(**anth_payload)
                 else:
@@ -541,7 +629,10 @@ def complete_chat_detailed(
                 hold.keep()  # cancelled, killed or failed locally: cost unknown
                 raise
             else:
-                cost = estimate_cost_usd(model, getattr(response, "usage", None))
+                advisor_model, _, _ = _extract_advisor_tool_spec(extra)
+                cost = estimate_cost_usd(
+                    model, getattr(response, "usage", None), advisor_model=advisor_model
+                )
                 if cost is None:
                     hold.keep()
                 else:

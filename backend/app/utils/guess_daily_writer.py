@@ -32,7 +32,15 @@ from sqlalchemy import and_, case, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, FuturesOutcome, GuessDailyEdition
-from app.services.llm_models import MODELS, _UNSET, estimate_cost_usd, resolve_model
+from app.services.llm_models import (
+    _UNSET,
+    MODELS,
+    STRONGEST_MODEL,
+    estimate_cost_usd,
+    extract_advisor_iteration_tokens,
+    resolve_model,
+    validate_effort_override,
+)
 from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat_detailed
 from app.utils.guess_daily import (
     LONGEST_LINE,
@@ -68,6 +76,11 @@ WRITER_TEMPERATURE = 0.4
 MAX_CANDIDATES_PER_TOPIC = 60
 SECOND_LOOK_MAX_OUTPUT_TOKENS = 16_000
 SECOND_LOOK_EFFORT = "high"
+# Call 205 (amending Call 187): default writer calls start at high, with medium on cutoff retry;
+# max leaves the default writer path until a levels run shows it finishing within room.
+WRITER_PRIMARY_EFFORT = "high"
+WRITER_RETRY_EFFORT = "medium"
+WRITER_DEFAULT_EFFORT_ORDER: tuple[str, str] = (WRITER_PRIMARY_EFFORT, WRITER_RETRY_EFFORT)
 WRITER_ANTHROPIC_READ_TIMEOUT_SECONDS = 300.0
 WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS = 900.0
 
@@ -2162,6 +2175,33 @@ def _row_kind_label(row: Any) -> str:
     return cleaned or "other"
 
 
+CANDIDATE_LOAD_STATEMENT_TIMEOUT_MS = 15_000
+
+
+def is_candidate_load_statement_timeout(exc: BaseException) -> bool:
+    """Return True when an exception chain represents a Postgres statement timeout."""
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        cls_name = type(cur).__name__
+        if cls_name == "QueryCanceledError":
+            return True
+        if getattr(cur, "pgcode", None) == "57014" or getattr(cur, "sqlstate", None) == "57014":
+            return True
+        msg = str(cur).lower()
+        if "statement timeout" in msg or "canceling statement due to statement timeout" in msg:
+            return True
+        for attr in ("orig", "__cause__", "__context__"):
+            nxt = getattr(cur, attr, None)
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+    return False
+
+
 async def load_candidate_markets_for_writer(
     db: AsyncSession,
     *,
@@ -2186,7 +2226,7 @@ async def load_candidate_markets_for_writer(
     try:
         bind = db.get_bind() if hasattr(db, "get_bind") else None
         if bind is not None and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
-            await db.execute(text("SET LOCAL statement_timeout = '8000'"))
+            await db.execute(text(f"SET LOCAL statement_timeout = '{CANDIDATE_LOAD_STATEMENT_TIMEOUT_MS}'"))
     except Exception as exc:
         logger.warning("guess_daily_writer_pool statement_timeout_skipped err=%s", type(exc).__name__)
 
@@ -3178,6 +3218,39 @@ def _planned_candidates_for_step(
     return step_candidates, active_entries
 
 
+def _extract_advisor_tool_results(resp: Any) -> list[str]:
+    """Return text payloads from any ``advisor_tool_result`` blocks in ``resp.content`` (Call 188)."""
+    notes: list[str] = []
+    for block in getattr(resp, "content", None) or ():
+        btype = block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+        if btype != "advisor_tool_result":
+            continue
+        raw = block.get("content") if isinstance(block, dict) else getattr(block, "content", None)
+        if isinstance(raw, str):
+            text_val = raw.strip()
+            if text_val:
+                notes.append(text_val)
+            continue
+        if isinstance(raw, dict):
+            txt = raw.get("text")
+            if isinstance(txt, str) and txt.strip():
+                notes.append(txt.strip())
+            continue
+        if isinstance(raw, (list, tuple)):
+            parts: list[str] = []
+            for item in raw:
+                txt = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
+                if isinstance(txt, str) and txt.strip():
+                    parts.append(txt.strip())
+            if parts:
+                notes.append("\n".join(parts))
+            continue
+        txt = getattr(raw, "text", None)
+        if isinstance(txt, str) and txt.strip():
+            notes.append(txt.strip())
+    return notes
+
+
 async def write_guess_daily_day(
     *,
     target_day: date,
@@ -3193,8 +3266,27 @@ async def write_guess_daily_day(
     max_cost_usd: float = MAX_WRITER_COST_USD_PER_NIGHT,
     today: Optional[date] = None,
     fixed_plan: Optional[Mapping[str, Any]] = None,
+    model_override: Optional[str] = None,
+    effort_override: Any = _UNSET,
+    advisor_config: Optional[Mapping[str, Any]] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets."""
+    call_day_early = today or reference_time.date()
+    resolved_writer_model = resolve_model(
+        WRITER_TASK_NAME, today=call_day_early, model_override=model_override
+    )
+    resolved_writer_effort = (
+        MODELS[resolved_writer_model].effort
+        if effort_override is _UNSET
+        else validate_effort_override(resolved_writer_model, effort_override)
+    )
+    resolved_advisor_model: Optional[str] = None
+    if advisor_config is not None:
+        resolved_advisor_model = resolve_model(
+            WRITER_TASK_NAME,
+            today=call_day_early,
+            model_override=advisor_config.get("model") or STRONGEST_MODEL,
+        )
     validated_by_step: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
     accepted_fps: set[str] = set(played_fps.keys() if isinstance(played_fps, Mapping) else played_fps)
     accepted_market_ids: set[int] = set()
@@ -3258,6 +3350,9 @@ async def write_guess_daily_day(
     writer_completion_tokens = 0
     writer_total_tokens = 0
     writer_cost_usd = 0.0
+    advisor_input_tokens = 0
+    advisor_output_tokens = 0
+    advisor_notes: list[dict[str, Any]] = []
     second_look_prompt_tokens = 0
     second_look_completion_tokens = 0
     second_look_total_tokens = 0
@@ -3278,21 +3373,54 @@ async def write_guess_daily_day(
     call_day = today or reference_time.date()
     step_cycle = ("easy", "medium", "hard")
 
+    def _writer_extra_kwargs(model_name: str) -> dict[str, Any]:
+        extra_kwargs: dict[str, Any] = {"response_format": {"type": "json_object"}}
+        if (
+            advisor_config is not None
+            and resolved_advisor_model is not None
+            and MODELS[model_name].provider == "anthropic"
+        ):
+            extra_kwargs["tools"] = [
+                {
+                    "type": "advisor_20260301",
+                    "name": "advisor",
+                    "model": resolved_advisor_model,
+                    "max_uses": int(advisor_config.get("max_uses", 2)),
+                    "max_tokens": int(advisor_config.get("max_tokens", 2048)),
+                }
+            ]
+            extra_kwargs["extra_headers"] = {
+                "anthropic-beta": str(
+                    advisor_config.get("beta_header") or "advisor-tool-2026-03-01"
+                )
+            }
+        return extra_kwargs
+
     def _book_writer_chat(chat_res: Any, *, stage: str, step: str, effort: Optional[str], call_elapsed: float) -> tuple[str, Optional[str], bool]:
         nonlocal llm_calls, writer_prompt_tokens, writer_completion_tokens, writer_total_tokens
         nonlocal prompt_tokens, completion_tokens, total_tokens, writer_cost_usd, estimated_cost_usd, unknown_cost
+        nonlocal advisor_input_tokens, advisor_output_tokens
         llm_calls += 1
         resp = chat_res.response
         p_tok, c_tok = _extract_usage_tokens(resp)
+        usage = getattr(resp, "usage", None)
+        adv_in, adv_out = extract_advisor_iteration_tokens(usage)
+        advisor_input_tokens += adv_in
+        advisor_output_tokens += adv_out
+        for note_text in _extract_advisor_tool_results(resp):
+            advisor_notes.append({"stage": stage, "step": step, "text": note_text})
+        in_with_adv = p_tok + adv_in
+        out_with_adv = c_tok + adv_out
         writer_prompt_tokens += p_tok
         writer_completion_tokens += c_tok
         writer_total_tokens += p_tok + c_tok
-        prompt_tokens += p_tok
-        completion_tokens += c_tok
-        total_tokens += p_tok + c_tok
-        usage = getattr(resp, "usage", None)
+        prompt_tokens += in_with_adv
+        completion_tokens += out_with_adv
+        total_tokens += in_with_adv + out_with_adv
         if chat_res.cost_usd is None:
-            cost_fallback = estimate_cost_usd(chat_res.model, usage)
+            cost_fallback = estimate_cost_usd(
+                chat_res.model, usage, advisor_model=resolved_advisor_model
+            )
             if cost_fallback is None:
                 unknown_cost = True
             else:
@@ -3310,8 +3438,8 @@ async def write_guess_daily_day(
             step=step,
             model=chat_res.model,
             effort=effort,
-            input_tokens=p_tok,
-            output_tokens=c_tok,
+            input_tokens=in_with_adv,
+            output_tokens=out_with_adv,
             thinking_chars=_extract_thinking_chars(resp),
             answer_chars=len(content),
             elapsed_seconds=call_elapsed,
@@ -3337,13 +3465,22 @@ async def write_guess_daily_day(
             already_accepted_subjects=sorted(accepted_subject_keys),
             recent_refused_cards=refused_cards_feedback,
         )
-        for effort_choice in ("max", "high"):
+        choose_efforts: tuple[Optional[str], ...] = (
+            WRITER_DEFAULT_EFFORT_ORDER if effort_override is _UNSET else (resolved_writer_effort,)
+        )
+        for effort_choice in choose_efforts:
             if total_tokens >= max_tokens:
                 stopped_reason = "token_ceiling_reached"
                 return None
             choose_room = min(CHOOSE_MAX_OUTPUT_TOKENS, max(1, max_tokens - total_tokens))
-            choose_model = resolve_model("guess_daily_writer", today=call_day)
-            choose_effort = effort_choice if MODELS[choose_model].provider == "anthropic" else _UNSET
+            choose_model = resolve_model(
+                "guess_daily_writer", today=call_day, model_override=model_override
+            )
+            choose_effort = (
+                (effort_choice if effort_override is _UNSET else effort_override)
+                if MODELS[choose_model].provider == "anthropic"
+                else _UNSET
+            )
             call_started = time.monotonic()
             try:
                 chat_res = complete_chat_detailed(
@@ -3356,8 +3493,9 @@ async def write_guess_daily_day(
                     job_budget=budget,
                     today=call_day,
                     stream=True,
+                    model_override=model_override,
                     effort_override=choose_effort,
-                    response_format={"type": "json_object"},
+                    **_writer_extra_kwargs(choose_model),
                 )
             except LLMCallRefused as exc:
                 err_msg = _sanitize_provider_error(exc)
@@ -3398,7 +3536,7 @@ async def write_guess_daily_day(
                     effort_choice,
                     stop_reason or "max_tokens",
                 )
-                if effort_choice == "max":
+                if effort_override is _UNSET and effort_choice == WRITER_PRIMARY_EFFORT:
                     continue
                 stopped_reason = "cut off before any plan was written"
                 return None
@@ -3596,11 +3734,21 @@ async def write_guess_daily_day(
             retry_missing_only=step_was_between_cards_cutoff,
             existing_step_count=step_existing,
         )
-        current_write_effort = "high" if (write_effort_stepped_down or spare_only_pass) else "max"
-        write_model = resolve_model("guess_daily_writer", today=call_day)
-        write_effort_arg = (
-            current_write_effort if MODELS[write_model].provider == "anthropic" else _UNSET
+        write_model = resolve_model(
+            "guess_daily_writer", today=call_day, model_override=model_override
         )
+        if effort_override is _UNSET:
+            current_write_effort: Optional[str] = (
+                WRITER_RETRY_EFFORT if (write_effort_stepped_down or spare_only_pass) else WRITER_PRIMARY_EFFORT
+            )
+            write_effort_arg = (
+                current_write_effort if MODELS[write_model].provider == "anthropic" else _UNSET
+            )
+        else:
+            current_write_effort = resolved_writer_effort
+            write_effort_arg = (
+                effort_override if MODELS[write_model].provider == "anthropic" else _UNSET
+            )
         call_started = time.monotonic()
         try:
             chat_res = complete_chat_detailed(
@@ -3613,8 +3761,9 @@ async def write_guess_daily_day(
                 job_budget=budget,
                 today=call_day,
                 stream=True,
+                model_override=model_override,
                 effort_override=write_effort_arg,
-                response_format={"type": "json_object"},
+                **_writer_extra_kwargs(write_model),
             )
         except LLMCallRefused as exc:
             err_msg = _sanitize_provider_error(exc)
@@ -3681,7 +3830,7 @@ async def write_guess_daily_day(
                     cutoff_reason,
                     c_tok,
                 )
-                if current_write_effort == "max":
+                if effort_override is _UNSET and current_write_effort == WRITER_PRIMARY_EFFORT:
                     write_effort_stepped_down = True
                     write_high_cutoff_retry_step = target_step
                     continue
@@ -4033,6 +4182,9 @@ async def write_guess_daily_day(
         "writer_prompt_tokens": writer_prompt_tokens,
         "writer_completion_tokens": writer_completion_tokens,
         "writer_total_tokens": writer_total_tokens,
+        "advisor_input_tokens": advisor_input_tokens,
+        "advisor_output_tokens": advisor_output_tokens,
+        "advisor_notes": advisor_notes,
         "writer_cost_usd": None if unknown_cost else round(writer_cost_usd, 6),
         "second_look_prompt_tokens": second_look_prompt_tokens,
         "second_look_completion_tokens": second_look_completion_tokens,

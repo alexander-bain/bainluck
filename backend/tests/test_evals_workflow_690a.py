@@ -29,7 +29,9 @@ def test_workflow_yaml_contract_and_gotcha9_safety():
     assert "workflow_dispatch" in on_block
     assert "pull_request" not in on_block
     inputs = on_block["workflow_dispatch"]["inputs"]
-    assert set(inputs.keys()) == {"ref", "day"}
+    assert set(inputs.keys()) == {"mode", "ref", "day"}
+    assert inputs["mode"]["default"] == "smoke"
+    assert inputs["mode"]["options"] == ["smoke", "agreement", "levels"]
 
     # 522: A — never cancel a paid run in progress.
     assert wf["concurrency"]["cancel-in-progress"] is False
@@ -51,9 +53,11 @@ def test_workflow_yaml_contract_and_gotcha9_safety():
         assert forbidden not in text
 
     jobs = wf["jobs"]
-    assert list(jobs.keys()) == ["build-pool", "stage-smoke"]
+    assert list(jobs.keys()) == ["build-pool", "stage-smoke", "eval-mode"]
     assert jobs["stage-smoke"]["needs"] == "build-pool"
+    assert jobs["eval-mode"]["needs"] == "build-pool"
     assert jobs["stage-smoke"]["timeout-minutes"] >= 45
+    assert jobs["eval-mode"]["timeout-minutes"] >= 45
     assert "-r backend/requirements.txt" in text
     assert "EVALS_ANTHROPIC_API_KEY" in text
 
@@ -121,7 +125,7 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
     assert "\n" not in msg_missing
     assert runner.EVALS_ANTHROPIC_API_KEY_ENV in msg_missing
 
-    # Stand-in SDK: first choose call at max cuts off empty -> retry at high picks ONLY markets 1,2 -> single step write at max.
+    # Stand-in SDK: first choose call at high cuts off empty -> retry at medium picks ONLY markets 1,2 -> single step write at medium (never sends max).
     recorded: list[dict] = []
 
     def _msg_create(**kwargs):
@@ -129,11 +133,11 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
         user_payload = json.loads(kwargs["messages"][-1]["content"])
         effort = (kwargs.get("output_config") or {}).get("effort")
         if user_payload.get("stage") == "choose":
-            if effort == "max":
+            if effort == "high":
                 return SimpleNamespace(
                     stop_reason="max_tokens",
                     content=[SimpleNamespace(type="thinking", thinking="thinking hard")],
-                    usage=SimpleNamespace(input_tokens=1000, output_tokens=64_000),
+                    usage=SimpleNamespace(input_tokens=1000, output_tokens=4_000),
                 )
             return SimpleNamespace(
                 stop_reason="end_turn",
@@ -156,26 +160,59 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
                 ],
                 usage=SimpleNamespace(input_tokens=1000, output_tokens=400),
             )
+        if user_payload.get("stage") == "advisor_smoke":
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[
+                    SimpleNamespace(type="server_tool_use", name="advisor", id="srvtoolu_1"),
+                    SimpleNamespace(type="advisor_tool_result", content="Focus on headline market clarity."),
+                    SimpleNamespace(type="text", text=json.dumps({"cards": [{"kind": "side"}]})),
+                ],
+                usage=SimpleNamespace(
+                    input_tokens=600,
+                    output_tokens=250,
+                    iterations=[{"type": "advisor_message", "input_tokens": 220, "output_tokens": 90}],
+                ),
+            )
         return SimpleNamespace(
             stop_reason="end_turn",
             content=[SimpleNamespace(type="text", text=json.dumps({"cards": [{"kind": "side"}]}))],
             usage=SimpleNamespace(input_tokens=500, output_tokens=300),
         )
 
-    client = SimpleNamespace(messages=SimpleNamespace(create=_msg_create))
+    def _msg_stream(**kwargs):
+        msg = _msg_create(**kwargs)
+
+        class _MockStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def get_final_message(self):
+                return msg
+
+        return _MockStream()
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_msg_create, stream=_msg_stream))
     rc_ok, rows_ok, out_ok = runner.run_smoke_mode(pool, step="easy", client=client, call_day=date(2025, 6, 15))
     assert rc_ok == 0
-    assert len(recorded) == 3
+    assert len(recorded) == 4
     assert recorded[0]["max_tokens"] == gw.CHOOSE_MAX_OUTPUT_TOKENS
-    assert recorded[0]["output_config"] == {"effort": "max"}
+    assert recorded[0]["output_config"] == {"effort": "high"}
     assert len(json.loads(recorded[0]["messages"][-1]["content"])["candidates"]) == 4
     assert recorded[1]["max_tokens"] == gw.CHOOSE_MAX_OUTPUT_TOKENS
-    assert recorded[1]["output_config"] == {"effort": "high"}
+    assert recorded[1]["output_config"] == {"effort": "medium"}
     assert recorded[2]["max_tokens"] == gw.WRITER_STEP_MAX_OUTPUT_TOKENS["easy"]
+    assert recorded[2]["output_config"] == {"effort": "medium"}
+    assert all((r.get("output_config") or {}).get("effort") != "max" for r in recorded)
     # Step write sees ONLY the chosen planned markets (1 and 2) and writer brief system prompt.
     write_payload = json.loads(recorded[2]["messages"][-1]["content"])
     assert [c["id"] for c in write_payload["candidates"]] == [1, 2]
     assert "One day of Oddly Fun" in recorded[0]["system"]
+    assert recorded[3]["extra_headers"] == {"anthropic-beta": "advisor-tool-2026-03-01"}
+    assert recorded[3]["tools"][0]["type"] == "advisor_20260301"
 
     # Output lines match guess_daily_writer_call with NO cost/dollar values.
     assert "$" not in out_ok and "cost" not in out_ok.lower()
@@ -195,7 +232,74 @@ def test_smoke_uses_real_writer_choose_and_single_step_write_with_retries_and_no
             "stop_reason=",
         ):
             assert token in line
-    assert len(rows_ok) == 3
+    assert len(rows_ok) == 4
+    adv_row = rows_ok[3]
+    assert adv_row["stage"] == "advisor_smoke"
+    assert adv_row["server_tool_use"] == 1
+    assert adv_row["advisor_tool_result"] == 1
+    assert adv_row["advisor_input_tokens"] == 220
+    assert adv_row["advisor_output_tokens"] == 90
+    assert "server_tool_use=1" in out_ok and "advisor_tool_result=1" in out_ok
+
+    # Decision 700: A (SMOKE_RUN_STOP=8.0): choose(high) cutoff allows choose(medium) retry,
+    # and once cumulative usage leaves too little room, the next stage trips LLMBudgetExceeded.
+    assert runner.SMOKE_RUN_STOP == 8.0
+    monkeypatch.setenv(runner.EVALS_ANTHROPIC_API_KEY_ENV, "sk-test-dummy")
+    heavy_calls = {"n": 0}
+
+    def _heavy_smoke_create(**kw):
+        heavy_calls["n"] += 1
+        up = json.loads(kw["messages"][-1]["content"])
+        eff = (kw.get("output_config") or {}).get("effort")
+        if up.get("stage") == "choose" and eff == "high":
+            return SimpleNamespace(
+                stop_reason="max_tokens",
+                content=[SimpleNamespace(type="thinking", thinking="x")],
+                usage=SimpleNamespace(input_tokens=200_000, output_tokens=64_000),
+            )
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            content=[
+                SimpleNamespace(
+                    type="text",
+                    text=json.dumps(
+                        {
+                            "plan": {
+                                "easy": [{"kind": "side", "market_id": 1, "outcome_name": "Yes", "reason": "a"}],
+                                "medium": [],
+                                "hard": [],
+                            }
+                        }
+                    ),
+                )
+            ],
+            usage=SimpleNamespace(input_tokens=200_000, output_tokens=64_000),
+        )
+
+    def _heavy_stream(**kw):
+        msg = _heavy_smoke_create(**kw)
+
+        class _HeavyStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def get_final_message(self):
+                return msg
+
+        return _HeavyStream()
+
+    heavy_client = SimpleNamespace(
+        messages=SimpleNamespace(create=_heavy_smoke_create, stream=_heavy_stream)
+    )
+    rc_stop, _, out_stop = runner.run_smoke_mode(
+        pool, step="easy", client=heavy_client, call_day=date(2025, 6, 15)
+    )
+    assert heavy_calls["n"] == 2
+    assert rc_stop == 1
+    assert "LLMBudgetExceeded" in out_stop
 
     # Missing-key CLI check fails closed with non-zero exit (gotcha 53).
     pool_file = tmp_path / "pool.json"
