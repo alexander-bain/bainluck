@@ -14,7 +14,7 @@ struct BugReportView: View {
 
     @State private var screenshot: PlatformImage?
     @State private var description = ""
-    @State private var notifyOnFix = false
+    @State private var notifyOnFix = true
     @State private var submitting = false
     @State private var submitted = false
     @State private var submitError: String? = nil
@@ -197,17 +197,22 @@ struct BugReportView: View {
                     .padding(.horizontal)
 
                     if authManager.isAuthenticated {
-                        Toggle(isOn: $notifyOnFix) {
-                            Text("Email me when this is fixed")
-                                .font(.subheadline)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle(isOn: $notifyOnFix) {
+                                Text("Email me when this is fixed")
+                                    .font(.subheadline)
+                            }
+                            .tint(.orange)
+                            Text("TestFlight reports don't carry your account, so we can only email you on reports sent from inside the app.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        .tint(.orange)
                         .padding(.horizontal)
                     } else {
                         HStack(spacing: 8) {
                             Image(systemName: "envelope")
                                 .foregroundStyle(.secondary)
-                            Text("Sign in to get notified when your bug is fixed")
+                            Text("Sign in and shake in the app to get an email when it's fixed. TestFlight reports don't carry an account.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

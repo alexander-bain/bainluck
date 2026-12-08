@@ -3380,6 +3380,27 @@ def send_bug_fixed_email_task(self, report_id: int):
         raise self.retry(exc=exc, countdown=60)
 
 
+@celery_app.task(
+    bind=True,
+    max_retries=1,
+    name="app.tasks.sync_resolved_bug_reports_and_notify",
+)
+def sync_resolved_bug_reports_and_notify_task(self):
+    """Sync closed bug-report GitHub issues and email signed-in reporters (#15080)."""
+
+    async def _sync():
+        from app.tasks.base import get_task_session
+        from app.tasks.bug_notifications import sync_resolved_bug_reports_and_notify
+
+        async with get_task_session() as db:
+            return await sync_resolved_bug_reports_and_notify(db)
+
+    try:
+        return run_async(_sync())
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=120)
+
+
 # --- Bug Report → GitHub Issue ---
 
 _TESTFLIGHT_SCREENSHOT_SUMMARY_TIMEOUT_S = 10.0
@@ -11495,6 +11516,12 @@ celery_app.conf.beat_schedule = {
     "refresh-guess-rodeo-cards": {
         "task": "app.tasks.refresh_guess_rodeo_cards",
         "schedule": crontab(minute=20, hour="*/2"),
+        "options": {"queue": "background"},
+    },
+    # #15080: sync closed bug-report GitHub issues and email signed-in reporters.
+    "sync-resolved-bug-reports-and-notify": {
+        "task": "app.tasks.sync_resolved_bug_reports_and_notify",
+        "schedule": crontab(minute="*/30"),
         "options": {"queue": "background"},
     },
 }

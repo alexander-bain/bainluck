@@ -4,12 +4,15 @@ from types import SimpleNamespace
 import pytest
 
 from app.tasks.bug_notifications import (
+    BUG_FIXED_EMAIL_CUTOFF_UTC,
     BUG_FIXED_EMAIL_SUBJECT,
+    MAX_BUG_FIXED_EMAILS_PER_RUN,
     _build_gmail_message,
     build_bug_fixed_email_prompt_body,
     build_bug_fixed_email_prompt_input,
     format_bug_fixed_email_html,
     send_bug_fixed_email,
+    sync_resolved_bug_reports_and_notify,
 )
 
 
@@ -265,3 +268,129 @@ def test_celery_task_is_registered():
     from app.tasks import celery_app
 
     assert "app.tasks.send_bug_fixed_email" in celery_app.tasks
+    assert "app.tasks.sync_resolved_bug_reports_and_notify" in celery_app.tasks
+    beat_entry = celery_app.conf.beat_schedule["sync-resolved-bug-reports-and-notify"]
+    assert beat_entry["task"] == "app.tasks.sync_resolved_bug_reports_and_notify"
+    assert beat_entry["options"]["queue"] == "background"
+
+
+class _ScalarsResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _SyncSession:
+    def __init__(self, select_batches):
+        self._batches = list(select_batches)
+        self.updates = []
+        self.commit_count = 0
+
+    async def execute(self, statement):
+        if getattr(statement, "is_select", False):
+            rows = self._batches.pop(0) if self._batches else []
+            return _ScalarsResult(rows)
+        self.updates.append(statement)
+        return SimpleNamespace(rowcount=1)
+
+    async def commit(self):
+        self.commit_count += 1
+
+
+@pytest.mark.asyncio
+async def test_sync_resolved_bug_reports_marks_completed_post_cutoff_and_emails():
+    r_completed = _report(
+        id=401,
+        status="new",
+        backlog_ref="#15080",
+        resolution_summary=None,
+    )
+    r_not_planned = _report(
+        id=402,
+        status="new",
+        backlog_ref="#15081",
+        resolution_summary=None,
+    )
+    r_old_closed = _report(
+        id=403,
+        status="new",
+        backlog_ref="#14000",
+        resolution_summary=None,
+    )
+    session = _SyncSession([[r_completed, r_not_planned, r_old_closed], []])
+    emailed_ids = []
+
+    issues = {
+        15080: {
+            "state": "closed",
+            "state_reason": "completed",
+            "closed_at": "2026-12-08T01:30:00Z",
+        },
+        15081: {
+            "state": "closed",
+            "state_reason": "not_planned",
+            "closed_at": "2026-12-08T01:30:00Z",
+        },
+        14000: {
+            "state": "closed",
+            "state_reason": "completed",
+            "closed_at": "2026-12-07T23:59:00Z",
+        },
+    }
+
+    async def send_email_fn(report_id, _db):
+        emailed_ids.append(report_id)
+        return True
+
+    summary = await sync_resolved_bug_reports_and_notify(
+        session,
+        fetch_issue=lambda num: issues[num],
+        send_report_email=send_email_fn,
+        now_fn=lambda: BUG_FIXED_EMAIL_CUTOFF_UTC,
+    )
+
+    assert summary == {"checked_github": 3, "marked_fixed": 1, "emailed": 1}
+    assert emailed_ids == [401]
+    assert r_completed.status == "fixed"
+    assert "#15080" in (r_completed.resolution_summary or "")
+    assert r_not_planned.status == "new"
+    assert r_old_closed.status == "new"
+    assert session.commit_count == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_resolved_bug_reports_sweeps_already_fixed_and_caps_per_run():
+    fixed_reports = [
+        _report(
+            id=500 + i,
+            status="fixed",
+            backlog_ref=None,
+            resolution_summary="Shipped fix.",
+        )
+        for i in range(MAX_BUG_FIXED_EMAILS_PER_RUN + 3)
+    ]
+    session = _SyncSession([[], fixed_reports])
+    emailed_ids = []
+
+    async def send_email_fn(report_id, _db):
+        emailed_ids.append(report_id)
+        return True
+
+    summary = await sync_resolved_bug_reports_and_notify(
+        session,
+        fetch_issue=lambda _num: None,
+        send_report_email=send_email_fn,
+        now_fn=lambda: BUG_FIXED_EMAIL_CUTOFF_UTC,
+    )
+
+    assert summary == {
+        "checked_github": 0,
+        "marked_fixed": 0,
+        "emailed": MAX_BUG_FIXED_EMAILS_PER_RUN,
+    }
+    assert len(emailed_ids) == MAX_BUG_FIXED_EMAILS_PER_RUN
