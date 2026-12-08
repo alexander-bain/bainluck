@@ -258,6 +258,12 @@ def test_publish_machinery_batches_mget_pipeline_and_shares_snapshot(monkeypatch
                 rule={"producer": "container_machinery"},
                 enabled=lambda: True,
             )
+            base = 900 + idx * 10
+            rows = [
+                {"label": f"Alpha {base}", "probability": 0.55, "market_id": base},
+                {"label": f"Beta {base}", "probability": 0.45, "market_id": base + 1},
+                {"label": f"Gamma {base}", "probability": 0.35, "market_id": base + 2},
+            ]
             initial_blobs[rc_mod._redis_cache_key(slug)] = json.dumps(
                 {
                     "built_at": now_ts - 10.0,
@@ -269,15 +275,38 @@ def test_publish_machinery_batches_mget_pipeline_and_shares_snapshot(monkeypatch
                         "data": {
                             "id": f"roundup:{slug}",
                             "kind": "roundup",
+                            "title": f"Grouping {slug}",
+                            "member_ids": [base, base + 1, base + 2],
                             "collection_ref": {"slug": slug},
+                            "roundup": {
+                                "kicker": "TEST",
+                                "footer": "",
+                                "rows": rows,
+                                "machinery_card": {
+                                    "slug": slug,
+                                    "stage": "public",
+                                    "form_id": "contender_spotlight",
+                                    "rows": rows,
+                                },
+                            },
                             "items": [
-                                {"type": "futures", "data": {"id": 900 + idx, "llm_sport_category": "other"}}
+                                {
+                                    "type": "futures",
+                                    "data": {
+                                        "id": base + j,
+                                        "llm_sport_category": "other",
+                                        "status": "open",
+                                        "probability": 0.55 - j * 0.1,
+                                        "price_observed_at": datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat(),
+                                    },
+                                }
+                                for j in range(3)
                             ],
                         },
                     },
                     "container_payload": {
                         "sections": [
-                            {"members": [{"type": "market", "id": 900 + idx, "card": {"id": 900 + idx, "status": "open"}}]}
+                            {"members": [{"type": "market", "id": base, "card": {"id": base, "status": "open"}}]}
                         ]
                     },
                 }

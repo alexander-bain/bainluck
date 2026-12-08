@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -48,13 +49,22 @@ _PERCENT_TITLE_RE = re.compile(
 _ROUND_SHORTHAND_RE = re.compile(
     r"\b(?:R(?:16|32|64|128)|QF|SF|Rd\s*\d+)\b",
 )
+_BETTING_WORD_RE = re.compile(
+    r"\b(?:bets?|betting|bettor\w*|wagers?|wagering|gambl\w*)\b",
+    re.IGNORECASE,
+)
 
 _TIMESTAMP_KEYS: tuple[str, ...] = (
+    "newest_outcome_updated_at",
+    "price_observed_at",
+    "hero_probability_observed_at",
+    "prices_updated_at",
     "price_updated_at",
     "odds_updated_at",
     "last_price_at",
     "observed_at",
     "updated_at",
+    "last_updated",
 )
 
 _GATE_REFUSAL_COUNTS: Counter[str] = Counter()
@@ -125,10 +135,14 @@ def _extract_slug(feed_item: Mapping[str, Any], override: str | None = None) -> 
 def _unwrap_member(raw: Any) -> Mapping[str, Any] | None:
     if not isinstance(raw, Mapping):
         return None
-    inner = raw.get("data")
+    cur: Mapping[str, Any] = raw
+    inner = cur.get("data")
     if isinstance(inner, Mapping):
-        return inner
-    return raw
+        cur = inner
+    card = cur.get("card")
+    if isinstance(card, Mapping):
+        return {**cur, **card}
+    return cur
 
 
 def _extract_member_ids(feed_item: Mapping[str, Any]) -> frozenset[int]:
@@ -189,20 +203,100 @@ def _is_member_settled(member: Mapping[str, Any]) -> bool:
     return False
 
 
-def _member_has_stale_timestamp(member: Mapping[str, Any], ref_now: datetime) -> bool:
-    for key in _TIMESTAMP_KEYS:
-        if key not in member:
-            continue
-        raw_val = member.get(key)
-        if raw_val is None or raw_val == "":
-            continue
-        parsed = _parse_utc_dt(raw_val)
-        if parsed is None:
-            # Fail closed on explicit unparseable timestamp.
+def _is_finite_number(val: Any) -> bool:
+    return (
+        isinstance(val, (int, float))
+        and not isinstance(val, bool)
+        and math.isfinite(float(val))
+    )
+
+
+def _member_has_shown_number(member: Mapping[str, Any]) -> bool:
+    """Return True if the member carries at least one valid numeric probability/percent."""
+    outcomes = member.get("top_outcomes") or member.get("outcomes")
+    if isinstance(outcomes, Sequence) and not isinstance(outcomes, (str, bytes)):
+        outcome_mappings = [o for o in outcomes if isinstance(o, Mapping)]
+        if outcome_mappings:
+            for out in outcome_mappings:
+                prob = out.get("probability")
+                if _is_finite_number(prob) and 0.0 <= float(prob) <= 1.0:
+                    return True
+                if _is_finite_number(out.get("rendered_percent")) or _is_finite_number(out.get("unfloored_percent")):
+                    return True
+            return False
+
+    for key in (
+        "probability",
+        "yes_probability",
+        "rendered_percent",
+        "hero_probability",
+        "hero_probability_away",
+        "home_prob",
+        "away_prob",
+        "home_win_probability",
+        "away_win_probability",
+    ):
+        if _is_finite_number(member.get(key)):
             return True
-        if (ref_now - parsed).total_seconds() > CALL_239_FRESHNESS_MAX_AGE_S:
-            return True
+
+    odds = member.get("current_odds")
+    if isinstance(odds, Mapping):
+        for key in (
+            "home_probability",
+            "away_probability",
+            "home_win_probability",
+            "away_win_probability",
+            "home_rendered_percent",
+            "away_rendered_percent",
+        ):
+            if _is_finite_number(odds.get(key)):
+                return True
     return False
+
+
+def _extract_member_price_timestamp(member: Mapping[str, Any]) -> datetime | None:
+    """Return the freshest valid price-write timestamp carried on a member card, or None."""
+    stamps: list[datetime] = []
+
+    def _collect(raw: Any) -> None:
+        parsed = _parse_utc_dt(raw)
+        if parsed is not None:
+            stamps.append(parsed)
+
+    for key in _TIMESTAMP_KEYS:
+        _collect(member.get(key))
+
+    odds = member.get("current_odds")
+    if isinstance(odds, Mapping):
+        for key in ("updated_at", "captured_at", "observed_at"):
+            _collect(odds.get(key))
+
+    wps = member.get("win_probability_sources")
+    if isinstance(wps, Mapping):
+        for src in wps.values():
+            if isinstance(src, Mapping):
+                _collect(src.get("updated_at"))
+                _collect(src.get("observed_at"))
+
+    for list_key in ("top_outcomes", "outcomes", "division_all_outcomes"):
+        outs = member.get(list_key)
+        if not isinstance(outs, Sequence) or isinstance(outs, (str, bytes)):
+            continue
+        for out in outs:
+            if not isinstance(out, Mapping):
+                continue
+            for key in ("last_updated", "observed_at", "updated_at"):
+                _collect(out.get(key))
+            smark = out.get("source_mark")
+            sources = smark.get("sources") if isinstance(smark, Mapping) else None
+            if isinstance(sources, Sequence) and not isinstance(sources, (str, bytes)):
+                for src in sources:
+                    if isinstance(src, Mapping):
+                        _collect(src.get("observed_at"))
+
+    if not stamps:
+        return None
+    return max(stamps)
 
 
 def evaluate_machinery_promotion_gate(
@@ -275,23 +369,47 @@ def evaluate_machinery_promotion_gate(
             if any(not _row_display_label(r) for r in card_rows):
                 return _refuse(resolved_slug, "check_6_compose_failed", "empty_row_label")
 
-        # Check 1: Enough to compare (>=3 trading members, settled dropped, >24h price write dropped).
+        # Check 1: Enough to compare (>=3 trading members, each priced with a valid write time <=24h old).
         raw_members = data.get("items") or ()
         trading_members: list[Mapping[str, Any]] = []
+        settled_count = 0
+        unpriced_count = 0
+        missing_time_count = 0
+        stale_count = 0
         for raw_member in raw_members:
             member = _unwrap_member(raw_member)
             if member is None:
                 continue
             if _is_member_settled(member):
+                settled_count += 1
                 continue
-            if _member_has_stale_timestamp(member, ref_now):
+            if not _member_has_shown_number(member):
+                unpriced_count += 1
+                continue
+            obs_dt = _extract_member_price_timestamp(member)
+            if obs_dt is None:
+                missing_time_count += 1
+                continue
+            if (ref_now - obs_dt).total_seconds() > CALL_239_FRESHNESS_MAX_AGE_S:
+                stale_count += 1
                 continue
             trading_members.append(member)
         if len(trading_members) < CALL_239_MIN_TRADING_MEMBERS:
+            cause_parts = [
+                f"{name}={cnt}"
+                for name, cnt in (
+                    ("missing_time", missing_time_count),
+                    ("stale", stale_count),
+                    ("unpriced", unpriced_count),
+                    ("settled", settled_count),
+                )
+                if cnt > 0
+            ]
+            cause_suffix = f" ({','.join(cause_parts)})" if cause_parts else ""
             return _refuse(
                 resolved_slug,
                 "check_1_too_few_trading_members",
-                f"trading={len(trading_members)}<{CALL_239_MIN_TRADING_MEMBERS}",
+                f"trading={len(trading_members)}<{CALL_239_MIN_TRADING_MEMBERS}{cause_suffix}",
             )
 
         # Check 2: Not lopsided (Calls 217 & 228).
@@ -328,7 +446,20 @@ def evaluate_machinery_promotion_gate(
                     )
 
         # Check 3: Says it our way (language rules + Call 237 round spelling).
-        texts_to_check: list[str] = [title]
+        written_lines: list[str] = []
+        for raw_line in (
+            title,
+            card.get("kicker"),
+            roundup.get("kicker"),
+            card.get("subtitle"),
+            card.get("footer"),
+            roundup.get("footer"),
+        ):
+            line = str(raw_line or "").strip()
+            if line and line not in written_lines:
+                written_lines.append(line)
+
+        texts_to_check: list[str] = list(written_lines)
         for m in trading_members:
             txt = str(m.get("name") or m.get("title") or "").strip()
             if txt:
@@ -340,6 +471,9 @@ def evaluate_machinery_promotion_gate(
                     texts_to_check.append(lbl)
         if _PERCENT_TITLE_RE.search(title):
             return _refuse(resolved_slug, "check_3_language_rules", "percent_in_title")
+        for line in written_lines:
+            if _BETTING_WORD_RE.search(line):
+                return _refuse(resolved_slug, "check_3_language_rules", "betting_language")
         for txt in texts_to_check:
             if _VENUE_NAME_RE.search(txt):
                 return _refuse(resolved_slug, "check_3_language_rules", "venue_name")
@@ -515,6 +649,23 @@ def filter_machinery_groupings_by_gate(
 
     accepted = [accepted_by_idx[i] for i in sorted(accepted_by_idx)]
     decisions = [decisions_by_idx[i] for i in sorted(decisions_by_idx)]
+    if decisions:
+        public_count = sum(1 for d in decisions if d.public)
+        refused_count = len(decisions) - public_count
+        reason_counts = Counter(
+            d.reason for d in decisions if not d.public and d.reason
+        )
+        reason_str = (
+            ",".join(f"{k}={reason_counts[k]}" for k in sorted(reason_counts))
+            or "none"
+        )
+        logger.info(
+            "machinery_auto_promote_pass_summary total=%d public=%d refused=%d by_reason=%s",
+            len(decisions),
+            public_count,
+            refused_count,
+            reason_str,
+        )
     return accepted, decisions
 
 

@@ -52,12 +52,21 @@ def _make_machinery_card_bundle(
 ) -> dict:
     names = member_names or tuple(f"Distinct milestone market {i} for {slug}" for i in range(len(member_ids)))
     st_list = statuses or tuple("open" for _ in member_ids)
-    obs_list = observed_ats or tuple(None for _ in member_ids)
+    obs_list = (
+        observed_ats
+        if observed_ats is not None
+        else tuple(datetime.now(timezone.utc).isoformat() for _ in member_ids)
+    )
     items = []
-    for mid, name, status, obs in zip(member_ids, names, st_list, obs_list):
-        mdata: dict = {"id": mid, "name": name, "status": status}
+    for idx, (mid, name, status, obs) in enumerate(zip(member_ids, names, st_list, obs_list)):
+        mdata: dict = {
+            "id": mid,
+            "name": name,
+            "status": status,
+            "probability": round(0.55 - idx * 0.05, 4),
+        }
         if obs is not None:
-            mdata["observed_at"] = obs
+            mdata["price_observed_at"] = obs
         items.append({"type": "futures", "data": mdata})
 
     card_rows = (
@@ -116,6 +125,7 @@ def test_call_239_each_of_six_checks_is_red_capable_and_counted(caplog: pytest.L
         form_id="coin_flip_matchups",
         member_ids=(2101, 2102, 2103),
         member_names=("Knicks at Celtics", "Lakers at Suns", "Heat at Bucks"),
+        observed_ats=(fresh_iso, fresh_iso, fresh_iso),
         rows=[
             {"away_team": "Knicks", "home_team": "Celtics", "away_pct": 48, "home_pct": 52},
             {"away_team": "Lakers", "home_team": "Suns", "away_pct": 51, "home_pct": 49},
@@ -129,6 +139,7 @@ def test_call_239_each_of_six_checks_is_red_capable_and_counted(caplog: pytest.L
         title="Oscars Best Picture",
         form_id="paired_stage_bars",
         member_ids=(2201, 2202, 2203),
+        observed_ats=(fresh_iso, fresh_iso, fresh_iso),
         rows=[],
         paired_metric_set={"rows": [{"name": "Film A", "stage_a": 0.4, "stage_b": 0.55}]},
     )
@@ -140,6 +151,7 @@ def test_call_239_each_of_six_checks_is_red_capable_and_counted(caplog: pytest.L
             "machinery-c1-settled",
             member_ids=(1, 2, 3, 4),
             statuses=("open", "settled", "resolved", "open"),
+            observed_ats=(fresh_iso, fresh_iso, fresh_iso, fresh_iso),
         )
         d1a = evaluate_machinery_promotion_gate(c1_settled, now=now)
         assert not d1a.public and d1a.stage == "preview" and d1a.reason == "check_1_too_few_trading_members"
@@ -163,6 +175,7 @@ def test_call_239_each_of_six_checks_is_red_capable_and_counted(caplog: pytest.L
                 "Los Angeles Lakers make Playoffs",
                 "Boston Bruins make Stanley Cup",
             ),
+            observed_ats=(fresh_iso, fresh_iso, fresh_iso),
         )
         d2 = evaluate_machinery_promotion_gate(c2_lopsided, now=now)
         assert not d2.public and d2.reason == "check_2_lopsided"
@@ -182,6 +195,7 @@ def test_call_239_each_of_six_checks_is_red_capable_and_counted(caplog: pytest.L
                 title=bad_title,
                 member_ids=(30 + idx * 10, 31 + idx * 10, 32 + idx * 10),
                 member_names=(bad_row, "Option B", "Option C"),
+                observed_ats=(fresh_iso, fresh_iso, fresh_iso),
             )
             d3 = evaluate_machinery_promotion_gate(c3, now=now)
             assert not d3.public and d3.reason == "check_3_language_rules"
@@ -206,6 +220,7 @@ def test_call_239_each_of_six_checks_is_red_capable_and_counted(caplog: pytest.L
         renamed = _make_machinery_card_bundle(
             "machinery-renamed-comeback",
             member_ids=(1001, 1002, 1003, 1004),
+            observed_ats=(fresh_iso, fresh_iso, fresh_iso, fresh_iso),
         )
         d5b = evaluate_machinery_promotion_gate(
             renamed,
@@ -443,9 +458,20 @@ async def test_request_path_add_roundup_feed_items_fails_closed_on_real_db_error
             raise RuntimeError("db down")
 
     async def _p(_db, *, now=None):
+        obs_iso = datetime.now(timezone.utc).isoformat()
         return RoundupMembers(
             members=[
-                {"type": "market", "id": 8801 + i, "card": {"id": 8801 + i, "name": f"Opt {i}", "status": "open"}}
+                {
+                    "type": "market",
+                    "id": 8801 + i,
+                    "card": {
+                        "id": 8801 + i,
+                        "name": f"Opt {i}",
+                        "status": "open",
+                        "probability": 0.5,
+                        "price_observed_at": obs_iso,
+                    },
+                }
                 for i in range(3)
             ],
             rows=[{"label": f"Opt {i}", "probability": 0.5} for i in range(3)],
@@ -496,3 +522,166 @@ def test_machinery_auto_promote_has_zero_llm_imports() -> None:
             imported.append(node.module)
     forbidden = ("openai", "anthropic", "llm_request", "llm_models")
     assert not any(any(bad in mod for bad in forbidden) for mod in imported)
+
+
+def test_check_1_real_shapes_newest_outcome_game_slate_missing_time_and_unpriced() -> None:
+    now = datetime(2024, 6, 15, 20, 0, 0, tzinfo=timezone.utc)
+    fresh_iso = (now - timedelta(hours=3)).isoformat()
+    stale_30h_iso = (now - timedelta(hours=30)).isoformat()
+
+    def _real_futures_member(mid: int, name: str, obs_iso: str | None, prob: float | None) -> dict:
+        outcomes = (
+            [{"id": mid * 10, "name": "Yes", "probability": prob, "rendered_percent": round(prob * 100), "last_updated": obs_iso}]
+            if prob is not None
+            else [{"id": mid * 10, "name": "Yes", "probability": None, "rendered_percent": None}]
+        )
+        member: dict = {
+            "id": mid,
+            "name": name,
+            "status": "open",
+            "top_outcomes": outcomes,
+        }
+        if obs_iso is not None:
+            member["newest_outcome_updated_at"] = obs_iso
+        return {"type": "futures", "data": member}
+
+    # 1. Futures member 30h old (`newest_outcome_updated_at`) is dropped -> <3 remain.
+    stale_bundle = _make_machinery_card_bundle("machinery-real-stale-futures", title="Macro Catalysts")
+    stale_bundle["data"]["items"] = [
+        _real_futures_member(3101, "Central bank cuts rates by September", fresh_iso, 0.62),
+        _real_futures_member(3102, "Inflation prints under threshold", fresh_iso, 0.48),
+        _real_futures_member(3103, "Trade tariff proposal advances", stale_30h_iso, 0.35),
+    ]
+    d_stale = evaluate_machinery_promotion_gate(stale_bundle, now=now)
+    assert not d_stale.public
+    assert d_stale.reason == "check_1_too_few_trading_members"
+    assert "stale=1" in (d_stale.detail or "")
+
+    # 2. Slate of 3 real-shaped game cards carrying hero_probability_observed_at within 24h stays public.
+    slate_rows = [
+        {"away_team": "Comets", "home_team": "Pilots", "away_pct": 44, "home_pct": 56},
+        {"away_team": "Owls", "home_team": "Rovers", "away_pct": 52, "home_pct": 48},
+        {"away_team": "Bears", "home_team": "Lynx", "away_pct": 39, "home_pct": 61},
+    ]
+    game_bundle = _make_machinery_card_bundle(
+        "machinery-real-game-slate",
+        title="Tonight on the Court",
+        form_id="coin_flip_matchups",
+        member_ids=(4101, 4102, 4103),
+        rows=slate_rows,
+    )
+    game_bundle["data"]["items"] = [
+        {
+            "type": "event",
+            "data": {
+                "id": 4100 + idx,
+                "home_team": row["home_team"],
+                "away_team": row["away_team"],
+                "status": "scheduled",
+                "hero_probability": row["home_pct"] / 100.0,
+                "hero_probability_away": row["away_pct"] / 100.0,
+                "hero_probability_observed_at": fresh_iso,
+            },
+        }
+        for idx, row in enumerate(slate_rows, start=1)
+    ]
+    d_games = evaluate_machinery_promotion_gate(game_bundle, now=now)
+    assert d_games.public is True
+
+    # 3. Member with no price-write timestamp is dropped and named in refusal detail (`missing_time`).
+    missing_time_bundle = _make_machinery_card_bundle("machinery-real-missing-time", title="Policy Outlook")
+    missing_time_bundle["data"]["items"] = [
+        _real_futures_member(5101, "Budget bill clears committee", fresh_iso, 0.71),
+        _real_futures_member(5102, "Energy rebate program expands", fresh_iso, 0.44),
+        _real_futures_member(5103, "Rail corridor funding approved", None, 0.51),
+    ]
+    d_missing = evaluate_machinery_promotion_gate(missing_time_bundle, now=now)
+    assert not d_missing.public
+    assert d_missing.reason == "check_1_too_few_trading_members"
+    assert "missing_time=1" in (d_missing.detail or "")
+
+    # 4. Member with no number on any shown outcome is dropped (`unpriced`).
+    unpriced_bundle = _make_machinery_card_bundle("machinery-real-unpriced", title="Science Outlook")
+    unpriced_bundle["data"]["items"] = [
+        _real_futures_member(6101, "Fusion milestone reaches ignition", fresh_iso, 0.34),
+        _real_futures_member(6102, "Deep-sea rover completes dive", fresh_iso, 0.67),
+        _real_futures_member(6103, "Lunar relay test launches", fresh_iso, None),
+    ]
+    d_unpriced = evaluate_machinery_promotion_gate(unpriced_bundle, now=now)
+    assert not d_unpriced.public
+    assert d_unpriced.reason == "check_1_too_few_trading_members"
+    assert "unpriced=1" in (d_unpriced.detail or "")
+
+
+    # 5. Wrapped compose_roundup_feed_item shape (`data.card` holding probabilities + timestamps) passes.
+    wrapped_bundle = _make_machinery_card_bundle("machinery-real-wrapped-card", title="Weekend Slate")
+    wrapped_bundle["data"]["items"] = [
+        {"type": "futures", "data": {"type": "market", "id": item["data"]["id"], "card": dict(item["data"])}}
+        for item in game_bundle["data"]["items"]
+    ]
+    assert evaluate_machinery_promotion_gate(wrapped_bundle, now=now).public is True
+
+
+def test_check_3_reads_kicker_subtitle_footer_and_standing_betting_words() -> None:
+    now = datetime(2024, 6, 15, 20, 0, 0, tzinfo=timezone.utc)
+    fresh_iso = (now - timedelta(hours=1)).isoformat()
+
+    for field_name, bad_val in (
+        ("kicker", "KALSHI · PICKS"),
+        ("subtitle", "Three market questions to watch"),
+        ("footer", "Reaches QF next month"),
+        ("title", "Best bets for tonight"),
+        ("kicker", "Top wagers"),
+        ("subtitle", "Popular gambling storylines"),
+        ("footer", "Compare betting lines cleanly"),
+    ):
+        bundle = _make_machinery_card_bundle(
+            f"machinery-lang-{field_name}",
+            title="Clean Weekend Slate" if field_name != "title" else bad_val,
+            observed_ats=(fresh_iso, fresh_iso, fresh_iso, fresh_iso),
+        )
+        if field_name != "title":
+            bundle["data"]["roundup"]["machinery_card"][field_name] = bad_val
+        res = evaluate_machinery_promotion_gate(bundle, now=now)
+        assert not res.public
+        assert res.reason == "check_3_language_rules", (field_name, bad_val, res)
+
+
+def test_filter_emits_one_pass_summary_log_line(caplog: pytest.LogCaptureFixture) -> None:
+    now = datetime(2024, 6, 15, 20, 0, 0, tzinfo=timezone.utc)
+    fresh_iso = (now - timedelta(hours=1)).isoformat()
+    good = _make_machinery_card_bundle(
+        "machinery-summary-ok",
+        stage="preview",
+        member_ids=(7501, 7502, 7503),
+        observed_ats=(fresh_iso, fresh_iso, fresh_iso),
+    )
+    near_copy = _make_machinery_card_bundle(
+        "machinery-summary-dup",
+        stage="preview",
+        member_ids=(7501, 7502, 7599),
+        observed_ats=(fresh_iso, fresh_iso, fresh_iso),
+    )
+    bad_lang = _make_machinery_card_bundle(
+        "machinery-summary-lang",
+        stage="preview",
+        title="Clean Grouping",
+        member_ids=(7601, 7602, 7603),
+        observed_ats=(fresh_iso, fresh_iso, fresh_iso),
+    )
+    bad_lang["data"]["roundup"]["machinery_card"]["subtitle"] = "Best wager tonight"
+
+    with caplog.at_level(logging.INFO, logger="app.utils.machinery_auto_promote"):
+        accepted, _ = filter_machinery_groupings_by_gate([good, bad_lang, near_copy], now=now)
+
+    assert len(accepted) == 1
+    summary_lines = [
+        rec.getMessage()
+        for rec in caplog.records
+        if "machinery_auto_promote_pass_summary" in rec.getMessage()
+    ]
+    assert len(summary_lines) == 1
+    assert (
+        summary_lines[0]
+        == "machinery_auto_promote_pass_summary total=3 public=1 refused=2 by_reason=check_3_language_rules=1,check_4_near_copy=1"
+    )

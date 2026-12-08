@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -42,13 +43,20 @@ def _dummy_prod(slug: str, title: str, *, stage: str = "public") -> RoundupProdu
     base_mid = (sum(ord(ch) for ch in slug) % 500) * 100 + 9001
 
     async def _produce(_db, *, now=None):
+        obs_iso = datetime.now(timezone.utc).isoformat()
         return RoundupMembers(
             members=[
                 {
                     "type": "market",
                     "id": base_mid + i,
                     "destination": f"/futures/{base_mid + i}",
-                    "card": {"id": base_mid + i, "name": f"{slug} option {i}", "status": "open"},
+                    "card": {
+                        "id": base_mid + i,
+                        "name": f"{slug} option {i}",
+                        "status": "open",
+                        "probability": 0.55 - i * 0.05,
+                        "price_observed_at": obs_iso,
+                    },
                 }
                 for i in range(3)
             ],
@@ -224,8 +232,18 @@ def test_prewarm_publish_includes_warm_preview_best_effort_excludes_killed_and_h
 
     def _snap(slug: str, title: str, stage: str) -> str:
         base_mid = (sum(ord(ch) for ch in slug) % 500) * 100 + 20000
+        obs_iso = datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat()
         mems = [
-            {"type": "futures", "data": {"id": base_mid + i, "name": f"{title} option {i}", "status": "open"}}
+            {
+                "type": "futures",
+                "data": {
+                    "id": base_mid + i,
+                    "name": f"{title} option {i}",
+                    "status": "open",
+                    "probability": 0.5 - i * 0.05,
+                    "price_observed_at": obs_iso,
+                },
+            }
             for i in range(3)
         ]
         rows = [{"label": f"{title} option {i}", "probability": 0.5 - i * 0.05} for i in range(3)]
@@ -399,8 +417,18 @@ async def test_prewarm_keeps_kill_dropped_eleven_minutes_after_last_grade(
 
     def _make_snap(slug: str, title: str) -> str:
         base_mid = (sum(ord(ch) for ch in slug) % 500) * 100 + 30000
+        obs_iso = datetime.fromtimestamp(clock["now"], tz=timezone.utc).isoformat()
         mems = [
-            {"type": "futures", "data": {"id": base_mid + i, "name": f"{title} option {i}", "status": "open"}}
+            {
+                "type": "futures",
+                "data": {
+                    "id": base_mid + i,
+                    "name": f"{title} option {i}",
+                    "status": "open",
+                    "probability": 0.5 - i * 0.05,
+                    "price_observed_at": obs_iso,
+                },
+            }
             for i in range(3)
         ]
         rows = [{"label": f"{title} option {i}", "probability": 0.5 - i * 0.05} for i in range(3)]

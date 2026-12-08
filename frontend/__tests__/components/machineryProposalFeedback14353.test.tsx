@@ -340,8 +340,8 @@ describe("#14353 Proposed machinery grouping controls", () => {
     const sorted = sortProposalsNewestFirst(
       [{ grouping_id: "roundup:machinery-old" }, { grouping_id: "roundup:machinery-mid" }, { grouping_id: "roundup:machinery-new" }],
       {
-        "roundup:machinery-old": { grouping_id: "roundup:machinery-old", label: "keep", created_at: "2026-12-03T10:00:00Z" },
-        "roundup:machinery-mid": { grouping_id: "roundup:machinery-mid", label: "keep", created_at: "2026-12-08T10:00:00Z" },
+        "roundup:machinery-old": { grouping_id: "roundup:machinery-old", label: "keep", created_at: "2024-06-03T10:00:00Z" },
+        "roundup:machinery-mid": { grouping_id: "roundup:machinery-mid", label: "keep", created_at: "2024-06-08T10:00:00Z" },
       }
     );
     expect(sorted.map((s) => s.grouping_id)).toEqual([

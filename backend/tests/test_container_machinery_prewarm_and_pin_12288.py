@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -1570,7 +1571,15 @@ async def test_machinery_stale_while_revalidate_prevents_feed_drop_and_proactive
                     "type": "market",
                     "id": 57574217 + i,
                     "destination": f"/futures/{57574217 + i}",
-                    "card": {"id": 57574217 + i, "name": f"Fed Decision option {i}", "status": "open"},
+                    "card": {
+                        "id": 57574217 + i,
+                        "name": f"Fed Decision option {i}",
+                        "status": "open",
+                        "probability": 0.61 - i * 0.1,
+                        "price_observed_at": datetime.fromtimestamp(
+                            1_800_000_000.0 - 60.0, tz=timezone.utc
+                        ).isoformat(),
+                    },
                 }
                 for i in range(3)
             ],
@@ -2506,6 +2515,8 @@ async def test_flip6_machinery_prewarm_publishes_response_and_page_base_and_skip
                             "id": mid,
                             "name": f"{slug} member {i}",
                             "status": "live" if live else "open",
+                            "probability": 0.5,
+                            "price_observed_at": datetime.now(timezone.utc).isoformat(),
                         },
                     }
                     for i, mid in enumerate(mids)
@@ -2937,7 +2948,13 @@ async def test_prewarm_machinery_warms_public_then_preview_without_publishing_pr
                     {
                         "type": "market",
                         "id": base_mid + i,
-                        "card": {"id": base_mid + i, "name": f"{slug} option {i}", "status": "open"},
+                        "card": {
+                            "id": base_mid + i,
+                            "name": f"{slug} option {i}",
+                            "status": "open",
+                            "probability": 0.5,
+                            "price_observed_at": datetime.now(timezone.utc).isoformat(),
+                        },
                     }
                     for i in range(3)
                 ),
@@ -3009,6 +3026,7 @@ async def test_prewarm_machinery_warms_public_then_preview_without_publishing_pr
                 "cache_shape": {"limit": 20, "offset": 0, "event_pct": 0.15, "mode": "discover"},
             },
             label="test",
+            killed_slugs=frozenset(),
         )
         assert pub_res.get("outcome") == "ok"
         # Under 572: C (#14353), warm proposed (stage="preview") groupings ride alongside public groupings.

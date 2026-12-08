@@ -191,7 +191,13 @@ async def test_252a_add_roundup_feed_items_hides_machinery_from_106_and_splices_
                     "type": "market",
                     "id": 101 + i,
                     "destination": f"/futures/{101 + i}",
-                    "card": {"id": 101 + i, "name": f"Test Market {i}", "status": "open"},
+                    "card": {
+                        "id": 101 + i,
+                        "name": f"Test Market {i}",
+                        "status": "open",
+                        "probability": 0.60 - i * 0.1,
+                        "price_observed_at": datetime.now(timezone.utc).isoformat(),
+                    },
                 }
                 for i in range(3)
             ],
