@@ -1052,6 +1052,25 @@ it("ranks named builders by distinct delivered changes and keeps ties", () => {
   expect(builderOfDay([delivery("Other", 13026)])).toBeNull();
 });
 
+it("gives the leader sign more room on a monitor and uses the floor ink", () => {
+  const css = postcss.parse(readFileSync(resolve(__dirname, "../../app/factory/factory.module.css"), "utf8"));
+  const monitor = css.nodes.find((rule): rule is AtRule =>
+    rule.type === "atrule" && rule.name === "media" &&
+    rule.params === "(min-width: 1600px) and (min-height: 900px) and (orientation: landscape)",
+  );
+  const footer = monitor?.nodes?.find(rule => rule.type === "rule" && rule.selector === ".floorFooter");
+  expect(footer?.type === "rule" && footer.some(node => node.type === "decl" && node.prop === "grid-template-columns" &&
+    node.value === "minmax(0, 2fr) auto minmax(0, 3fr)",
+  )).toBe(true);
+
+  const signColors: string[] = [];
+  css.walkRules(/\.builderDay\b/, rule => {
+    if (rule.selector === ".builderDay svg") return;
+    rule.walkDecls("color", declaration => { signColors.push(declaration.value); });
+  });
+  expect(signColors).toEqual(["var(--ink)"]);
+});
+
 it("keeps the last verified daily leader when the next snapshot is incomplete", async () => {
   watchMotion();
   const container = document.createElement("div");
