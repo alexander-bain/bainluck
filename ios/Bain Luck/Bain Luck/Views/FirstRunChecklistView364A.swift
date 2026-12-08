@@ -84,6 +84,7 @@ struct ChecklistThumbnail364A: View {
 struct FirstRunChecklistView364A: View {
     let content: FirstRunChecklistContent364A
     @Binding var state: FirstRunChecklistState364A
+    var entryPoint: String = "first_launch"
     var onSkipOrFinish: () -> Void = {}
     var onOpenRow: (FirstRunChecklistRowID364A) -> Void = { _ in }
 
@@ -159,6 +160,14 @@ struct FirstRunChecklistView364A: View {
         .scrollBounceBehavior(.basedOnSize)
     }
 
+    private var isOpenedFromPreferences: Bool {
+        entryPoint == "preferences" || entryPoint == "settings"
+    }
+
+    private var showsTopBarExitButton: Bool {
+        isOpenedFromPreferences || state.completedCount < state.totalCount
+    }
+
     private var topBar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
@@ -173,7 +182,7 @@ struct FirstRunChecklistView364A: View {
                     brandWordmark
                         .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 6)
-                    if state.completedCount < state.totalCount {
+                    if showsTopBarExitButton {
                         skipButton
                     }
                 }
@@ -196,7 +205,7 @@ struct FirstRunChecklistView364A: View {
                 if state.completedCount > 0 {
                     progressBadgeView
                 }
-                if state.completedCount < state.totalCount {
+                if showsTopBarExitButton {
                     skipButton
                 }
             }
@@ -218,7 +227,7 @@ struct FirstRunChecklistView364A: View {
         if state.completedCount > 0 {
             progressBadgeView
         }
-        if state.completedCount < state.totalCount {
+        if showsTopBarExitButton {
             skipButton
         }
     }
@@ -235,17 +244,19 @@ struct FirstRunChecklistView364A: View {
     }
 
     private var skipButton: some View {
-        Button("Skip", action: onSkipOrFinish)
+        let title = isOpenedFromPreferences ? "Done" : "Skip"
+        let identifier = isOpenedFromPreferences ? "checklist364A.doneButton" : "checklist364A.skipButton"
+        return Button(title, action: onSkipOrFinish)
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(DS.textSecondaryReadable)
+            .foregroundStyle(isOpenedFromPreferences ? DS.blueReadable : DS.textSecondaryReadable)
             .padding(.horizontal, 14)
             .frame(minHeight: 34)
             .background(DS.cardBg, in: Capsule())
             .overlay(Capsule().stroke(DS.border, lineWidth: 1))
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("Skip")
-            .accessibilityIdentifier("checklist364A.skipButton")
+            .accessibilityLabel(title)
+            .accessibilityIdentifier(identifier)
     }
 
     private var headerBlock: some View {
@@ -482,10 +493,13 @@ struct FirstRunChecklistView364A: View {
     }
 
     private var doneFooter: some View {
-        VStack(spacing: 0) {
+        let buttonText = isOpenedFromPreferences ? "Back to Preferences" : "Go to Discover \u{2192}"
+        let accessLabel = isOpenedFromPreferences ? "Back to Preferences" : "Go to Discover"
+        let accessId = isOpenedFromPreferences ? "checklist364A.backToPreferencesButton" : "checklist364A.goToDiscoverButton"
+        return VStack(spacing: 0) {
             Divider()
             Button(action: onSkipOrFinish) {
-                Text("Go to Discover \u{2192}")
+                Text(buttonText)
                     .font(.headline)
                     .foregroundStyle(solidButtonForeground)
                     .multilineTextAlignment(.center)
@@ -496,8 +510,8 @@ struct FirstRunChecklistView364A: View {
                     .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Go to Discover")
-            .accessibilityIdentifier("checklist364A.goToDiscoverButton")
+            .accessibilityLabel(accessLabel)
+            .accessibilityIdentifier(accessId)
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             .checklistReadableColumn364A(alignment: .center, maxWidth: columnMaxWidth)
