@@ -1,6 +1,6 @@
 export type FirstTapKind = "follow" | "pin";
 
-export const FIRST_FOLLOW_NOTE = "Following: more like this in Discover." as const;
+export const FIRST_FOLLOW_NOTE = "Following: always in My Stuff from now on." as const;
 export const FIRST_PIN_NOTE = "Pinned: it stays at the top of My Stuff." as const;
 
 export const FIRST_TAP_NOTE_COPY: Record<FirstTapKind, string> = {
