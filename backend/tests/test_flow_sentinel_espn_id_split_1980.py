@@ -32,7 +32,7 @@ POPULATION. Sampling stays (a full sweep is ~11 minutes against a 30 s router
 wall, measured); the label is what was missing.
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -207,10 +207,8 @@ class TestClassifyEspnLink:
         assert target is None, "no strict candidate on the slate — nothing proposed"
         assert "DIFFERENT fixture" in reason
 
-    def test_a_loose_only_match_with_no_strict_alternative_still_repairs(self):
-        """The other direction (gotcha #43). The strict predicate ELECTS a
-        target; it must not narrow what may be written. With no strictly-matching
-        alternative on the slate, an unusually-named source still resolves."""
+    def test_a_short_team_name_still_repairs(self):
+        """A nickname can identify the team without token overlap."""
         board = [
             _game("A", "Boston Bruins", "Minnesota Wild", 6, 3,
                   datetime(2026, 7, 24, 23, 10, tzinfo=UTC)),
@@ -493,6 +491,39 @@ class TestTheSplitAtTheWriteBoundary:
         assert 1003 not in banked
         assert banked == {1001}
 
+    @pytest.mark.parametrize(
+        ("provider_home", "day_offset", "action", "defect_class"),
+        [
+            ("TBD Home", 0, "skip_identity_mismatch", ESPN_ID_DRIFTED),
+            ("New York Mets", 0, "skip_identity_mismatch", ESPN_ID_UNRESOLVABLE),
+            ("New York Yankees", -1, "skip_espn_id_wrong_date", ESPN_ID_DRIFTED),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_apply_refuses_unproved_teams_and_wrong_dates(
+        self, monkeypatch, caplog, provider_home, day_offset, action, defect_class
+    ):
+        event = _EVENTS[1]
+        game = _game(
+            event.espn_id, provider_home, event.away_team_name, 5, 4,
+            event.commence_time + timedelta(days=day_offset),
+        )
+        monkeypatch.setitem(_BOARDS, ("baseball_mlb", "20260809"), [game])
+
+        session, result = await _run(apply=True)
+
+        row = _by_event(result["ledger"])[event.event_id]
+        assert row["action"] == action
+        assert row["defect_class"] == defect_class
+        assert session.banked == []
+        assert session.score_writes == []
+        assert any(
+            f"Score repair refused event {event.event_id}" in record.message
+            and action in record.message
+            and row["reason"] in record.message
+            for record in caplog.records
+        )
+
     @pytest.mark.asyncio
     async def test_every_disposition_lands_in_the_ledger(self):
         """The silent skip is gone. ``espn_not_found`` used to be a bare counter
@@ -677,7 +708,8 @@ class TestOneMeasurementTwoFlows:
         assert len(f["failures"]) == 1
         detail = f["failures"][0]["detail"]
         assert "event-espn-id" in detail
-        assert "DO NOT run event-final-scores" in detail
+        assert "Score repair refused this fixture" in detail
+        assert "writes another game's final" not in detail
         assert "event-final-scores?apply=true" not in detail
         assert f["failures"][0]["proposed_espn_id"] == "401816456"
 

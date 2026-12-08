@@ -214,7 +214,7 @@ _FLOW_TITLES = {
     "unlinked_held": "imminent event has an unlinked winner market we already hold (matcher miss)",
     "season_aggregate_linkage": "season-aggregate market mislinked to a single game event",
     "frozen_final_scores": "settled event stores a non-final (frozen mid-game) score",
-    "espn_id_linkage_drift": "settled event's espn_id names a DIFFERENT game (score repair would corrupt it)",
+    "espn_id_linkage_drift": "settled event's espn_id names a different game (score repair refused it)",
     "winner_field_coherence": "single-winner market crowned twice, or a field of near-certain legs",
     "team_identity_dupes": "unmerged team-identity dupes remain or adjudication backlog is climbing",
 }
@@ -2279,7 +2279,7 @@ async def _run_settled_score_integrity(client: httpx.AsyncClient) -> list[dict]:
     * ``frozen_final_scores`` — the ``espn_id`` is proven this row's own game and
       the stored score is not that game's final. Remedy: the score repair.
     * ``espn_id_linkage_drift`` — the ``espn_id`` is ITSELF wrong. The score
-      remedy on these rows writes ANOTHER GAME'S final onto them. Remedy: the
+      repair refuses these rows before comparing scores. Remedy: the
       attended ``event-espn-id`` linkage repair.
 
     They are two flows and not two lists inside one, because the sentinel files
@@ -2353,8 +2353,7 @@ async def _run_settled_score_integrity(client: httpx.AsyncClient) -> list[dict]:
                    f"({f['reason']})"
                    + (f" — the game it actually is: espn_id {f['proposed_espn_id']}"
                       if f.get("proposed_espn_id") else " — no target proven")
-                   + ". 🔴 DO NOT run event-final-scores on this row: the score "
-                     "remedy writes another game's final onto it. Remedy is the "
+                   + ". 🔴 Score repair refused this fixture. The remedy is the "
                      "LINKAGE repair, POST /api/admin/repairs/event-espn-id "
                      "(probe -> apply=false -> attended apply=true&plan_hash=...)",
          "event_id": f["event_id"], "defect_class": "espn_id_drifted",
