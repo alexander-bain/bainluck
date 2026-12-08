@@ -219,7 +219,7 @@ struct BugReportView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "envelope")
                                     .foregroundStyle(.secondary)
-                                Text("Sign in and shake in the app to get an email when it's fixed.")
+                                Text("Sign in to get an email when this is fixed.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
