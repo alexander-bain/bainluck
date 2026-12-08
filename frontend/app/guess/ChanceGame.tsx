@@ -93,6 +93,7 @@ import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, uniqueName } fro
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
+import CardRatingBar from "./CardRatingBar";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import {
   trackGuessBoardOpen,
@@ -1891,11 +1892,6 @@ export default function ChanceGame({
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
 
-  const currentCardVote = useMemo<CardRatingVote | null>(() => {
-    const k = voteKey(card.id, "card");
-    return cardVotes[k] ?? loadCardVote(pack.id, card.id, "card");
-  }, [card.id, cardVotes, pack.id, voteKey]);
-
   const submitRating = useCallback(
     (cardId: string, target: CardRatingTarget, vote: CardRatingVote) => {
       const k = voteKey(cardId, target);
@@ -2909,33 +2905,7 @@ export default function ChanceGame({
             <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
               {nextWord}
             </button>
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="card-rating-bar">
-              <span className="text-xs font-bold text-text-primary">Was this a good card?</span>
-              <div className="flex items-center gap-1.5">
-                {(["up", "down"] as const).map((vote) => {
-                  const selected = currentCardVote === vote;
-                  const locked = currentCardVote !== null;
-                  return (
-                    <button
-                      key={vote}
-                      type="button"
-                      disabled={locked}
-                      aria-pressed={selected}
-                      aria-label={vote === "up" ? "Thumbs up card" : "Thumbs down card"}
-                      data-testid={`rate-card-${vote}`}
-                      onClick={() => submitRating(card.id, "card", vote)}
-                      className={`min-h-[34px] rounded-lg border px-2.5 text-xs font-bold transition ${
-                        selected
-                          ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
-                          : "border-surface-border bg-surface-card text-text-primary disabled:opacity-50"
-                      }`}
-                    >
-                      {vote === "up" ? "👍" : "👎"}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {line && (
               <div>
                 <div className="mb-1.5 text-center text-sm font-bold text-text-primary">How was that line?</div>
