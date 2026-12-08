@@ -19,7 +19,7 @@ import path from "path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-import GuessPage from "@/app/guess/page";
+import GuessPage from "@/app/guess/GuessPageClient";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { decodeGroup, encodeGroup } from "@/lib/guess/link";
 import { GUESS_PACK } from "@/lib/guess/pack";

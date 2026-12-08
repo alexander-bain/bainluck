@@ -18,11 +18,10 @@ import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { preloadFirebaseAuth } from "@/lib/firebase";
 import { trackGuessStartDoorTap } from "@/lib/guess/analytics";
-import {
-  formatFirstScreenExamplesSentence,
-  type GuessFirstScreenExample,
-} from "@/lib/guess/examples";
+import { type GuessFirstScreenExample } from "@/lib/guess/examples";
 import { hasEverFinishedAnyDaily, hasPlayedTodayGame } from "@/lib/guess/storage";
+
+import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
 
 import { useSignInGateState } from "../SignInGate";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
@@ -93,34 +92,26 @@ export default function StartPageClient({
   }, []);
 
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
-  const examplesSentence = formatFirstScreenExamplesSentence(examples);
 
   return (
     <div className="px-1 pb-8">
-      <div className="mx-auto max-w-md space-y-5">
-        <div className="pt-6 text-center">
-          <h1 className="text-4xl font-black text-text-primary">Oddly Fun</h1>
-          <p className="mt-2 text-lg text-text-primary" data-testid="start-tagline">
-            <strong className="font-black">Just for fun</strong>: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.
-          </p>
-          {examplesSentence ? (
-            <p className="mt-2 text-base font-normal text-text-primary" data-testid="start-examples">
-              {examplesSentence}
-            </p>
-          ) : null}
-          <p className="mt-1 text-base font-bold text-text-primary" data-testid="start-not-betting">
-            Nothing to bet, nothing to buy.
-          </p>
-        </div>
+      <div className="mx-auto max-w-md space-y-4">
+        <FirstScreenHero
+          examples={examples}
+          taglineTestId="start-tagline"
+          notBettingTestId="start-not-betting"
+        />
 
-        <Link
-          href={playedToday ? "/guess" : "/guess?from=start"}
-          className={PRIMARY}
-          onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
-          data-testid="start-today"
-        >
-          {playedToday ? "See today's game" : "Play today's game"}
-        </Link>
+        <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="start-today-sticky">
+          <Link
+            href={playedToday ? "/guess" : "/guess?from=start"}
+            className={PRIMARY}
+            onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
+            data-testid="start-today"
+          >
+            {playedToday ? "See today's game" : "Play today's game"}
+          </Link>
+        </div>
         <p className="text-center text-base text-text-secondary">Free. No account. A new set every day.</p>
 
         {gate === "ask" && auth !== null && hasFinishedAny ? (

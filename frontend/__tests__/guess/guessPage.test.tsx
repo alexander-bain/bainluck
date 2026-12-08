@@ -55,13 +55,23 @@ describe("/guess — the page", () => {
     expect(visibleTextFromHtml(html)).toContain("Loading the game");
   });
 
-  it("requires static rendering of the plain route and renders without a pack read", () => {
-    const fetchSpy = jest.spyOn(globalThis, "fetch");
+  it("revalidates /guess every 10 minutes for server examples and renders without a pack read", async () => {
+    const fetchSpy = jest.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ examples: [] }),
+    } as unknown as Response);
     try {
       expect(guessPage.dynamic).toBe("error");
+      expect(guessPage.revalidate).toBe(600);
       expect(guessPage).not.toHaveProperty("generateMetadata");
-      expect(visibleTextFromHtml(renderToStaticMarkup(<guessPage.default />))).toContain("Loading today");
-      expect(fetchSpy).not.toHaveBeenCalled();
+      const element = await guessPage.default();
+      expect(visibleTextFromHtml(renderToStaticMarkup(element))).toContain("Loading today");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("/api/guess/examples");
+      expect(
+        (fetchSpy.mock.calls[0]?.[1] as { next?: { revalidate?: number } } | undefined)?.next?.revalidate,
+      ).toBe(600);
     } finally {
       fetchSpy.mockRestore();
     }
@@ -150,20 +160,30 @@ describe("/guess — the page", () => {
   });
 
   it("opens on a screen that asks for a name, says when the numbers were read, and passes the copy bans", async () => {
-    const Page = (await import("@/app/guess/page")).default;
-    const shellHtml = renderToStaticMarkup(<Page />);
-    const shellText = visibleTextFromHtml(shellHtml);
-    expect(shellText).toContain("Oddly Fun");
-    expect(findBannedCopy(shellText, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);
-    expect(shellText).not.toMatch(/\bquestions?\b/i);
+    const fetchSpy = jest.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ examples: [] }),
+    } as unknown as Response);
+    try {
+      const Page = (await import("@/app/guess/page")).default;
+      const shellHtml = renderToStaticMarkup(await Page());
+      const shellText = visibleTextFromHtml(shellHtml);
+      expect(shellText).toContain("Oddly Fun");
+      expect(findBannedCopy(shellText, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);
+      expect(shellText).not.toMatch(/\bquestions?\b/i);
+    } finally {
+      fetchSpy.mockRestore();
+    }
 
     const html = renderToStaticMarkup(<ChanceGame pack={GUESS_PACK} />);
     const text = visibleTextFromHtml(html);
     expect(text).toContain("Oddly Fun");
     expect(text).toContain("Your name on the board (optional)");
-    expect(text.replace(/\s+:/g, ":")).toContain(
-      "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+    expect(text).toContain(
+      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
     );
+    expect(text).not.toContain("Just for fun");
     expect(text).toContain(`Numbers as of ${GUESS_PACK.asOf}`);
     expect(html).toContain('data-testid="start-button"');
     expect(findBannedCopy(text, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);

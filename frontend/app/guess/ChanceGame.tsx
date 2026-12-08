@@ -94,6 +94,8 @@ import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, uniqueName } fro
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
+import type { GuessFirstScreenExample } from "@/lib/guess/examples";
+import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "./FirstScreenHero";
 import CardRatingBar from "./CardRatingBar";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
@@ -1488,6 +1490,7 @@ export default function ChanceGame({
   initialGroupError = null,
   earlierDayNotice = null,
   expiredDayNotice = null,
+  examples,
 }: {
   pack: GamePack;
   initialGroupCode?: string | null;
@@ -1497,6 +1500,7 @@ export default function ChanceGame({
   initialGroupError?: string | null;
   earlierDayNotice?: string | null;
   expiredDayNotice?: string | null;
+  examples?: readonly GuessFirstScreenExample[] | null;
 }) {
   const isDesktop = useIsDesktopGuess();
   const [hydrated, setHydrated] = useState(!autoStartFromDoor);
@@ -1532,6 +1536,7 @@ export default function ChanceGame({
   const [publicPage, setPublicPage] = useState(1);
   const [publicRefreshTick, setPublicRefreshTick] = useState(0);
   const [showStartBoard, setShowStartBoard] = useState(false);
+
   const [inviteSenderFromUrl, setInviteSenderFromUrl] = useState<string | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [hiddenEntries, setHiddenEntries] = useState<AdminHiddenEntry[]>([]);
@@ -2739,20 +2744,18 @@ export default function ChanceGame({
     const earlier = people.filter((p) => p.from !== "here").map((p) => p.name);
     return (
       <div className="px-1 pb-4 lg:px-6">
-        <div className="mx-auto max-w-md space-y-4 lg:max-w-[1080px] lg:space-y-6" data-testid="guess-home-container">
-          <div className="pt-4 text-center lg:pt-6">
-            <div className="mb-2 inline-flex items-center justify-center text-5xl">
-              <BainLuckMark size={44} />
-            </div>
-            <h1 className="text-3xl font-black text-text-primary lg:text-4xl">Oddly Fun</h1>
-            <p className="mt-1 text-sm text-text-secondary">
+        <div
+          className="mx-auto flex max-w-md flex-col gap-4 lg:block lg:max-w-[1080px] lg:space-y-6"
+          data-testid="guess-home-container"
+        >
+          <div>
+            <FirstScreenHero
+              examples={examples}
+              taglineTestId="home-tagline"
+              notBettingTestId="home-not-betting"
+            />
+            <p className="mt-1.5 text-center text-sm text-text-secondary">
               {total} cards in {pack.steps.length} steps.
-            </p>
-            <p className="mt-1 text-base text-text-primary" data-testid="home-tagline">
-              <strong className="font-black">Just for fun</strong>: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.
-            </p>
-            <p className="mt-1 text-base font-bold text-text-primary" data-testid="home-not-betting">
-              Nothing to bet, nothing to buy.
             </p>
           </div>
 
@@ -2811,8 +2814,8 @@ export default function ChanceGame({
             </div>
           )}
 
-          <div className="space-y-4 lg:grid lg:grid-cols-12 lg:items-start lg:gap-6 lg:space-y-0">
-            <div className="space-y-4 lg:col-span-7">
+          <div className="contents lg:grid lg:grid-cols-12 lg:items-start lg:gap-6">
+            <div className="contents lg:block lg:space-y-4 lg:col-span-7">
               {saved && (
                 <div className={PANEL} data-testid="saved-game">
                   <div className="text-sm font-black text-text-primary">
@@ -2836,20 +2839,23 @@ export default function ChanceGame({
               )}
 
               {!saved && (
-                <div className={PANEL} data-testid="start-panel">
-                  <button
-                    type="button"
-                    className={PRIMARY}
-                    onClick={start}
-                    disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
-                    data-testid="start-button"
-                  >
-                    Start
-                  </button>
-                  <div className="mt-3 border-t border-surface-border pt-3">
-                    <label htmlFor="guess-name" className="block text-sm font-bold text-text-secondary">
-                      Your name on the board (optional)
-                    </label>
+                <>
+                  <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="start-button-sticky">
+                    <button
+                      type="button"
+                      className={PRIMARY}
+                      onClick={start}
+                      disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
+                      data-testid="start-button"
+                    >
+                      Start
+                    </button>
+                  </div>
+                  <div className={PANEL} data-testid="start-panel">
+                    <div>
+                      <label htmlFor="guess-name" className="block text-sm font-bold text-text-secondary">
+                        Your name on the board (optional)
+                      </label>
                     {names.length > 0 && (
                       <ul className="mt-2 flex flex-wrap gap-2">
                         {names.map((n) => (
@@ -2912,6 +2918,7 @@ export default function ChanceGame({
                     )}
                   </div>
                 </div>
+                </>
               )}
             </div>
 

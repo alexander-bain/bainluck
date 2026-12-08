@@ -12,6 +12,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from "@/lib/guess/api";
+import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
 import {
   hasSavedTodayGame,
@@ -38,7 +39,11 @@ interface ResolvedEdition {
   fallbackNotice: string | null;
 }
 
-export default function GuessPage() {
+export default function GuessPage({
+  initialExamples,
+}: {
+  initialExamples?: readonly GuessFirstScreenExample[];
+} = {}) {
   usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun" });
   useScrollDepth({ pageType: "guess" });
   useEngagementTime({ pageType: "guess" });
@@ -224,6 +229,7 @@ export default function GuessPage() {
           initialGroupError={edition.initialGroupError}
           earlierDayNotice={edition.earlierDayNotice}
           expiredDayNotice={edition.expiredDayNotice}
+          examples={initialExamples}
         />
       ) : (
         <div data-testid="edition-loading">
