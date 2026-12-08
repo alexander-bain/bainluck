@@ -107,7 +107,7 @@ _RATE_LIMIT = 60
 _RATE_DEDUP_WINDOW_S = 86400
 _SALT_TTL_S = 172800
 _PUBLIC_BOARD_CACHE_TTL_S = 60
-_PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v1:"
+_PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v2:"
 
 # Process-local cache of `(day_key, salt, from_redis)` plus bounded in-memory
 # fallbacks when Redis is unavailable (never logged or returned to clients).
