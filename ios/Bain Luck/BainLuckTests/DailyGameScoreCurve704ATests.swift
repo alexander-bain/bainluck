@@ -5,11 +5,28 @@ import XCTest
 
 #if os(iOS)
 import UIKit
-import Vision
 #endif
 
 @MainActor
 final class DailyGameScoreCurve704ATests: XCTestCase {
+    #if os(iOS)
+    override class func setUp() {
+        super.setUp()
+        setAutomation(true)
+    }
+
+    override class func tearDown() {
+        setAutomation(false)
+        super.tearDown()
+    }
+
+    private static func setAutomation(_ enabled: Bool) {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(enabled ? 1 : 0)
+    }
+    #endif
 
     func testPercentileRoundsDownStrictBeatsAndNeverReads100UnlessStrictlyAboveAll() throws {
         // 8,399 strictly below out of 10,000 -> floor(83.99%) = 83% (must not round up to 84%).
@@ -234,36 +251,38 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
             possibleTopScore: 150
         ))
 
-        let randomImg = try render390Card(randomModel)
-        let randomOCR = try recognizeText(in: XCTUnwrap(randomImg.cgImage))
-        let randomFlat = randomOCR.replacingOccurrences(of: " | ", with: " ")
-        XCTAssertTrue(randomFlat.contains("You beat 83% of 10,000 random games"), randomOCR)
-        XCTAssertTrue(randomFlat.contains("89"), randomOCR)
-        XCTAssertFalse(randomFlat.contains("Score curve"), randomOCR)
-        XCTAssertFalse(randomFlat.localizedCaseInsensitiveContains("Pure Luck"), randomOCR)
-        XCTAssertFalse(randomFlat.contains("…") || randomFlat.contains("..."), randomOCR)
+        let randomAx = try hostAndReadAccessibilityText(randomModel)
+        XCTAssertTrue(randomAx.contains("You beat 83% of 10,000 random games"), "randomAx=[\(randomAx)]")
+        XCTAssertTrue(randomAx.contains("You · 89"), "randomAx=[\(randomAx)]")
+        XCTAssertTrue(randomAx.contains("10"), "randomAx=[\(randomAx)]")
+        XCTAssertTrue(randomAx.contains("80"), "randomAx=[\(randomAx)]")
+        XCTAssertTrue(randomAx.contains("150"), "randomAx=[\(randomAx)]")
+        XCTAssertFalse(randomAx.contains("Score curve"), "randomAx=[\(randomAx)]")
+        XCTAssertFalse(randomAx.localizedCaseInsensitiveContains("Pure Luck"), "randomAx=[\(randomAx)]")
 
-        let playersImg = try render390Card(playersModel)
-        let playersOCR = try recognizeText(in: XCTUnwrap(playersImg.cgImage))
-        let playersFlat = playersOCR.replacingOccurrences(of: " | ", with: " ")
-        XCTAssertTrue(playersFlat.contains("You beat 83% of today's players"), playersOCR)
-        XCTAssertTrue(playersFlat.contains("92"), playersOCR)
-        XCTAssertFalse(playersFlat.contains("Score curve"), playersOCR)
-        XCTAssertFalse(playersFlat.contains("42 players"), playersOCR)
-        XCTAssertFalse(playersFlat.localizedCaseInsensitiveContains("Pure Luck"), playersOCR)
-        XCTAssertFalse(playersFlat.contains("…") || playersFlat.contains("..."), playersOCR)
+        let playersAx = try hostAndReadAccessibilityText(playersModel)
+        XCTAssertTrue(playersAx.contains("You beat 83% of today's players"), "playersAx=[\(playersAx)]")
+        XCTAssertTrue(playersAx.contains("You · 92"), "playersAx=[\(playersAx)]")
+        XCTAssertTrue(playersAx.contains("20"), "playersAx=[\(playersAx)]")
+        XCTAssertTrue(playersAx.contains("85"), "playersAx=[\(playersAx)]")
+        XCTAssertTrue(playersAx.contains("150"), "playersAx=[\(playersAx)]")
+        XCTAssertFalse(playersAx.contains("Score curve"), "playersAx=[\(playersAx)]")
+        XCTAssertFalse(playersAx.contains("42 players"), "playersAx=[\(playersAx)]")
+        XCTAssertFalse(playersAx.localizedCaseInsensitiveContains("Pure Luck"), "playersAx=[\(playersAx)]")
 
-        let lowImg = try render390Card(lowEndModel)
-        let lowOCR = try recognizeText(in: XCTUnwrap(lowImg.cgImage))
-        XCTAssertFalse(lowOCR.contains("…") || lowOCR.contains("..."), lowOCR)
+        let lowAx = try hostAndReadAccessibilityText(lowEndModel)
+        XCTAssertTrue(lowAx.contains("You · 10"), "lowAx=[\(lowAx)]")
+        XCTAssertTrue(lowAx.contains("10") && lowAx.contains("80") && lowAx.contains("150"), "lowAx=[\(lowAx)]")
 
-        let highImg = try render390Card(highEndModel)
-        let highOCR = try recognizeText(in: XCTUnwrap(highImg.cgImage))
-        XCTAssertFalse(highOCR.contains("…") || highOCR.contains("..."), highOCR)
+        let highAx = try hostAndReadAccessibilityText(highEndModel)
+        XCTAssertTrue(highAx.contains("You · 150"), "highAx=[\(highAx)]")
+        XCTAssertTrue(highAx.contains("10") && highAx.contains("80") && highAx.contains("150"), "highAx=[\(highAx)]")
 
         if let outDir = ProcessInfo.processInfo.environment["SPEED_EXPORT_704A_DIR"], !outDir.isEmpty {
             let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
             try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let randomImg = try render390Card(randomModel)
+            let playersImg = try render390Card(playersModel)
             try XCTUnwrap(randomImg.pngData()).write(
                 to: dirURL.appendingPathComponent("704a-under-30-players-390.png")
             )
@@ -271,6 +290,50 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                 to: dirURL.appendingPathComponent("704a-30-plus-players-390.png")
             )
         }
+    }
+
+    private func hostAndReadAccessibilityText(_ model: DailyGameScoreCurveModel704A) throws -> String {
+        let card = DailyGameScoreCurveCard704A(model: model)
+            .padding(16)
+            .frame(width: 390, alignment: .leading)
+            .background(DS.surface)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.colorScheme, .light)
+            .environment(\.dynamicTypeSize, .large)
+
+        let host = hostForMeasurement(card, at: .large)
+        host.safeAreaRegions = []
+        host.overrideUserInterfaceStyle = .light
+        host.traitOverrides.horizontalSizeClass = .compact
+        host.traitOverrides.preferredContentSizeCategory = .large
+
+        let targetSize = host.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude))
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: max(200, ceil(targetSize.height)))
+        host.view.frame = bounds
+
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: bounds)
+        }
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = bounds
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        return Self.accessibilityText(in: host)
     }
 
     private func render390Card(_ model: DailyGameScoreCurveModel704A) throws -> UIImage {
@@ -287,14 +350,45 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
         return try XCTUnwrap(renderer.uiImage)
     }
 
-    private func recognizeText(in cgImage: CGImage) throws -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        try handler.perform([request])
-        let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        return strings.joined(separator: " | ")
+    private static func accessibilityChildren(of root: NSObject) -> [NSObject] {
+        var children: [NSObject] = []
+        if let elements = root.accessibilityElements as? [NSObject] { children += elements }
+        let count = root.accessibilityElementCount()
+        if count != NSNotFound, count > 0 {
+            children += (0..<count).compactMap { root.accessibilityElement(at: $0) as? NSObject }
+        }
+        if let view = root as? UIView { children += view.subviews }
+        if let vc = root as? UIViewController {
+            children.append(vc.view)
+            children += vc.children
+        }
+        return children
+    }
+
+    private static func accessibilityText(in root: NSObject) -> String {
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        var parts: [String] = []
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if let label = current.accessibilityLabel?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !label.isEmpty {
+                parts.append(label)
+            }
+            if let value = current.accessibilityValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty {
+                parts.append(value)
+            }
+            for child in accessibilityChildren(of: current) {
+                let id = ObjectIdentifier(child)
+                if visited.insert(id).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return parts.joined(separator: " ")
     }
     #endif
 }

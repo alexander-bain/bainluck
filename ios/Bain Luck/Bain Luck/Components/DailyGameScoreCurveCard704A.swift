@@ -257,22 +257,44 @@ struct DailyGameScoreCurveCard704A: View {
             .chartYScale(domain: 0...max(1.0, model.yMax))
             .chartYAxis(.hidden)
             .chartXAxis {
-                AxisMarks(values: xTicks) { value in
+                AxisMarks(values: xTicks) { _ in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                         .foregroundStyle(DS.border)
-                    if let intVal = value.as(Int.self) {
-                        let anchor: UnitPoint = intVal == model.xMin
-                            ? .topLeading
-                            : (intVal == model.xMax ? .topTrailing : .top)
-                        AxisValueLabel(anchor: anchor) {
-                            Text("\(intVal)")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(DS.textPrimary)
+                }
+            }
+            .frame(height: 100)
+            .accessibilityValue(model.markerLabel)
+
+            if xTicks.count == 3 {
+                HStack(spacing: 8) {
+                    Text("\(xTicks[0])")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DS.textPrimary)
+                    Spacer(minLength: 8)
+                    Text("\(xTicks[1])")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DS.textPrimary)
+                    Spacer(minLength: 8)
+                    Text("\(xTicks[2])")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DS.textPrimary)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dailyGame.scoreCurveXAxisLabels")
+            } else {
+                HStack(spacing: 8) {
+                    ForEach(xTicks, id: \.self) { tick in
+                        Text("\(tick)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(DS.textPrimary)
+                        if tick != xTicks.last {
+                            Spacer(minLength: 8)
                         }
                     }
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dailyGame.scoreCurveXAxisLabels")
             }
-            .frame(height: 114)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
