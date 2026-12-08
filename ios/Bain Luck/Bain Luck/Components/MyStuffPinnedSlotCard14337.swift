@@ -132,12 +132,25 @@ struct MyStuffPinnedSlotCard14337: View {
         binarySideLabels.contains(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
+    static func settledWinnerLabel(for futures: FeedFuturesData) -> String? {
+        guard SettledQuote.isSettled(futures.status),
+              let rawWinner = futures.winner?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawWinner.isEmpty else {
+            return nil
+        }
+        return rawWinner
+    }
+
     /// Top 2 or 3 options to draw for a pinned market (#13771 / Decision 710: A & Decision 659):
     /// a pinned card shows the whole market (both options for Yes/No, or top 2-3 for multi-option
     /// and ladder markets) and never renders a single row labelled `"Yes"` or `"No"` by itself.
+    /// Settled markets with a known winner display the settled winner result instead of unpriced rows.
     static func displayedOptions(for futures: FeedFuturesData) -> [FeedFuturesOutcome] {
-        var rows = Array(FuturesCardView(futures: futures).displayedOutcomes.rows.prefix(3))
-        if rows.isEmpty, let fallback = futures.topOutcomes?.first {
+        if settledWinnerLabel(for: futures) != nil {
+            return []
+        }
+        var rows = Array(FuturesCardView(futures: futures).displayedOutcomes.rows.filter { $0.probability != nil }.prefix(3))
+        if rows.isEmpty, let fallback = futures.topOutcomes?.first, fallback.probability != nil {
             rows = [fallback]
         }
         if rows.count == 1, isBinarySideLabel(rows[0].name) {
@@ -146,14 +159,20 @@ struct MyStuffPinnedSlotCard14337: View {
             let partnerName = lower == "yes" ? "No" : "Yes"
             if let prob = only.probability {
                 let partnerProb = max(0.0, min(1.0, 1.0 - prob))
-                let partner = FeedFuturesOutcome(
+                let fitted = renderedCardPercents([prob, partnerProb])
+                var adjustedOnly = only
+                if adjustedOnly.renderedPercent == nil, fitted.indices.contains(0) {
+                    adjustedOnly.renderedPercent = fitted[0]
+                }
+                var partner = FeedFuturesOutcome(
                     id: -abs(only.id == 0 ? 1 : only.id),
                     name: partnerName,
                     probability: partnerProb,
                     rank: 2,
                     movement: nil
                 )
-                return [only, partner]
+                partner.renderedPercent = fitted.indices.contains(1) ? fitted[1] : renderedPercent(partnerProb)
+                return [adjustedOnly, partner]
             }
             // Priceless single Yes/No outcome: withhold bare solitary side row.
             return []
@@ -163,6 +182,7 @@ struct MyStuffPinnedSlotCard14337: View {
 
     @ViewBuilder
     private func marketSlotBody(_ futures: FeedFuturesData) -> some View {
+        let winnerLabel = Self.settledWinnerLabel(for: futures)
         let rows = Self.displayedOptions(for: futures)
         let badge = FuturesCardView.cardFaceSourceBadge(for: futures)
         let namesWrap = dynamicTypeSize >= .xxxLarge
@@ -189,18 +209,21 @@ struct MyStuffPinnedSlotCard14337: View {
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if !rows.isEmpty {
+            if let winner = winnerLabel {
+                Text(winner)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                    .lineLimit(1)
+            } else if !rows.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(rows) { outcome in
                         pinnedOutcomeRow(outcome, in: futures, namesWrap: namesWrap)
                     }
                 }
-            } else if let winner = futures.winner,
-                      SettledQuote.isSettled(futures.status),
-                      !Self.isBinarySideLabel(winner) {
-                Text(winner)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
+            } else {
+                Text(ExternalSurfaceProbabilityFormat.missingProbabilityText)
+                    .font(.caption)
+                    .foregroundStyle(DS.textSecondaryReadable)
                     .lineLimit(1)
             }
         }

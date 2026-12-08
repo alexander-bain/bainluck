@@ -58,6 +58,7 @@ final class PinnedMarketWholeCard13771Tests: XCTestCase {
         let derivedRows = MyStuffPinnedSlotCard14337.displayedOptions(for: solitaryYes)
         XCTAssertEqual(derivedRows.count, 2)
         XCTAssertEqual(derivedRows.map(\.name), ["Yes", "No"])
+        XCTAssertEqual(derivedRows.compactMap(\.renderedPercent), [4, 96])
         XCTAssertFalse(
             derivedRows.count == 1 && MyStuffPinnedSlotCard14337.isBinarySideLabel(derivedRows[0].name),
             "Pinned market must never render exactly one row labelled Yes or No"
@@ -123,6 +124,56 @@ final class PinnedMarketWholeCard13771Tests: XCTestCase {
         let ladderRows = MyStuffPinnedSlotCard14337.displayedOptions(for: ladder)
         XCTAssertEqual(ladderRows.count, 3)
         XCTAssertFalse(ladderRows.contains { MyStuffPinnedSlotCard14337.isBinarySideLabel($0.name) })
+    }
+
+    func testSettledPinnedMarketShowsWinnerInsteadOfDashesIncludingBinaryYes() throws {
+        // 1. Settled multi-option market with unpriced outcomes shows winner, not dashes.
+        let settledMulti = try decodeMarket(#"""
+        {
+          "id": 997201,
+          "name": "2027 Eastern League Champion",
+          "sport": "basketball",
+          "sport_name": "Basketball",
+          "market_type": "winner",
+          "status": "resolved",
+          "winner": "Boston Celtics",
+          "outcome_count": 2,
+          "top_outcomes": [
+            {"id": 9972011, "name": "Boston Celtics", "probability": null, "rank": 1},
+            {"id": 9972012, "name": "Miami Heat", "probability": null, "rank": 2}
+          ]
+        }
+        """#)
+        XCTAssertEqual(MyStuffPinnedSlotCard14337.settledWinnerLabel(for: settledMulti), "Boston Celtics")
+        XCTAssertTrue(MyStuffPinnedSlotCard14337.displayedOptions(for: settledMulti).isEmpty)
+        let multiStrings = try renderAndCapture(settledMulti)
+        let multiJoined = multiStrings.joined(separator: " | ")
+        XCTAssertTrue(multiJoined.contains("Boston Celtics"), "Settled winner missing: \(multiStrings)")
+        XCTAssertFalse(multiStrings.contains("—"), "Settled market with winner must not render dashes: \(multiStrings)")
+
+        // 2. Settled binary market with winner "Yes" and unpriced outcomes renders "Yes" (never blank or dashes).
+        let settledBinary = try decodeMarket(#"""
+        {
+          "id": 997202,
+          "name": "Will Northbay Ferry keep winter night service?",
+          "sport": "politics",
+          "sport_name": "Civic",
+          "market_type": "binary",
+          "status": "resolved",
+          "winner": "Yes",
+          "outcome_count": 2,
+          "top_outcomes": [
+            {"id": 9972021, "name": "Yes", "probability": null, "rank": 1},
+            {"id": 9972022, "name": "No", "probability": null, "rank": 2}
+          ]
+        }
+        """#)
+        XCTAssertEqual(MyStuffPinnedSlotCard14337.settledWinnerLabel(for: settledBinary), "Yes")
+        XCTAssertTrue(MyStuffPinnedSlotCard14337.displayedOptions(for: settledBinary).isEmpty)
+        let binaryStrings = try renderAndCapture(settledBinary)
+        let binaryJoined = binaryStrings.joined(separator: " | ")
+        XCTAssertTrue(binaryJoined.contains("Yes"), "Settled binary winner missing: \(binaryStrings)")
+        XCTAssertFalse(binaryStrings.contains("—"), "Settled binary market with winner must not render dashes: \(binaryStrings)")
     }
 
     #if canImport(UIKit)
