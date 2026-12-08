@@ -111,6 +111,31 @@ final class PinManagementHoldStill14341Tests: XCTestCase {
         return (window, container)
     }
 
+    private func assertBandPixelsStationary14341(
+        _ before: UIImage,
+        _ after: UIImage,
+        topPt: CGFloat,
+        bandHeightPt: CGFloat,
+        canvasHeightPt: CGFloat,
+        label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let cgBefore = try XCTUnwrap(before.cgImage, file: file, line: line)
+        let cgAfter = try XCTUnwrap(after.cgImage, file: file, line: line)
+        XCTAssertEqual(cgBefore.width, cgAfter.width, file: file, line: line)
+        XCTAssertEqual(cgBefore.height, cgAfter.height, file: file, line: line)
+        let scale = CGFloat(cgBefore.height) / canvasHeightPt
+        let y0 = max(0, Int((topPt * scale).rounded(.down)))
+        let y1 = min(cgBefore.height, Int(((topPt + bandHeightPt) * scale).rounded(.down)))
+        let rect = CGRect(x: 0, y: y0, width: cgBefore.width, height: max(1, y1 - y0))
+        let cropBefore = try XCTUnwrap(cgBefore.cropping(to: rect), file: file, line: line)
+        let cropAfter = try XCTUnwrap(cgAfter.cropping(to: rect), file: file, line: line)
+        let dataBefore = try XCTUnwrap(UIImage(cgImage: cropBefore).pngData(), file: file, line: line)
+        let dataAfter = try XCTUnwrap(UIImage(cgImage: cropAfter).pngData(), file: file, line: line)
+        XCTAssertEqual(dataBefore, dataAfter, "\(label) shifted in rendered pixels within band \(rect)", file: file, line: line)
+    }
+
     func testWarmCachedPinsAndDeniedNotificationsHoldStillAcrossRefreshAndMetadataResolution() async throws {
         let prevAuth = UserDefaults.standard.object(forKey: "bainluck_last_known_notification_auth_status_v1")
         let prevCachedEnum = NotificationManager.shared.cachedAuthorizationStatus
@@ -193,10 +218,10 @@ final class PinManagementHoldStill14341Tests: XCTestCase {
             XCTAssertTrue(t1Text.contains("Celtics at Knicks"), "Missing resolved game title [\(tag)]: \(t1Text)")
             XCTAssertTrue(t1Text.contains("NBA Champion"), "Missing resolved market title [\(tag)]: \(t1Text)")
 
-            let marketsY1 = try XCTUnwrap(topY(containing: "Markets (1)", in: obs1), "Missing Markets (1) at t=1 [\(tag)]")
-            let notifY1 = try XCTUnwrap(topY(containing: "Notifications", in: obs1), "Missing Notifications at t=1 [\(tag)]")
-            XCTAssertLessThanOrEqual(abs(marketsY1 - marketsY0), 1.0, "Markets (1) shifted by \(abs(marketsY1 - marketsY0))pt [\(tag)]")
-            XCTAssertLessThanOrEqual(abs(notifY1 - notifY0), 1.0, "Notifications shifted by \(abs(notifY1 - notifY0))pt [\(tag)]")
+            _ = try XCTUnwrap(topY(containing: "Markets (1)", in: obs1), "Missing Markets (1) at t=1 [\(tag)]")
+            _ = try XCTUnwrap(topY(containing: "Notifications", in: obs1), "Missing Notifications at t=1 [\(tag)]")
+            try assertBandPixelsStationary14341(img0, img1, topPt: marketsY0 - 2, bandHeightPt: 20, canvasHeightPt: h, label: "Markets (1) [\(tag)]")
+            try assertBandPixelsStationary14341(img0, img1, topPt: notifY0 - 2, bandHeightPt: 20, canvasHeightPt: h, label: "Notifications [\(tag)]")
 
             if let outDir, !outDir.isEmpty {
                 let dir = URL(fileURLWithPath: outDir, isDirectory: true)
