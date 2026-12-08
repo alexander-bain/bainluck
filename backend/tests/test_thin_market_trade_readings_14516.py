@@ -436,7 +436,9 @@ def test_rodeo_history_uses_execution_times_and_ignores_the_marked_quote():
     screened = futures_price_screen.MarketPriceScreen(
         trades={1: execution}, history={1: (execution,)}
     )
-    market = _market([_outcome(1, "Yes", 0.64)], source="polymarket")
+    market = _market([
+        _outcome(1, "Yes", 0.64, yes_bid=0.63, yes_ask=0.65, last_updated=now)
+    ], source="polymarket")
     quote = _snap(1, stamp + timedelta(hours=2), 0.64, bookmaker="polymarket")
     series = _build_market_outcome_series(
         market, [quote], [1], market_withheld_ids=screened, now=now,
