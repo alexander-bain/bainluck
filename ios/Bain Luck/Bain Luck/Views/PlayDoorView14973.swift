@@ -229,7 +229,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                     .foregroundStyle(DS.textPrimary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 14)
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 272)
+                    .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 14 : 0)
 
                 if validatedExamples.count == 3 {
                     examplesCard(validatedExamples)

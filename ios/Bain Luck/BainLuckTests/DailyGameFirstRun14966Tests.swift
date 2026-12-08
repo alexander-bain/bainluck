@@ -264,7 +264,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             rodeoDestination: { Text("Rodeo") },
             showdownDestination: { Text("Showdown") }
         )
-        try Self.renderAndVerifyOCR(
+        let doorLines = try Self.renderAndVerifyOCR(
             NavigationStack { door },
             fileName: "first-run-play-door-390-light.png",
             width: 390,
@@ -280,6 +280,15 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 "Play today's game",
             ],
             forbidden: ["Just for fun", "Just a fun quiz", "The world thinks there's"]
+        )
+        let doorLastLine = try XCTUnwrap(
+            doorLines.first { $0.localizedCaseInsensitiveContains("know.") },
+            "Expected subtitle last line ending in 'know.': \(doorLines)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            doorLastLine.split(whereSeparator: \.isWhitespace).count,
+            3,
+            "Subtitle last line at 390pt must hold at least 3 words: '\(doorLastLine)' in \(doorLines)"
         )
         try Self.renderAndVerifyOCR(
             NavigationStack { door },
@@ -305,7 +314,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             rodeoDestination: { Text("Rodeo") },
             showdownDestination: { Text("Showdown") }
         )
-        try Self.renderAndVerifyOCR(
+        let examplesDoorLines = try Self.renderAndVerifyOCR(
             NavigationStack { doorWithExamples },
             fileName: "first-run-play-door-examples-390-light.png",
             width: 390,
@@ -329,6 +338,15 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 "A free daily guessing game",
             ],
             forbidden: ["Just for fun", "Just a fun quiz"]
+        )
+        let examplesLastLine = try XCTUnwrap(
+            examplesDoorLines.first { $0.localizedCaseInsensitiveContains("know.") },
+            "Expected subtitle last line ending in 'know.': \(examplesDoorLines)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            examplesLastLine.split(whereSeparator: \.isWhitespace).count,
+            3,
+            "Subtitle last line at 390pt must hold at least 3 words: '\(examplesLastLine)' in \(examplesDoorLines)"
         )
         try Self.renderAndVerifyOCR(
             NavigationStack { doorWithExamples },
@@ -1105,6 +1123,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         return accessibilityElement(identifiedBy: target, matchingButtonLabel: labelToken, in: host)
     }
 
+    @discardableResult
     private static func renderAndVerifyOCR<V: View>(
         _ view: V,
         fileName: String,
@@ -1115,7 +1134,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         expected: [String],
         expectedAccessibility: [String] = [],
         forbidden: [String]
-    ) throws {
+    ) throws -> [String] {
         let windowHeight = min(height, 2200)
         let (host, window) = try mountWindow(view, width: width, height: windowHeight, dynamicType: dynamicType)
         defer {
@@ -1227,6 +1246,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             .replacingOccurrences(of: "The world thinks there's...", with: "")
             .replacingOccurrences(of: "The world thinks there's…", with: "")
         XCTAssertFalse(normalizedForTruncation.contains("…") || normalizedForTruncation.contains("..."), "Truncation in \(fileName): \(joined)")
+        return lines
     }
 
     private static func makeFinishedEdition() throws -> DailyGameEdition12619 {
