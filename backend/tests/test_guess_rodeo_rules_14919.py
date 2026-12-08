@@ -69,13 +69,18 @@ def test_rodeo_constants_match_design():
     assert RODEO_MIN_PERCENT == 5
     assert RODEO_MAX_PERCENT == 95
     assert RODEO_MAX_PER_TOPIC == 50
-    assert RODEO_MAX_NEW_CARDS_PER_RUN == 40
+    assert RODEO_MAX_NEW_CARDS_PER_RUN == 6
     assert set(RODEO_TOPICS) == {
         "Sports",
         "Screen and music",
         "Space and tech",
         "World and money",
     }
+
+
+def test_rodeo_max_new_cards_per_run_held_at_six_call_226():
+    """Call 226 / 687: A — keep per-run Rodeo writer cap at <=6 while un-cleared so it never exhausts Daily's shared daily stop."""
+    assert RODEO_MAX_NEW_CARDS_PER_RUN == 6
 
 
 def test_is_dealable_bounds_in_both_directions():

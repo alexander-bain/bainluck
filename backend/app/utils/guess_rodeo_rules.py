@@ -20,7 +20,10 @@ RODEO_SUB_MAX_SENTENCES = 2
 RODEO_MIN_LIVE_CARDS = 60
 RODEO_MIN_PER_TOPIC = 10
 RODEO_MAX_PER_TOPIC = 50
-RODEO_MAX_NEW_CARDS_PER_RUN = 40
+# Call 226 / 687: A: hold at most 6 new proposer cards per run until machine cards are
+# cleared to be dealt, because Rodeo shares the card writers' daily stop (resetting
+# at 4:00 PM PT) with the Daily nightly writer.
+RODEO_MAX_NEW_CARDS_PER_RUN = 6
 
 RODEO_TOPICS: tuple[str, ...] = (
     "Sports",
@@ -425,6 +428,342 @@ def _question_marks_belong_to_source_titles(
         cursor = q_idx + 1
 
 
+_BANNED_SUB_LABEL_SUFFIX_RE = re.compile(
+    r"\b(?:outcomes?|predictions?|competitions?|results?|conflicts?)\s*\.?\s*$",
+    re.I,
+)
+_SUB_CLAUSE_VERB_RE = re.compile(
+    r"\b(?:is|are|was|were|be|been|has|have|had|will|would|can|could|may|might|"
+    r"do|does|did|win|wins|won|play|plays|played|settle|settles|settled|"
+    r"open|opens|opened|close|closes|closed|run|runs|ran|end|ends|ended|"
+    r"hold|holds|held|take|takes|took|decide|decides|decided|award|awards|"
+    r"cover|covers|need|needs|require|requires|rank|ranks|score|scores|"
+    r"finish|finishes|last|lasts|meet|meets|count|counts)\b",
+    re.I,
+)
+_HANDED_DISALLOWED_SOURCE_TOKENS: frozenset[str] = frozenset(
+    {"memory", "prior", "prior_knowledge", "background", "general_knowledge", "assumed", "none", "unknown"}
+)
+
+_SPORTS_CATEGORY_TOKENS = (
+    "nhl",
+    "hockey",
+    "ncaa",
+    "college",
+    "football",
+    "basketball",
+    "baseball",
+    "mlb",
+    "nfl",
+    "nba",
+    "soccer",
+    "golf",
+    "tennis",
+    "sports",
+    "athletics",
+)
+_EXEMPT_SPORTS_MASCOT_RE = re.compile(
+    r"\b(?:(?:ottawa|belleville)\s+senators|(?:carolina|miami)\s+hurricanes?|"
+    r"(?:austin\s+peay|missouri\s+state)\s+governors?)\b",
+    re.I,
+)
+_RODEO_DISALLOWED_ELECTION_RE = re.compile(
+    r"(?:"
+    r"\b(?:elections?|primaries|caucus(?:es)?|referendum|ballot|runoff|electoral\s+(?:college|votes?))\b|"
+    r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
+    r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
+    r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
+    r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
+    r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
+    r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
+    r"\b(?:us|u\.s\.)?\s*presidency\b"
+    r")",
+    re.I,
+)
+_RODEO_AMBIGUOUS_OFFICEHOLDER_RE = re.compile(
+    r"\b(?:prime\s+minister|chancellor|governors?|senators?|congress(?:man|woman|ional)|parliament)\b",
+    re.I,
+)
+_RODEO_DISALLOWED_WAR_RE = re.compile(
+    r"(?:"
+    r"(?<!star\s)(?<!tug\s)(?<!tug\sof\s)\b(?:war|wars|warfare)\b|"
+    r"\b(?:ceasefire|cease-fire|airstrikes?|air\s+strikes?|missile\s+strikes?|"
+    r"military\s+(?:action|strikes?|operations?|offensive)|armed\s+conflict|"
+    r"invasion|invad(?:e|es|ed|ing)|bombing|bombardment|deploy\s+troops)\b|"
+    r"\b(?:military|drone|missile|cyber|nuclear|armed|terror|terrorist)\s+attacks?\b|"
+    r"\battacks?\s+(?:on|against)\b|"
+    r"\bstrikes?\s+(?:on|against)\s+(?:iran|israel|ukraine|russia|gaza|taiwan|china|lebanon|syria|yemen)\b"
+    r")",
+    re.I,
+)
+_RODEO_DISALLOWED_DEATH_DISASTER_RE = re.compile(
+    r"(?:"
+    r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat(?:e|ed|es|ion))\b|"
+    r"\b(?:earthquake|earthquakes|wildfire|wildfires|pandemic|tsunami|famine|(?:natural|nuclear)\s+disaster)\b|"
+    r"\bhurricane\s+[a-z]+\b|"
+    r"(?<!carolina\s)(?<!miami\s)\bhurricanes?\b"
+    r")",
+    re.I,
+)
+
+
+def is_disallowed_rodeo_subject(*texts: str, category: str = "") -> bool:
+    """Return True when a Rodeo candidate is about an election, war/attack/ceasefire, death, or disaster."""
+    combined = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
+    cat_low = str(category or "").casefold()
+    if not combined:
+        return False
+    is_sports_category = any(tok in cat_low for tok in _SPORTS_CATEGORY_TOKENS)
+    scrubbed = _EXEMPT_SPORTS_MASCOT_RE.sub(" ", combined)
+    if _RODEO_DISALLOWED_ELECTION_RE.search(scrubbed):
+        return True
+    if not is_sports_category and _RODEO_AMBIGUOUS_OFFICEHOLDER_RE.search(scrubbed):
+        return True
+    if _RODEO_DISALLOWED_WAR_RE.search(scrubbed):
+        return True
+    if _RODEO_DISALLOWED_DEATH_DISASTER_RE.search(scrubbed):
+        if re.search(r"\bhurricanes?\b", scrubbed, re.I) and not re.search(
+            r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
+            scrubbed,
+            re.I,
+        ):
+            if is_sports_category:
+                return False
+        return True
+    return False
+
+
+def rodeo_sub_label_faults(sub: Any) -> list[str]:
+    """Turn away bare topic/label lines ('... outcome', '... competition', etc.) under Call 179."""
+    if not isinstance(sub, str) or not sub.strip():
+        return []
+    sub_clean = re.sub(r"\s+", " ", sub.strip())
+    if _BANNED_SUB_LABEL_SUFFIX_RE.search(sub_clean):
+        words = sub_clean.split()
+        if len(words) <= 8 and (len(words) <= 5 or not _SUB_CLAUSE_VERB_RE.search(sub_clean)):
+            return ["sub_label"]
+    return []
+
+
+def machine_sub_faults(sub: Any) -> list[str]:
+    """Require machine-proposed ``sub`` copy to be at least one sentence ending in ``.`` (Call 179)."""
+    faults = list(rodeo_sub_label_faults(sub))
+    if not isinstance(sub, str) or not sub.strip():
+        faults.append("empty_sub")
+        return faults
+    sub_clean = re.sub(r"\s+", " ", sub.strip())
+    words = sub_clean.split()
+    if (
+        not sub_clean.endswith(".")
+        or len(words) < 2
+        or not re.search(r"[A-Za-z]", sub_clean)
+    ):
+        faults.append("sub_not_sentence")
+    return faults
+
+
+def _format_handed_date_variants(val: Any) -> str:
+    if isinstance(val, datetime):
+        month_full = val.strftime("%B")
+        month_abbr = val.strftime("%b")
+        return f"{val.strftime('%Y-%m-%d')} {month_full} {val.day} {val.year} {month_abbr} {val.day} {val.year}"
+    if isinstance(val, str) and val.strip():
+        raw = val.strip()
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            month_full = dt.strftime("%B")
+            month_abbr = dt.strftime("%b")
+            return f"{raw} {dt.strftime('%Y-%m-%d')} {month_full} {dt.day} {dt.year} {month_abbr} {dt.day} {dt.year}"
+        except ValueError:
+            return raw
+    return ""
+
+
+def _split_sub_sentences(text: str) -> list[str]:
+    cleaned = re.sub(r"\s+", " ", text.strip())
+    if not cleaned:
+        return []
+    parts: list[str] = []
+    start = 0
+    for m in _SENTENCE_SPLIT_RE.finditer(cleaned):
+        # `_SENTENCE_SPLIT_RE` matches `<punct><spaces><next_char>`
+        split_at = m.start() + 1
+        seg = cleaned[start:split_at].strip()
+        if seg:
+            parts.append(seg)
+        start = m.end() - 1
+    tail = cleaned[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _normalize_handed_inputs(handed_inputs: Mapping[str, Any]) -> tuple[dict[str, str], str]:
+    alias_map = {
+        "market_name": "market_name",
+        "market": "market_name",
+        "outcome_name": "outcome_name",
+        "outcome": "outcome_name",
+        "description": "description",
+        "rules": "description",
+        "resolution_date": "resolution_date",
+        "end_date": "resolution_date",
+        "commence_time": "commence_time",
+        "game_start": "commence_time",
+        "field_size": "field_size",
+        "outcomes_count": "field_size",
+    }
+    normalized: dict[str, str] = {}
+    for raw_key, raw_val in handed_inputs.items():
+        canon = alias_map.get(str(raw_key or "").strip().lower(), str(raw_key or "").strip().lower())
+        if not canon or raw_val is None:
+            continue
+        if canon in ("resolution_date", "commence_time"):
+            formatted = _format_handed_date_variants(raw_val)
+        elif canon == "field_size":
+            try:
+                cnt = int(raw_val)
+            except (TypeError, ValueError):
+                cnt = 0
+            word = _WHOLE_NUMBER_WORDS.get(cnt, "")
+            formatted = f"{cnt} {word}".strip() if cnt > 0 else ""
+        else:
+            formatted = str(raw_val).strip()
+        if formatted:
+            normalized[canon] = f"{normalized[canon]} {formatted}".strip() if canon in normalized else formatted
+    combined = " ".join(normalized.values()).strip()
+    return normalized, combined
+
+
+_NUMBER_WORD_TO_DIGIT: dict[str, str] = {
+    word: str(num) for num, word in _WHOLE_NUMBER_WORDS.items()
+}
+_NUMBER_WORD_RE = re.compile(
+    r"\b(" + "|".join(_NUMBER_WORD_TO_DIGIT.keys()) + r")\b",
+    re.I,
+)
+
+
+def _sentence_facts_are_grounded(sentence: str, source_text: str) -> bool:
+    if not source_text:
+        return False
+    source_lower = source_text.lower()
+    # Calendar dates ("April 12", "Dec. 31") must match month aliases + day in source text.
+    for m_match in _CALENDAR_DATE_RE.finditer(sentence):
+        month_tok = m_match.group(1).lower().rstrip(".")
+        day_tok = str(int(m_match.group(2)))
+        aliases = _MONTH_LOOKUP.get(month_tok, (month_tok,))
+        if not any(
+            re.search(rf"\b{re.escape(alias)}\.?\s+{day_tok}\b", source_lower)
+            or re.search(rf"\b0?{day_tok}\b", source_lower)
+            and any(re.search(rf"\b{re.escape(alias)}\b", source_lower) for alias in aliases)
+            for alias in aliases
+        ):
+            return False
+
+    # Every year and numeric figure in the sentence must appear in the handed source text.
+    for num_match in re.finditer(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)(?!\.\d)(?![A-Za-z0-9])", sentence):
+        num_tok = num_match.group(1)
+        if re.search(rf"(?<!\d){re.escape(num_tok)}(?!\d)", source_lower):
+            continue
+        if num_tok.isdigit():
+            word = _WHOLE_NUMBER_WORDS.get(int(num_tok))
+            if word and re.search(rf"\b{re.escape(word)}\b", source_lower):
+                continue
+        return False
+
+    # Written whole-number words ("zero".."twenty") must match the word or digit in handed inputs.
+    for word_match in _NUMBER_WORD_RE.finditer(sentence):
+        word_tok = word_match.group(1).lower()
+        digit_tok = _NUMBER_WORD_TO_DIGIT[word_tok]
+        if re.search(rf"\b{re.escape(word_tok)}\b", source_lower):
+            continue
+        if re.search(rf"(?<!\d){re.escape(digit_tok)}(?!\d)", source_lower):
+            continue
+        return False
+
+    return True
+
+
+def _source_keys_for_sentence(idx_one_based: int, sub_sources: Any) -> Optional[list[str]]:
+    if not isinstance(sub_sources, list) or not sub_sources:
+        return None
+    for entry in sub_sources:
+        if not isinstance(entry, Mapping):
+            continue
+        try:
+            s_num = int(entry.get("sentence"))
+        except (TypeError, ValueError):
+            continue
+        if s_num == idx_one_based:
+            raw_inp = entry.get("inputs") if entry.get("inputs") is not None else entry.get("input")
+            if isinstance(raw_inp, str):
+                return [tok.strip().lower() for tok in re.split(r"[,+]", raw_inp) if tok.strip()]
+            if isinstance(raw_inp, list):
+                return [str(tok).strip().lower() for tok in raw_inp if str(tok).strip()]
+    return None
+
+
+def ground_rodeo_sub(
+    sub: Any,
+    *,
+    sub_sources: Any = None,
+    handed_inputs: Mapping[str, Any],
+) -> str:
+    """Keep only context sentences whose numbers, years, and dates appear in handed inputs (Call 179)."""
+    if not isinstance(sub, str) or not sub.strip():
+        return ""
+    sub_clean = re.sub(r"\s+", " ", sub.strip())
+    normalized_map, combined_inputs = _normalize_handed_inputs(handed_inputs)
+    key_alias = {
+        "market": "market_name",
+        "market_name": "market_name",
+        "outcome": "outcome_name",
+        "outcome_name": "outcome_name",
+        "description": "description",
+        "rules": "description",
+        "market_description": "description",
+        "resolution_date": "resolution_date",
+        "end_date": "resolution_date",
+        "dates": "resolution_date",
+        "commence_time": "commence_time",
+        "game_start": "commence_time",
+        "field_size": "field_size",
+        "outcomes_count": "field_size",
+    }
+
+    sentences = _split_sub_sentences(sub_clean)
+    kept: list[str] = []
+    for idx, sent in enumerate(sentences, start=1):
+        cited = _source_keys_for_sentence(idx, sub_sources)
+        if cited is not None:
+            if not cited or any(c in _HANDED_DISALLOWED_SOURCE_TOKENS for c in cited):
+                continue
+            resolved_chunks: list[str] = []
+            unrecognized = False
+            for c in cited:
+                canon = key_alias.get(c)
+                if canon is None or canon not in normalized_map:
+                    unrecognized = True
+                    break
+                resolved_chunks.append(normalized_map[canon])
+            if unrecognized or not resolved_chunks:
+                continue
+            check_text = " ".join(resolved_chunks)
+        else:
+            check_text = combined_inputs
+
+        if _sentence_facts_are_grounded(sent, check_text):
+            kept.append(sent)
+
+    result = " ".join(kept).strip()
+    if len(result) > RODEO_SUB_MAX_CHARS:
+        if len(kept) > 1 and len(kept[0]) <= RODEO_SUB_MAX_CHARS:
+            return kept[0]
+        return ""
+    return result
+
+
 def statement_faults(
     prompt: Any,
     sub: Any = "",
@@ -481,6 +820,8 @@ def statement_faults(
     for rule_id, pattern in _COPY_BAN_PATTERNS:
         if pattern.search(combined):
             faults.append(rule_id)
+
+    faults.extend(rodeo_sub_label_faults(sub))
 
     return faults
 

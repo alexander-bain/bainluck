@@ -91,14 +91,14 @@ def _fake_client():
     def _create(**_kwargs):
         payload = {
             "prompt": "San Antonio wins the title",
-            "sub": "Pro basketball futures",
+            "sub": "San Antonio competes for the pro basketball title.",
         }
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
-            usage=SimpleNamespace(prompt_tokens=60, completion_tokens=20),
+            content=[SimpleNamespace(type="text", text=json.dumps(payload))],
+            usage=SimpleNamespace(input_tokens=60, output_tokens=20),
         )
 
-    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_create)))
+    return SimpleNamespace(messages=SimpleNamespace(create=_create))
 
 
 async def _cleanup(engine) -> None:
