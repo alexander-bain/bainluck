@@ -10,7 +10,9 @@ from statistics import fmean
 from app.utils.guess_card_quality_reports import (
     SET_NAMES,
     SetReport,
-    pooled_counts,
+    judged_coverage_text,
+    pass_rate_text,
+    pooled_pass_rate,
     read_set_reports,
 )
 from scripts.evals.owner_card_ratings import (
@@ -34,12 +36,6 @@ def _set_label(report: SetReport) -> str:
     return f"{report.day} {SET_LABELS.get(report.set_name, report.set_name)}"
 
 
-def _rate_cell(yes: int, answered: int) -> str:
-    return (
-        f"{yes}/{answered} ({100 * yes / answered:.1f}%)" if answered else "No answers"
-    )
-
-
 def _markdown(rows: Sequence[Sequence[str]]) -> str:
     return "\n".join(
         "| "
@@ -54,7 +50,7 @@ def _dimension_rows(columns: Sequence[Sequence[SetReport]]) -> list[list[str]]:
         {key for group in columns for report in group for key in report.pass_rates}
     )
     return [
-        [key, *(_rate_cell(*pooled_counts(group, key)) for group in columns)]
+        [key, *(pass_rate_text(pooled_pass_rate(group, key)) for group in columns)]
         for key in questions
     ]
 
@@ -81,7 +77,9 @@ def render_dimensions(
         for key, reading in report.pass_rates.items():
             percent, count = reading["percent"], reading["answered"]
             rate = f"{percent:.1f}%" if percent is not None else "No score"
-            lines.append(f"- {key} · {rate} · {count} cards")
+            coverage = judged_coverage_text(reading)
+            note = f" · {coverage}" if coverage else ""
+            lines.append(f"- {key} · {rate} · {count} cards{note}")
         if report.subject_variety is not None:
             verdict = "Yes" if report.subject_variety.yes else "No"
             lines.append(
