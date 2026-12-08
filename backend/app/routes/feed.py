@@ -6720,7 +6720,10 @@ async def get_feed(
                             my_team_sport_keys=my_team_sport_keys,
                             tag_filter=dynamic_tag_filter or None,
                             static_tag_filter=static_tag_filter or None,
-                            sports_mode=(mode or "").lower() == "sports",
+                            # #10001 / #15184: both `mode=sports` and the games-only backfill
+                            # (`include_futures=false`) are schedules/scoreboards, so Discover's
+                            # seen/dismiss suppression must not drop games from either.
+                            sports_mode=((mode or "").lower() == "sports") or not include_futures,
                             # #1480: reuse the reader-independent game readings.
                             share_inputs=True,
                             # #11931: reuse the reader-independent scored events pool.
@@ -13789,13 +13792,15 @@ async def _score_events(
     - Static tags (sport, league, tier, etc.) are pushed to SQL via GIN index
     - Dynamic tags (status, signal, timing, etc.) are filtered inline for freshness
 
-    ``sports_mode`` (#10001): the ``mode=sports`` request is the scoreboard, so
-    Discover's seen/dismiss suppression does not run on it. Those sets record
-    what a reader scrolled past or swiped on the DISCOVER deck; applied here
-    they deleted every MLB playoff game Alex had scrolled past there 80 minutes
-    earlier from his iPhone Sports tab, including one that was live and that he
-    had swiped. The sports-mode futures half (`_score_sports_mode_futures`)
-    already reads neither set.
+    ``sports_mode`` (#10001 / #15184): ``mode=sports`` and the games-only
+    backfill (``include_futures=false``) are schedules/scoreboards, so
+    Discover's seen/dismiss suppression does not run on them. Those sets
+    record what a reader scrolled past or swiped on the DISCOVER deck; applied
+    here they deleted every MLB playoff game Alex had scrolled past there 80
+    minutes earlier from his iPhone Sports tab (#10001) and dropped seen NBA
+    Cup semifinals from the Sports tab's games-only backfill (#15184). The
+    sports-mode futures half (`_score_sports_mode_futures`) already reads
+    neither set.
 
     ``share_inputs`` (#1480): the snapshot fallback and the prematch prior are
     read through `principal_independent_cache`, so readers of the same candidate
