@@ -1,11 +1,58 @@
 import Foundation
 
+/// One first-screen live example returned by `GET /api/guess/examples` (`695: A`, #15061, #14966).
+nonisolated struct GuessFirstScreenExample14966: Decodable, Sendable, Equatable {
+    let percent: Int
+    let clause: String
+
+    private struct Envelope: Decodable {
+        let examples: [GuessFirstScreenExample14966]
+    }
+
+    static func validatedThree(_ items: [GuessFirstScreenExample14966]) -> [GuessFirstScreenExample14966] {
+        guard items.count == 3 else { return [] }
+        var normalized: [GuessFirstScreenExample14966] = []
+        normalized.reserveCapacity(3)
+        for item in items {
+            let trimmed = item.clause.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (1...99).contains(item.percent), !trimmed.isEmpty else {
+                return []
+            }
+            normalized.append(GuessFirstScreenExample14966(percent: item.percent, clause: trimmed))
+        }
+        return normalized
+    }
+
+    static func decodeExamples(from data: Data) -> [GuessFirstScreenExample14966] {
+        let decoder = JSONDecoder()
+        if let wrapped = try? decoder.decode(Envelope.self, from: data) {
+            return validatedThree(wrapped.examples)
+        }
+        if let bare = try? decoder.decode([GuessFirstScreenExample14966].self, from: data) {
+            return validatedThree(bare)
+        }
+        return []
+    }
+}
+
 /// Centralized copy for the Play tab Door (`674: A`, #14973).
 nonisolated enum PlayDoorCopy14973 {
     static let navigationTitle = "Play"
     static let title = "Oddly Fun"
-    static let subtitle = "Guess what the world thinks will happen."
-    static let quizNote = "Nothing to bet, nothing to buy. Just a fun quiz."
+    // Decision 678 (#14966): "Just for fun" heavy, rest regular, one paragraph.
+    static let subtitleLead = "Just for fun"
+    static let subtitleRest = ": guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
+    static let subtitle = subtitleLead + subtitleRest
+    // Call 191 (#14966): keep "Fun" once here where it sits directly below Decision 678.
+    static let quizNote = "Nothing to bet, nothing to buy."
+
+    /// Decision `695: A` (#15061, #14966): returns the owner-form sentence for exactly three
+    /// valid live examples, or `nil` when empty or incomplete.
+    static func examplesSentence(from examples: [GuessFirstScreenExample14966]) -> String? {
+        let valid = GuessFirstScreenExample14966.validatedThree(examples)
+        guard valid.count == 3 else { return nil }
+        return "The world thinks there's a \(valid[0].percent)% chance that \(valid[0].clause), a \(valid[1].percent)% chance that \(valid[1].clause), and a \(valid[2].percent)% chance that \(valid[2].clause)."
+    }
 
     static let todayPill = "Today's game"
     static let todayDonePill = "Today's game · Done"

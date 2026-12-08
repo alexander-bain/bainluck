@@ -611,3 +611,120 @@ async def test_public_board_before_playing_has_no_entry_id_cards_or_answers_467a
     dumped = json.dumps(payload)
     for card in pack["cards"]:
         assert card["prompt"] not in dumped
+
+
+@pytest.mark.asyncio
+async def test_public_board_dedups_same_name_and_answers_while_preserving_distinct_players(public_board_env):
+    client, db_session, _, _, _, _ = public_board_env
+    today_res = await client.get("/api/guess/today")
+    pack = today_res.json()["pack"]
+    best = [full_guess(c) for c in pack["cards"]]
+    alt = list(best)
+    alt[14] = max(0, min(100, best[14] - 5 if best[14] >= 5 else best[14] + 5))
+
+    # Same player name (different case) and identical 15 answers posted to two groups -> one public row.
+    res1 = await client.post(
+        "/api/guess/groups/dedup1111/entries",
+        headers={"x-forwarded-for": "10.2.0.1"},
+        json={"day": "2026-11-28", "nickname": "Alex", "answers": best, "step_times": [10, 12, 14]},
+    )
+    assert res1.status_code == 201, res1.text
+    id1 = res1.json()["entry_id"]
+
+    res2 = await client.post(
+        "/api/guess/groups/dedup2222/entries",
+        headers={"x-forwarded-for": "10.2.0.2"},
+        json={"day": "2026-11-28", "nickname": "alex", "answers": best, "step_times": [10, 12, 14]},
+    )
+    assert res2.status_code == 201, res2.text
+    id2 = res2.json()["entry_id"]
+    assert id2 != id1
+
+    # Different player with the exact same answers/score stays a separate row.
+    res3 = await client.post(
+        "/api/guess/groups/dedup3333/entries",
+        headers={"x-forwarded-for": "10.2.0.3"},
+        json={"day": "2026-11-28", "nickname": "Sam", "answers": best, "step_times": [10, 12, 14]},
+    )
+    assert res3.status_code == 201, res3.text
+
+    # Same name with a DIFFERENT 15-answer game stays a separate row.
+    res4 = await client.post(
+        "/api/guess/groups/dedup4444/entries",
+        headers={"x-forwarded-for": "10.2.0.4"},
+        json={"day": "2026-11-28", "nickname": "Alex", "answers": alt, "step_times": [11, 13, 15]},
+    )
+    assert res4.status_code == 201, res4.text
+
+    board_res = await client.get(f"/api/guess/board?day=2026-11-28&entry_id={id2}")
+    assert board_res.status_code == 200
+    board = board_res.json()
+    assert board["total_count"] == 3
+    assert len(board["entries"]) == 3
+    assert [e["nickname"] for e in board["entries"]] == ["Alex", "Sam", "Alex"]
+    assert board["me"]["entry_id"] == id1
+
+
+@pytest.mark.asyncio
+async def test_public_board_carries_pure_luck_row_with_slider_and_legacy_50_fallback(public_board_env):
+    client, db_session, _, _, _, _ = public_board_env
+    today_res = await client.get("/api/guess/today")
+    pack = today_res.json()["pack"]
+    sliders = pack.get("coinSliders")
+    assert sliders is not None and sliders[:10] == [None] * 10
+    assert all(isinstance(v, int) and 0 <= v <= 100 for v in sliders[10:])
+
+    # Highest possible human game sits above Pure Luck; zero-point game sits below Pure Luck.
+    best = [full_guess(c) for c in pack["cards"]]
+    worst = [
+        ((full_guess(c) + 1) % gd_mod.option_count(c))
+        if gd_mod.is_tap(c)
+        else (0 if int(c["answer"]) > 50 else 100)
+        for c in pack["cards"]
+    ]
+    r_top = await client.post(
+        "/api/guess/groups/plrank11/entries",
+        headers={"x-forwarded-for": "10.3.0.1"},
+        json={"day": "2026-11-28", "nickname": "Topper", "answers": best, "step_times": [10, 10, 10]},
+    )
+    assert r_top.status_code == 201, r_top.text
+    r_trail = await client.post(
+        "/api/guess/groups/plrank22/entries",
+        headers={"x-forwarded-for": "10.3.0.2"},
+        json={"day": "2026-11-28", "nickname": "Trailing", "answers": worst, "step_times": [10, 10, 10]},
+    )
+    assert r_trail.status_code == 201, r_trail.text
+
+    board = (await client.get("/api/guess/board?day=2026-11-28")).json()
+    assert board["total_count"] == 2
+    pl = board["pure_luck"]
+    assert pl["nickname"] == "Pure Luck"
+    assert pl["is_pure_luck"] is True
+    assert pl["points"] == sum(pl["step_points"])
+    assert pl["rank"] == 2  # Behind Topper (rank 1), ahead of Trailing
+    assert [e["nickname"] for e in board["entries"]] == ["Topper", "Trailing"]
+
+    # Expected Pure Luck score matches pack coinTaps + coinSliders exactly.
+    expected_answers = [
+        pack["coinTaps"][i] if i < 10 else sliders[i]
+        for i in range(15)
+    ]
+    expected_scored = gd_mod.score_answers(pack, expected_answers, [0, 0, 0])
+    assert pl["points"] == expected_scored["points"]
+    assert pl["step_points"] == expected_scored["step_points"]
+    assert pl["step_labels"] == expected_scored["step_labels"]
+
+    # A set stored without coinSliders falls back to 50 (middle of each slider).
+    edition = db_session.scalar(select(GuessDailyEdition).where(GuessDailyEdition.day_pt == date(2026, 11, 28)))
+    assert edition is not None
+    legacy_pack = copy.deepcopy(edition.pack_json)
+    legacy_pack.pop("coinSliders", None)
+    legacy_row = gd_mod.build_pure_luck_board_row(legacy_pack, [])
+    assert legacy_row is not None
+    legacy_answers = [
+        legacy_pack["coinTaps"][i] if i < 10 else 50
+        for i in range(15)
+    ]
+    legacy_scored = gd_mod.score_answers(legacy_pack, legacy_answers, [0, 0, 0])
+    assert legacy_row["points"] == legacy_scored["points"]
+    assert legacy_row["step_points"] == legacy_scored["step_points"]

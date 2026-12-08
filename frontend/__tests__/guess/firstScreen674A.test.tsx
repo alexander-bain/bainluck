@@ -20,7 +20,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
-import StartPage from "@/app/guess/start/page";
+import StartPage from "@/app/guess/start/StartPageClient";
 import { pacificTodayPackId } from "@/lib/guess/storage";
 
 jest.mock("@/hooks", () => ({
@@ -197,6 +197,17 @@ describe("the first screen under 674: A", () => {
       mockAuth = auth({ isAuthenticated: true });
       await mount(<StartPage />);
       expect(byTestId(host, "start-way-rodeo")).toBeDefined();
+      expect(byTestId(host, "start-way-rodeo-sign-in")).toBeUndefined();
+      expect(byTestId(host, "start-way-showdown-sign-in")).toBeUndefined();
+    });
+
+    it("Call 210: before today's game is played, a signed-in person sees the Rodeo and Showdown on /guess/start while signed out stays unchanged", async () => {
+      mockAuth = auth({ isAuthenticated: true });
+      await mount(<StartPage />);
+      expect(byTestId(host, "start-today")?.textContent).toBe("Play today's game");
+      expect(byTestId(host, "start-more-ways")).toBeDefined();
+      expect(byTestId(host, "start-way-rodeo")).toBeDefined();
+      expect(byTestId(host, "start-way-showdown")).toBeDefined();
       expect(byTestId(host, "start-way-rodeo-sign-in")).toBeUndefined();
       expect(byTestId(host, "start-way-showdown-sign-in")).toBeUndefined();
     });

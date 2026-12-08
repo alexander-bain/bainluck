@@ -19,7 +19,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
-import StartPage from "@/app/guess/start/page";
+import StartPage from "@/app/guess/start/StartPageClient";
 import { ALL_COPY_BANS, findBannedCopy, visibleTextFromHtml } from "@/lib/copyBans";
 import {
   byRange,
@@ -84,7 +84,7 @@ const NEW_PAGE_FILES = [
   "app/guess/rodeo/layout.tsx",
   "app/guess/rodeo/page.tsx",
   "app/guess/start/layout.tsx",
-  "app/guess/start/page.tsx",
+  "app/guess/start/StartPageClient.tsx",
   "app/guess/showdown/layout.tsx",
   "app/guess/showdown/page.tsx",
 ];
@@ -303,7 +303,7 @@ describe("the two new pages keep /guess's promises", () => {
   });
 
   it("call the three GA4 hooks above their first return, in page.tsx itself (`ga4HookCompliance` reads that file)", () => {
-    for (const file of ["app/guess/rodeo/page.tsx", "app/guess/start/page.tsx", "app/guess/showdown/page.tsx"]) {
+    for (const file of ["app/guess/rodeo/page.tsx", "app/guess/start/StartPageClient.tsx", "app/guess/showdown/page.tsx"]) {
       const code = stripComments(read(file));
       const body = code.slice(code.indexOf("export default function"));
       const firstReturn = body.indexOf("return");
