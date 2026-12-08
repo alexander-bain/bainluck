@@ -347,9 +347,10 @@ describe("what a first visit prints", () => {
     const html = renderToStaticMarkup(<StartPage />);
     const text = visibleTextFromHtml(html);
     expect(text).toContain("Play today's game");
-    expect(text.replace(/\s+:/g, ":")).toContain(
-      "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+    expect(text).toContain(
+      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
     );
+    expect(text).not.toContain("Just for fun");
     expect(text).toContain("Nothing to bet, nothing to buy.");
     expect(text).not.toContain("Just a fun quiz.");
     expect(html).toContain('href="/guess?from=start"');

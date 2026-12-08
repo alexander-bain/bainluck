@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAnalyticsContext } from './AnalyticsProvider';
 
 /**
@@ -17,6 +17,33 @@ import { useAnalyticsContext } from './AnalyticsProvider';
 export function ConsentBanner() {
   const { showConsentBanner, setConsent, dismissBanner } = useAnalyticsContext();
   const [showDetails, setShowDetails] = useState(false);
+  const bannerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    if (!root) return;
+    if (!showConsentBanner) {
+      root.style.setProperty('--consent-banner-height', '0px');
+      return;
+    }
+    const updateHeight = () => {
+      const el = bannerRef.current;
+      const height = el ? Math.ceil(el.getBoundingClientRect().height) : 0;
+      root.style.setProperty('--consent-banner-height', `${height}px`);
+    };
+    updateHeight();
+    const observer =
+      typeof ResizeObserver !== 'undefined' && bannerRef.current
+        ? new ResizeObserver(() => updateHeight())
+        : null;
+    if (observer && bannerRef.current) {
+      observer.observe(bannerRef.current);
+    }
+    return () => {
+      observer?.disconnect();
+      root.style.setProperty('--consent-banner-height', '0px');
+    };
+  }, [showConsentBanner, showDetails]);
 
   if (!showConsentBanner) {
     return null;
@@ -24,6 +51,7 @@ export function ConsentBanner() {
 
   return (
     <div
+      ref={bannerRef}
       className="fixed bottom-[calc(57px+env(safe-area-inset-bottom))] md:bottom-4 left-0 right-0 z-[100] px-2 pb-1 sm:p-4 animate-slide-up"
       data-testid="consent-banner"
     >

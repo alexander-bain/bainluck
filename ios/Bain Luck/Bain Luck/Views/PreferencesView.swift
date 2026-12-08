@@ -155,6 +155,8 @@ struct PreferencesView: View {
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
     @State private var labelerReminderEnabled = false
     @State private var labelerReminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
+    @State private var labelerReminderPermissionNotGranted = false
+    @State private var awaitingLabelerSettingsReturn = false
     @State private var notificationAuthStatus: UNAuthorizationStatus = NotificationManager.shared.cachedAuthorizationStatus
     @State private var wasBackgroundedForNotificationRefresh = false
     #if DEBUG
@@ -216,6 +218,25 @@ struct PreferencesView: View {
             case .background:
                 wasBackgroundedForNotificationRefresh = true
             case .active:
+                if labelerReminderPermissionNotGranted || awaitingLabelerSettingsReturn {
+                    let userId = authManager.user?.id
+                    let remaining = dailyLabelingStore14562.remainingDailyCount
+                    let awaiting = awaitingLabelerSettingsReturn
+                    let listed = authManager.isListedLabeler
+                    Task {
+                        let refreshed = await LabelerDailyReminder14562.shared.refreshAfterSettingsReturn(
+                            userId: userId,
+                            isListedLabeler: listed,
+                            remainingCount: remaining,
+                            awaitingSettingsReturn: awaiting
+                        )
+                        labelerReminderEnabled = refreshed.isEnabled
+                        labelerReminderPermissionNotGranted = refreshed.permissionNotGranted
+                        if refreshed.resolved {
+                            awaitingLabelerSettingsReturn = false
+                        }
+                    }
+                }
                 guard wasBackgroundedForNotificationRefresh else { return }
                 wasBackgroundedForNotificationRefresh = false
                 #if DEBUG
@@ -236,18 +257,21 @@ struct PreferencesView: View {
         }
         #if os(iOS)
         .fullScreenCover(item: $activeOnboardingSheet) { destination in
-            switch destination {
-            case .checklist:
-                OnboardingView(entryPoint: "preferences")
-                    .environmentObject(authManager)
-            case .follow:
-                FirstRunChecklistRootView364A(
-                    initialStep: .follow,
-                    standaloneStep: true,
-                    entryPoint: "preferences"
-                )
-                .environmentObject(authManager)
+            Group {
+                switch destination {
+                case .checklist:
+                    OnboardingView(entryPoint: "preferences")
+                case .follow:
+                    FirstRunChecklistRootView364A(
+                        initialStep: .follow,
+                        standaloneStep: true,
+                        entryPoint: "preferences",
+                        onComplete: { activeOnboardingSheet = nil }
+                    )
+                }
             }
+            .environmentObject(authManager)
+            .environment(\.checklistComplete14351, { activeOnboardingSheet = nil })
         }
         #else
         .sheet(item: $activeOnboardingSheet) { destination in
@@ -259,11 +283,13 @@ struct PreferencesView: View {
                     FirstRunChecklistRootView364A(
                         initialStep: .follow,
                         standaloneStep: true,
-                        entryPoint: "preferences"
+                        entryPoint: "preferences",
+                        onComplete: { activeOnboardingSheet = nil }
                     )
                 }
             }
             .environmentObject(authManager)
+            .environment(\.checklistComplete14351, { activeOnboardingSheet = nil })
             .frame(minWidth: 500, minHeight: 400)
         }
         #endif
@@ -963,6 +989,8 @@ struct PreferencesView: View {
                     remainingCount: dailyLabelingStore14562.remainingDailyCount,
                     reminderEnabled: $labelerReminderEnabled,
                     reminderTime: $labelerReminderTime,
+                    permissionNotGranted: $labelerReminderPermissionNotGranted,
+                    awaitingSettingsReturn: $awaitingLabelerSettingsReturn,
                     cardPadding: 14,
                     cornerRadius: 14,
                     borderOpacity: 0.4,

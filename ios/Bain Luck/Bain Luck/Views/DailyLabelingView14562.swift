@@ -234,6 +234,29 @@ final class DailyLabelingViewModel14562: ObservableObject {
     }
 }
 
+struct LabelerDailyReminderPermissionNotice14562: View {
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(LabelerDailyReminder14562.permissionNotGrantedMessage)
+                .font(.caption)
+                .foregroundStyle(Color.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("daily-labeling-reminder-denied-14562")
+
+            Button(action: onOpenSettings) {
+                Text(LabelerDailyReminder14562.openSettingsButtonTitle)
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("daily-labeling-reminder-settings-14562")
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
 /// In-app Daily Labeling page for listed labelers (`labeler` / `admin` / `owner`, #14562).
 struct DailyLabelingView14562: View {
     @EnvironmentObject private var authManager: AuthManager
@@ -244,6 +267,8 @@ struct DailyLabelingView14562: View {
     @StateObject private var vm: DailyLabelingViewModel14562
     @State private var reminderEnabled = false
     @State private var reminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
+    @State private var reminderPermissionNotGranted = false
+    @State private var awaitingReminderSettingsReturn = false
     private let initialBatchId: String?
 
     init(initialBatchId: String? = nil) {
@@ -251,9 +276,14 @@ struct DailyLabelingView14562: View {
         _vm = StateObject(wrappedValue: DailyLabelingViewModel14562())
     }
 
-    init(viewModelForTest: DailyLabelingViewModel14562, initialBatchId: String? = nil) {
+    init(
+        viewModelForTest: DailyLabelingViewModel14562,
+        initialBatchId: String? = nil,
+        reminderPermissionNotGrantedForTest: Bool = false
+    ) {
         self.initialBatchId = initialBatchId
         _vm = StateObject(wrappedValue: viewModelForTest)
+        _reminderPermissionNotGranted = State(initialValue: reminderPermissionNotGrantedForTest)
     }
 
     var body: some View {
@@ -301,6 +331,24 @@ struct DailyLabelingView14562: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, authManager.isListedLabeler {
                 Task { await vm.reloadIfPacificDayChanged() }
+                if reminderPermissionNotGranted || awaitingReminderSettingsReturn {
+                    let userId = authManager.user?.id
+                    let remaining = labelingStore.remainingDailyCount
+                    let awaiting = awaitingReminderSettingsReturn
+                    Task {
+                        let refreshed = await LabelerDailyReminder14562.shared.refreshAfterSettingsReturn(
+                            userId: userId,
+                            isListedLabeler: true,
+                            remainingCount: remaining,
+                            awaitingSettingsReturn: awaiting
+                        )
+                        reminderEnabled = refreshed.isEnabled
+                        reminderPermissionNotGranted = refreshed.permissionNotGranted
+                        if refreshed.resolved {
+                            awaitingReminderSettingsReturn = false
+                        }
+                    }
+                }
             }
         }
     }
@@ -501,6 +549,8 @@ struct DailyLabelingView14562: View {
             remainingCount: labelingStore.remainingDailyCount,
             reminderEnabled: $reminderEnabled,
             reminderTime: $reminderTime,
+            permissionNotGranted: $reminderPermissionNotGranted,
+            awaitingSettingsReturn: $awaitingReminderSettingsReturn,
             cardPadding: 12,
             cornerRadius: 12,
             borderOpacity: 0.45,
@@ -696,13 +746,15 @@ struct DailyLabelingView14562: View {
 }
 
 /// Shared reminder opt-in + chosen-time card used by both `Today's Labeling` and `Preferences`
-/// (#14562 / #15064 / Decision 698: A).
+/// (#14562 / #15064 / #15086 / Decision 698: A).
 struct LabelerDailyReminderCard14562: View {
     let userId: Int?
     let isListedLabeler: Bool
     let remainingCount: Int
     @Binding var reminderEnabled: Bool
     @Binding var reminderTime: LabelerDailyReminder14562.ReminderTimeOfDay
+    @Binding var permissionNotGranted: Bool
+    @Binding var awaitingSettingsReturn: Bool
     var cardPadding: CGFloat = 12
     var cornerRadius: CGFloat = 12
     var borderOpacity: Double = 0.45
@@ -713,46 +765,55 @@ struct LabelerDailyReminderCard14562: View {
     @State private var isUpdatingReminder = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: Binding(
-                get: { reminderEnabled },
-                set: { desired in toggleDailyReminder(desired) }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Daily labeling reminder")
-                        .font(.subheadline.weight(titleWeight))
-                        .foregroundStyle(.primary)
-                    Text(LabelerDailyReminder14562.toggleSubtitle(
-                        hour: reminderTime.hour,
-                        minute: reminderTime.minute
-                    ))
-                    .font(subtitleFont)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: Binding(
+                    get: { reminderEnabled },
+                    set: { desired in toggleDailyReminder(desired) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Daily labeling reminder")
+                            .font(.subheadline.weight(titleWeight))
+                            .foregroundStyle(.primary)
+                        Text(LabelerDailyReminder14562.toggleSubtitle(
+                            hour: reminderTime.hour,
+                            minute: reminderTime.minute
+                        ))
+                        .font(subtitleFont)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .disabled(isUpdatingReminder)
+                .accessibilityIdentifier("daily-labeling-reminder-toggle-14562")
+
+                if reminderEnabled {
+                    Divider()
+                    DatePicker(
+                        "Reminder time",
+                        selection: reminderTimeBinding,
+                        displayedComponents: .hourAndMinute
+                    )
+                    .datePickerStyle(.compact)
+                    .font(.subheadline)
+                    .disabled(isUpdatingReminder)
+                    .accessibilityIdentifier("daily-labeling-reminder-time-picker-14562")
                 }
             }
-            .disabled(isUpdatingReminder)
-            .accessibilityIdentifier("daily-labeling-reminder-toggle-14562")
+            .padding(cardPadding)
+            .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(Color.cardBackground))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Color.barTrack.opacity(borderOpacity), lineWidth: borderWidth)
+            )
 
-            if reminderEnabled {
-                Divider()
-                DatePicker(
-                    "Reminder time",
-                    selection: reminderTimeBinding,
-                    displayedComponents: .hourAndMinute
-                )
-                .datePickerStyle(.compact)
-                .font(.subheadline)
-                .disabled(isUpdatingReminder)
-                .accessibilityIdentifier("daily-labeling-reminder-time-picker-14562")
+            if permissionNotGranted {
+                LabelerDailyReminderPermissionNotice14562 {
+                    awaitingSettingsReturn = true
+                    LabelerDailyReminder14562.openNotificationSettings()
+                }
             }
         }
-        .padding(cardPadding)
-        .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(Color.cardBackground))
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .stroke(Color.barTrack.opacity(borderOpacity), lineWidth: borderWidth)
-        )
     }
 
     private var reminderTimeBinding: Binding<Date> {
@@ -775,23 +836,20 @@ struct LabelerDailyReminderCard14562: View {
     private func toggleDailyReminder(_ desired: Bool) {
         guard !isUpdatingReminder, let userId else { return }
         isUpdatingReminder = true
+        awaitingSettingsReturn = false
         Task {
             defer { isUpdatingReminder = false }
-            if desired {
-                let status = await NotificationManager.shared.requestStandardPermissionForGameAlerts()
-                let granted = GameAlertsPreference13083.isNotificationAuthorized(status)
-                LabelerDailyReminder14562.shared.setEnabled(granted, for: userId)
-                reminderEnabled = granted
-                reminderTime = LabelerDailyReminder14562.shared.reminderTime(for: userId)
-            } else {
-                LabelerDailyReminder14562.shared.setEnabled(false, for: userId)
-                reminderEnabled = false
-            }
-            await LabelerDailyReminder14562.shared.sync(
+            let result = await LabelerDailyReminder14562.shared.setReminderEnabledFromToggle(
+                desired: desired,
                 userId: userId,
                 isListedLabeler: isListedLabeler,
                 remainingCount: remainingCount
             )
+            reminderEnabled = result.isEnabled
+            permissionNotGranted = result.permissionNotGranted
+            if result.isEnabled {
+                reminderTime = LabelerDailyReminder14562.shared.reminderTime(for: userId)
+            }
         }
     }
 

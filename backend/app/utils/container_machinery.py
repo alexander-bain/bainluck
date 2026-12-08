@@ -43,6 +43,7 @@ from app.utils.draw_priced_winner import printable_away
 from app.utils.event_taxonomy import compute_event_tags
 from app.utils.graded_card import rendered_card_percents, rendered_duel_percents, rendered_percent
 from app.utils.graded_out_field_legs import TERMINAL_LOSER_CEILING
+from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
 from app.utils.nfl_division_register import NFL_DIVISION_REGISTER, DivisionClub, DivisionPair
 from app.utils.resolution_authority import AUTHORITATIVE_SOURCES
 from app.utils.team_short_name import is_college_sport, school_label
@@ -5240,6 +5241,75 @@ def clean_common_thread_title(definition: Mapping[str, Any]) -> str:
     )
 
 
+_EVENT_LEAGUE_LABELS: dict[str, str] = {
+    "basketball_nba": "NBA",
+    "icehockey_nhl": "NHL",
+    "americanfootball_nfl": "NFL",
+    "baseball_mlb": "MLB",
+    "basketball_ncaab": "NCAAB",
+    "basketball_wncaab": "WNCAAB",
+    "basketball_wnba": "WNBA",
+    "americanfootball_ncaaf": "NCAAF",
+    "soccer_epl": "Premier League",
+    "soccer_uefa_champs_league": "Champions League",
+    "soccer_usa_mls": "MLS",
+    "soccer_spain_la_liga": "La Liga",
+    "soccer_germany_bundesliga": "Bundesliga",
+    "soccer_italy_serie_a": "Serie A",
+    "soccer_france_ligue_one": "Ligue 1",
+    "mma_mixed_martial_arts": "MMA",
+}
+
+
+def _repair_lopsided_league_events(
+    items: list[dict[str, Any]],
+    *,
+    fallback_pool: Sequence[dict[str, Any]] = (),
+    target_count: Optional[int] = None,
+) -> tuple[list[dict[str, Any]], Optional[str]]:
+    """Call 217: when more than half (not all) share one league, keep that league and refill."""
+    if len(items) < 3:
+        return list(items), None
+    from collections import Counter
+
+    def _sport(it: Mapping[str, Any]) -> str:
+        return str(it.get("sport") or it.get("sport_key") or "").strip().lower()
+
+    counts = Counter(_sport(it) for it in items)
+    top_sport, top_count = counts.most_common(1)[0]
+    if not top_sport or not (top_count * 2 > len(items) and top_count < len(items)):
+        return list(items), None
+
+    kept = [it for it in items if _sport(it) == top_sport]
+    if target_count is not None and len(kept) < target_count:
+        seen_ids = {it.get("event_id") for it in kept if it.get("event_id") is not None}
+        for it in fallback_pool:
+            eid = it.get("event_id")
+            if eid is not None and eid in seen_ids:
+                continue
+            if _sport(it) == top_sport:
+                kept.append(it)
+                if eid is not None:
+                    seen_ids.add(eid)
+                if len(kept) >= target_count:
+                    break
+    return kept, top_sport
+
+
+def _drop_singleton_league_outlier_events(
+    items: list[dict[str, Any]],
+    *,
+    fallback_pool: Sequence[dict[str, Any]] = (),
+    target_count: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    kept, _ = _repair_lopsided_league_events(
+        items,
+        fallback_pool=fallback_pool,
+        target_count=target_count,
+    )
+    return kept
+
+
 def _build_card_subtitle_from_set(
     definition: Mapping[str, Any],
     card_sec: Mapping[str, Any],
@@ -5601,19 +5671,59 @@ async def produce_container_machinery(
                 # web both show clean matchup rows with zero TOSS-UP badges).
                 in_band_items = [it for it in ev_items if _is_event_toss_up(it)]
                 if len(in_band_items) >= TOSS_UP_MIN_SECTION_COUNT:
-                    ev_items = in_band_items[:max_items]
+                    repaired_ev, repaired_ev_hit = repair_lopsided_group(
+                        in_band_items[:max_items],
+                        fallback_pool=in_band_items[max_items:],
+                        traits=("league",),
+                        min_members=min(2, min_items),
+                        target_count=max_items,
+                        id_fn=lambda it: it["event_id"],
+                    )
+                    if repaired_ev is None:
+                        assert repaired_ev_hit is not None
+                        return RoundupRefusal(
+                            (("container_machinery", f"lopsided_{repaired_ev_hit.trait}:{sec_key}"),)
+                        )
+                    ev_items = repaired_ev
                     for it in ev_items:
                         it["show_toss_up_tag"] = True
                 else:
-                    ev_items = ev_items[:max_items]
+                    repaired_ev, repaired_ev_hit = repair_lopsided_group(
+                        ev_items[:max_items],
+                        fallback_pool=ev_items[max_items:],
+                        traits=("league",),
+                        min_members=min(2, min_items),
+                        target_count=max_items,
+                        id_fn=lambda it: it["event_id"],
+                    )
+                    if repaired_ev is None:
+                        assert repaired_ev_hit is not None
+                        return RoundupRefusal(
+                            (("container_machinery", f"lopsided_{repaired_ev_hit.trait}:{sec_key}"),)
+                        )
+                    ev_items = repaired_ev
                     sec_title = "Closest games"
                     sec_note = "Closest matchups on this slate."
                     for it in ev_items:
                         it["show_toss_up_tag"] = False
             else:
                 ev_items.sort(key=lambda x: x["commence_time"])
-                ev_items = ev_items[:max_items]
-            if len(ev_items) < min_items:
+                repaired_ev, repaired_ev_hit = repair_lopsided_group(
+                    ev_items[:max_items],
+                    fallback_pool=ev_items[max_items:],
+                    traits=("league",),
+                    min_members=min(2, min_items),
+                    target_count=max_items,
+                    id_fn=lambda it: it["event_id"],
+                )
+                if repaired_ev is None:
+                    assert repaired_ev_hit is not None
+                    return RoundupRefusal(
+                        (("container_machinery", f"lopsided_{repaired_ev_hit.trait}:{sec_key}"),)
+                    )
+                ev_items = repaired_ev
+            eff_min_ev = min(2, min_items) if repaired_ev_hit is not None else min_items
+            if len(ev_items) < eff_min_ev:
                 return RoundupRefusal((("container_machinery", f"too_few_events:{sec_key}"),))
             # Games-in-play dynamic heading rule (Fable 2026-11-18):
             # Never show live games under "Upcoming Matchups".
@@ -5629,6 +5739,25 @@ async def produce_container_machinery(
                 elif live_count > 0:
                     sec_title = "Live & Upcoming Matchups"
                     sec_note = "Live scores and upcoming games in start-time order."
+            if repaired_ev_hit is not None:
+                if repaired_ev_hit.trait == "league" and not sport_req:
+                    repaired_label = _EVENT_LEAGUE_LABELS.get(repaired_ev_hit.key)
+                    if repaired_label is None:
+                        return RoundupRefusal(
+                            (("container_machinery", f"lopsided_unlabeled_league:{repaired_ev_hit.key}"),)
+                        )
+                    if repaired_label.lower() not in sec_title.lower():
+                        if sec_title == "Closest games":
+                            sec_title = f"Closest {repaired_label} games"
+                        else:
+                            sec_title = f"{repaired_label} {sec_title}"
+                elif repaired_ev_hit.trait == "team":
+                    team_label = repaired_ev_hit.display_name
+                    if team_label.lower() not in sec_title.lower():
+                        if sec_title == "Closest games":
+                            sec_title = f"Closest {team_label} games"
+                        else:
+                            sec_title = f"{team_label} {sec_title}"
             form_id = choose_section_form("events", ev_items)
             sec_members = []
             for it in ev_items:
@@ -5890,7 +6019,20 @@ async def produce_container_machinery(
                     x["title"].casefold(),
                 )
             )
-        matched = matched[:max_items]
+        repaired_mkts, repaired_mkt_hit = repair_lopsided_group(
+            matched[:max_items],
+            fallback_pool=matched[max_items:],
+            traits=ALL_CALL_217_TRAITS,
+            min_members=min_items,
+            target_count=max_items,
+            id_fn=lambda it: it["market_id"],
+        )
+        if repaired_mkts is None:
+            assert repaired_mkt_hit is not None
+            return RoundupRefusal(
+                (("container_machinery", f"lopsided_{repaired_mkt_hit.trait}:{sec_key}"),)
+            )
+        matched = repaired_mkts
         if len(matched) < min_items:
             return RoundupRefusal((("container_machinery", f"too_few_markets:{sec_key}"),))
         if bool(aq.get("omit_shared_date_suffix_on_rows")) and matched:
@@ -5933,6 +6075,10 @@ async def produce_container_machinery(
             visible_limit=initial_visible,
             default_title=sec_title,
         )
+        if repaired_mkt_hit is not None:
+            shared_lbl = repaired_mkt_hit.display_name
+            if shared_lbl.lower() not in eff_title.lower():
+                eff_title = f"{shared_lbl}: {eff_title}" if eff_title else shared_lbl
         sec_members = []
         for it in matched:
             mid = it["market_id"]

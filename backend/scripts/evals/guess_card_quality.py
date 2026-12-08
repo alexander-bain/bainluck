@@ -25,6 +25,17 @@ from app.utils.guess_card_quality import (
     load_judge_rubric,
     score_day,
 )
+from app.utils.guess_card_quality_reports import pass_rate_text, scored_statement_hashes
+from scripts.evals.owner_card_ratings import (
+    OwnerQuestionAgreement,
+    OwnerRating,
+    agreement_fraction,
+    agreement_with_owner,
+    load_owner_ratings,
+    owner_good,
+    owner_holdout_hashes,
+    owner_rate_text,
+)
 
 __all__ = [
     "Answer",
@@ -40,6 +51,7 @@ __all__ = [
     "judge_card",
     "load_gold",
     "load_hand_written_days",
+    "owner_agreement_from_gold",
     "render_agreement",
     "render_score",
     "score_day",
@@ -73,7 +85,9 @@ def gold_partition(card_id: str) -> Literal["tune", "held_out"]:
     return "tune" if hashlib.sha256(card_id.encode()).digest()[0] < 64 else "held_out"
 
 
-def render_score(score: SetScore) -> str:
+def render_score(
+    score: SetScore, *, owner_ratings: Mapping[str, OwnerRating] | None = None
+) -> str:
     """Show the set number and the results that tell the writer what to improve."""
     rubric = load_judge_rubric()
     labels = {"writer_door": "Nightly writer checks"}
@@ -82,18 +96,24 @@ def render_score(score: SetScore) -> str:
         for row in (*rubric.fixed_checks.values(), *rubric.questions.values())
     )
     percent = f"{score.percent:.1f}%" if score.percent is not None else "incomplete"
-    lines = [f"Set score {percent}"]
+    lines = []
+    ratings = load_owner_ratings() if owner_ratings is None else owner_ratings
+    owner = owner_good(scored_statement_hashes(score), ratings)
+    if owner:
+        lines.append(f"owner good {owner_rate_text(owner.overall)}")
+        lines.extend(
+            f"  {topic}  {owner_rate_text(rate)}"
+            for topic, rate in owner.by_topic.items()
+        )
+    lines.append(f"Set score {percent}")
     refusals = Counter(
         card.fixed_failure for card in score.cards if card.fixed_failure is not None
     )
     for key, counts in score.pass_rates.items():
-        rate = counts["percent"]
-        reading = (
-            f'{counts["yes"]}/{counts["answered"]} ({rate:.1f}%)'
-            if rate is not None
-            else "No answers"
-        )
-        if key in rubric.questions and key not in score.counted_questions:
+        reading = pass_rate_text(counts)
+        if key in rubric.reported_only:
+            reading += " (reported only)"
+        elif key in rubric.questions and key not in score.counted_questions:
             reading += " (calibration only)"
         if key == "writer_door" and refusals:
             reading += " · Refused " + ", ".join(
@@ -208,7 +228,9 @@ def agreement_by_question(
         answers = {
             card: verdicts[key].yes
             for card, verdicts in judged.items()
-            if verdicts is not None and key in verdicts
+            if verdicts is not None
+            and key in verdicts
+            and verdicts[key].yes is not None
         }
         shared = left.keys() & right.keys()
         consensus = {
@@ -268,14 +290,19 @@ def agreement_from_gold(
     )
 
 
-def _agreement_reading(agreed: int, compared: int) -> str:
-    if not compared:
-        return "0/0 (no comparison)"
-    return f"{agreed}/{compared} ({100 * agreed / compared:.1f}%)"
+def owner_agreement_from_gold(
+    judged: Mapping[str, Mapping[str, Answer] | None],
+) -> dict[str, OwnerQuestionAgreement]:
+    """Compare supplied judge answers on the owner's held-out statement hashes."""
+    return agreement_with_owner(
+        judged,
+        ratings=load_owner_ratings(),
+        joined=owner_holdout_hashes(load_gold()["owner_ratings"]["joined"].keys()),
+    )
 
 
 def _label_reading(reading: LabelAgreement) -> str:
-    parts = [_agreement_reading(reading.agreed, reading.compared)]
+    parts = [agreement_fraction(reading.agreed, reading.compared)]
     if reading.cannot_tell:
         parts.append(f"{reading.cannot_tell} Cannot tell")
     if reading.missing_judge:

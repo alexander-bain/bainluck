@@ -150,7 +150,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
 
     // Easy cards (indices 0..4) -> Step 1 end screen
     for (let i = 0; i < 5; i++) {
-      expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe(`Easy · ${i + 1} of 15`);
+      expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe(`${i + 1} of 15`);
       await answerAndLock(host, i);
       const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
       expect(nextBtn).not.toBeNull();
@@ -176,7 +176,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
 
     // Medium cards (indices 5..9) -> Step 2 end screen
     for (let i = 5; i < 10; i++) {
-      expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe(`Medium · ${i + 1} of 15`);
+      expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe(`${i + 1} of 15`);
       await answerAndLock(host, i);
       const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
       expect(nextBtn).not.toBeNull();
@@ -200,7 +200,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     });
 
     // Hard card 11 (index 10): has a roast line (`data-testid="line"`).
-    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 11 of 15");
+    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("11 of 15");
     await answerAndLock(host, 10);
     const roastLine = host.querySelector('[data-testid="line"]') as HTMLElement | null;
     expect(roastLine).not.toBeNull();
@@ -230,7 +230,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     await act(async () => {
       (host.querySelector('[data-testid="next-button"]') as HTMLButtonElement).click();
     });
-    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 12 of 15");
+    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("12 of 15");
 
     // On card 12, tapping a face still submits the roast vote AND advances to card 13.
     await answerAndLock(host, 11);
@@ -238,7 +238,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     await act(async () => {
       rate3.click();
     });
-    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Hard · 13 of 15");
+    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("13 of 15");
     expect(ratingCalls.some((c) => c.target === "roast" && c.vote === "good")).toBe(true);
   });
 

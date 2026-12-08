@@ -303,6 +303,121 @@ nonisolated struct DailyGamePublicBoardEntry12619: Decodable, Sendable, Identifi
     }
 }
 
+nonisolated struct DailyGamePublicBoardPureLuck12619: Decodable, Sendable, Equatable {
+    let nickname: String
+    let isPureLuck: Bool
+    let rank: Int
+    let points: Int
+    let stepPoints: [Int]
+    let stepLabels: [String]
+    let totalTimeSeconds: Int
+
+    enum CodingKeys: String, CodingKey {
+        case nickname
+        case isPureLuck = "is_pure_luck"
+        case rank
+        case points
+        case stepPoints = "step_points"
+        case stepLabels = "step_labels"
+        case totalTimeSeconds = "total_time_seconds"
+    }
+
+    init(
+        nickname: String = "Pure Luck",
+        isPureLuck: Bool = true,
+        rank: Int = 1,
+        points: Int,
+        stepPoints: [Int] = [],
+        stepLabels: [String] = [],
+        totalTimeSeconds: Int = 0
+    ) {
+        self.nickname = nickname
+        self.isPureLuck = isPureLuck
+        self.rank = rank
+        self.points = points
+        self.stepPoints = stepPoints
+        self.stepLabels = stepLabels
+        self.totalTimeSeconds = totalTimeSeconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nickname = try c.decodeIfPresent(String.self, forKey: .nickname) ?? "Pure Luck"
+        isPureLuck = try c.decodeIfPresent(Bool.self, forKey: .isPureLuck) ?? true
+        rank = try c.decodeIfPresent(Int.self, forKey: .rank) ?? 1
+        points = try c.decode(Int.self, forKey: .points)
+        stepPoints = try c.decodeIfPresent([Int].self, forKey: .stepPoints) ?? []
+        stepLabels = try c.decodeIfPresent([String].self, forKey: .stepLabels) ?? []
+        totalTimeSeconds = try c.decodeIfPresent(Int.self, forKey: .totalTimeSeconds) ?? 0
+    }
+}
+
+nonisolated struct DailyGamePublicBoardScoreCurve12619: Decodable, Sendable, Equatable {
+    let source: String
+    let sampleCount: Int
+    let playerCount: Int
+    let playerThreshold: Int
+    let randomGamesCount: Int
+    let randomCounts: [String: Int]
+    let playerCounts: [String: Int]
+
+    enum CodingKeys: String, CodingKey {
+        case source
+        case sampleCount = "sample_count"
+        case playerCount = "player_count"
+        case playerThreshold = "player_threshold"
+        case randomGamesCount = "random_games_count"
+        case randomCounts = "random_counts"
+        case playerCounts = "player_counts"
+    }
+
+    init(
+        source: String = "random_games",
+        sampleCount: Int = 0,
+        playerCount: Int = 0,
+        playerThreshold: Int = 30,
+        randomGamesCount: Int = 10_000,
+        randomCounts: [String: Int] = [:],
+        playerCounts: [String: Int] = [:]
+    ) {
+        self.source = source
+        self.sampleCount = sampleCount
+        self.playerCount = playerCount
+        self.playerThreshold = playerThreshold
+        self.randomGamesCount = randomGamesCount
+        self.randomCounts = randomCounts
+        self.playerCounts = playerCounts
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "random_games"
+        sampleCount = try c.decodeIfPresent(Int.self, forKey: .sampleCount) ?? 0
+        playerCount = try c.decodeIfPresent(Int.self, forKey: .playerCount) ?? 0
+        playerThreshold = try c.decodeIfPresent(Int.self, forKey: .playerThreshold) ?? 30
+        randomGamesCount = try c.decodeIfPresent(Int.self, forKey: .randomGamesCount) ?? 10_000
+        randomCounts = try c.decodeIfPresent([String: Int].self, forKey: .randomCounts) ?? [:]
+        playerCounts = try c.decodeIfPresent([String: Int].self, forKey: .playerCounts) ?? [:]
+    }
+
+    var parsedPlayerCounts: [Int: Int] {
+        Self.parseCounts(playerCounts)
+    }
+
+    var parsedRandomCounts: [Int: Int] {
+        Self.parseCounts(randomCounts)
+    }
+
+    private static func parseCounts(_ raw: [String: Int]) -> [Int: Int] {
+        var result: [Int: Int] = [:]
+        for (key, value) in raw {
+            guard let score = Int(key), value > 0 else { continue }
+            result[score, default: 0] += value
+        }
+        return result
+    }
+}
+
 nonisolated struct DailyGamePublicBoardResponse12619: Decodable, Sendable, Equatable {
     let day: String
     let editionCode: String
@@ -313,6 +428,8 @@ nonisolated struct DailyGamePublicBoardResponse12619: Decodable, Sendable, Equat
     let totalPages: Int
     let entries: [DailyGamePublicBoardEntry12619]
     let me: DailyGamePublicBoardEntry12619?
+    let pureLuck: DailyGamePublicBoardPureLuck12619?
+    let scoreCurve: DailyGamePublicBoardScoreCurve12619?
 
     enum CodingKeys: String, CodingKey {
         case day
@@ -324,6 +441,8 @@ nonisolated struct DailyGamePublicBoardResponse12619: Decodable, Sendable, Equat
         case totalPages = "total_pages"
         case entries
         case me
+        case pureLuck = "pure_luck"
+        case scoreCurve = "score_curve"
     }
 
     init(
@@ -335,7 +454,9 @@ nonisolated struct DailyGamePublicBoardResponse12619: Decodable, Sendable, Equat
         pageSize: Int = 20,
         totalPages: Int,
         entries: [DailyGamePublicBoardEntry12619],
-        me: DailyGamePublicBoardEntry12619? = nil
+        me: DailyGamePublicBoardEntry12619? = nil,
+        pureLuck: DailyGamePublicBoardPureLuck12619? = nil,
+        scoreCurve: DailyGamePublicBoardScoreCurve12619? = nil
     ) {
         self.day = day
         self.editionCode = editionCode
@@ -346,6 +467,20 @@ nonisolated struct DailyGamePublicBoardResponse12619: Decodable, Sendable, Equat
         self.totalPages = totalPages
         self.entries = entries
         self.me = me
+        self.pureLuck = pureLuck
+        self.scoreCurve = scoreCurve
+    }
+}
+
+nonisolated enum DailyGamePublicBoardDisplayRow12619: Identifiable, Equatable, Sendable {
+    case human(DailyGamePublicBoardEntry12619)
+    case pureLuck(DailyGamePublicBoardPureLuck12619)
+
+    var id: String {
+        switch self {
+        case .human(let entry): return "human-\(entry.entryId)"
+        case .pureLuck: return "pure-luck"
+        }
     }
 }
 
@@ -361,6 +496,49 @@ nonisolated enum DailyGamePublicBoardLogic12619 {
         case 3: return "\(rank)rd"
         default: return "\(rank)th"
         }
+    }
+
+    static func mergedDisplayRows(
+        entries: [DailyGamePublicBoardEntry12619],
+        pureLuck: DailyGamePublicBoardPureLuck12619?,
+        page: Int,
+        totalPages: Int,
+        pageSize: Int = DailyGamePublicBoardViewModel12619.defaultPageSize,
+        previousPageLastPoints: Int? = nil,
+        playerScoreCounts: [Int: Int]? = nil
+    ) -> [DailyGamePublicBoardDisplayRow12619] {
+        var rows = entries.map(DailyGamePublicBoardDisplayRow12619.human)
+        guard let pureLuck else { return rows }
+        if entries.isEmpty {
+            return page <= 1 ? [.pureLuck(pureLuck)] : rows
+        }
+        if page > 1, let firstPoints = entries.first?.points, pureLuck.points > firstPoints {
+            let safePageSize = max(1, pageSize)
+            let precedingCount = (page - 1) * safePageSize
+            let shouldInsertAtTop: Bool
+            if let counts = playerScoreCounts, !counts.isEmpty {
+                let humansAtOrAbove = counts.reduce(0) { sum, item in
+                    sum + (item.key >= pureLuck.points ? item.value : 0)
+                }
+                shouldInsertAtTop = (humansAtOrAbove == precedingCount)
+            } else if let prevLast = previousPageLastPoints {
+                shouldInsertAtTop = (prevLast >= pureLuck.points)
+            } else {
+                shouldInsertAtTop = (pureLuck.rank == precedingCount + 1)
+            }
+            if shouldInsertAtTop {
+                rows.insert(.pureLuck(pureLuck), at: 0)
+            }
+            return rows
+        }
+        if let insertIdx = entries.firstIndex(where: { $0.points < pureLuck.points }) {
+            rows.insert(.pureLuck(pureLuck), at: insertIdx)
+            return rows
+        }
+        if page >= max(1, totalPages) || totalPages <= 1 {
+            rows.append(.pureLuck(pureLuck))
+        }
+        return rows
     }
 
     static func currentPlayerEntryId(

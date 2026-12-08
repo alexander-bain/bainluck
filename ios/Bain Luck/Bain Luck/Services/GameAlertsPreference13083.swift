@@ -3,6 +3,9 @@ import UserNotifications
 #if canImport(UIKit)
 import UIKit
 #endif
+#if canImport(AppKit)
+import AppKit
+#endif
 
 extension Notification.Name {
     /// Posted on the main actor whenever the on-device "Game alerts" switch changes
@@ -34,6 +37,24 @@ final class GameAlertsPreference13083 {
     }
 
     static func openAppNotificationSettings(open: (URL) -> Void = { UIApplication.shared.open($0) }) {
+        guard let url = appNotificationSettingsURL else { return }
+        open(url)
+    }
+    #elseif os(macOS)
+    /// Opens macOS System Settings to Notifications (targeted to this app when a bundle ID exists).
+    static var appNotificationSettingsURL: URL? {
+        let base = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+        if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
+            var components = URLComponents(string: base)
+            components?.queryItems = [URLQueryItem(name: "id", value: bundleId)]
+            if let targeted = components?.url {
+                return targeted
+            }
+        }
+        return URL(string: base)
+    }
+
+    static func openAppNotificationSettings(open: (URL) -> Void = { NSWorkspace.shared.open($0) }) {
         guard let url = appNotificationSettingsURL else { return }
         open(url)
     }

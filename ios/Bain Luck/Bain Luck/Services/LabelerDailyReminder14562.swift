@@ -37,6 +37,8 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
     nonisolated static var toggleSubtitle: String {
         toggleSubtitle(hour: morningHour, minute: morningMinute)
     }
+    nonisolated static let permissionNotGrantedMessage = "Notifications are off for Bain Luck."
+    nonisolated static let openSettingsButtonTitle = "Open Notification Settings"
     nonisolated static var pacificTimeZone: TimeZone {
         TimeZone(identifier: "America/Los_Angeles") ?? TimeZone(secondsFromGMT: -8 * 3600)!
     }
@@ -332,5 +334,116 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
             lock.unlock()
         }
         cancelAll()
+    }
+}
+
+struct LabelerDailyReminderToggleResult14562: Equatable, Sendable {
+    let isEnabled: Bool
+    let permissionNotGranted: Bool
+}
+
+struct LabelerDailyReminderRefreshResult14562: Equatable, Sendable {
+    let isEnabled: Bool
+    let permissionNotGranted: Bool
+    let resolved: Bool
+}
+
+extension LabelerDailyReminder14562 {
+    @MainActor
+    static func openNotificationSettings(open: (URL) -> Void) {
+        #if os(iOS) || os(macOS)
+        GameAlertsPreference13083.openAppNotificationSettings(open: open)
+        #endif
+    }
+
+    @MainActor
+    static func openNotificationSettings() {
+        #if os(iOS) || os(macOS)
+        GameAlertsPreference13083.openAppNotificationSettings()
+        #endif
+    }
+
+    @MainActor
+    @discardableResult
+    func setReminderEnabledFromToggle(
+        desired: Bool,
+        userId: Int?,
+        isListedLabeler: Bool,
+        remainingCount: Int,
+        requestPermission: () async -> UNAuthorizationStatus = {
+            await NotificationManager.shared.requestStandardPermissionForGameAlerts()
+        }
+    ) async -> LabelerDailyReminderToggleResult14562 {
+        guard let userId else {
+            return LabelerDailyReminderToggleResult14562(isEnabled: false, permissionNotGranted: false)
+        }
+        if desired {
+            let status = await requestPermission()
+            let granted = GameAlertsPreference13083.isNotificationAuthorized(status)
+            setEnabled(granted, for: userId)
+            await sync(
+                userId: userId,
+                isListedLabeler: isListedLabeler,
+                remainingCount: remainingCount
+            )
+            return LabelerDailyReminderToggleResult14562(
+                isEnabled: granted,
+                permissionNotGranted: !granted
+            )
+        } else {
+            setEnabled(false, for: userId)
+            await sync(
+                userId: userId,
+                isListedLabeler: isListedLabeler,
+                remainingCount: remainingCount
+            )
+            return LabelerDailyReminderToggleResult14562(
+                isEnabled: false,
+                permissionNotGranted: false
+            )
+        }
+    }
+
+    @MainActor
+    func refreshAfterSettingsReturn(
+        userId: Int?,
+        isListedLabeler: Bool,
+        remainingCount: Int,
+        awaitingSettingsReturn: Bool,
+        authorizationStatus: () async -> UNAuthorizationStatus = {
+            await NotificationManager.shared.notificationAuthorizationStatus()
+        }
+    ) async -> LabelerDailyReminderRefreshResult14562 {
+        let status = await authorizationStatus()
+        let authorized = GameAlertsPreference13083.isNotificationAuthorized(status)
+        if awaitingSettingsReturn {
+            if authorized, let userId {
+                setEnabled(true, for: userId)
+                await sync(
+                    userId: userId,
+                    isListedLabeler: isListedLabeler,
+                    remainingCount: remainingCount
+                )
+                return LabelerDailyReminderRefreshResult14562(
+                    isEnabled: true,
+                    permissionNotGranted: false,
+                    resolved: true
+                )
+            }
+            if let userId {
+                setEnabled(false, for: userId)
+            }
+            return LabelerDailyReminderRefreshResult14562(
+                isEnabled: false,
+                permissionNotGranted: !authorized,
+                resolved: authorized
+            )
+        } else {
+            return LabelerDailyReminderRefreshResult14562(
+                isEnabled: isEnabled(for: userId),
+                permissionNotGranted: !authorized,
+                resolved: false
+            )
+        }
     }
 }

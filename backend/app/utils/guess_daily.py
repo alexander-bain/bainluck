@@ -16,7 +16,9 @@ import json
 import logging
 import math
 import os
+import random
 import re
+from collections import Counter
 import statistics
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
@@ -58,6 +60,8 @@ MAX_GROUP_ENTRIES = 30
 # 10,000 finished games per PT day is >100x a busy family week yet bounds each
 # day's storage if a script floods across new group codes.
 MAX_DAILY_ENTRIES = 10_000
+RANDOM_GAMES_CURVE_SAMPLE_COUNT = 10_000
+REAL_PLAYERS_CURVE_THRESHOLD = 30
 GROUP_CODE_RE = re.compile(r"^[a-z0-9]{8,24}$")
 
 _TAP_KINDS = frozenset({"side", "versus", "four", "leader"})
@@ -1397,6 +1401,87 @@ def build_pure_luck_board_row(
     }
 
 
+def _build_card_point_sampler(card: Mapping[str, Any]):
+    """Build a fast per-card uniform-random-guess point sampler for curve simulation."""
+    if is_tap(card):
+        count = max(1, option_count(card))
+        table = [points_for(card, g) for g in range(count)]
+        return lambda rng: table[rng.randrange(count)]
+    if card.get("kind") == "duo":
+        ans_a = int(card["parts"][0]["answer"])
+        ans_b = int(card["parts"][1]["answer"])
+        first = [_slider_points(abs(a - ans_a), 1) for a in range(101)]
+        second = [_slider_points(abs(b - ans_b), 1) for b in range(101)]
+        return lambda rng: (first[rng.randrange(101)] + second[rng.randrange(101)] + 1) // 2
+    upper = max_guess(card)
+    table = [points_for(card, g) for g in range(upper + 1)]
+    size = len(table)
+    return lambda rng: table[rng.randrange(size)]
+
+
+def _draw_random_games_curve(
+    cards: Sequence[Mapping[str, Any]],
+    seed_str: str,
+    *,
+    sample_count: int = RANDOM_GAMES_CURVE_SAMPLE_COUNT,
+) -> dict[str, int]:
+    """Simulate ``sample_count`` random games on ``cards`` and return counts by integer score."""
+    if not cards or sample_count <= 0:
+        return {}
+    seed_bytes = hashlib.sha256(f"random_curve:{seed_str}".encode("utf-8")).digest()
+    rng = random.Random(int.from_bytes(seed_bytes[:8], "big"))
+    samplers = [_build_card_point_sampler(card) for card in cards]
+    counts: Counter[int] = Counter()
+    for _ in range(sample_count):
+        total = 0
+        for sampler in samplers:
+            total += sampler(rng)
+        counts[total] += 1
+    return {str(score): count for score, count in sorted(counts.items())}
+
+
+def random_score_counts_for_pack(pack: Mapping[str, Any]) -> dict[str, int]:
+    """Return the stored 10,000 random-games score counts, or compute deterministically for older packs."""
+    raw = pack.get("randomScoreCounts")
+    if isinstance(raw, Mapping):
+        clean: dict[int, int] = {}
+        for k, v in raw.items():
+            try:
+                score = int(k)
+                count = int(v)
+            except (TypeError, ValueError):
+                continue
+            if count > 0:
+                clean[score] = count
+        if clean:
+            return {str(score): count for score, count in sorted(clean.items())}
+    cards = pack.get("cards") or ()
+    seed_str = str(pack.get("id") or pack.get("code") or "")
+    return _draw_random_games_curve(cards, seed_str)
+
+
+def build_score_curve(
+    pack: Mapping[str, Any],
+    human_entries: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Build the 704: A score curve metadata and counts for GET /api/guess/board."""
+    random_counts = random_score_counts_for_pack(pack)
+    random_games_count = sum(random_counts.values())
+    player_counter = Counter(int(item.get("points") or 0) for item in human_entries)
+    player_counts = {str(score): count for score, count in sorted(player_counter.items())}
+    player_count = len(human_entries)
+    source = "players" if player_count >= REAL_PLAYERS_CURVE_THRESHOLD else "random_games"
+    return {
+        "source": source,
+        "sample_count": player_count if source == "players" else random_games_count,
+        "player_count": player_count,
+        "player_threshold": REAL_PLAYERS_CURVE_THRESHOLD,
+        "random_games_count": random_games_count,
+        "random_counts": random_counts,
+        "player_counts": player_counts,
+    }
+
+
 def _resolve_with_step_fit(
     template: Mapping[str, Any],
     market_details: Mapping[int, Mapping[str, Any]],
@@ -1560,6 +1645,7 @@ def build_daily_pack(
             "steps": [{"name": str(s["name"]), "how": str(s["how"])} for s in steps],
             "coinTaps": _draw_coin_taps(list(resolved_cards), day_str),
             "coinSliders": _draw_coin_sliders(list(resolved_cards), day_str),
+            "randomScoreCounts": _draw_random_games_curve(list(resolved_cards), day_str),
             "topics": list(schedule_day["topics"]),
             "cards": list(resolved_cards),
         }
@@ -2687,12 +2773,14 @@ async def build_public_board_snapshot(
         for step in (pack.get("steps") or ())
     ]
     pure_luck_row = build_pure_luck_board_row(pack, entries_out)
+    score_curve = build_score_curve(pack, entries_out)
     return {
         "day": edition.day_pt.isoformat(),
         "edition_code": edition.edition_code,
         "steps": steps_meta,
         "entries": entries_out,
         "pure_luck": pure_luck_row,
+        "score_curve": score_curve,
         "_entry_id_aliases": aliases,
     }
 
@@ -2727,12 +2815,14 @@ def slice_public_board_page(
         "edition_code": snapshot["edition_code"],
         "steps": list(snapshot.get("steps") or ()),
         "total_count": total_count,
+        "player_count": total_count,
         "page": safe_page,
         "page_size": safe_size,
         "total_pages": total_pages,
         "entries": page_entries,
         "me": me_entry,
         "pure_luck": snapshot.get("pure_luck"),
+        "score_curve": snapshot.get("score_curve"),
     }
 
 

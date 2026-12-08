@@ -11,7 +11,7 @@ jest.mock("@/hooks", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
-import GuessPage from "@/app/guess/page";
+import GuessPage from "@/app/guess/GuessPageClient";
 import { ALL_COPY_BANS, findBannedCopy } from "@/lib/copyBans";
 import {
   cleanDailyNickname,
@@ -64,7 +64,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
 
   beforeEach(() => {
     window.localStorage.clear();
-    window.history.replaceState(null, "", "/guess");
+    window.history.replaceState(null, "", "/guess?mode=together");
     window.scrollTo = jest.fn();
     host = document.createElement("div");
     document.body.appendChild(host);

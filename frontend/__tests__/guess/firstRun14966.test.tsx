@@ -292,7 +292,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     }) as typeof fetch;
   }
 
-  it("item 1 & 2 (678 + Call 191): both start screens render heavy 'Just for fun' tagline and trim 'Just a fun quiz.' while Rodeo/Showdown keep it whole", async () => {
+  it("item 1 & 2 (678 + 709: D/B): both start screens render the shared first-screen tagline and trim 'Just a fun quiz.' while Rodeo/Showdown keep it whole", async () => {
     setupApiMocks();
     root = createRoot(container!);
 
@@ -303,9 +303,9 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
 
     const startTagline = container!.querySelector('[data-testid="start-tagline"]');
     expect(startTagline?.textContent).toBe(
-      "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
     );
-    expect(startTagline?.querySelector("strong")?.textContent).toBe("Just for fun");
+    expect(startTagline?.textContent).not.toContain("Just for fun");
     expect(container!.querySelector('[data-testid="start-not-betting"]')?.textContent).toBe(
       "Nothing to bet, nothing to buy.",
     );
@@ -321,9 +321,9 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
 
     const homeTagline = container!.querySelector('[data-testid="home-tagline"]');
     expect(homeTagline?.textContent).toBe(
-      "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
     );
-    expect(homeTagline?.querySelector("strong")?.textContent).toBe("Just for fun");
+    expect(homeTagline?.textContent).not.toContain("Just for fun");
     expect(container!.textContent).toContain("15 cards in 3 steps.");
     expect(container!.querySelector('[data-testid="home-not-betting"]')?.textContent).toBe(
       "Nothing to bet, nothing to buy.",

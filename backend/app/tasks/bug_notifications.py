@@ -13,7 +13,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr
 from typing import Any, Awaitable, Callable, Optional
@@ -209,13 +209,21 @@ def _get_access_token() -> str:
     return resp.json()["access_token"]
 
 
-def _send_gmail(to_email: str, subject: str, body_html: str) -> bool:
+def _send_gmail(
+    to_email: str,
+    subject: str,
+    body_html: str,
+    *,
+    report_id: Optional[int] = None,
+) -> bool:
     """Send an email through Gmail OAuth.
 
     Kept as a small side-effect seam so task tests can inject a fake sender.
+    Never logs recipient email addresses.
     """
+    report_label = f"#{report_id}" if report_id is not None else "unknown"
     if not all([GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN]):
-        logger.warning("Gmail OAuth not configured, skipping email send")
+        logger.warning("Gmail OAuth not configured, skipping email send for report %s", report_label)
         return False
 
     try:
@@ -234,10 +242,14 @@ def _send_gmail(to_email: str, subject: str, body_html: str) -> bool:
             timeout=10,
         )
         resp.raise_for_status()
-        logger.info("Bug fix email sent to %s", to_email)
+        logger.info("Bug fix email sent for report %s", report_label)
         return True
     except Exception as exc:
-        logger.error("Failed to send bug fix email to %s: %s", to_email, exc)
+        logger.error(
+            "Failed to send bug fix email for report %s (%s)",
+            report_label,
+            type(exc).__name__,
+        )
         return False
 
 
@@ -274,6 +286,12 @@ async def _mark_notification_sent(
     await db.commit()
 
 
+def is_notify_on_fix_opted_out(report: Any) -> bool:
+    """Return True when the reporter explicitly switched ``notify_on_fix`` off."""
+    app_state = getattr(report, "app_state", None)
+    return isinstance(app_state, dict) and app_state.get("notify_on_fix") is False
+
+
 async def send_bug_fixed_email(
     report_id: int,
     db: AsyncSession,
@@ -289,6 +307,10 @@ async def send_bug_fixed_email(
 
     if not report:
         logger.warning("Bug report %d not found", report_id)
+        return False
+
+    if is_notify_on_fix_opted_out(report):
+        logger.info("Bug report %d opted out of fix email, skipping", report_id)
         return False
 
     if not _valid_user_email(report.user_email):
@@ -318,14 +340,21 @@ async def send_bug_fixed_email(
     body_text = await _maybe_await(generator(prompt_input))
     body_html = format_bug_fixed_email_html(prompt_input.first_name, body_text)
 
-    sender = send_email or _send_gmail
-    success = await _maybe_await(
-        sender(
+    if send_email is not None:
+        success = await _maybe_await(
+            send_email(
+                to_email=report.user_email.strip(),
+                subject=BUG_FIXED_EMAIL_SUBJECT,
+                body_html=body_html,
+            )
+        )
+    else:
+        success = _send_gmail(
             to_email=report.user_email.strip(),
             subject=BUG_FIXED_EMAIL_SUBJECT,
             body_html=body_html,
+            report_id=report_id,
         )
-    )
 
     if not success:
         return False
@@ -333,3 +362,212 @@ async def send_bug_fixed_email(
     marker = mark_notification_sent or _mark_notification_sent
     await _maybe_await(marker(db, report_id, now_fn()))
     return True
+
+
+BUG_FIXED_EMAIL_CUTOFF_UTC = datetime(2026, 12, 8, 0, 0, tzinfo=timezone.utc)
+MAX_BUG_FIXED_EMAILS_PER_RUN = 10
+MAX_BUG_REPORT_SCAN_PER_RUN = 50
+DEFAULT_AUTO_FIXED_RESOLUTION_SUMMARY = (
+    "We fixed the issue you reported. If it was in the app, the fix arrives with the next update."
+)
+_GITHUB_ISSUE_REF_RE = re.compile(r"^#(\d+)$")
+_SKIP_GITHUB_SYNC_STATUSES = ("wontfix", "dismissed")
+
+
+def _parse_github_issue_number(backlog_ref: Optional[str]) -> Optional[int]:
+    match = _GITHUB_ISSUE_REF_RE.match((backlog_ref or "").strip())
+    return int(match.group(1)) if match else None
+
+
+def _parse_utc_iso(raw: Optional[str]) -> Optional[datetime]:
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _fetch_github_issue_state(issue_number: int) -> Optional[dict[str, Any]]:
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        return None
+    repo = os.environ.get("GITHUB_REPO", "alexander-bain/bainluck")
+    try:
+        import httpx
+
+        resp = httpx.get(
+            f"https://api.github.com/repos/{repo}/issues/{issue_number}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        logger.warning("GitHub issue lookup failed for #%d: %s", issue_number, exc)
+        return None
+
+
+async def sync_resolved_bug_reports_and_notify(
+    db: AsyncSession,
+    *,
+    fetch_issue: Optional[Callable[[int], Optional[dict[str, Any]] | Awaitable[Optional[dict[str, Any]]]]] = None,
+    send_report_email: Optional[Callable[[int, AsyncSession], bool | Awaitable[bool]]] = None,
+    now_fn: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+) -> dict[str, int]:
+    """Sync closed bug-report GitHub issues and email signed-in reporters (#15080)."""
+    now = now_fn()
+    lookback_cutoff = now - timedelta(days=30)
+    result = await db.execute(
+        select(BugReport)
+        .where(
+            BugReport.notification_sent_at.is_(None),
+            BugReport.user_email.isnot(None),
+            BugReport.backlog_ref.isnot(None),
+            BugReport.status.notin_(_SKIP_GITHUB_SYNC_STATUSES),
+            BugReport.created_at >= lookback_cutoff,
+        )
+        .order_by(BugReport.created_at.asc(), BugReport.id.asc())
+        .limit(MAX_BUG_REPORT_SCAN_PER_RUN)
+    )
+    open_reports = list(result.scalars().all())
+
+    issue_fetcher = fetch_issue or _fetch_github_issue_state
+    email_sender = send_report_email or send_bug_fixed_email
+    issue_cache: dict[int, Optional[dict[str, Any]]] = {}
+
+    checked_github = 0
+    failed_github_lookups = 0
+    marked_fixed = 0
+    emailed = 0
+    failed_reports = 0
+    attempted_ids: set[int] = set()
+
+    for report in open_reports:
+        if is_notify_on_fix_opted_out(report):
+            continue
+        if not _valid_user_email(report.user_email):
+            continue
+        issue_number = _parse_github_issue_number(report.backlog_ref)
+        if issue_number is None:
+            continue
+        if issue_number not in issue_cache:
+            checked_github += 1
+            try:
+                fetched_issue = await _maybe_await(issue_fetcher(issue_number))
+            except Exception as exc:
+                logger.warning(
+                    "GitHub issue lookup raised for #%d (%s)",
+                    issue_number,
+                    type(exc).__name__,
+                )
+                fetched_issue = None
+            if not isinstance(fetched_issue, dict):
+                failed_github_lookups += 1
+                issue_cache[issue_number] = None
+            else:
+                issue_cache[issue_number] = fetched_issue
+        issue = issue_cache[issue_number]
+        if not isinstance(issue, dict):
+            continue
+        if issue.get("state") != "closed":
+            continue
+        if issue.get("state_reason") not in (None, "completed"):
+            continue
+        closed_at = _parse_utc_iso(issue.get("closed_at"))
+        if closed_at is None or closed_at < BUG_FIXED_EMAIL_CUTOFF_UTC:
+            continue
+
+        attempted_ids.add(report.id)
+        try:
+            needs_status_update = getattr(report, "status", None) not in BUG_FIXED_EMAIL_STATUSES
+            needs_summary = not (report.resolution_summary or "").strip()
+            if needs_status_update or needs_summary:
+                report.status = "fixed" if needs_status_update else report.status
+                if needs_summary:
+                    report.resolution_summary = DEFAULT_AUTO_FIXED_RESOLUTION_SUMMARY
+                await db.execute(
+                    update(BugReport)
+                    .where(BugReport.id == report.id)
+                    .values(
+                        status=report.status,
+                        resolution_summary=report.resolution_summary,
+                    )
+                )
+                await db.commit()
+                if needs_status_update:
+                    marked_fixed += 1
+
+            if emailed < MAX_BUG_FIXED_EMAILS_PER_RUN:
+                if await _maybe_await(email_sender(report.id, db)):
+                    emailed += 1
+        except Exception as exc:
+            failed_reports += 1
+            logger.error(
+                "sync_resolved_bug_reports_and_notify failed processing report #%d (%s)",
+                report.id,
+                type(exc).__name__,
+            )
+
+    if checked_github > 0 and failed_github_lookups == checked_github:
+        logger.error(
+            "sync_resolved_bug_reports_and_notify: all %d GitHub issue lookups failed",
+            checked_github,
+        )
+
+    if emailed < MAX_BUG_FIXED_EMAILS_PER_RUN:
+        remaining = MAX_BUG_FIXED_EMAILS_PER_RUN - emailed
+        sweep_result = await db.execute(
+            select(BugReport)
+            .where(
+                BugReport.notification_sent_at.is_(None),
+                BugReport.user_email.isnot(None),
+                BugReport.status.in_(tuple(BUG_FIXED_EMAIL_STATUSES)),
+                BugReport.resolution_summary.isnot(None),
+                BugReport.created_at >= BUG_FIXED_EMAIL_CUTOFF_UTC,
+            )
+            .order_by(BugReport.created_at.asc(), BugReport.id.asc())
+            .limit(remaining + len(attempted_ids))
+        )
+        for report in sweep_result.scalars().all():
+            if emailed >= MAX_BUG_FIXED_EMAILS_PER_RUN:
+                break
+            if report.id in attempted_ids:
+                continue
+            if is_notify_on_fix_opted_out(report):
+                continue
+            if not _valid_user_email(report.user_email):
+                continue
+            if not (report.resolution_summary or "").strip():
+                continue
+            try:
+                if await _maybe_await(email_sender(report.id, db)):
+                    emailed += 1
+            except Exception as exc:
+                failed_reports += 1
+                logger.error(
+                    "sync_resolved_bug_reports_and_notify failed sweeping report #%d (%s)",
+                    report.id,
+                    type(exc).__name__,
+                )
+
+    return {
+        "checked_github": checked_github,
+        "failed_github_lookups": failed_github_lookups,
+        "marked_fixed": marked_fixed,
+        "emailed": emailed,
+        "failed_reports": failed_reports,
+    }

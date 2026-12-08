@@ -725,6 +725,15 @@ def iter_frontend_cross_tier_refs(root: Path) -> list[tuple[str, set[str]]]:
     return pairs
 
 
+def _frontend_test_needs_build(root: Path, test_rel: str) -> bool:
+    """True when a frontend Jest reader test requires `npm run build` (.next output)."""
+    path = root / "frontend" / test_rel
+    if not path.is_file():
+        return False
+    src = path.read_text(encoding="utf-8", errors="ignore")
+    return ".next/static/" in src or "compiledCss" in src
+
+
 def select_frontend_path_readers(root: Path, changed: list[str]) -> list[str]:
     """Return frontend Jest test files under `frontend/__tests__/` reading changed `backend/` or `ios/` paths."""
     targets = [p.strip() for p in changed if p.strip().startswith(("backend/", "ios/"))]
@@ -818,11 +827,20 @@ def main(argv: list[str] | None = None) -> int:
         else select_frontend_path_readers(root, changed)
     )
     # #14167 / #10708 already run `__tests__/ios/` when `has_ios` or `scope == 'native'`.
-    frontend_reader_tests = [
+    deduped_readers = [
         p
         for p in raw_frontend_readers
         if not ((has_ios or args.scope == "native") and p.startswith("__tests__/ios/"))
     ]
+    # Tests reading compiled `.next` bundles/CSS cannot pass in `fast-gate` (no `npm run build`);
+    # route them to `frontend-build` where `.next/static/` is actually built.
+    frontend_build_reader_tests = [
+        p for p in deduped_readers if _frontend_test_needs_build(root, p)
+    ]
+    frontend_reader_tests = [
+        p for p in deduped_readers if not _frontend_test_needs_build(root, p)
+    ]
+    needs_frontend_build = bool(frontend_build_reader_tests)
 
     if args.json_only:
         print(
@@ -832,6 +850,8 @@ def main(argv: list[str] | None = None) -> int:
                     "has_frontend": has_frontend,
                     "has_ios": has_ios,
                     "frontend_reader_tests": frontend_reader_tests,
+                    "frontend_build_reader_tests": frontend_build_reader_tests,
+                    "needs_frontend_build": needs_frontend_build,
                 }
             )
         )
@@ -845,6 +865,7 @@ def main(argv: list[str] | None = None) -> int:
         f"has_frontend={str(has_frontend).lower()}\n"
         f"has_ios={str(has_ios).lower()}\n"
         f"frontend_reader_tests={json.dumps(frontend_reader_tests)}\n"
+        f"needs_frontend_build={str(needs_frontend_build).lower()}\n"
     )
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:

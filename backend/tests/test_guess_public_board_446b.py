@@ -728,3 +728,61 @@ async def test_public_board_carries_pure_luck_row_with_slider_and_legacy_50_fall
     legacy_scored = gd_mod.score_answers(legacy_pack, legacy_answers, [0, 0, 0])
     assert legacy_row["points"] == legacy_scored["points"]
     assert legacy_row["step_points"] == legacy_scored["step_points"]
+
+
+@pytest.mark.asyncio
+async def test_public_board_score_curve_704a_random_below_30_and_players_at_30(public_board_env):
+    client, db_session, _, _, _, _ = public_board_env
+    today_res = await client.get("/api/guess/today")
+    pack = today_res.json()["pack"]
+
+    random_counts = pack.get("randomScoreCounts")
+    assert isinstance(random_counts, dict) and sum(random_counts.values()) == 10_000
+    assert all(int(k) >= 0 and isinstance(v, int) and v > 0 for k, v in random_counts.items())
+
+    # Legacy pack without stored randomScoreCounts computes the exact same deterministic curve.
+    edition = db_session.scalar(select(GuessDailyEdition).where(GuessDailyEdition.day_pt == date(2026, 11, 28)))
+    assert edition is not None
+    legacy_pack = copy.deepcopy(edition.pack_json)
+    legacy_pack.pop("randomScoreCounts", None)
+    assert gd_mod.random_score_counts_for_pack(legacy_pack) == random_counts
+
+    # With < 30 real players (including 1 submitted game), board uses 10,000 random games.
+    sample_answers = [full_guess(c) for c in pack["cards"]]
+    res_one = await client.post(
+        "/api/guess/groups/curve001/entries",
+        headers={"x-forwarded-for": "10.4.0.1"},
+        json={"day": "2026-11-28", "nickname": "First", "answers": sample_answers, "step_times": [5, 5, 5]},
+    )
+    assert res_one.status_code == 201, res_one.text
+
+    b1 = (await client.get("/api/guess/board?day=2026-11-28")).json()
+    assert b1["player_count"] == 1
+    curve1 = b1["score_curve"]
+    assert curve1["source"] == "random_games"
+    assert curve1["sample_count"] == 10_000
+    assert curve1["player_count"] == 1
+    assert curve1["player_threshold"] == 30
+    assert curve1["random_games_count"] == 10_000
+    assert curve1["random_counts"] == random_counts
+    assert sum(curve1["player_counts"].values()) == 1
+
+    # Add 29 more distinct real players (total 30) -> curve switches to real players.
+    for i in range(2, 31):
+        res_n = await client.post(
+            f"/api/guess/groups/curv{i:04d}/entries",
+            headers={"x-forwarded-for": f"10.5.0.{i}"},
+            json={"day": "2026-11-28", "nickname": f"Player{i}", "answers": sample_answers, "step_times": [5, 5, 5]},
+        )
+        assert res_n.status_code == 201, res_n.text
+
+    b30 = (await client.get("/api/guess/board?day=2026-11-28")).json()
+    assert b30["player_count"] == 30
+    assert b30["total_count"] == 30  # Pure Luck is never counted as a real player
+    curve30 = b30["score_curve"]
+    assert curve30["source"] == "players"
+    assert curve30["sample_count"] == 30
+    assert curve30["player_count"] == 30
+    assert sum(curve30["player_counts"].values()) == 30
+    assert curve30["random_games_count"] == 10_000
+

@@ -1,9 +1,16 @@
 import Foundation
 
-/// One first-screen live example returned by `GET /api/guess/examples` (`695: A`, #15061, #14966).
+/// One first-screen live example returned by `GET /api/guess/examples` (`695: A`, `709: D/B`, #15061, #14966).
 nonisolated struct GuessFirstScreenExample14966: Decodable, Sendable, Equatable {
     let percent: Int
     let clause: String
+    let emoji: String?
+
+    init(percent: Int, clause: String, emoji: String? = nil) {
+        self.percent = percent
+        self.clause = clause
+        self.emoji = emoji
+    }
 
     private struct Envelope: Decodable {
         let examples: [GuessFirstScreenExample14966]
@@ -14,13 +21,28 @@ nonisolated struct GuessFirstScreenExample14966: Decodable, Sendable, Equatable 
         var normalized: [GuessFirstScreenExample14966] = []
         normalized.reserveCapacity(3)
         for item in items {
-            let trimmed = item.clause.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard (1...99).contains(item.percent), !trimmed.isEmpty else {
+            let trimmedClause = item.clause.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (1...99).contains(item.percent), !trimmedClause.isEmpty else {
                 return []
             }
-            normalized.append(GuessFirstScreenExample14966(percent: item.percent, clause: trimmed))
+            let trimmedEmoji = item.emoji?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedEmoji = (trimmedEmoji?.isEmpty == false) ? trimmedEmoji : nil
+            normalized.append(
+                GuessFirstScreenExample14966(
+                    percent: item.percent,
+                    clause: trimmedClause,
+                    emoji: normalizedEmoji
+                )
+            )
         }
         return normalized
+    }
+
+    /// Decision `709: D/B`: draw the symbol column only when all three examples carry `emoji`.
+    static func showsEmojiColumn(for examples: [GuessFirstScreenExample14966]) -> Bool {
+        let valid = validatedThree(examples)
+        guard valid.count == 3 else { return false }
+        return valid.allSatisfy { $0.emoji != nil }
     }
 
     static func decodeExamples(from data: Data) -> [GuessFirstScreenExample14966] {
@@ -35,24 +57,19 @@ nonisolated struct GuessFirstScreenExample14966: Decodable, Sendable, Equatable 
     }
 }
 
-/// Centralized copy for the Play tab Door (`674: A`, #14973).
+/// Centralized copy for the Play tab Door (`674: A`, `709: D/B`, #14973).
 nonisolated enum PlayDoorCopy14973 {
     static let navigationTitle = "Play"
     static let title = "Oddly Fun"
-    // Decision 678 (#14966): "Just for fun" heavy, rest regular, one paragraph.
-    static let subtitleLead = "Just for fun"
-    static let subtitleRest = ": guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
-    static let subtitle = subtitleLead + subtitleRest
-    // Call 191 (#14966): keep "Fun" once here where it sits directly below Decision 678.
+    static let notGamblingVisible = "Gambling"
+    static let notGamblingAccessibility = "Not gambling"
+    static let notPredictionMarketVisible = "A prediction market"
+    static let notPredictionMarketAccessibility = "Not a prediction market"
+    static let freeDailyGuessingGame = "A free daily guessing game"
+    static let subtitle = "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
+    static let examplesCardTitle = "The world thinks there's…"
+    static let exampleChanceBridge = "chance that"
     static let quizNote = "Nothing to bet, nothing to buy."
-
-    /// Decision `695: A` (#15061, #14966): returns the owner-form sentence for exactly three
-    /// valid live examples, or `nil` when empty or incomplete.
-    static func examplesSentence(from examples: [GuessFirstScreenExample14966]) -> String? {
-        let valid = GuessFirstScreenExample14966.validatedThree(examples)
-        guard valid.count == 3 else { return nil }
-        return "The world thinks there's a \(valid[0].percent)% chance that \(valid[0].clause), a \(valid[1].percent)% chance that \(valid[1].clause), and a \(valid[2].percent)% chance that \(valid[2].clause)."
-    }
 
     static let todayPill = "Today's game"
     static let todayDonePill = "Today's game · Done"
