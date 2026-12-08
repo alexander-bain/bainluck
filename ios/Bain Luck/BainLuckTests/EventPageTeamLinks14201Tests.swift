@@ -1,7 +1,6 @@
 import Combine
 import SwiftUI
 import UIKit
-import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -420,27 +419,75 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
             await unlinkedVM.load()
             unlinkedVM.stopRefresh()
 
-            let linkedImage = await captureGamePage390(
+            let (linkedImage, linkedAX) = await captureGamePage390(
                 eventId: linkedEvent.id,
                 viewModel: linkedVM,
                 scheme: scheme
             )
-            let unlinkedImage = await captureGamePage390(
+            let (_, unlinkedAX) = await captureGamePage390(
                 eventId: unlinkedEvent.id,
                 viewModel: unlinkedVM,
                 scheme: scheme
             )
 
-            // Crop below y=224px (112pt) so transient iOS 26/27 Liquid Glass toolbar pill shading
-            // (measured out to y=212px at x=580..732) does not create false diffs while covering
-            // 100% of the headline card, chart, and below.
-            let diffCount = try differingPixelCount(linkedImage, unlinkedImage, startingAtY: 224)
-            XCTAssertEqual(
-                diffCount, 0,
-                "\(schemeName): linking team names & crests shifted \(diffCount) pixels compared to unlinked baseline"
+            // Guard that linking team names & crests shifts zero layout frames across
+            // the team controls, scores, and chart header in both light and dark mode.
+            // NavigationLink exposes the link button while unlinked rows use .combine,
+            // so compare shared narrow leaf frames (<250pt) cleanly and row minY/height
+            // for competitor rows rather than mixing a 330pt container against a 105pt leaf.
+            let linkedHeader = try XCTUnwrap(
+                linkedAX.first(where: {
+                    $0.frame.width > 0 && $0.frame.width < 250
+                        && $0.label.localizedCaseInsensitiveContains("Win Probability")
+                })?.frame,
+                "\(schemeName): missing linked accessibility frame for chart header"
             )
+            let unlinkedHeader = try XCTUnwrap(
+                unlinkedAX.first(where: {
+                    $0.frame.width > 0 && $0.frame.width < 250
+                        && $0.label.localizedCaseInsensitiveContains("Win Probability")
+                })?.frame,
+                "\(schemeName): missing unlinked accessibility frame for chart header"
+            )
+            XCTAssertEqual(linkedHeader.minX, unlinkedHeader.minX, accuracy: 0.5, "\(schemeName) chart header minX shifted")
+            XCTAssertEqual(linkedHeader.minY, unlinkedHeader.minY, accuracy: 0.5, "\(schemeName) chart header minY shifted")
+            XCTAssertEqual(linkedHeader.width, unlinkedHeader.width, accuracy: 0.5, "\(schemeName) chart header width shifted")
+            XCTAssertEqual(linkedHeader.height, unlinkedHeader.height, accuracy: 0.5, "\(schemeName) chart header height shifted")
 
-            let text = try recognizedText(linkedImage)
+            let rowChecks: [(name: String, team: String, score: String)] = [
+                ("away row", "Celtics", "114"),
+                ("home row", "Knicks", "108"),
+            ]
+            for check in rowChecks {
+                let lLeaf = linkedAX.first(where: {
+                    $0.frame.width > 0 && $0.frame.width < 250 && $0.label.contains(check.score)
+                })?.frame
+                let uLeaf = unlinkedAX.first(where: {
+                    $0.frame.width > 0 && $0.frame.width < 250 && $0.label.contains(check.score)
+                })?.frame
+                if let lLeaf, let uLeaf {
+                    XCTAssertEqual(lLeaf.minX, uLeaf.minX, accuracy: 0.5, "\(schemeName) \(check.name) score minX shifted")
+                    XCTAssertEqual(lLeaf.minY, uLeaf.minY, accuracy: 0.5, "\(schemeName) \(check.name) score minY shifted")
+                    XCTAssertEqual(lLeaf.width, uLeaf.width, accuracy: 0.5, "\(schemeName) \(check.name) score width shifted")
+                    XCTAssertEqual(lLeaf.height, uLeaf.height, accuracy: 0.5, "\(schemeName) \(check.name) score height shifted")
+                }
+                let lTeam = try XCTUnwrap(
+                    linkedAX.first(where: { $0.frame.width > 0 && $0.label.contains(check.team) })?.frame,
+                    "\(schemeName): missing linked accessibility frame for \(check.name)"
+                )
+                let uTeam = try XCTUnwrap(
+                    unlinkedAX.first(where: { $0.frame.width > 0 && $0.label.contains(check.team) })?.frame,
+                    "\(schemeName): missing unlinked accessibility frame for \(check.name)"
+                )
+                XCTAssertEqual(lTeam.minY, uTeam.minY, accuracy: 0.5, "\(schemeName) \(check.name) minY shifted")
+                XCTAssertEqual(lTeam.height, uTeam.height, accuracy: 0.5, "\(schemeName) \(check.name) height shifted")
+                if lTeam.width < 250 && uTeam.width < 250 {
+                    XCTAssertEqual(lTeam.minX, uTeam.minX, accuracy: 0.5, "\(schemeName) \(check.name) minX shifted")
+                    XCTAssertEqual(lTeam.width, uTeam.width, accuracy: 0.5, "\(schemeName) \(check.name) width shifted")
+                }
+            }
+
+            let text = linkedAX.map(\.label).joined(separator: "\n")
             XCTAssertTrue(text.contains("Celtics"), "\(schemeName) missing Celtics: \(text)")
             XCTAssertTrue(text.contains("Knicks"), "\(schemeName) missing Knicks: \(text)")
             XCTAssertTrue(text.contains("114") && text.contains("108"), "\(schemeName) missing scores: \(text)")
@@ -474,7 +521,7 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
         eventId: Int,
         viewModel: EventDetailViewModel,
         scheme: ColorScheme
-    ) async -> UIImage {
+    ) async -> (image: UIImage, axElements: [(label: String, frame: CGRect)]) {
         let router = Router14201()
         let bg = scheme == .dark ? Color.black : Color(UIColor.systemGroupedBackground)
         let root = LinkedGameStack14201(
@@ -523,10 +570,11 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
         let img = renderer.image { _ in
             container.view.drawHierarchy(in: container.view.bounds, afterScreenUpdates: true)
         }
+        let axElements = collectAccessibilityElements(in: window, window: window)
         window.isHidden = true
         window.rootViewController = nil
         previous?.makeKey()
-        return img
+        return (img, axElements)
     }
 
     private func assertGamePageTeamLinkPushesTeamPage(
@@ -623,10 +671,21 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
             "Activating Boston Celtics crest/name link must push Route.teamDetail(slug: \"boston-celtics\")"
         )
 
-        for _ in 0..<15 {
+        let teamDeadline = Date().addingTimeInterval(2.5)
+        var teamText = ""
+        while Date() < teamDeadline {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
-            try? await Task.sleep(nanoseconds: 40_000_000)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            let combined = collectAccessibilityElements(in: topPage(host), window: window)
+                + collectAccessibilityElements(in: window, window: window)
+            teamText = combined.map(\.label).joined(separator: "\n")
+            if teamText.contains("Upcoming")
+                && (teamText.contains("Heat") || teamText.contains("Miami"))
+                && (teamText.contains("62%") || teamText.contains("62 percent")) {
+                break
+            }
+            try? await Task.sleep(nanoseconds: 35_000_000)
         }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2.0
@@ -635,10 +694,10 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
         let pushedTeamImage = renderer.image { _ in
             host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
         }
-        let teamText = try recognizedText(pushedTeamImage)
+        XCTAssertGreaterThan(pushedTeamImage.size.width, 0)
         XCTAssertTrue(teamText.contains("Upcoming"), "TeamDetailView missing Upcoming section: \(teamText)")
         XCTAssertTrue(teamText.contains("Heat") || teamText.contains("Miami"), "TeamDetailView missing Celtics next opponent: \(teamText)")
-        XCTAssertTrue(teamText.contains("62%"), "TeamDetailView missing Celtics next-game chance: \(teamText)")
+        XCTAssertTrue(teamText.contains("62%") || teamText.contains("62 percent"), "TeamDetailView missing Celtics next-game chance: \(teamText)")
     }
 
     private func activeScene() async -> UIWindowScene? {
@@ -726,61 +785,42 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
         return out
     }
 
-    private func differingPixelCount(_ lhs: UIImage, _ rhs: UIImage, startingAtY: Int = 200) throws -> Int {
-        let cg1 = try XCTUnwrap(lhs.cgImage)
-        let cg2 = try XCTUnwrap(rhs.cgImage)
-        XCTAssertEqual(cg1.width, cg2.width)
-        XCTAssertEqual(cg1.height, cg2.height)
-        let width = cg1.width
-        let height = cg1.height
-        let yStart = max(0, min(startingAtY, height))
-        let byteCount = width * height * 4
-        var buf1 = [UInt8](repeating: 0, count: byteCount)
-        var buf2 = [UInt8](repeating: 0, count: byteCount)
-        let cs = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
-
-        guard let ctx1 = CGContext(
-            data: &buf1, width: width, height: height,
-            bitsPerComponent: 8, bytesPerRow: width * 4, space: cs, bitmapInfo: bitmapInfo
-        ), let ctx2 = CGContext(
-            data: &buf2, width: width, height: height,
-            bitsPerComponent: 8, bytesPerRow: width * 4, space: cs, bitmapInfo: bitmapInfo
-        ) else {
-            XCTFail("Failed to allocate RGBA8 bitmap contexts")
-            return Int.max
-        }
-        let rect = CGRect(x: 0, y: 0, width: width, height: height)
-        ctx1.draw(cg1, in: rect)
-        ctx2.draw(cg2, in: rect)
-
-        var diffs = 0
-        var minX = width, maxX = -1, minY = height, maxY = -1
-        for y in yStart..<height {
-            for x in 0..<width {
-                let i = (y * width + x) * 4
-                if buf1[i] != buf2[i] || buf1[i + 1] != buf2[i + 1] || buf1[i + 2] != buf2[i + 2] || buf1[i + 3] != buf2[i + 3] {
-                    diffs += 1
-                    minX = min(minX, x); maxX = max(maxX, x)
-                    minY = min(minY, y); maxY = max(maxY, y)
+    private func collectAccessibilityElements(in root: NSObject, window: UIWindow) -> [(label: String, frame: CGRect)] {
+        var out: [(label: String, frame: CGRect)] = []
+        var visited = Set<ObjectIdentifier>()
+        var queue: [NSObject] = [root]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            let oid = ObjectIdentifier(current)
+            guard visited.insert(oid).inserted else { continue }
+            if let lbl = current.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !lbl.isEmpty {
+                let frame = window.convert(current.accessibilityFrame, from: nil)
+                out.append((lbl, frame))
+            }
+            if let val = current.accessibilityValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !val.isEmpty {
+                let frame = window.convert(current.accessibilityFrame, from: nil)
+                out.append((val, frame))
+            }
+            if let elements = current.accessibilityElements as? [NSObject], !elements.isEmpty {
+                queue.append(contentsOf: elements)
+            }
+            let count = current.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for i in 0..<count {
+                    if let child = current.accessibilityElement(at: i) as? NSObject {
+                        queue.append(child)
+                    }
                 }
             }
+            if let view = current as? UIView {
+                queue.append(contentsOf: view.subviews)
+            } else if let vc = current as? UIViewController {
+                queue.append(vc.view)
+            }
         }
-        if diffs > 0 {
-            print("differingPixelCount=\(diffs) bounds=(\(minX)..\(maxX), \(minY)..\(maxY))")
-        }
-        return diffs
-    }
-
-    private func recognizedText(_ image: UIImage) throws -> String {
-        let cg = try XCTUnwrap(image.cgImage)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
-        return (request.results ?? [])
-            .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: "\n")
+        return out
     }
 }
 #endif

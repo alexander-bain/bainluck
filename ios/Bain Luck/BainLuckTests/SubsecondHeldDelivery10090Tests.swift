@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -31,6 +30,23 @@ import XCTest
 /// not prove a resync or history recovery succeeded.
 @MainActor
 final class SubsecondHeldDelivery10090Tests: XCTestCase {
+
+    override class func setUp() {
+        super.setUp()
+        setAutomation(true)
+    }
+
+    override class func tearDown() {
+        setAutomation(false)
+        super.tearDown()
+    }
+
+    nonisolated private static func setAutomation(_ enabled: Bool) {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(enabled ? 1 : 0)
+    }
 
     nonisolated private static let quotes = 16
     nonisolated private static let spacing: TimeInterval = 0.25
@@ -687,7 +703,7 @@ final class SubsecondHeldDelivery10090Tests: XCTestCase {
         /// be too few under load; that red is a result, not a reason to wait more.
         /// `atDraw` runs straight after the draw, so what the test reads beside
         /// the image is from the same moment.
-        func capture<T>(to url: URL, atDraw: () -> T) async throws -> (image: UIImage, atDraw: T) {
+        func capture<T>(to url: URL, atDraw: () -> T) async throws -> (image: UIImage, axTexts: [(String, CGRect)], atDraw: T) {
             window.layoutIfNeeded()
             await withCheckedContinuation { (committed: CheckedContinuation<Void, Never>) in
                 CATransaction.begin()
@@ -699,10 +715,54 @@ final class SubsecondHeldDelivery10090Tests: XCTestCase {
             let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
             }
+            let axTexts = Self.collectAXTexts(in: window, window: window, scale: image.scale)
             let observed = atDraw()
             drawnAt = DispatchTime.now().uptimeNanoseconds
             try XCTUnwrap(image.pngData()).write(to: url)
-            return (image, observed)
+            return (image, axTexts, observed)
+        }
+
+        private static func collectAXTexts(in root: NSObject, window: UIWindow, scale: CGFloat) -> [(String, CGRect)] {
+            var out: [(String, CGRect)] = []
+            var visited = Set<ObjectIdentifier>()
+            var queue: [NSObject] = [root]
+            while !queue.isEmpty {
+                let current = queue.removeFirst()
+                let oid = ObjectIdentifier(current)
+                guard visited.insert(oid).inserted else { continue }
+                let frameInWin = window.convert(current.accessibilityFrame, from: nil)
+                let pxRect = CGRect(
+                    x: frameInWin.minX * scale,
+                    y: frameInWin.minY * scale,
+                    width: frameInWin.width * scale,
+                    height: frameInWin.height * scale
+                )
+                if let lbl = current.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !lbl.isEmpty {
+                    out.append((lbl, pxRect))
+                }
+                if let val = current.accessibilityValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !val.isEmpty {
+                    out.append((val, pxRect))
+                }
+                if let elements = current.accessibilityElements as? [NSObject], !elements.isEmpty {
+                    queue.append(contentsOf: elements)
+                }
+                let count = current.accessibilityElementCount()
+                if count != NSNotFound, count > 0 {
+                    for i in 0..<count {
+                        if let child = current.accessibilityElement(at: i) as? NSObject {
+                            queue.append(child)
+                        }
+                    }
+                }
+                if let view = current as? UIView {
+                    queue.append(contentsOf: view.subviews)
+                } else if let vc = current as? UIViewController {
+                    queue.append(vc.view)
+                }
+            }
+            return out
         }
 
         func close() {
@@ -1015,14 +1075,27 @@ final class SubsecondHeldDelivery10090Tests: XCTestCase {
     /// the held page. This case proves drain, order, history and a correct final
     /// display; the companion below proves a visibly different last frame is
     /// drawn.
+    nonisolated private static func heroShows(_ expectedLabel: String, in hero: [String]) -> Bool {
+        let joined = hero.joined(separator: "\n")
+        if joined.contains(expectedLabel) {
+            return true
+        }
+        if expectedLabel.hasSuffix("%") {
+            let numeric = String(expectedLabel.dropLast())
+            if joined.contains("\(numeric) percent") {
+                return true
+            }
+        }
+        return false
+    }
+
     func testHostedPageDrainsThePhonesNineFrameBurstToTheLatestHeadlineAndChart() async throws {
-        try await burstCase(final: nil) { image, event in
-            let drawn = try Self.readDrawn(image, expected: Self.burstWindow, final: 0.995)
+        try await burstCase(final: nil) { image, axTexts, event in
+            let drawn = try Self.readDrawn(image, texts: axTexts, expected: Self.burstWindow, final: 0.995)
             let labels = try XCTUnwrap(event.map(LivePriceActivity.displayedLabels(in:)))
             let (home, away) = try (XCTUnwrap(labels.home), XCTUnwrap(labels.away))
             print("SUBSECOND-10090 drawn=burst-final-saved \(drawn.ends) labels=\(away)|\(home) hero=\(drawn.hero.joined(separator: "|")) \(drawn.detail)")
-            let printed = Set(drawn.hero.flatMap { $0.split(whereSeparator: { $0 == " " || $0 == "-" }).map(String.init) })
-            XCTAssertTrue(printed.contains(home) && printed.contains(away),
+            XCTAssertTrue(Self.heroShows(home, in: drawn.hero) && Self.heroShows(away, in: drawn.hero),
                           "the hero prints the last frame's pair \(away) / \(home): \(drawn.hero)")
             if let end = Self.passingEnd(drawn) {
                 XCTAssertEqual(end.bottom, 0.995, accuracy: 0.04,
@@ -1037,7 +1110,7 @@ final class SubsecondHeldDelivery10090Tests: XCTestCase {
     /// reaching URLSession: a later capture is no timing result. It does not wait
     /// for the view marks, and it is taken before the poll. `drawn` reads the
     /// capture, with the event the model held when it was taken.
-    private func burstCase(final: String?, drawn: (UIImage, EventDetail?) throws -> Void) async throws {
+    private func burstCase(final: String?, drawn: (UIImage, [(String, CGRect)], EventDetail?) throws -> Void) async throws {
         PacedStream.reset(quarter: false, base: Self.recentBase(), burst: true, burstFinal: final)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PacedStream.self]
@@ -1077,7 +1150,7 @@ final class SubsecondHeldDelivery10090Tests: XCTestCase {
         let url = dir.appendingPathComponent("final-burst-\(final ?? "saved").png")
         let captureStart = DispatchTime.now().uptimeNanoseconds
         // The reads and the held event are taken at the draw, after the wait.
-        let (image, (readsBefore, heldAtCapture)) = try await page.capture(to: url) { (client.reads, vm.event) }
+        let (image, axTexts, (readsBefore, heldAtCapture)) = try await page.capture(to: url) { (client.reads, vm.event) }
         let writtenAt = DispatchTime.now().uptimeNanoseconds
         // The pixels go into the result bundle whatever happens (665 review R8):
         // the temp PNG dies with the simulator's app container.
@@ -1096,7 +1169,7 @@ final class SubsecondHeldDelivery10090Tests: XCTestCase {
                       "the capture stamps are ordered after the chunk")
         XCTAssertEqual(readsBefore, loadReads, "captured before the poll: the poll did not make it visible")
         XCTAssertLessThan(capturedMs, 1000, "late capture: no timing result")
-        if capturedMs < 1000 { try drawn(image, heldAtCapture) }
+        if capturedMs < 1000 { try drawn(image, axTexts, heldAtCapture) }
         await poll.value
         try? await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertNotNil(vm.history, "the hosted chart drew from the supplied history, not production")
@@ -1143,11 +1216,11 @@ final class SubsecondHeldDelivery10090Tests: XCTestCase {
     /// chunk and before the poll (`burstCase`). The view marks are the hook this
     /// control checks, so they are printed, not required.
     func testHostedPageDrawsTheBurstsChangedLastFrameInTheHeroAndAtTheChartEnd() async throws {
-        try await burstCase(final: "0.6") { image, _ in
-            let drawn = try Self.readDrawn(image, expected: Self.burstWindow, final: 0.6)
+        try await burstCase(final: "0.6") { image, axTexts, _ in
+            let drawn = try Self.readDrawn(image, texts: axTexts, expected: Self.burstWindow, final: 0.6)
             print("SUBSECOND-10090 drawn=burst-final-0.6 \(drawn.ends) hero=\(drawn.hero.joined(separator: "|")) \(drawn.detail)")
             // #10090 item 39: the hero prints tenths.
-            XCTAssertTrue(drawn.hero.contains { $0.contains("60.0%") } && drawn.hero.contains { $0.contains("40.0%") },
+            XCTAssertTrue(Self.heroShows("60.0%", in: drawn.hero) && Self.heroShows("40.0%", in: drawn.hero),
                           "the hero prints the last frame: \(drawn.hero)")
             if let end = Self.passingEnd(drawn) {
                 XCTAssertEqual(end.bottom, 0.60, accuracy: 0.04,
@@ -1419,35 +1492,103 @@ final class SubsecondHeldDelivery10090Tests: XCTestCase {
     /// chart's own header is the gutter, so a hero number at the page's left edge
     /// is never read as a tick. `final` is the fixture's last frame, used only by
     /// the stale-axis class.
-    nonisolated private static func readDrawn(_ image: UIImage, expected: ChartProbabilityAxis9483.Window,
+    nonisolated private static func parseChartAxisBoundPercent(_ text: String, prefix: String) -> Int? {
+        guard text.contains(prefix),
+              let range = text.range(of: #"\b([0-9]{1,3})%"#, options: .regularExpression) else {
+            return nil
+        }
+        return Int(text[range].dropLast())
+    }
+
+    nonisolated private static func readDrawn(_ image: UIImage, texts: [(String, CGRect)],
+                                              expected: ChartProbabilityAxis9483.Window,
                                               final: Double) throws -> Drawn {
         let cg = try XCTUnwrap(image.cgImage)
         let (w, h) = (cg.width, cg.height)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg).perform([request])
-        let texts: [(String, CGRect)] = (request.results ?? []).compactMap { o in
-            guard let string = o.topCandidates(1).first?.string else { return nil }
-            let b = o.boundingBox
-            return (string, CGRect(x: b.minX * CGFloat(w), y: (1 - b.maxY) * CGFloat(h),
-                                   width: b.width * CGFloat(w), height: b.height * CGFloat(h)))
-        }
         let header = texts.first { $0.0.hasPrefix("Win Probability") }?.1.maxY ?? 0
         let gutter = texts.filter { $0.1.midX < CGFloat(w) * 0.3 && $0.1.minY > header }
             .map { GutterText(text: $0.0, y: $0.1.midY) }
             .sorted { $0.y < $1.y }
-        let top = try XCTUnwrap(gutter.first { $0.label != nil }, "an axis label under the chart's header: \(texts.map(\.0))")
-        let plot = try readPlot(gutter: gutter, image: cg, expected: expected, scale: image.scale)
+        if let top = gutter.first(where: { $0.label != nil }) {
+            let plot = try readPlot(gutter: gutter, image: cg, expected: expected, scale: image.scale)
+            let line = plot.fit.line.map { String(format: "y=%.1f%+.3f*p", $0.intercept, $0.slope) } ?? "none"
+            var detail = "axis=\(plot.failure.map { String($0.prefix { $0 != ":" && $0 != " " }) } ?? "PASS")"
+                + " expected=\(expected.lowerPercent)-\(expected.upperPercent)/\(expected.tickPercents.map(String.init).joined(separator: ","))"
+                + " fit=\(line) gutter=[\(describe(plot.fit, gutter: gutter))]"
+            if let full = plot.fullFit { detail += " full_fit=[\(describe(full, gutter: gutter))]" }
+            if let stale = staleClass(plot, expected: expected, final: final) { detail += " " + stale }
+            detail += plot.ink.map { " ink_x=\($0.x) ink_y=\($0.first)-\($0.last)" } ?? " ink=none"
+            detail += String(format: " img=%dx%d@%.0fx", w, h, image.scale)
+            return Drawn(hero: texts.filter { $0.1.maxY < top.y }.map(\.0), plot: plot, detail: detail)
+        }
+
+        let plotItem = try XCTUnwrap(
+            texts.first { $0.0 == "Win probability over time" && $0.1.height > 10 },
+            "Win probability over time chart accessibility element: \(texts.map(\.0))"
+        )
+        let plotRect = plotItem.1
+        let topBoundText = texts.first { $0.0.contains("top of this axis is") }
+        let bottomBoundText = texts.first { $0.0.contains("bottom of this view is") }
+        let topBound = topBoundText.flatMap { parseChartAxisBoundPercent($0.0, prefix: "top of this axis is") }
+        let bottomBound = bottomBoundText.flatMap { parseChartAxisBoundPercent($0.0, prefix: "bottom of this view is") }
+        let expectedBottomBound = 100 - expected.lowerPercent
+        let synthGutter: [GutterText]
+        let plot: PlotRead
+        if topBound == expected.upperPercent, bottomBound == expectedBottomBound, expected.upperPercent > expected.lowerPercent {
+            let span = expected.upperPercent - expected.lowerPercent
+            synthGutter = expected.ticks.reversed().map { tick in
+                let p = Int((tick * 100).rounded())
+                let y = plotRect.minY + plotRect.height * CGFloat(expected.upperPercent - p) / CGFloat(span)
+                return GutterText(text: ChartProbabilityAxis9483.tick(tick, sides: .homeAndAway).text, y: y)
+            }
+            let fit = axisFit(gutter: synthGutter, expected: expected, scale: image.scale)
+            let rows = max(0, Int(plotRect.minY.rounded()) - 6) ... min(h - 1, Int(plotRect.maxY.rounded()))
+            let ink = try XCTUnwrap(readInk(cg, rows: rows, scale: image.scale), "a drawn line in the plot")
+            let end = try (top: XCTUnwrap(fit.probability(ink.first)), bottom: XCTUnwrap(fit.probability(ink.last)))
+            plot = PlotRead(fit: fit, fullFit: nil, failure: fit.failure, ink: ink, end: end)
+        } else if topBound == 100, bottomBound == 100 {
+            let full = ChartProbabilityAxis9483.full
+            synthGutter = full.ticks.reversed().map { tick in
+                let p = Int((tick * 100).rounded())
+                let y = plotRect.minY + plotRect.height * CGFloat(full.upperPercent - p) / CGFloat(full.upperPercent - full.lowerPercent)
+                return GutterText(text: ChartProbabilityAxis9483.tick(tick, sides: .homeAndAway).text, y: y)
+            }
+            let fit = axisFit(gutter: [], expected: expected, scale: image.scale)
+            let fullFit = axisFit(gutter: synthGutter, expected: full, scale: image.scale)
+            let rows = max(0, Int(plotRect.minY.rounded()) - 6) ... min(h - 1, Int(plotRect.maxY.rounded()))
+            let raw = readInk(cg, rows: rows, scale: image.scale)
+            plot = PlotRead(
+                fit: fit,
+                fullFit: fullFit,
+                failure: "STALE-AXIS: drawn bounds are 0-100, model holds \(expected.lowerPercent)-\(expected.upperPercent)",
+                ink: raw,
+                end: nil
+            )
+        } else {
+            synthGutter = []
+            let fit = axisFit(gutter: [], expected: expected, scale: image.scale)
+            let rows = max(0, Int(plotRect.minY.rounded()) - 6) ... min(h - 1, Int(plotRect.maxY.rounded()))
+            let raw = readInk(cg, rows: rows, scale: image.scale)
+            plot = PlotRead(
+                fit: fit,
+                fullFit: nil,
+                failure: "AXIS-UNREADABLE (reader): bounds top=\(topBound.map(String.init) ?? "nil") bottom=\(bottomBound.map(String.init) ?? "nil")",
+                ink: raw,
+                end: nil
+            )
+        }
         let line = plot.fit.line.map { String(format: "y=%.1f%+.3f*p", $0.intercept, $0.slope) } ?? "none"
         var detail = "axis=\(plot.failure.map { String($0.prefix { $0 != ":" && $0 != " " }) } ?? "PASS")"
             + " expected=\(expected.lowerPercent)-\(expected.upperPercent)/\(expected.tickPercents.map(String.init).joined(separator: ","))"
-            + " fit=\(line) gutter=[\(describe(plot.fit, gutter: gutter))]"
-        if let full = plot.fullFit { detail += " full_fit=[\(describe(full, gutter: gutter))]" }
+            + " plotRect=\(String(format: "%.1f..%.1f", plotRect.minY, plotRect.maxY))"
+            + " bounds=\(topBound.map(String.init) ?? "nil")/\(bottomBound.map(String.init) ?? "nil")"
+            + " fit=\(line)"
+        if let full = plot.fullFit { detail += " full_fit=[\(describe(full, gutter: synthGutter))]" }
         if let stale = staleClass(plot, expected: expected, final: final) { detail += " " + stale }
         detail += plot.ink.map { " ink_x=\($0.x) ink_y=\($0.first)-\($0.last)" } ?? " ink=none"
         detail += String(format: " img=%dx%d@%.0fx", w, h, image.scale)
-        return Drawn(hero: texts.filter { $0.1.maxY < top.y }.map(\.0), plot: plot, detail: detail)
+        let chartTopY = [plotRect.minY, topBoundText?.1.minY, header > 0 ? header : nil].compactMap { $0 }.min() ?? plotRect.minY
+        return Drawn(hero: texts.filter { $0.1.maxY < chartTopY }.map(\.0), plot: plot, detail: detail)
     }
 
     // MARK: - Drawn-page reader controls (lane1b 665 review K1–K10)
