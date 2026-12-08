@@ -27,6 +27,7 @@ import { AsOfStamp } from "@/components/AsOfStamp";
 // instead of growing a private second copy of the rule.
 import { outcomeRowVerdict } from "@/components/futures/OutcomeRow";
 import { PinIcon } from "@/components/PinButton";
+import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 import { categoryKeyLabel } from "@/lib/sportCategories";
 import { gamePropContextLine, spreadSideLabels, type GamePropGameRef } from "@/lib/gamePropCardContext";
 import { relatedGameListingText } from "@/lib/relatedGameListing";
@@ -120,6 +121,7 @@ export default function FuturesCard({
   games,
   readsOpenFieldOuts = false,
 }: FuturesCardProps) {
+  const pinNote = useFirstTapNote("pin");
   const outcomes = market.top_outcomes || market.outcomes || [];
   const isResolved = market.status === "resolved";
   // #6018: the footer pip's subject. Derived off the same row pick as `outcomes`
@@ -198,7 +200,8 @@ export default function FuturesCard({
   const handlePinClick = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (onPinToggle) {
+    if ((!pinDisabled || isPinned) && onPinToggle) {
+      if (!isPinned) pinNote.trigger();
       onPinToggle(market.id);
     }
   };
@@ -263,21 +266,29 @@ export default function FuturesCard({
                 </span>
               )}
               {onPinToggle && (
-                <button
-                  onClick={handlePinClick}
-                  disabled={pinDisabled && !isPinned}
-                  className={cn(
-                    "p-1 rounded transition-all",
-                    isPinned
-                      ? 'text-accent-warning'
-                      : 'text-text-muted/30 hover:text-text-muted group-hover/card:text-text-muted/50',
-                    pinDisabled && !isPinned && 'cursor-not-allowed opacity-30',
-                  )}
-                  title={isPinned ? 'Unpin' : pinDisabled ? 'Max 6 pins' : 'Pin'}
-                  aria-label={isPinned ? 'Unpin market' : 'Pin market'}
-                >
-                  <PinIcon filled={isPinned} className="w-3.5 h-3.5" />
-                </button>
+                <span className="relative inline-flex shrink-0">
+                  <button
+                    onClick={handlePinClick}
+                    disabled={pinDisabled && !isPinned}
+                    className={cn(
+                      "p-1 rounded transition-all",
+                      isPinned
+                        ? 'text-accent-warning'
+                        : 'text-text-muted/30 hover:text-text-muted group-hover/card:text-text-muted/50',
+                      pinDisabled && !isPinned && 'cursor-not-allowed opacity-30',
+                    )}
+                    title={isPinned ? 'Unpin' : pinDisabled ? 'Max 6 pins' : 'Pin'}
+                    aria-label={isPinned ? 'Unpin market' : 'Pin market'}
+                  >
+                    <PinIcon filled={isPinned} className="w-3.5 h-3.5" />
+                  </button>
+                  <FirstTapActionNote
+                    kind="pin"
+                    visible={pinNote.visible}
+                    fading={pinNote.fading}
+                    placement="below-right"
+                  />
+                </span>
               )}
             </div>
           </div>
