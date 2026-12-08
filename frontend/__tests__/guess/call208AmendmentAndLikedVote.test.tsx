@@ -492,6 +492,41 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
     expect(belowRows[1].querySelector("td")?.textContent).toBe("");
     expect(belowRows[2].textContent).toContain("Cedar Wren");
     expect(belowRows[2].querySelector("td")?.textContent).toBe("3");
+
+    // Case 3: Tie on points puts Pure Luck below the tied player (above the first player with fewer points)
+    await mountWithBoard({
+      day: todayId,
+      edition_code: "p145",
+      steps: packWithSliders.steps.map((s) => ({ name: s.name })),
+      total_count: 2,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+      entries: [
+        { entry_id: 203, rank: 1, nickname: "Maya", points: 54, step_points: [20, 20, 14], step_labels: ["2/5", "2/5", "14"], total_time_seconds: 18 },
+        { entry_id: 204, rank: 2, nickname: "Devon", points: 30, step_points: [10, 10, 10], step_labels: ["1/5", "1/5", "10"], total_time_seconds: 21 },
+      ],
+      me: null,
+      pure_luck: {
+        nickname: "Pure Luck",
+        is_pure_luck: true,
+        rank: 1,
+        points: 54,
+        step_points: [20, 18, 16],
+        step_labels: ["2/5", "2/5", "16"],
+        total_time_seconds: 0,
+      },
+    });
+
+    const tieRows = Array.from(host.querySelectorAll('[data-testid="public-board-table"] tbody tr'));
+    expect(tieRows).toHaveLength(3);
+    expect(tieRows[0].textContent).toContain("Maya");
+    expect(tieRows[0].querySelector("td")?.textContent).toBe("1");
+    expect(tieRows[1].textContent).toContain("Pure Luck");
+    expect(tieRows[1].textContent).toContain("Random");
+    expect(tieRows[1].querySelector("td")?.textContent).toBe("");
+    expect(tieRows[2].textContent).toContain("Devon");
+    expect(tieRows[2].querySelector("td")?.textContent).toBe("2");
   });
 
   test("Call 215: Pure Luck intro shows in bet-check reply box on card 1 and clears on reveal/card 2; totals verdict line says leads/beat", async () => {
