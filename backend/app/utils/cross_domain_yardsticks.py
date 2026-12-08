@@ -34,6 +34,7 @@ from app.utils.container_presentation import (
     event_destination,
     market_destination,
 )
+from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
 from app.utils.roundup_containers import (
     RoundupMembers,
     RoundupProducer,
@@ -349,6 +350,36 @@ def select_cross_domain_yardsticks(
 
     if best_center is None or len(best_band) < max(3, int(min_domains)):
         return RoundupRefusal([("no_multi_domain_band_found", int(min_domains))])
+
+    center_prob = best_center / 100.0
+    chosen_ids = {c.item_id for c in best_band}
+    in_band_extras = sorted(
+        [
+            c
+            for c in pool
+            if c.item_id not in chosen_ids
+            and abs(c.probability - center_prob) <= float(band_half_width)
+        ],
+        key=lambda c: (abs(c.probability - center_prob), -c.activity_weight, c.domain),
+    )
+    repaired_band, lopsided_hit = repair_lopsided_group(
+        best_band,
+        fallback_pool=in_band_extras,
+        traits=ALL_CALL_217_TRAITS,
+        min_members=max(3, int(min_domains)),
+        target_count=len(best_band),
+        allow_narrow=False,
+        allow_diversify=True,
+        id_fn=lambda c: c.item_id,
+    )
+    if repaired_band is None or len({c.domain for c in repaired_band}) < max(3, int(min_domains)):
+        detail = (
+            ("lopsided_group_unrepairable", lopsided_hit.trait, lopsided_hit.key)
+            if lopsided_hit is not None
+            else ("lopsided_group_unrepairable",)
+        )
+        return RoundupRefusal([detail])
+    best_band = repaired_band
 
     count_w = number_word(len(best_band), capitalize=True)
     card_title = f"{count_w} things that are all about {best_center}% likely"

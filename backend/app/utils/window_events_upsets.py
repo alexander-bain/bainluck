@@ -24,6 +24,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from app.utils.candidate_editorial_copy import number_word, short_team_name
 from app.utils.container_presentation import event_destination
+from app.utils.lopsided_group_guard import repair_lopsided_group
 from app.utils.roundup_containers import (
     RoundupMembers,
     RoundupProducer,
@@ -252,7 +253,21 @@ def select_window_events_upsets(
     candidates.sort(
         key=lambda c: (-int(c.is_featured), -c.swing_points, -c.live_prob, c.event_id)
     )
-    shown = candidates[: max(2, int(max_card_rows))]
+    max_rows = max(2, int(max_card_rows))
+    repaired_upsets, repaired_hit = repair_lopsided_group(
+        candidates[:max_rows],
+        fallback_pool=candidates[max_rows:],
+        traits=("league", "team"),
+        min_members=max(2, int(min_members)),
+        target_count=max_rows,
+        id_fn=lambda c: c.event_id,
+    )
+    if repaired_upsets is None:
+        assert repaired_hit is not None
+        return RoundupRefusal(
+            [("lopsided_group_unrepairable", repaired_hit.trait, repaired_hit.key)]
+        )
+    shown = repaired_upsets
 
     top = shown[0]
     top_pre_pct = int(round(top.pregame_prob * 100))
@@ -268,7 +283,12 @@ def select_window_events_upsets(
         "Avalanche",
         "Ole Miss",
     }
-    card_title = _assert_clean_copy(f"{number_word(len(shown))} upsets in progress")
+    if repaired_hit is not None:
+        card_title = _assert_clean_copy(
+            f"{number_word(len(shown))} {repaired_hit.display_name} upsets in progress"
+        )
+    else:
+        card_title = _assert_clean_copy(f"{number_word(len(shown))} upsets in progress")
     if top.underdog_score is not None and top.favorite_score is not None and top.leads_score:
         score_lead = f"Up {top.underdog_score}–{top.favorite_score}"
         if is_plural:
