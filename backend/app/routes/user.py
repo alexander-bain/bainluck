@@ -83,6 +83,7 @@ from app.utils.sport_keys import (
     is_season_variant,
     sport_family_key,
 )
+from app.utils.team_search_dedupe import dedupe_generic_womens_team_rows
 from app.utils.futures_price_screen import (
     free_per_leg_withheld_outcome_ids,
     withheld_team_market_price_ids,
@@ -1184,6 +1185,12 @@ async def search_teams(
         db, [(team, key, name) for team, key, name in rows]
     )
     clubs = await _verified_onboarding_clubs(db, folded) if folded else []
+    clubs = dedupe_generic_womens_team_rows(
+        clubs,
+        get_name=lambda item: item[0].name,
+        get_sport_key=lambda item: item[1],
+        get_logo=lambda item: item[0].logo_url_small or item[0].logo_url,
+    )
 
     # ESPN uses a shared soccer club key across competitions. Require the
     # full name to agree too. All other rows keep their stored team identity.
@@ -1328,6 +1335,12 @@ async def teams_by_location(
         db, [(team, key, name) for team, key, name in rows], mls_metro=bool(scoped_metro)
     )
     clubs = await _verified_onboarding_clubs(db, folded) if folded else []
+    clubs = dedupe_generic_womens_team_rows(
+        clubs,
+        get_name=lambda item: item[0].name,
+        get_sport_key=lambda item: item[1],
+        get_logo=lambda item: item[0].logo_url_small or item[0].logo_url,
+    )
 
     seen: set[tuple[str, str]] = set()
     seen_schools: set[str] = set()
