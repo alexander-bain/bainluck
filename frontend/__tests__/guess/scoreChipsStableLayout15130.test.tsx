@@ -27,9 +27,9 @@ function makeFixturePack(): GamePack {
     answer: 75,
   }));
   return {
-    id: "2026-12-08-fx-15130",
+    id: "2025-11-15-fx-15130",
     code: "fx2",
-    asOf: "Tue Dec 8, 5:20 AM PT",
+    asOf: "Nov 15, 2025",
     perRound: 5,
     steps: [
       { name: "Easy", how: "Tap" },
