@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from app.tasks.precompute_category_pages import _publish_machinery_feed_from_prewarm_base
+from app.utils.container_machinery import produce_container_machinery
 from app.utils.machinery_auto_promote import (
     FIRST_PAGE_GROUPING_CAP,
     enforce_first_page_grouping_cap,
@@ -33,6 +34,7 @@ from app.utils.roundup_containers import (
     RoundupProducer,
     _redis_cache_key,
     add_roundup_feed_items,
+    compose_roundup_feed_item,
     reset_roundup_cache_for_tests,
 )
 
@@ -685,3 +687,137 @@ def test_filter_emits_one_pass_summary_log_line(caplog: pytest.LogCaptureFixture
         summary_lines[0]
         == "machinery_auto_promote_pass_summary total=3 public=1 refused=2 by_reason=check_3_language_rules=1,check_4_near_copy=1"
     )
+
+
+@pytest.mark.asyncio
+async def test_real_container_machinery_event_producer_through_promotion_gate() -> None:
+    now = datetime(2024, 6, 15, 20, 0, 0, tzinfo=timezone.utc)
+    fresh_iso = (now - timedelta(hours=2)).isoformat()
+
+    class _FakeResult:
+        def __init__(self, rows: list[object]) -> None:
+            self._rows = rows
+
+        def scalars(self) -> SimpleNamespace:
+            return SimpleNamespace(all=lambda: list(self._rows))
+
+        def all(self) -> list[object]:
+            return list(self._rows)
+
+    class _FakeDB:
+        def __init__(self, events: list[SimpleNamespace]) -> None:
+            self._events = events
+            self._calls = 0
+
+        async def execute(self, stmt, *args, **kwargs) -> _FakeResult:
+            self._calls += 1
+            if self._calls == 1:
+                return _FakeResult(self._events)
+            return _FakeResult([])
+
+    def _make_event(eid: int, away: str, home: str, hp: float, *, with_time: bool) -> SimpleNamespace:
+        src: dict[str, object] = {"value": hp, "bookmaker_count": 4}
+        if with_time:
+            src["updated_at"] = fresh_iso
+        return SimpleNamespace(
+            id=eid,
+            sport=SimpleNamespace(key="basketball_nba", name="NBA"),
+            home_team=SimpleNamespace(name=home),
+            away_team=SimpleNamespace(name=away),
+            commence_time=now + timedelta(hours=3 + eid),
+            status="scheduled",
+            home_score=None,
+            away_score=None,
+            win_probability_sources={"betting": src},
+            aggregate_win_prob_home=hp,
+            aggregate_win_prob_away=round(1.0 - hp, 4),
+            excitement_index=75.0,
+            projected_home_score=110.0,
+            projected_away_score=106.0,
+            home_team_record="20-10",
+            away_team_record="18-12",
+        )
+
+    defn = {
+        "slug": "machinery-test-nba-slate",
+        "membership": "computed-produced",
+        "kind": "roundup",
+        "relations": ["same_window"],
+        "level": "member",
+        "kicker": "NBA · THIS SLATE",
+        "name": "NBA Slate",
+        "category": "basketball",
+        "tag": "NBA",
+        "section_title": "Upcoming Matchups",
+        "footer": "",
+        "rule": {
+            "producer": "container_machinery",
+            "refusal": "all-or-nothing",
+            "materialize": "read-time",
+            "card_rows": 3,
+            "sections": [
+                {
+                    "key": "night_slate",
+                    "title": "Upcoming Matchups",
+                    "note": "Projected scores and win chances in tipoff order.",
+                    "atom_query": {
+                        "kind": "events",
+                        "sport_key": "basketball_nba",
+                        "window_days_ahead": 4,
+                        "order_by": "kickoff_asc",
+                        "min_items": 3,
+                        "max_items": 3,
+                    },
+                }
+            ],
+        },
+    }
+
+    async def _noop(*args, **kwargs) -> None:
+        return None
+
+    producer = RoundupProducer(
+        slug="machinery-test-nba-slate",
+        name="NBA Slate",
+        kind="roundup",
+        category="basketball",
+        section_title="Upcoming Matchups",
+        footer="",
+        produce=_noop,
+        kicker="NBA · THIS SLATE",
+        tag="NBA",
+    )
+
+    events_with_time = [
+        _make_event(1, "Comets", "Pilots", 0.56, with_time=True),
+        _make_event(2, "Owls", "Rovers", 0.48, with_time=True),
+        _make_event(3, "Bears", "Lynx", 0.61, with_time=True),
+    ]
+    produced_ok = await produce_container_machinery(_FakeDB(events_with_time), defn, now=now)
+    feed_item_ok = compose_roundup_feed_item(producer, produced_ok)
+    assert feed_item_ok is not None
+    assert [
+        item["data"].get("hero_probability_observed_at")
+        for item in feed_item_ok["data"]["items"]
+    ] == [fresh_iso, fresh_iso, fresh_iso]
+    decision_ok = evaluate_machinery_promotion_gate(feed_item_ok, now=now)
+    assert decision_ok.public is True
+    assert decision_ok.stage == "public"
+
+    events_without_time = [
+        _make_event(1, "Comets", "Pilots", 0.56, with_time=False),
+        _make_event(2, "Owls", "Rovers", 0.48, with_time=False),
+        _make_event(3, "Bears", "Lynx", 0.61, with_time=False),
+    ]
+    produced_missing = await produce_container_machinery(_FakeDB(events_without_time), defn, now=now)
+    feed_item_missing = compose_roundup_feed_item(producer, produced_missing)
+    assert feed_item_missing is not None
+    assert [
+        item["data"].get("hero_probability_observed_at")
+        for item in feed_item_missing["data"]["items"]
+    ] == [None, None, None]
+    decision_missing = evaluate_machinery_promotion_gate(feed_item_missing, now=now)
+    assert decision_missing.public is False
+    assert decision_missing.reason == "check_1_too_few_trading_members"
+    assert "missing_time=3" in (decision_missing.detail or "")
+
