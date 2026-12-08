@@ -23,6 +23,7 @@ struct DailyGameView12619: View {
     @StateObject private var cardRatingController: DailyGameCardRatingController15018
     private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
+    private let boardAutoSender: DailyGameBoardAutoSenderCall211
 
     @Environment(\.followManager295A) private var followManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -46,6 +47,7 @@ struct DailyGameView12619: View {
     @State private var crownOfferError: String?
     @State private var showPrePlayPublicBoard = false
     @State private var showPrePlayBoardSheet = false
+    @State private var showInPlayGraphsCall218 = false
 
     private enum BoardNamePromptPurpose: String, Identifiable {
         case challenge
@@ -77,7 +79,9 @@ struct DailyGameView12619: View {
         crownSwitch: DailyGameWinnerCrownSwitch640A = .shared,
         publicBoardVM: DailyGamePublicBoardViewModel12619? = nil,
         boardReportController: DailyGameBoardReportController15010? = nil,
-        cardRatingController: DailyGameCardRatingController15018? = nil
+        cardRatingController: DailyGameCardRatingController15018? = nil,
+        boardAutoSender: DailyGameBoardAutoSenderCall211? = nil,
+        initialShowInPlayGraphsCall218: Bool = false
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -96,9 +100,11 @@ struct DailyGameView12619: View {
         self._cardRatingController = StateObject(wrappedValue: cardRatingController ?? DailyGameCardRatingController15018())
         self.groupStore = groupStore
         self.crownSwitch = crownSwitch
+        self.boardAutoSender = boardAutoSender ?? DailyGameBoardAutoSenderCall211(store: groupStore)
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
         self._savedBoardNameState = State(initialValue: groupStore.boardName)
         self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
+        self._showInPlayGraphsCall218 = State(initialValue: initialShowInPlayGraphsCall218)
     }
 
     var body: some View {
@@ -145,7 +151,7 @@ struct DailyGameView12619: View {
                             headerSection(pack: pack)
                             cardProgressMarksRow(pack: pack, currentPlayed: false)
                             if let scoreboard = vm.inPlayScoreboard {
-                                inPlayScoreboardBar(scoreboard)
+                                inPlayScoreboardSection(pack: pack, scoreboard: scoreboard)
                             }
                             if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
                                 card1IntroBanner(betCheckChoice: vm.betCheckBannerChoice)
@@ -165,7 +171,7 @@ struct DailyGameView12619: View {
                             headerSection(pack: pack)
                             cardProgressMarksRow(pack: pack, currentPlayed: true)
                             if let scoreboard = vm.inPlayScoreboard {
-                                inPlayScoreboardBar(scoreboard)
+                                inPlayScoreboardSection(pack: pack, scoreboard: scoreboard)
                             }
                             cardRevealSection(card: card, pack: pack, reveal: reveal)
                         }
@@ -230,6 +236,14 @@ struct DailyGameView12619: View {
             let streak = vm.currentStreak
             Task {
                 await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
+            }
+        }
+        .onChange(of: vm.phase) { _, newPhase in
+            switch newPhase {
+            case .loading, .stepComplete, .finished:
+                showInPlayGraphsCall218 = false
+            case .failed, .betCheckGate, .playingCard, .revealedCard:
+                break
             }
         }
         .sheet(
@@ -590,6 +604,32 @@ struct DailyGameView12619: View {
     }
 
     // MARK: - In-Play Scoreboard (`#14822` Row A9 / Decision `670: A`)
+
+    @ViewBuilder
+    private func inPlayScoreboardSection(
+        pack: DailyGamePack12619,
+        scoreboard: DailyGameInPlayScoreboardA9
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                showInPlayGraphsCall218.toggle()
+            } label: {
+                inPlayScoreboardBar(scoreboard)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Toggles your points and win-chance graphs so far.")
+
+            if showInPlayGraphsCall218 {
+                DailyGameResultGraphsViewCall213(
+                    pack: pack,
+                    playerAnswers: vm.answers,
+                    playerName: groupStore.boardName ?? "You",
+                    coinSliders: pack.coinSliders,
+                    completedCount: scoreboard.completedCount
+                )
+            }
+        }
+    }
 
     @ViewBuilder
     private func inPlayScoreboardBar(_ snapshot: DailyGameInPlayScoreboardA9) -> some View {
@@ -1246,6 +1286,14 @@ struct DailyGameView12619: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dailyGame12619.stepComplete.runningTotals")
 
+            DailyGameResultGraphsViewCall213(
+                pack: pack,
+                playerAnswers: vm.answers,
+                playerName: groupStore.boardName ?? "You",
+                coinSliders: pack.coinSliders,
+                completedCount: completedCards
+            )
+
             if let nextStep {
                 Button {
                     vm.advanceToNextStep()
@@ -1476,6 +1524,15 @@ struct DailyGameView12619: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
             }
+
+            DailyGameResultGraphsViewCall213(
+                pack: pack,
+                playerAnswers: vm.answers,
+                playerName: activeGroupBoardCode.flatMap { activeBoardDisplayNickname(for: $0) }
+                    ?? groupStore.boardName
+                    ?? "You",
+                coinSliders: pack.coinSliders
+            )
 
             likedCardsSection(pack: pack)
         }
@@ -2118,24 +2175,45 @@ struct DailyGameView12619: View {
     }
 
     @MainActor
-    private func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
+    func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
         guard !vm.isPracticeReplay else { return }
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
-        let result = await groupBoardVM.autoAddFinishedScore(
+        let outcome = await boardAutoSender.sendFinishedGame(
             dayPT: dayPT,
             answers: cleanAnswers,
             stepTimes: vm.submissionStepTimes,
-            incomingGroupCode: incoming,
-            store: groupStore
+            incomingGroupCode: incoming
         )
-        keptGroupCodeState = result.groupCode
-        activeBoardNicknameState = result.nickname
+
+        let syncedCode: String
+        let syncedNickname: String?
+        let explicitEntryId: Int?
+        switch outcome {
+        case .sent(let code, let nickname, let entryId):
+            syncedCode = code
+            syncedNickname = nickname
+            explicitEntryId = entryId
+        case .alreadySent(let code, let nickname):
+            syncedCode = code
+            syncedNickname = nickname
+            explicitEntryId = nil
+        case .skippedIncomplete, .skippedNoSavedGame, .failed:
+            return
+        }
+
+        keptGroupCodeState = syncedCode
+        activeBoardNicknameState = syncedNickname
         canReloadExistingBoard = true
-        lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
+        lastLoadedBoardKey = "\(syncedCode)|\(dayPT)"
+        await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
         syncWinnerCrownFromLoadedBoard()
-        await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
+        await publicBoardVM.load(
+            day: dayPT,
+            page: 1,
+            entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
+        )
     }
 
     @MainActor
