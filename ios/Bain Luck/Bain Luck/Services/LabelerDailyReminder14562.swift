@@ -20,7 +20,7 @@ final class LabelerDailyReminder14562: @unchecked Sendable {
     nonisolated static let morningHour = 9
     nonisolated static let morningMinute = 15
     nonisolated static let toggleSubtitle = "One reminder at 9:15 AM PT that opens Today's Labeling."
-    nonisolated static let permissionNotGrantedMessage = "Notification permission isn't granted."
+    nonisolated static let permissionNotGrantedMessage = "Notifications are off for Bain Luck."
     nonisolated static let openSettingsButtonTitle = "Open Notification Settings"
     nonisolated static var pacificTimeZone: TimeZone {
         TimeZone(identifier: "America/Los_Angeles") ?? TimeZone(secondsFromGMT: -8 * 3600)!

@@ -708,7 +708,7 @@ final class DailyLabeling14562Tests: XCTestCase {
         ] {
             let text = try renderNoticeView(denied: true, style: style, dynSize: dynSize, height: height)
             XCTAssertTrue(
-                text.contains("Notification permission"),
+                text.contains("Notifications are off for Bain Luck"),
                 "Expected permission-not-granted message in [\(slug)]: \(text)"
             )
             XCTAssertTrue(
