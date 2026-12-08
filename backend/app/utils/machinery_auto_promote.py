@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 CALL_239_MIN_TRADING_MEMBERS = 3
 CALL_239_FRESHNESS_MAX_AGE_S = 86_400
 CALL_239_NEAR_COPY_MAX_SHARE = 0.5
-FIRST_PAGE_GROUPING_CAP = 14
+FIRST_PAGE_GROUPING_CAP = 9
 
 _SETTLED_STATUSES: frozenset[str] = frozenset(
     {"settled", "resolved", "closed", "final", "ended"}
