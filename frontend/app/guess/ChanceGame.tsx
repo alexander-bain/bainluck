@@ -2966,11 +2966,6 @@ export default function ChanceGame({
             </p>
           )}
 
-          {!isLegacyPack && game.index > 0 && (
-            <p className="mt-3 text-center text-xs text-text-secondary" data-testid="in-progress-browser-save-note">
-              Your answers are saved in this browser. Come back here to finish.
-            </p>
-          )}
           {earlier.length > 0 && (
             <div className={PANEL} data-testid="earlier-players">
               <div className="text-sm font-black text-text-primary">
@@ -3350,11 +3345,6 @@ export default function ChanceGame({
             <summary className="min-h-[28px] cursor-pointer font-bold">What is this about?</summary>
             <p className="mt-1 text-text-secondary">{card.context}</p>
           </details>
-          {!isLegacyPack && game.index > 0 && (
-            <p className="mt-3 text-center text-xs text-text-secondary" data-testid="in-progress-browser-save-note">
-              Your answers are saved in this browser. Come back here to finish.
-            </p>
-          )}
           {earlier.length > 0 && (
             <p className="mt-3 text-center text-sm text-text-secondary">
               {joinNames(earlier)} played this card earlier. You see {earlier.length === 1 ? "that guess" : "those guesses"} after you lock in.
@@ -3452,12 +3442,12 @@ export default function ChanceGame({
             <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
               {nextWord}
             </button>
-            {!isLegacyPack && (
-              <p className="text-center text-xs text-text-secondary" data-testid="in-progress-browser-save-note">
+            <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
+            {!isLegacyPack && game.index === 0 && (
+              <p className="text-center text-sm text-text-primary" data-testid="in-progress-browser-save-note">
                 Your answers are saved in this browser. Come back here to finish.
               </p>
             )}
-            <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {line && (
               <div>
                 <div className="mb-1.5 text-center text-sm font-bold text-text-primary">How was that line?</div>
@@ -3579,7 +3569,7 @@ export default function ChanceGame({
             </p>
           )}
           {!isLegacyPack && !last && (
-            <p className="text-center text-xs text-text-secondary" data-testid="in-progress-browser-save-note">
+            <p className="text-center text-sm text-text-primary" data-testid="in-progress-browser-save-note">
               Your answers are saved in this browser. Come back here to finish.
             </p>
           )}

@@ -538,7 +538,7 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
     // Before card 1 is answered, in-progress note stays hidden
     expect(host.querySelector('[data-testid="in-progress-browser-save-note"]')).toBeNull();
 
-    // Answer card 1 -> reveals + shows Decision 692: C browser-save copy
+    // Answer card 1 -> first reveal shows Decision 692: C note below the rating bar in 14px main ink
     await act(async () => {
       (host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement).click();
     });
@@ -547,20 +547,30 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="in-progress-browser-save-note"]')?.textContent).toBe(
+    const firstRevealNote = host.querySelector('[data-testid="in-progress-browser-save-note"]');
+    const ratingBar = host.querySelector('[data-testid="card-rating-bar"]');
+    expect(firstRevealNote?.textContent).toBe(
       "Your answers are saved in this browser. Come back here to finish.",
     );
+    expect(firstRevealNote?.className).toContain("text-sm");
+    expect(firstRevealNote?.className).toContain("text-text-primary");
+    expect(firstRevealNote?.className).not.toContain("text-xs");
+    expect(firstRevealNote?.className).not.toContain("text-text-secondary");
+    expect(ratingBar).not.toBeNull();
+    expect(
+      Boolean(ratingBar!.compareDocumentPosition(firstRevealNote!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
 
-    // Move to card 2 -> in-progress note stays visible while playing
+    // Move to card 2 -> absent on card screen and on later reveals; shown again at step-end
     await act(async () => {
       (host.querySelector('[data-testid="next-button"]') as HTMLButtonElement).click();
     });
     await flushUi();
-    expect(host.querySelector('[data-testid="in-progress-browser-save-note"]')?.textContent).toBe(
-      "Your answers are saved in this browser. Come back here to finish.",
-    );
+    expect(host.querySelector('[data-testid="in-progress-browser-save-note"]')).toBeNull();
 
-    // Finish remaining cards while signed out
+    // Finish remaining cards while signed out; check step-end shows the note too
+    let sawLaterRevealWithoutNote = false;
+    let sawStepEndNote = false;
     for (let i = 1; i < DAY_TEST.cards.length; i += 1) {
       const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
       if (tapZero) {
@@ -572,6 +582,8 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
         (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
       });
       await flushUi();
+      expect(host.querySelector('[data-testid="in-progress-browser-save-note"]')).toBeNull();
+      sawLaterRevealWithoutNote = true;
       const nextBtn = host.querySelector('[data-testid="next-button"]') as HTMLButtonElement | null;
       if (nextBtn) {
         await act(async () => {
@@ -581,12 +593,23 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
       }
       const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement | null;
       if (roundBtn) {
+        const stepEndNote = host.querySelector('[data-testid="in-progress-browser-save-note"]');
+        if (roundBtn.textContent?.includes("On to")) {
+          expect(stepEndNote?.textContent).toBe(
+            "Your answers are saved in this browser. Come back here to finish.",
+          );
+          expect(stepEndNote?.className).toContain("text-sm");
+          expect(stepEndNote?.className).toContain("text-text-primary");
+          sawStepEndNote = true;
+        }
         await act(async () => {
           roundBtn.click();
         });
         await flushUi();
       }
     }
+    expect(sawLaterRevealWithoutNote).toBe(true);
+    expect(sawStepEndNote).toBe(true);
 
     // Zero `/api/guess/me/*` calls when signed out
     expect(fetchCalls.filter((c) => c.url.includes("/api/guess/me"))).toHaveLength(0);
