@@ -13,6 +13,7 @@
 import Link from "next/link";
 import type { FuturesFamily, FuturesMarket } from "@/lib/types";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import { twoOutcomePair } from "@/lib/twoOutcomeDisplay";
 import { outcomeRowVerdict } from "@/components/futures/OutcomeRow";
 import {
   leaderOutcome,
@@ -65,7 +66,18 @@ function AnswerRow({
   // `Spread: Los Angeles Dodgers (-2.5)` — the label `FuturesCard` prints for it.
   const shipped = market.top_outcomes ?? [];
   const sideLabels = spreadSideLabels(market.name, shipped.map((o) => o.name));
-  const leaderName = (ld && sideLabels?.[shipped.indexOf(ld)]) || ld?.name;
+  const leaderIdx = ld ? shipped.indexOf(ld) : -1;
+  const leaderName = (ld && sideLabels?.[leaderIdx]) || ld?.name;
+  const pairedOutcomes = shipped.map((o, idx) => ({
+    id: o.id,
+    name: sideLabels?.[idx] || o.name,
+    probability: o.probability,
+    rendered_percent: o.rendered_percent,
+  }));
+  const twoPair =
+    verdict === null && !listing
+      ? twoOutcomePair(pairedOutcomes, leaderIdx >= 0 ? pairedOutcomes[leaderIdx] : null)
+      : null;
   const nameClass = prominent
     ? "text-sm font-medium text-text-primary"
     : "text-sm text-text-secondary";
@@ -154,6 +166,29 @@ function AnswerRow({
           <span aria-hidden className="flex-shrink-0">›</span>
         </span>
       ) : ld && ld.probability != null ? (
+        twoPair ? (
+          <div
+            className="flex flex-wrap items-baseline justify-end gap-x-2.5 gap-y-0.5 ml-auto text-sm text-text-primary"
+            data-testid="search-answer-two-outcome"
+          >
+            <span className="font-medium">
+              {twoPair[0].name}{" "}
+              <span className="font-mono font-bold tabular-nums">{twoPair[0].percentText}</span>
+            </span>
+            <span className="font-medium">
+              {twoPair[1].name}{" "}
+              <span className="font-mono font-bold tabular-nums">{twoPair[1].percentText}</span>
+            </span>
+            {arrow && (
+              <span
+                className={`flex-shrink-0 ${arrow.up ? "text-accent-live" : "text-accent-danger"}`}
+              >
+                {arrow.up ? "↑" : "↓"}
+                {arrow.points}
+              </span>
+            )}
+          </div>
+        ) : (
         /* #4136: the outcome NAME may be arbitrarily long — production served an
            outcome called "Istanbul 3: Timofey Skatov vs Yanki Erel Set 2 O/U 9.5"
            — and this column used to be `flex-shrink-0`, so one row like that blew
@@ -195,6 +230,7 @@ function AnswerRow({
             </span>
           )}
         </div>
+        )
       ) : (
         <span className="text-xs text-text-muted flex-shrink-0 ml-auto">
           {market.outcome_count} outcome{market.outcome_count !== 1 ? "s" : ""}
