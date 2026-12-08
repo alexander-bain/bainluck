@@ -974,7 +974,12 @@ function PublicBoardPanel({
     );
     let inserted = false;
     for (const entry of entries) {
-      if (includePureLuck && !inserted && pureLuck && entry.rank >= pureLuck.rank) {
+      if (
+        includePureLuck &&
+        !inserted &&
+        pureLuck &&
+        (entry.rank > pureLuck.rank || (entry.rank === pureLuck.rank && pureLuck.points >= entry.points))
+      ) {
         items.push({ kind: "pure_luck", entry: pureLuck });
         inserted = true;
       }
@@ -1061,16 +1066,20 @@ function PublicBoardPanel({
                       data-testid="public-board-pure-luck-row"
                       className="border-t border-surface-border align-middle bg-surface-elevated/60"
                     >
-                      <td className="py-1.5 pr-1 text-xs font-black tabular-nums text-text-secondary">
-                        {pl.rank}
-                      </td>
+                      <td
+                        className="py-1.5 pr-1 text-xs font-black tabular-nums text-text-secondary"
+                        data-testid="public-board-pure-luck-rank"
+                      />
                       <td className="py-1.5 pr-1">
                         <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                           <span className="min-w-0 break-words text-xs min-[390px]:text-sm font-bold leading-tight text-text-primary">
                             {pl.nickname}
                           </span>
-                          <span className="shrink-0 rounded-full border border-surface-border bg-surface-card px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-text-secondary">
-                            House
+                          <span
+                            data-testid="public-board-pure-luck-pill"
+                            className="shrink-0 rounded-full border border-surface-border bg-surface-card px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-text-secondary"
+                          >
+                            Random
                           </span>
                         </span>
                       </td>

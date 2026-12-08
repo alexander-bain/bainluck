@@ -10,7 +10,7 @@ nonisolated enum DailyGameCardRatingVote15018: String, Codable, Sendable, Equata
 /// Optional one-tap reason sent after a thumb down on a Daily card (`#15020`, Decision `686: A`).
 nonisolated enum DailyGameCardDownvoteReason15020: String, CaseIterable, Codable, Sendable, Equatable, Identifiable {
     case unknownSubject = "unknown_subject"
-    case tooObvious = "too_obvious"
+    case tooHard = "too_hard"
     case confusing = "confusing"
     case notInteresting = "not_interesting"
 

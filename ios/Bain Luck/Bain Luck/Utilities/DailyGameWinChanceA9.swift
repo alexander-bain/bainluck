@@ -103,11 +103,17 @@ nonisolated enum DailyGameWinChanceA9 {
         }
     }
 
-    /// Mirrors `coinGuess` in `frontend/lib/guess/engine.ts:173-179`.
+    /// Mirrors `coinGuess` in `frontend/lib/guess/engine.ts` (`Call 212`: `coinTaps` + `coinSliders`).
     static func coinGuess(pack: DailyGamePack12619, index: Int) -> Int {
         guard pack.cards.indices.contains(index) else { return 0 }
         let card = pack.cards[index]
         if !DailyGameScoring12619.isTap(card) {
+            if let sliders = pack.coinSliders,
+               sliders.indices.contains(index),
+               let drawn = sliders[index],
+               DailyGameScoring12619.isValidGuess(card, guess: drawn) {
+                return drawn
+            }
             return coinSliderStartGuess(for: card)
         }
         if let taps = pack.coinTaps,

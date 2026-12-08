@@ -229,18 +229,21 @@ struct PreferencesView: View {
         }
         #if os(iOS)
         .fullScreenCover(item: $activeOnboardingSheet) { destination in
-            switch destination {
-            case .checklist:
-                OnboardingView(entryPoint: "preferences")
-                    .environmentObject(authManager)
-            case .follow:
-                FirstRunChecklistRootView364A(
-                    initialStep: .follow,
-                    standaloneStep: true,
-                    entryPoint: "preferences"
-                )
-                .environmentObject(authManager)
+            Group {
+                switch destination {
+                case .checklist:
+                    OnboardingView(entryPoint: "preferences")
+                case .follow:
+                    FirstRunChecklistRootView364A(
+                        initialStep: .follow,
+                        standaloneStep: true,
+                        entryPoint: "preferences",
+                        onComplete: { activeOnboardingSheet = nil }
+                    )
+                }
             }
+            .environmentObject(authManager)
+            .environment(\.checklistComplete14351, { activeOnboardingSheet = nil })
         }
         #else
         .sheet(item: $activeOnboardingSheet) { destination in
@@ -252,11 +255,13 @@ struct PreferencesView: View {
                     FirstRunChecklistRootView364A(
                         initialStep: .follow,
                         standaloneStep: true,
-                        entryPoint: "preferences"
+                        entryPoint: "preferences",
+                        onComplete: { activeOnboardingSheet = nil }
                     )
                 }
             }
             .environmentObject(authManager)
+            .environment(\.checklistComplete14351, { activeOnboardingSheet = nil })
             .frame(minWidth: 500, minHeight: 400)
         }
         #endif

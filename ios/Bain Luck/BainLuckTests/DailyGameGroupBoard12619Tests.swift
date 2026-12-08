@@ -570,8 +570,11 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         gameVM.advanceAfterReveal()
         gameVM.advanceToNextStep()
 
-        // Card 2: times out (30s) with nil tap guess -> 0 pts
+        // Card 2: past 30s stays answerable (`703: A`), records elapsed step time, wrong option scores 0 pts
         gameVM.advanceClock(by: 30)
+        XCTAssertEqual(gameVM.phase, .playingCard)
+        gameVM.selectTapOption(0)
+        gameVM.lockInCurrentAnswer()
         gameVM.advanceAfterReveal()
         gameVM.advanceToNextStep()
 

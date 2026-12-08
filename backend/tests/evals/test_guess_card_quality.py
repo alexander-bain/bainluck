@@ -192,7 +192,7 @@ def test_writer_door_refusal_stays_in_report_without_costing_a_pass(example_day)
     assert result.percent == pytest.approx(100 * 14 / 15)
     assert (
         "Nightly writer checks  14/15 (93.3%) · Refused 1 context_gives_away_lean"
-        in (render_score(result).splitlines())
+        in (render_score(result, owner_ratings={}).splitlines())
     )
     assert result.pass_rates["facts_true_that_day"]["percent"] == pytest.approx(
         100 * 14 / 15
@@ -250,7 +250,7 @@ def test_statement_slider_and_subject_rules_report_their_own_answers(example_day
     assert result.pass_rates["slider_in_range"]["yes"] == 4
     assert result.counted_questions == ()
     assert result.percent == 80
-    rendered = render_score(result).splitlines()
+    rendered = render_score(result, owner_ratings={}).splitlines()
     assert rendered[0] == "Set score 80.0%"
     assert "Is the slider's answer between 5 and 95?  4/5 (80.0%)" in rendered
     assert (
@@ -815,7 +815,7 @@ def test_scoreboard_compares_each_level_and_each_hand_written_day(
         )
     logs = tmp_path / "scoreboard.log"
     logs.write_text("\n".join(lines), encoding="utf-8")
-    report_main([str(logs)])
+    report_main([str(logs)], owner_ratings={})
     table = capsys.readouterr().out
     assert "| Dimension |" in table
     assert "2024-07-04 Hand-written | 2024-07-05 Hand-written |" in table
@@ -823,7 +823,7 @@ def test_scoreboard_compares_each_level_and_each_hand_written_day(
     assert "| keeps_the_guess |" in table and "14/15 (93.3%)" in table
     assert "| slider_in_range | 5/5 (100.0%)" in table
 
-    report_main(["--dimensions", str(logs)])
+    report_main(["--dimensions", str(logs)], owner_ratings={})
     breakdown = capsys.readouterr().out
     assert breakdown.count("- slider_in_range · 100.0% · 5 cards") == 6
     assert "- keeps_the_guess · 93.3% · 15 cards" in breakdown

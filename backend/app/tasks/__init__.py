@@ -3380,6 +3380,27 @@ def send_bug_fixed_email_task(self, report_id: int):
         raise self.retry(exc=exc, countdown=60)
 
 
+@celery_app.task(
+    bind=True,
+    max_retries=1,
+    name="app.tasks.sync_resolved_bug_reports_and_notify",
+)
+def sync_resolved_bug_reports_and_notify_task(self):
+    """Sync closed bug-report GitHub issues and email signed-in reporters (#15080)."""
+
+    async def _sync():
+        from app.tasks.base import get_task_session
+        from app.tasks.bug_notifications import sync_resolved_bug_reports_and_notify
+
+        async with get_task_session() as db:
+            return await sync_resolved_bug_reports_and_notify(db)
+
+    try:
+        return run_async(_sync())
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=120)
+
+
 # --- Bug Report → GitHub Issue ---
 
 _TESTFLIGHT_SCREENSHOT_SUMMARY_TIMEOUT_S = 10.0
@@ -3397,23 +3418,16 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             add_to_project_board, is_owner_email, should_file_individual_issue,
             compute_fingerprint, comment_on_issue, FRONTEND_URL,
         )
+        from app.tasks.bug_report_owner_email import send_owner_bug_report_email
         from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.models.models import BugReport
         from sqlalchemy import select, update as sa_update
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
 
-        if not GITHUB_TOKEN:
-            logger.warning("GITHUB_TOKEN not set — skipping issue creation for report #%d", report_id)
-            return None
-
         async with get_task_session() as db:
             report = await db.get(BugReport, report_id)
             if not report:
                 logger.error("Bug report #%d not found", report_id)
-                return None
-
-            if report.backlog_ref:
-                logger.info("Bug report #%d already linked to %s — skipping", report_id, report.backlog_ref)
                 return None
 
             if is_private_only_bug_report(report.app_state):
@@ -3433,6 +3447,16 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 logger.info("Bug report #%d has no description and no screenshot — skipping", report_id)
                 return None
 
+            if not GITHUB_TOKEN:
+                logger.warning("GITHUB_TOKEN not set — skipping issue creation for report #%d", report_id)
+                await send_owner_bug_report_email(db, report, issue_number=None)
+                return None
+
+            if report.backlog_ref:
+                logger.info("Bug report #%d already linked to %s — skipping", report_id, report.backlog_ref)
+                await send_owner_bug_report_email(db, report)
+                return None
+
             # #885: reporter provenance + routing. Owner reports always file an
             # individual issue; a non-owner feature-request / product
             # misunderstanding is taken "with a grain of salt" — NOT filed
@@ -3446,6 +3470,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                     report_id,
                     report.category,
                 )
+                await send_owner_bug_report_email(db, report, issue_number=None)
                 return {
                     "skipped_routing": True,
                     "report_id": report_id,
@@ -3496,6 +3521,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                     "Bug report #%d deduped onto %s (fingerprint %s)",
                     report_id, prior.backlog_ref, fp,
                 )
+                await send_owner_bug_report_email(db, report, issue_number=int(ref))
                 return {"deduped_onto": prior.backlog_ref, "report_id": report_id, "fingerprint": fp}
 
             severity = compute_severity(report.description)
@@ -3547,6 +3573,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             except Exception:
                 logger.warning("Failed to add issue #%d to project board (non-fatal)", issue_number, exc_info=True)
 
+            await send_owner_bug_report_email(db, report, issue_number=issue_number)
             return {"issue_number": issue_number, "report_id": report_id}
 
     try:
@@ -11474,10 +11501,10 @@ celery_app.conf.beat_schedule = {
         "kwargs": {"retention_days": 90, "max_days": 14},
         "options": {"queue": "background"},
     },
-    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:00 UTC (7:00 PM PT).
+    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:07 UTC (7:07 PM PT, off the :00 burst).
     "write-guess-daily-cards": {
         "task": "app.tasks.write_guess_daily_cards",
-        "schedule": crontab(minute=0, hour=3),
+        "schedule": crontab(minute=7, hour=3),
         "options": {"queue": "background"},
     },
     # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
@@ -11495,6 +11522,12 @@ celery_app.conf.beat_schedule = {
     "refresh-guess-rodeo-cards": {
         "task": "app.tasks.refresh_guess_rodeo_cards",
         "schedule": crontab(minute=20, hour="*/2"),
+        "options": {"queue": "background"},
+    },
+    # #15080: sync closed bug-report GitHub issues and email signed-in reporters.
+    "sync-resolved-bug-reports-and-notify": {
+        "task": "app.tasks.sync_resolved_bug_reports_and_notify",
+        "schedule": crontab(minute="*/30"),
         "options": {"queue": "background"},
     },
 }
