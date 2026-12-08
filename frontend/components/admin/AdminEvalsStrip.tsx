@@ -397,20 +397,47 @@ const FUNNEL_STEP_LABEL: Record<string, string> = {
   opened_within_week: "Within week",
 };
 
-const CAMPAIGN_TABLE_COLUMNS: readonly { step: string; label: string }[] = [
-  { step: "arrived", label: "Arrived" },
-  { step: "first_card_answered", label: "First card" },
-  { step: "easy_finished", label: "Finished 5" },
-  { step: "all_fifteen_finished", label: "Finished 15" },
-  { step: "invite_sent", label: "Invite sent" },
-  { step: "opened_next_day", label: "Back next day" },
-  { step: "opened_within_week", label: "Back in week" },
-  { step: "account_yes", label: "Account yes" },
+type CampaignShareDenominator = "arrived" | "d1_finishers" | "reminders";
+
+const CAMPAIGN_TABLE_COLUMNS: readonly {
+  step: string;
+  label: string;
+  denominator: CampaignShareDenominator;
+}[] = [
+  { step: "arrived", label: "Arrived", denominator: "arrived" },
+  { step: "first_card_answered", label: "First card", denominator: "arrived" },
+  { step: "easy_finished", label: "Finished 5", denominator: "arrived" },
+  { step: "all_fifteen_finished", label: "Finished 15", denominator: "arrived" },
+  { step: "invite_sent", label: "Invite sent", denominator: "arrived" },
+  { step: "opened_next_day", label: "Back next day", denominator: "arrived" },
+  {
+    step: "back_after_all_fifteen_finished",
+    label: "Back next day, of day-one finishers",
+    denominator: "d1_finishers",
+  },
+  { step: "opened_within_week", label: "Back in week", denominator: "arrived" },
+  { step: "reminder_yes", label: "Reminder yes", denominator: "reminders" },
+  { step: "account_yes", label: "Account yes", denominator: "arrived" },
 ];
 
-function formatShareOfArrived(value: number, arrived: number): string {
-  if (arrived <= 0) return "—";
-  return `${Math.round((value / arrived) * 100)}%`;
+const CAMPAIGN_SUM_STEPS: readonly string[] = [
+  ...CAMPAIGN_TABLE_COLUMNS.map((c) => c.step),
+  "d1_all_fifteen_finished",
+  "reminder_no",
+];
+
+function formatSharePercent(value: number, denominator: number): string {
+  if (denominator <= 0) return "—";
+  return `${Math.round((value / denominator) * 100)}%`;
+}
+
+function campaignColumnDenominator(
+  counts: Record<string, number>,
+  mode: CampaignShareDenominator
+): number {
+  if (mode === "d1_finishers") return counts.d1_all_fifteen_finished ?? 0;
+  if (mode === "reminders") return (counts.reminder_yes ?? 0) + (counts.reminder_no ?? 0);
+  return counts.arrived ?? 0;
 }
 
 function formatFunnelRatio(numerator: number, denominator: number): string {
@@ -445,9 +472,9 @@ export function AdminFunnelSummarySection({ secret }: { secret: string }) {
 
   const allCampaignCounts = useMemo(() => {
     const totals: Record<string, number> = {};
-    for (const col of CAMPAIGN_TABLE_COLUMNS) {
-      totals[col.step] = activeCampaignRows.reduce(
-        (sum, r) => sum + (r.counts[col.step] ?? 0),
+    for (const step of CAMPAIGN_SUM_STEPS) {
+      totals[step] = activeCampaignRows.reduce(
+        (sum, r) => sum + (r.counts[step] ?? 0),
         0
       );
     }
@@ -495,10 +522,10 @@ export function AdminFunnelSummarySection({ secret }: { secret: string }) {
       {!isLoading && !error && data?.available && campaigns.length > 0 && (
         <div data-testid="admin-funnel-campaigns" className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-text-secondary">
+            <span className="text-xs font-medium text-text-primary">
               By campaign ({data.window_days}d)
             </span>
-            <label className="flex items-center gap-1.5 text-xs text-text-secondary">
+            <label className="flex items-center gap-1.5 text-xs text-text-primary">
               <span>Door</span>
               <select
                 aria-label="Campaign door filter"
@@ -517,14 +544,16 @@ export function AdminFunnelSummarySection({ secret }: { secret: string }) {
           </div>
           {activeCampaignRows.length > 0 ? (
             <div className="overflow-x-auto">
-              <table className="w-full text-xs border-collapse">
+              <table className="w-full text-xs border-collapse text-text-primary">
                 <thead>
-                  <tr className="border-b border-surface-border text-text-muted">
-                    <th className="text-left py-2 pr-3 font-medium whitespace-nowrap">Campaign</th>
+                  <tr className="border-b border-surface-border text-text-primary">
+                    <th className="text-left py-2 pr-2 font-medium align-bottom whitespace-nowrap">
+                      Campaign
+                    </th>
                     {CAMPAIGN_TABLE_COLUMNS.map((col) => (
                       <th
                         key={col.step}
-                        className="text-right py-2 px-2.5 font-medium whitespace-nowrap"
+                        className="text-right py-2 px-1.5 font-medium align-bottom leading-tight max-w-[120px]"
                       >
                         {col.label}
                       </th>
@@ -536,7 +565,6 @@ export function AdminFunnelSummarySection({ secret }: { secret: string }) {
                     ...activeCampaignRows,
                     { campaign: "all", counts: allCampaignCounts },
                   ].map((row) => {
-                    const arrived = row.counts.arrived ?? 0;
                     const isAll = row.campaign === "all";
                     return (
                       <tr
@@ -544,24 +572,22 @@ export function AdminFunnelSummarySection({ secret }: { secret: string }) {
                         data-campaign-row={row.campaign}
                         className={
                           isAll
-                            ? "border-t border-surface-border font-semibold bg-surface-elevated/40"
-                            : "border-b border-surface-border/60"
+                            ? "border-t border-surface-border font-semibold bg-surface-elevated/40 text-text-primary"
+                            : "border-b border-surface-border/60 text-text-primary"
                         }
                       >
-                        <td className="py-1.5 pr-3 font-medium text-text-primary whitespace-nowrap">
+                        <td className="py-1.5 pr-2 font-medium text-text-primary whitespace-nowrap">
                           {row.campaign}
                         </td>
                         {CAMPAIGN_TABLE_COLUMNS.map((col) => {
                           const count = row.counts[col.step] ?? 0;
+                          const denominator = campaignColumnDenominator(row.counts, col.denominator);
                           return (
                             <td
                               key={`${row.campaign}-${col.step}`}
-                              className="py-1.5 px-2.5 text-right tabular-nums text-text-secondary whitespace-nowrap"
+                              className="py-1.5 px-1.5 text-right tabular-nums text-text-primary whitespace-nowrap"
                             >
-                              <span className="text-text-primary">{count.toLocaleString()}</span>{" "}
-                              <span className="text-micro text-text-muted">
-                                ({formatShareOfArrived(count, arrived)})
-                              </span>
+                              {count.toLocaleString()} ({formatSharePercent(count, denominator)})
                             </td>
                           );
                         })}
@@ -572,11 +598,11 @@ export function AdminFunnelSummarySection({ secret }: { secret: string }) {
               </table>
             </div>
           ) : (
-            <p className="text-xs text-text-secondary">No campaign counts for this door.</p>
+            <p className="text-xs text-text-primary">No campaign counts for this door.</p>
           )}
           <div
             data-testid="admin-funnel-campaign-ratios"
-            className="flex flex-wrap gap-x-6 gap-y-1 pt-1 text-xs text-text-secondary"
+            className="flex flex-wrap gap-x-6 gap-y-1 pt-1 text-xs text-text-primary"
           >
             <span>
               Invites per finisher:{" "}

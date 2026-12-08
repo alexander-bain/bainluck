@@ -27,7 +27,11 @@ const MADE_UP_FUNNEL_FIXTURE: FunnelSummaryInput = {
     "all_fifteen_finished",
     "invite_sent",
     "opened_next_day",
+    "back_after_all_fifteen_finished",
+    "d1_all_fifteen_finished",
     "opened_within_week",
+    "reminder_yes",
+    "reminder_no",
     "account_yes",
   ],
   doors: [
@@ -40,7 +44,11 @@ const MADE_UP_FUNNEL_FIXTURE: FunnelSummaryInput = {
         all_fifteen_finished: 12,
         invite_sent: 6,
         opened_next_day: 5,
+        back_after_all_fifteen_finished: 3,
+        d1_all_fifteen_finished: 10,
         opened_within_week: 7,
+        reminder_yes: 6,
+        reminder_no: 4,
         account_yes: 4,
       },
       per_day: [],
@@ -61,7 +69,11 @@ const MADE_UP_FUNNEL_FIXTURE: FunnelSummaryInput = {
         all_fifteen_finished: 8,
         invite_sent: 4,
         opened_next_day: 3,
+        back_after_all_fifteen_finished: 2,
+        d1_all_fifteen_finished: 8,
         opened_within_week: 5,
+        reminder_yes: 4,
+        reminder_no: 4,
         account_yes: 2,
       },
       by_door: {
@@ -72,7 +84,11 @@ const MADE_UP_FUNNEL_FIXTURE: FunnelSummaryInput = {
           all_fifteen_finished: 8,
           invite_sent: 4,
           opened_next_day: 3,
+          back_after_all_fifteen_finished: 2,
+          d1_all_fifteen_finished: 8,
           opened_within_week: 5,
+          reminder_yes: 4,
+          reminder_no: 4,
           account_yes: 2,
         },
       },
@@ -86,7 +102,11 @@ const MADE_UP_FUNNEL_FIXTURE: FunnelSummaryInput = {
         all_fifteen_finished: 4,
         invite_sent: 2,
         opened_next_day: 2,
+        back_after_all_fifteen_finished: 1,
+        d1_all_fifteen_finished: 2,
         opened_within_week: 2,
+        reminder_yes: 2,
+        reminder_no: 0,
         account_yes: 2,
       },
       by_door: {
@@ -97,7 +117,11 @@ const MADE_UP_FUNNEL_FIXTURE: FunnelSummaryInput = {
           all_fifteen_finished: 4,
           invite_sent: 2,
           opened_next_day: 2,
+          back_after_all_fifteen_finished: 1,
+          d1_all_fifteen_finished: 2,
           opened_within_week: 2,
+          reminder_yes: 2,
+          reminder_no: 0,
           account_yes: 2,
         },
       },
@@ -149,10 +173,24 @@ describe("AdminFunnelSummarySection Gap 4 campaign x door x step table (#15210)"
 
     const tableSection = host.querySelector('[data-testid="admin-funnel-campaigns"]');
     expect(tableSection).not.toBeNull();
+    // Ordinary ink throughout the campaign table section (no faint muted/secondary/micro text).
+    expect(tableSection?.innerHTML).not.toContain("text-text-muted");
+    expect(tableSection?.innerHTML).not.toContain("text-text-secondary");
+    expect(tableSection?.innerHTML).not.toContain("text-micro");
+    expect(tableSection?.textContent).toContain("Back next day, of day-one finishers");
+    expect(tableSection?.textContent).toContain("Reminder yes");
 
     // Non-zero campaigns shown; all-zero campaign ("post1") omitted; "all" row present.
-    expect(host.querySelector('tr[data-campaign-row="m01"]')).not.toBeNull();
-    expect(host.querySelector('tr[data-campaign-row="invite"]')).not.toBeNull();
+    const m01Row = host.querySelector('tr[data-campaign-row="m01"]');
+    const inviteRow = host.querySelector('tr[data-campaign-row="invite"]');
+    expect(m01Row).not.toBeNull();
+    // m01: back_after_all_fifteen_finished 2 / d1 8 = 25%; reminder_yes 4 / (4+4) = 50%
+    expect(m01Row?.textContent).toContain("2 (25%)");
+    expect(m01Row?.textContent).toContain("4 (50%)");
+    // invite: back_after_all_fifteen_finished 1 / d1 2 = 50%; reminder_yes 2 / (2+0) = 100%
+    expect(inviteRow).not.toBeNull();
+    expect(inviteRow?.textContent).toContain("1 (50%)");
+    expect(inviteRow?.textContent).toContain("2 (100%)");
     expect(host.querySelector('tr[data-campaign-row="test"]')).not.toBeNull();
     expect(host.querySelector('tr[data-campaign-row="post1"]')).toBeNull();
     const allRow = host.querySelector('tr[data-campaign-row="all"]');
@@ -160,6 +198,9 @@ describe("AdminFunnelSummarySection Gap 4 campaign x door x step table (#15210)"
     expect(allRow?.textContent).toContain("35 (100%)");
     expect(allRow?.textContent).toContain("24 (69%)");
     expect(allRow?.textContent).toContain("12 (34%)");
+    // all: back_after_all_fifteen_finished 3 / d1 10 = 30%; reminder_yes 6 / (6+4) = 60%
+    expect(allRow?.textContent).toContain("3 (30%)");
+    expect(allRow?.textContent).toContain("6 (60%)");
 
     // Ratios:
     // invites per finisher = 6 / 12 = 0.50
