@@ -441,7 +441,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     expect(host.querySelector('[data-testid="card-progress-group-1"]')?.querySelectorAll('[role="listitem"]')).toHaveLength(5);
     expect(host.querySelector('[data-testid="card-progress-group-2"]')?.querySelectorAll('[role="listitem"]')).toHaveLength(5);
     expect(host.querySelector('[data-testid="card-progress-group-3"]')?.querySelectorAll('[role="listitem"]')).toHaveLength(5);
-    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("Easy · 1 of 15");
+    expect(host.querySelector('[data-testid="progress"]')?.textContent).toBe("1 of 15");
     expect(host.querySelector('[data-testid="card-progress-mark-1"]')?.getAttribute("data-state")).toBe("current");
     expect(host.querySelector('[data-testid="card-progress-mark-1"]')?.getAttribute("aria-label")).toBe("Card 1: in play");
     expect(host.querySelector('[data-testid="card-progress-mark-2"]')?.getAttribute("data-state")).toBe("upcoming");

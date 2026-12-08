@@ -57,7 +57,7 @@ const MORE_WAYS: Way[] = [
   },
   {
     door: "together",
-    href: "/guess",
+    href: "/guess?mode=together",
     title: "Today's game, together",
     line: "The same cards as everyone else today. Add each name when the game asks who is playing.",
     testId: "start-way-together",

@@ -72,6 +72,25 @@ export function hasPlayedTodayGame(now: Date = new Date()): boolean {
   }
 }
 
+export function hasSavedTodayGame(now: Date = new Date()): boolean {
+  if (typeof window === "undefined" || !window.localStorage) return false;
+  try {
+    const todayPackId = pacificTodayPackId(now);
+    const perSetText = window.localStorage.getItem(slotFor(todayPackId));
+    const raw = perSetText
+      ? (JSON.parse(perSetText) as Record<string, unknown>)
+      : readLegacyRaw(todayPackId);
+    return Boolean(
+      raw &&
+        raw.packId === todayPackId &&
+        typeof raw.phase === "string" &&
+        raw.phase !== "home",
+    );
+  } catch {
+    return false;
+  }
+}
+
 function notifyGuessStorageChanged(): void {
   if (typeof window === "undefined") return;
   try {

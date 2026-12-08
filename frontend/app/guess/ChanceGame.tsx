@@ -2695,7 +2695,7 @@ export default function ChanceGame({
             guesses={game.here[0]?.guesses ?? []}
             currentIndex={game.index}
             currentPlayed={false}
-            stepLabel={`${pack.steps[step].name} · ${game.index + 1} of ${total}`}
+            stepLabel={`${game.index + 1} of ${total}`}
           />
           {game.index === 0 && betCheckAnswer !== null && (
             <p
@@ -2790,7 +2790,7 @@ export default function ChanceGame({
             guesses={game.here[0]?.guesses ?? []}
             currentIndex={game.index}
             currentPlayed={true}
-            stepLabel={`${pack.steps[step].name} · ${game.index + 1} of ${total}`}
+            stepLabel={`${game.index + 1} of ${total}`}
           />
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
             {cardHead(true)}
@@ -2897,7 +2897,6 @@ export default function ChanceGame({
   }
 
   if (game.phase === "round") {
-    const steps = pack.steps.length;
     const last = game.index + 1 >= total;
     const cardsLeft = Math.max(0, total - (game.index + 1));
     const info = pack.steps[step];
@@ -2924,7 +2923,7 @@ export default function ChanceGame({
     return (
       <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
         <div className="mx-auto max-w-md space-y-4" data-testid="step-end" data-step={step + 1}>
-          <Header pack={pack} right={`Step ${step + 1} of ${steps}`} />
+          <Header pack={pack} right="" />
           {boardError && (
             <BoardErrorBanner
               message={boardError}
@@ -2939,7 +2938,7 @@ export default function ChanceGame({
             guesses={game.here[0]?.guesses ?? []}
             currentIndex={game.index}
             currentPlayed={true}
-            stepLabel={`${info.name} · ${game.index + 1} of ${total}`}
+            stepLabel={`${game.index + 1} of ${total}`}
             progressTestId="marks-progress"
           />
           <div>
@@ -3440,14 +3439,19 @@ export default function ChanceGame({
                   key={c.id}
                   type="button"
                   aria-pressed={on}
-                  onClick={() =>
+                  data-testid={`good-card-${c.id}`}
+                  onClick={() => {
+                    const nextOn = !on;
+                    if (nextOn) {
+                      submitRating(c.id, "card", "up");
+                    }
                     setGame((g) => ({
                       ...g,
                       here: g.here.map((p, idx) =>
-                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? !v : v)) } : p,
+                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? nextOn : v)) } : p,
                       ),
-                    }))
-                  }
+                    }));
+                  }}
                   className={`min-h-[44px] rounded-2xl border-2 px-3 text-left text-sm font-bold active:scale-95 ${
                     on ? "border-text-primary bg-text-primary text-white" : "border-surface-border bg-surface-card text-text-primary"
                   }`}
