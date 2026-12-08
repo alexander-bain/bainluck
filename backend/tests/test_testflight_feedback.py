@@ -335,6 +335,16 @@ def test_summarize_testflight_screenshot_respects_registry_cap_pii_and_cost_logg
     assert len(calls) == 1
     assert any("cost_usd=$" in rec.message and "report #77" in rec.message for rec in caplog.records)
 
+    sent_messages = calls[0]["messages"]
+    system_prompt = sent_messages[0]["content"]
+    user_text = sent_messages[1]["content"][0]["text"]
+    assert "a player's name is visible" in system_prompt
+    assert "nicknames" in system_prompt
+    assert "email addresses" in system_prompt
+    assert "scores" in system_prompt
+    assert "a player's name is visible" in user_text
+    assert "visible names/numbers" not in user_text
+
 
 def test_summarize_testflight_screenshot_returns_none_on_model_error(monkeypatch):
     from types import SimpleNamespace
