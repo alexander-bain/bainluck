@@ -296,7 +296,7 @@ def test_malformed_item_never_empties_or_raises():
 
 
 @pytest.mark.asyncio
-async def test_route_wires_daily_rotation_for_discover_only_and_fails_open_on_redis_error():
+async def test_route_wires_daily_rotation_for_discover_only_and_fails_open_on_redis_error(caplog):
     from app.dependencies.auth import get_optional_user
     from app.main import app
     from app.services.database import get_db, get_db_rw
@@ -396,6 +396,36 @@ async def test_route_wires_daily_rotation_for_discover_only_and_fails_open_on_re
                 assert resp_fail_open.status_code == 200
                 assert len(resp_fail_open.json()["items"]) == 20
 
+                # 2b. Discover fails open on corrupt yesterday snapshot (leader_prob is a word),
+                # logs warning naming ValueError, marks timing meta, and returns full list.
+                clear_shared_builds()
+                corrupt_snap = json.dumps(
+                    {
+                        "version": 1,
+                        "day": (now_utc - timedelta(days=1)).date().isoformat(),
+                        "first_key": "futures:900",
+                        "cards": {
+                            "futures:900": {
+                                "rank": 0,
+                                "leader_name": "Alpha",
+                                "leader_prob": "not-a-number",
+                            }
+                        },
+                    }
+                )
+                mock_redis.get = AsyncMock(return_value=corrupt_snap)
+                mock_redis.set = AsyncMock(return_value=True)
+                with caplog.at_level("WARNING"):
+                    resp_corrupt = await client.get("/api/feed", params={"limit": 20})
+                assert resp_corrupt.status_code == 200
+                corrupt_items = resp_corrupt.json()["items"]
+                assert len(corrupt_items) == 20
+                assert "daily_rotation_error" in resp_corrupt.headers.get("X-Feed-Stages", "")
+                assert any(
+                    rec.levelname == "WARNING" and "ValueError" in rec.getMessage()
+                    for rec in caplog.records
+                )
+
                 # 3. Sports and My Stuff do NOT call daily rotation.
                 clear_shared_builds()
                 with patch.object(
@@ -411,3 +441,33 @@ async def test_route_wires_daily_rotation_for_discover_only_and_fails_open_on_re
     finally:
         app.dependency_overrides.clear()
         clear_shared_builds()
+
+
+def test_no_yesterday_snapshot_still_caps_groupings_both_directions():
+    """Call 239 grouping cap holds even when no yesterday snapshot exists."""
+    # Direction 1: flood of groupings alongside single-market cards -> capped at 9, ranked order preserved.
+    flood_with_singles = [_grouping_card(i, leader_prob=0.50) for i in range(15)] + [
+        _futures_card(2000 + i) for i in range(12)
+    ]
+    capped, meta = apply_discover_daily_rotation(
+        flood_with_singles, now=FIXED_NOW, yesterday_snapshot=None
+    )
+    assert meta["applied"] is False
+    assert meta["reason"] == "no_yesterday_snapshot"
+    assert meta["grouping_cap_applied"] is True
+    assert meta["groupings_in_first_page"] == MAX_GROUPINGS_IN_FIRST_20
+    assert len(capped) == len(flood_with_singles)
+    top20_grp_ids = [
+        it["data"]["id"] for it in capped[:20] if it["type"] != "futures"
+    ]
+    assert len(top20_grp_ids) == MAX_GROUPINGS_IN_FIRST_20
+    assert top20_grp_ids == [f"grp-{i}" for i in range(MAX_GROUPINGS_IN_FIRST_20)]
+
+    # Direction 2: flood of groupings with NO single-market cards -> groupings stay, list stays whole.
+    flood_only = [_grouping_card(100 + i, leader_prob=0.50) for i in range(22)]
+    kept, kept_meta = apply_discover_daily_rotation(
+        flood_only, now=FIXED_NOW, yesterday_snapshot=None
+    )
+    assert kept_meta["grouping_cap_applied"] is False
+    assert kept_meta["groupings_in_first_page"] == 20
+    assert [it["data"]["id"] for it in kept] == [f"grp-{100 + i}" for i in range(22)]

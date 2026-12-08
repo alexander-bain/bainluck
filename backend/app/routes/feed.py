@@ -7712,6 +7712,7 @@ async def get_feed(
             from app.utils.discover_daily_rotation import (
                 DAILY_SNAPSHOT_TTL_SECONDS,
                 apply_discover_daily_rotation,
+                apply_first_page_grouping_cap,
                 build_daily_first_page_snapshot,
                 daily_rotation_day_keys,
             )
@@ -7732,14 +7733,29 @@ async def get_feed(
                         "Discover daily rotation: yesterday snapshot read failed; continuing without rotation",
                         exc_info=True,
                     )
-            feed_items, _daily_rot_meta = apply_discover_daily_rotation(
-                feed_items,
-                now=now,
-                yesterday_snapshot=_yesterday_snapshot,
-            )
-            _previous_at = _record_feed_timing(
-                _timings, _started_at, _previous_at, "daily_rotation"
-            )
+            try:
+                feed_items, _daily_rot_meta = apply_discover_daily_rotation(
+                    feed_items,
+                    now=now,
+                    yesterday_snapshot=_yesterday_snapshot,
+                )
+                _previous_at = _record_feed_timing(
+                    _timings, _started_at, _previous_at, "daily_rotation"
+                )
+            except Exception as _rot_exc:
+                logger.warning(
+                    "Discover daily rotation failed (%s: %s); falling back to unrotated list",
+                    type(_rot_exc).__name__,
+                    _rot_exc,
+                    exc_info=True,
+                )
+                try:
+                    feed_items, _ = apply_first_page_grouping_cap(feed_items)
+                except Exception:
+                    pass
+                _previous_at = _record_feed_timing(
+                    _timings, _started_at, _previous_at, "daily_rotation_error"
+                )
 
         # T4-B2 / #5102: the pin, on the BUILD path. Applied to ``feed_items``
         # before the slice below, which is the only placement that works —

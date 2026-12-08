@@ -379,6 +379,58 @@ def card_changed_since_yesterday(state: dict[str, Any], yesterday_entry: dict[st
     return False
 
 
+def apply_first_page_grouping_cap(
+    items: list[dict],
+    *,
+    page_size: int = DISCOVER_FIRST_PAGE_SIZE,
+    max_groupings: int = MAX_GROUPINGS_IN_FIRST_20,
+) -> tuple[list[dict], dict[str, Any]]:
+    """Enforce Call 239's <= ``max_groupings`` cap in the first page cleanly.
+
+    Preserves ranked order when capping groupings if single-market cards exist
+    beside them, and keeps groupings in place if no single-market cards remain
+    so the first page never shrinks or empties.
+    """
+    if not items:
+        return list(items), {"applied": False, "groupings_in_first_page": 0}
+
+    target = min(page_size, len(items))
+    selected_indices: list[int] = []
+    selected_set: set[int] = set()
+    groupings_used = 0
+    item_is_grouping = [is_grouping_card(item) for item in items]
+
+    for idx in range(len(items)):
+        if len(selected_indices) >= target:
+            break
+        if item_is_grouping[idx] and groupings_used >= max_groupings:
+            continue
+        selected_indices.append(idx)
+        selected_set.add(idx)
+        if item_is_grouping[idx]:
+            groupings_used += 1
+
+    # Backfill remaining seats if fewer than `target` single-market cards exist.
+    for idx in range(len(items)):
+        if len(selected_indices) >= target:
+            break
+        if idx in selected_set:
+            continue
+        selected_indices.append(idx)
+        selected_set.add(idx)
+        if item_is_grouping[idx]:
+            groupings_used += 1
+
+    remainder_indices = [idx for idx in range(len(items)) if idx not in selected_set]
+    capped = [items[idx] for idx in selected_indices] + [
+        items[idx] for idx in remainder_indices
+    ]
+    return capped, {
+        "applied": selected_indices != list(range(len(selected_indices))),
+        "groupings_in_first_page": groupings_used,
+    }
+
+
 def apply_discover_daily_rotation(
     items: list[dict],
     *,
@@ -397,7 +449,15 @@ def apply_discover_daily_rotation(
         else None
     )
     if not isinstance(yesterday_cards, dict) or not yesterday_cards:
-        return list(items), {"applied": False, "reason": "no_yesterday_snapshot"}
+        capped, cap_meta = apply_first_page_grouping_cap(
+            items, page_size=page_size, max_groupings=max_groupings
+        )
+        return capped, {
+            "applied": False,
+            "reason": "no_yesterday_snapshot",
+            "grouping_cap_applied": cap_meta["applied"],
+            "groupings_in_first_page": cap_meta["groupings_in_first_page"],
+        }
 
     now_utc = _ensure_utc(now)
     target = min(page_size, len(items))
