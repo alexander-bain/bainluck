@@ -570,6 +570,113 @@ _MERGE_RULES: list[tuple[re.Pattern, str]] = [
 ]
 
 
+_QUALIFIED_CFB_PREFIX_RE = re.compile(r"\bNCAA\s+Football:\s+CFB\s+Playoffs?\b:?", re.I)
+_CFB_PLAYOFF_RE = re.compile(r"\bCFB\s+Playoffs?\b", re.I)
+_COLLEGE_FOOTBALL_PLAYOFFS_RE = re.compile(r"\bCollege\s+Football\s+Playoffs\b", re.I)
+
+_TEAM_ROUND_TARGET_WORDS = (
+    r"(?:"
+    r"the\s+quarterfinals?|quarterfinals?|the\s+quarters|quarters"
+    r"|the\s+semifinals?|semifinals?|the\s+semis|semis"
+    r"|the\s+final\s+four|final\s+four"
+    r"|the\s+elite\s+eight|elite\s+eight"
+    r"|the\s+sweet\s+sixteen|sweet\s+sixteen"
+    r"|the\s+finals?|finals?|the\s+final|final"
+    r"|the\s+playoffs?|playoffs?"
+    r"|the\s+postseason|postseason"
+    r"|the\s+play-?in|play-?in"
+    r"|the\s+national\s+championship|national\s+championship"
+    r"|the\s+college\s+football\s+playoffs?|college\s+football\s+playoffs?"
+    r"|the\s+cfb\s+playoffs?|cfb\s+playoffs?"
+    r"|the\s+\d{4}(?:-\d{2,4})?\s+(?:men['’]s|women['’]s)?\s*college\s+basketball\s+tournament"
+    r"|the\s+2\d{3}(?:-\d{2,4})?\s+(?:quarters?|semis?|finals?|final|quarterfinals?|semifinals?|playoffs?|postseason|cfb\s+playoffs?|college\s+football\s+playoffs?|ncaa\s+tournament)"
+    r")"
+)
+_TEAM_TO_MAKE_ROUND_RE = re.compile(
+    rf"(?P<team>\bteams?\b)\s+to\s+make\s+(?P<target>{_TEAM_ROUND_TARGET_WORDS})(?=\s|$|[?!.,:;])",
+    re.I,
+)
+_ADVANCE_OR_REACH_ROUND_RE = re.compile(
+    r"\b(?:to\s+reach|to\s+advance\s+to)\s+(?:(?P<year>2\d{3}(?:-\d{2,4})?)\s+)?(?P<round>quarters|semis)\b",
+    re.I,
+)
+
+
+def _spell_round_word(word: str, *, force_lower: bool = False) -> str:
+    low = word.lower()
+    cap = (not force_lower) and word[0].isupper()
+    if low == "quarters":
+        return "Quarterfinals" if cap else "quarterfinals"
+    if low == "semis":
+        return "Semifinals" if cap else "semifinals"
+    return word
+
+
+def _preserve_proper_round_capitals(phrase: str) -> str:
+    """Keep Final Four, Elite Eight, and Sweet Sixteen capitalized wherever they appear."""
+    phrase = re.sub(r"\bfinal\s+four\b", "Final Four", phrase, flags=re.I)
+    phrase = re.sub(r"\belite\s+eight\b", "Elite Eight", phrase, flags=re.I)
+    phrase = re.sub(r"\bsweet\s+sixteen\b", "Sweet Sixteen", phrase, flags=re.I)
+    return phrase
+
+
+def _normalize_round_target(target: str) -> str:
+    trimmed = _preserve_proper_round_capitals(target.strip())
+    if re.match(r"^the\s+", trimmed, re.I):
+        inner = trimmed[4:].lstrip()
+        first = inner.split()[0] if inner.split() else ""
+        if first.lower() in {"quarters", "semis"}:
+            return f"the {_spell_round_word(first, force_lower=True)}{inner[len(first):]}"
+        if re.match(r"^(?:playoffs?|postseason)\b", inner, re.I):
+            return f"the {inner.lower()}"
+        return f"the {inner}"
+    first = trimmed.split()[0] if trimmed.split() else ""
+    if first.lower() in {"quarters", "semis"}:
+        return f"the {_spell_round_word(first, force_lower=True)}{trimmed[len(first):]}"
+    if re.match(r"^(?:playoffs?|postseason)\b", trimmed, re.I):
+        return f"the {trimmed.lower()}"
+    return f"the {trimmed}"
+
+
+def rewrite_playoff_round_shorthand(raw_name: str) -> str:
+    """Spell out playoff/tournament round shorthand in display titles (Call 237, #15191).
+
+    Rewrites ONLY:
+    1) CFB Playoffs / College Football Playoffs prefix -> College Football Playoff
+    2) ``team(s) to make <round>`` -> ``teams to reach <the round>``
+    3) ``to reach`` / ``to advance to`` + optional year + ``quarters`` / ``semis``
+       -> unified ``to reach the [year ]quarterfinals|semifinals``.
+
+    Keeps Final Four, Elite Eight, and Sweet Sixteen capitalized and leaves ordinary
+    English sentences, economic quarters, equities ("Semis"), and game-period stats
+    untouched. Whitespace outside matched phrases is preserved verbatim, and stored
+    names / matching keys stay unchanged.
+    """
+    if not raw_name:
+        return raw_name
+
+    label = raw_name
+    label = _QUALIFIED_CFB_PREFIX_RE.sub("College Football Playoff:", label)
+    label = _CFB_PLAYOFF_RE.sub("College Football Playoff", label)
+    label = _COLLEGE_FOOTBALL_PLAYOFFS_RE.sub("College Football Playoff", label)
+
+    def _rep_team_to_make(match: re.Match) -> str:
+        team_word = match.group("team")
+        plural = "Teams" if (match.start() == 0 and team_word[0].isupper()) else "teams"
+        return f"{plural} to reach {_normalize_round_target(match.group('target'))}"
+
+    label = _TEAM_TO_MAKE_ROUND_RE.sub(_rep_team_to_make, label)
+
+    def _rep_advance_or_reach(match: re.Match) -> str:
+        year = match.group("year")
+        rnd = _spell_round_word(match.group("round"), force_lower=True)
+        if year:
+            return f"to reach the {year} {rnd}"
+        return f"to reach the {rnd}"
+
+    return _ADVANCE_OR_REACH_ROUND_RE.sub(_rep_advance_or_reach, label)
+
+
 def rewrite_venue_league_vocabulary(raw_name: str) -> str:
     """Rename a venue's league phrase to ours, and change nothing else (#7397).
 
@@ -588,7 +695,9 @@ def rewrite_venue_league_vocabulary(raw_name: str) -> str:
     a silent trim, or a caller comparing against the stored name sees a diff it
     did not ask for.
     """
-    return _apply_venue_league_rewrites(raw_name, _VENUE_LEAGUE_REWRITES)
+    return rewrite_playoff_round_shorthand(
+        _apply_venue_league_rewrites(raw_name, _VENUE_LEAGUE_REWRITES)
+    )
 
 
 def _apply_venue_league_rewrites(

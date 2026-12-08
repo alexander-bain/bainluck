@@ -2044,6 +2044,7 @@ async def browse_futures(
     from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
     from app.utils.futures_liveness import leg_is_graded
     from app.utils.futures_source_mark import mark_futures_card_rows
+    from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
         drop_dominant_field_outcomes,
         drop_incoherent_ladder_outcomes,
@@ -2220,7 +2221,7 @@ async def browse_futures(
         mark_futures_card_rows(market, top3)
         items.append({
             "id": market.id,
-            "name": market.name,
+            "name": rewrite_playoff_round_shorthand(market.name),
             "llm_sport_category": correct_rate_decision_category(
                 market.name, market.llm_sport_category
             ),
@@ -6186,6 +6187,7 @@ def _apply_verified_title_to_detail(
     requested row's provenance. Badges are renumbered by the canonical
     `assign_display_ranks`, because the client sorts on the value it is given.
     """
+    from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
         assign_display_ranks, encode_one_cent_kalshi_bounds, normalize_display_probs,
     )
@@ -10827,6 +10829,7 @@ async def get_futures_history(
     # two-scale defect above, re-entering through four doors the comment above
     # said were closed. The union is composed in one place so this route cannot
     # disagree with the page about which rows are refused.
+    from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
         board_uses_scaled_display,
         display_field_is_complete,
@@ -12381,6 +12384,7 @@ def _format_market_detail(
         board_touched_at,
         unobserved_board_keys,
     )
+    from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
         assign_display_ranks,
         is_field_outcome,
