@@ -25,3 +25,22 @@ export function verifiedFilmPosterUrl(
     return null;
   }
 }
+
+/**
+ * Canonical file key for an image URL so TMDB size variants
+ * (e.g. `w500` vs `w780`) of the same poster compare equal (#15166).
+ */
+export function posterImageIdentityKey(url: string | null | undefined): string | null {
+  const trimmed = typeof url === "string" ? url.trim() : "";
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.hostname.toLowerCase() === "image.tmdb.org") {
+      const normalizedPath = parsed.pathname.replace(/^\/t\/p\/[^/]+\//i, "");
+      return `tmdb:${normalizedPath.toLowerCase()}`;
+    }
+    return `${parsed.origin}${parsed.pathname}`.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}

@@ -20,7 +20,7 @@ import { answerIsBareQuantity, answerIsNegative, captionIsAboutAnotherLeg, capti
 import { titleNamedChoices } from "@/lib/discover/titleNamedChoices";
 import { buildHeroSrcSet, HERO_IMAGE_SIZES } from "@/lib/discover/heroSrcSet";
 import { resolveDiscoverFuturesVisual } from "@/lib/discover/discoverEntityVisual";
-import { verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
+import { posterImageIdentityKey, verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
 import { FilmPosterThumb } from "./FilmPosterThumb";
 import { formatProbabilityPercent, formatMovementPointsLikeSentence, movementPoints } from "@/lib/probabilityDisplay";
 import { renderedLeaderPercent } from "@/lib/renderedPercent";
@@ -470,6 +470,16 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
     // /categories and 60/40 on /discover — the disagreement this ship exists to
     // end, reintroduced by the ship itself.
     const { rows: shownRows, remainingCount, rowPercents: racePairPercents } = board;
+    const rowPosterKeys = new Set(
+      shownRows
+        .map((r) => posterImageIdentityKey(verifiedFilmPosterUrl(r.art)))
+        .filter((k): k is string => Boolean(k)),
+    );
+    const anyRowHasPoster = rowPosterKeys.size > 0;
+    const effectiveHeaderKey = posterImageIdentityKey(effectiveImageUrl);
+    const hideDuplicateHeaderBadge = Boolean(
+      effectiveHeaderKey && rowPosterKeys.has(effectiveHeaderKey),
+    );
     // #8112 — the podium is earned, not taken by index. Rows printing the same
     // percentage share a rank, so a dead heat gets two co-leaders rather than an
     // arbitrary winner; see `boardRowRanks` for why the tie test is the printed
@@ -521,7 +531,7 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
               Cannot double-navigate: `handleTap` returns early on a click that
               lands inside an `a` (`DiscoverCard.tsx:118`). */}
           <div className="flex items-start gap-2.5">
-            {headerSubjectBadge}
+            {!hideDuplicateHeaderBadge && headerSubjectBadge}
             <Link href={detailHref} onClick={onDetailClick} className="block group min-w-0 flex-1">
               {/* #10059 — the title is the question and is never clipped, the same as
                   the heatmap, A and B titles above and below. Two lines cut
@@ -600,13 +610,14 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
                     {drawsRankDigits && (
                       <span className="font-mono text-xs font-semibold tabular-nums text-text-muted" title={`Rank ${rank} by probability`} aria-label={`Rank ${rank}`}>{rank}</span>
                     )}
-                    {verifiedFilmPosterUrl(row.art) ? (
+                    {anyRowHasPoster ? (
                       <div className="flex min-w-0 items-center gap-2">
                         <FilmPosterThumb
                           art={row.art}
                           widthClass="w-7"
                           heightClass="h-[42px]"
                           testId="distribution-row-poster"
+                          reserveSlot
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start gap-1.5">
