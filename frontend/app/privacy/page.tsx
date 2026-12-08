@@ -73,9 +73,10 @@ export default function PrivacyPage() {
           be back tomorrow. So are a few small notes that stop us counting you
           twice: the first day you opened Bain Luck, which steps you have
           already been counted for, and the campaign name from the link you
-          first followed (if it carried one, used to group later return counts
-          by that campaign). Clearing the site&apos;s data, or deleting the
-          app, removes them.
+          first followed, if it carried one. The first two stay on your device
+          and are never sent to us. The campaign name is sent with the anonymous
+          counts described below; it names a link, not you. Clearing the
+          site&apos;s data, or deleting the app, removes them.
         </p>
         <div className="space-y-3">
           <h3 className="text-base font-semibold text-text-primary">
