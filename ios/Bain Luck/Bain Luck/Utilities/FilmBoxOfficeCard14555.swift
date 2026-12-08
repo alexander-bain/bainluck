@@ -69,7 +69,6 @@ nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
     let mostLikelyDisplayLabel: String?
     let mostLikelyPercent: Int?
     let art: MachinerySubjectArt?
-    let posterUrl: String?
     let ranges: [ServedBoxOfficeRange14555]
 
     private enum CodingKeys: String, CodingKey {
@@ -97,10 +96,6 @@ nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
         case mostLikelyPercent
         case mostLikelyPercentSnake = "most_likely_percent"
         case art
-        case posterUrl
-        case posterUrlSnake = "poster_url"
-        case imageUrl
-        case imageUrlSnake = "image_url"
         case ranges
     }
 
@@ -118,7 +113,6 @@ nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
         mostLikelyDisplayLabel: String? = nil,
         mostLikelyPercent: Int? = nil,
         art: MachinerySubjectArt? = nil,
-        posterUrl: String? = nil,
         ranges: [ServedBoxOfficeRange14555]
     ) {
         self.marketId = marketId
@@ -134,7 +128,6 @@ nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
         self.mostLikelyDisplayLabel = mostLikelyDisplayLabel
         self.mostLikelyPercent = mostLikelyPercent
         self.art = art
-        self.posterUrl = posterUrl
         self.ranges = ranges
     }
 
@@ -166,10 +159,6 @@ nonisolated struct ServedBoxOfficeCard14555: Decodable, Equatable, Sendable {
         mostLikelyPercent = (try? c.decodeIfPresent(Int.self, forKey: .mostLikelyPercent))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .mostLikelyPercentSnake))
         art = try? c.decodeIfPresent(MachinerySubjectArt.self, forKey: .art)
-        posterUrl = (try? c.decodeIfPresent(String.self, forKey: .posterUrl))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .posterUrlSnake))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .imageUrl))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .imageUrlSnake))
         ranges = (try? c.decodeIfPresent([ServedBoxOfficeRange14555].self, forKey: .ranges)) ?? []
     }
 }
@@ -413,15 +402,7 @@ nonisolated enum FilmBoxOfficeCard14555 {
         let palette = palettes[abs(paletteIndex) % palettes.count]
         let pill = nonEmpty(served.shortPillTitle) ?? title
         let marketKey = served.marketId.map { "served-box-office-\($0)" } ?? "served-box-office-\(title.lowercased())"
-        let resolvedPosterArt: MachinerySubjectArt? = {
-            if let art = served.art {
-                return art
-            }
-            if let rawURL = nonEmpty(served.posterUrl) {
-                return MachinerySubjectArt(url: rawURL, kind: "tmdb_poster")
-            }
-            return nil
-        }()
+        let resolvedPosterArt: MachinerySubjectArt? = served.art
 
         return FilmBoxOfficeCardData14555(
             id: marketKey,

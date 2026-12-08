@@ -30,7 +30,7 @@ final class FilmAndDistributionPosters15079Tests: XCTestCase {
 
     // MARK: - #15079 Box Office Card Poster Decoding & Validation
 
-    func testServedBoxOfficeDecodesArtAndPosterURLWithHostSafety() throws {
+    func testServedBoxOfficeDecodesArtOnlyWithHostSafety() throws {
         let jsonWithArt = """
         {
           "market_id": 1455501,
@@ -55,6 +55,7 @@ final class FilmAndDistributionPosters15079Tests: XCTestCase {
             "https://image.tmdb.org/t/p/w342/spidermanPoster.jpg"
         )
 
+        // Legacy/guessed top-level poster URL keys are ignored; only `art` is decoded.
         let jsonWithPosterURLOnly = """
         {
           "market_id": 1455502,
@@ -63,6 +64,7 @@ final class FilmAndDistributionPosters15079Tests: XCTestCase {
           "most_likely_range_label": "$150M+",
           "most_likely_percent": 55,
           "poster_url": "https://image.tmdb.org/t/p/w342/avengersPoster.jpg",
+          "image_url": "https://image.tmdb.org/t/p/w342/avengersPoster2.jpg",
           "ranges": [
             { "outcome_id": 2, "label": "$150M+", "probability": 0.55, "rendered_percent": 55, "is_leader": true }
           ]
@@ -70,10 +72,7 @@ final class FilmAndDistributionPosters15079Tests: XCTestCase {
         """
         let servedURL = try JSONDecoder().decode(ServedBoxOfficeCard14555.self, from: Data(jsonWithPosterURLOnly.utf8))
         let convertedURL = try XCTUnwrap(FilmBoxOfficeCard14555.fromServed(servedURL))
-        XCTAssertEqual(
-            convertedURL.verifiedPosterURL?.absoluteString,
-            "https://image.tmdb.org/t/p/w342/avengersPoster.jpg"
-        )
+        XCTAssertNil(convertedURL.verifiedPosterURL)
 
         // Disallowed host and insecure scheme fall back cleanly to monogram (nil URL).
         let jsonBadHost = """
