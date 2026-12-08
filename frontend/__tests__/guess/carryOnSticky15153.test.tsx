@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
+import { TextDecoder, TextEncoder } from "node:util";
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 
 jest.mock("@/lib/analytics/core", () => ({
   trackEvent: jest.fn(),
@@ -151,5 +152,49 @@ describe("#15153 saved-game Carry on pinned above fold", () => {
     await flushUi();
     expect(host.querySelector('[data-testid="carry-on-sticky"]')).toBeNull();
     expect(host.querySelector('[data-testid="start-button-sticky"]')).not.toBeNull();
+  });
+
+  it("hydrates SSR html into a saved-game returning view before paint with zero recoverable hydration errors", async () => {
+    Object.assign(globalThis, { TextEncoder, TextDecoder });
+    const { renderToString } = await import("react-dom/server");
+    window.localStorage.clear();
+    const ssrHtml = renderToString(
+      <ChanceGame pack={LATEST_PACK} isLegacyPack={false} isToday={true} />,
+    );
+    expect(ssrHtml).toContain('data-testid="start-button-sticky"');
+
+    const entry = emptyEntry(LATEST_PACK, "You", "here");
+    entry.guesses[0] = fullGuess(LATEST_PACK.cards[0]);
+    saveGame({
+      packId: LATEST_PACK.id,
+      phase: "play",
+      index: 1,
+      turn: 0,
+      here: [entry],
+      link: [],
+    });
+
+    host.innerHTML = ssrHtml;
+    const recoverableErrors: unknown[] = [];
+    await act(async () => {
+      root = hydrateRoot(
+        host,
+        <ChanceGame pack={LATEST_PACK} isLegacyPack={false} isToday={true} />,
+        {
+          onRecoverableError: (err) => {
+            recoverableErrors.push(err);
+          },
+        },
+      );
+    });
+    await flushUi();
+
+    expect(recoverableErrors).toEqual([]);
+    expect(host.querySelector('[data-testid="carry-on-sticky"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="saved-game-notice"]')?.textContent).toBe(
+      "Your game is waiting on this phone.",
+    );
+    expect(host.querySelector('[data-testid="carry-on"]')?.textContent).toBe("Carry on");
+    expect(host.querySelector('[data-testid="start-button-sticky"]')).toBeNull();
   });
 });

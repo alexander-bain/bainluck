@@ -23,7 +23,9 @@
 //   • something to play against when you are first      → the Coin
 //   • easy, medium and hard, and a score for each       → the step screen, Results
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import BainLuckMark from "@/components/BainLuckMark";
@@ -1527,14 +1529,7 @@ export default function ChanceGame({
   const [hydrated, setHydrated] = useState(!autoStartFromDoor);
   const autoStartedRef = useRef(false);
   const [game, setGame] = useState<Game>(FRESH);
-  const [saved, setSaved] = useState<SavedGame | null>(() => {
-    if (typeof window === "undefined") return null;
-    const local = loadGame(pack);
-    if (!local || local.phase === "home") return null;
-    const visit = evaluateGroupVisitOnResults(isLegacyPack, local, initialGroupCode);
-    if (visit.restoreResults) return null;
-    return local;
-  });
+  const [saved, setSaved] = useState<SavedGame | null>(null);
   const [linkNote, setLinkNote] = useState<"" | "other-edition" | "unreadable">("");
   const [names, setNames] = useState<string[]>([]);
   const [nameDraft, setNameDraft] = useState("");
@@ -1809,8 +1804,8 @@ export default function ChanceGame({
     [pack, isLegacyPack, recordSavedEntryIds],
   );
 
-  // Read the link, the group board, and anything kept on this phone after first paint.
-  useEffect(() => {
+  // Read the link, the group board, and anything kept on this phone synchronously before first paint.
+  useIsomorphicLayoutEffect(() => {
     const decoded = decodeGroup(pack, window.location.hash);
     const fromLink = decoded.ok ? decoded.players : [];
     const searchParams = new URLSearchParams(window.location.search);
