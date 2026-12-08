@@ -60,7 +60,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 import ChanceGame from "@/app/guess/ChanceGame";
 import GuessPageClient from "@/app/guess/GuessPageClient";
 import StartPage from "@/app/guess/start/page";
-import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import { coinGuess, emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { pacificTodayPackId, saveBetCheckAnswer, saveGame, savePendingGroup } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
@@ -368,5 +368,140 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
     });
     await flushUi();
     expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("/api/guess/rate"))).toHaveLength(1);
+  });
+
+  test("Call 212: coinGuess reads pack.coinSliders (with 50 fallback) and PublicBoardPanel renders Pure Luck row in score order without changing player count", async () => {
+    const sliderIndex = GUESS_PACK.cards.findIndex((c) => c.kind === "chance");
+    expect(sliderIndex).toBeGreaterThanOrEqual(0);
+    expect(coinGuess(GUESS_PACK, sliderIndex)).toBe(50);
+
+    const sliderDraws = GUESS_PACK.cards.map((c, idx) => (idx === sliderIndex ? 73 : c.kind === "chance" ? 19 : null));
+    const packWithSliders: GamePack = { ...GUESS_PACK, id: "2025-11-15", code: "p145", coinSliders: sliderDraws };
+    expect(coinGuess(packWithSliders, sliderIndex)).toBe(73);
+
+    const todayId = packWithSliders.id;
+    const entry = emptyEntry(packWithSliders, "You", "here");
+    entry.guesses = packWithSliders.cards.map((c) => fullGuess(c));
+    saveGame({
+      packId: todayId,
+      groupCode: "grp12345678",
+      joinedGroups: ["grp12345678"],
+      phase: "results",
+      index: packWithSliders.cards.length - 1,
+      turn: 0,
+      here: [entry],
+      link: [],
+    });
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: todayId,
+          edition_code: "p145",
+          steps: packWithSliders.steps.map((s) => ({ name: s.name })),
+          total_count: 2,
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+          entries: [
+            { entry_id: 201, rank: 1, nickname: "Top Player", points: 180, step_points: [50, 60, 70], step_labels: ["5/5", "4/5", "70"], total_time_seconds: 15 },
+            { entry_id: 202, rank: 3, nickname: "Later Player", points: 40, step_points: [10, 15, 15], step_labels: ["1/5", "1/5", "15"], total_time_seconds: 22 },
+          ],
+          me: null,
+          pure_luck: {
+            nickname: "Pure Luck",
+            is_pure_luck: true,
+            rank: 2,
+            points: 95,
+            step_points: [30, 30, 35],
+            step_labels: ["3/5", "2/5", "35"],
+            total_time_seconds: 0,
+          },
+        });
+      }
+      return mockJsonResponse(200, { entries: [] });
+    }) as typeof fetch;
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(
+        <ChanceGame pack={packWithSliders} initialGroupCode="grp12345678" isLegacyPack={false} isToday={true} />,
+      );
+    });
+    await flushUi(6);
+
+    expect(host.querySelector('[data-testid="public-board-count"]')?.textContent).toBe("2 games");
+    const pureLuckRow = host.querySelector('[data-testid="public-board-pure-luck-row"]');
+    expect(pureLuckRow).not.toBeNull();
+    expect(pureLuckRow?.textContent).toContain("Pure Luck");
+    expect(pureLuckRow?.textContent).toContain("95");
+    const bodyRows = Array.from(host.querySelectorAll('[data-testid="public-board-table"] tbody tr')).map((tr) => tr.textContent ?? "");
+    expect(bodyRows).toHaveLength(3);
+    expect(bodyRows[0]).toContain("Top Player");
+    expect(bodyRows[1]).toContain("Pure Luck");
+    expect(bodyRows[2]).toContain("Later Player");
+  });
+
+  test("Call 215: Pure Luck intro shows on card 1 and clears on reveal/card 2; totals verdict line says leads/beat", async () => {
+    const pack: GamePack = { ...GUESS_PACK, id: "2025-11-15", code: "p145" };
+    saveBetCheckAnswer("no");
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(
+        <ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />,
+      );
+    });
+    await flushUi();
+
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="pure-luck-intro"]')?.textContent).toBe(
+      "You're up against Pure Luck, which guesses at random. Beat it.",
+    );
+
+    const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+    if (tapZero) {
+      await act(async () => {
+        tapZero.click();
+      });
+    }
+    await act(async () => {
+      (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+
+    // Clears when card 1 is answered
+    expect(host.querySelector('[data-testid="pure-luck-intro"]')).toBeNull();
+
+    await act(async () => {
+      (host.querySelector('[data-testid="next-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="pure-luck-intro"]')).toBeNull();
+
+    // Finish cards 2..5 and verify step-end totals verdict line
+    for (let i = 1; i < 5; i += 1) {
+      const tz = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
+      if (tz) {
+        await act(async () => {
+          tz.click();
+        });
+      }
+      await act(async () => {
+        (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+      });
+      await flushUi();
+      await act(async () => {
+        (host.querySelector('[data-testid="next-button"]') as HTMLButtonElement).click();
+      });
+      await flushUi();
+    }
+    const verdict = host.querySelector('[data-testid="step-running-totals"]')?.textContent ?? "";
+    expect(verdict).toMatch(/^(?:You lead Pure Luck, \d+ to \d+\.|Pure Luck leads you, \d+ to \d+\.|You and Pure Luck are level at \d+\.)$/);
   });
 });

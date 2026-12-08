@@ -18,7 +18,7 @@ import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { preloadFirebaseAuth } from "@/lib/firebase";
 import { trackGuessStartDoorTap } from "@/lib/guess/analytics";
-import { hasPlayedTodayGame } from "@/lib/guess/storage";
+import { hasEverFinishedAnyDaily, hasPlayedTodayGame } from "@/lib/guess/storage";
 
 import { useSignInGateState } from "../SignInGate";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
@@ -71,6 +71,7 @@ export default function StartPage() {
   useEngagementTime({ pageType: "guess" });
 
   const [playedToday, setPlayedToday] = useState(false);
+  const [hasFinishedAny, setHasFinishedAny] = useState(false);
   const [showSignInOptions, setShowSignInOptions] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const auth = useOptionalAuthContext();
@@ -80,6 +81,7 @@ export default function StartPage() {
   // page are the same page.
   useEffect(() => {
     setPlayedToday(hasPlayedTodayGame());
+    setHasFinishedAny(hasEverFinishedAnyDaily());
   }, []);
 
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
@@ -107,7 +109,7 @@ export default function StartPage() {
         </Link>
         <p className="text-center text-base text-text-secondary">Free. No account. A new set every day.</p>
 
-        {gate === "ask" && auth !== null ? (
+        {gate === "ask" && auth !== null && hasFinishedAny ? (
           <div className="space-y-3 text-center" data-testid="start-existing-account">
             <button
               type="button"

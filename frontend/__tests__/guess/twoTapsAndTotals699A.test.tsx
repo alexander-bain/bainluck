@@ -333,7 +333,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     }
     expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toMatch(/^Easy: \d+ of 5\. 10 cards to go\.$/);
     const easySummary = host.querySelector('[data-testid="step-running-totals"]');
-    expect(easySummary?.textContent).toMatch(/^Your total \d+, Pure Luck \d+\.$/);
+    expect(easySummary?.textContent).toMatch(/^(?:You lead Pure Luck, \d+ to \d+\.|Pure Luck leads you, \d+ to \d+\.|You and Pure Luck are level at \d+\.)$/);
     expect(host.querySelector('[data-testid="step-end"]')?.querySelectorAll("button")).toHaveLength(1);
     expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
@@ -350,7 +350,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     }
     expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toMatch(/^Medium: \d+ of 5\. 5 cards to go\.$/);
     const medSummary = host.querySelector('[data-testid="step-running-totals"]');
-    expect(medSummary?.textContent).toMatch(/^Your total \d+, Pure Luck \d+\.$/);
+    expect(medSummary?.textContent).toMatch(/^(?:You lead Pure Luck, \d+ to \d+\.|Pure Luck leads you, \d+ to \d+\.|You and Pure Luck are level at \d+\.)$/);
     expect(host.querySelector('[data-testid="step-end"]')?.querySelectorAll("button")).toHaveLength(1);
     expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
@@ -367,7 +367,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     }
     expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toMatch(/^Hard: \d+ of 100 points\.$/);
     const hardSummary = host.querySelector('[data-testid="step-running-totals"]');
-    expect(hardSummary?.textContent).toMatch(/^Your total \d+, Pure Luck \d+\.$/);
+    expect(hardSummary?.textContent).toMatch(/^(?:You beat Pure Luck, \d+ to \d+\.|Pure Luck beat you, \d+ to \d+\.|You and Pure Luck tied at \d+\.)$/);
 
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="round-button"]')?.click();

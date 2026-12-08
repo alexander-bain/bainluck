@@ -834,6 +834,35 @@ function PublicBoardPanel({
     }
     return null;
   }, [readyBoard, multiHere, myRankedEntries]);
+  const visibleBoardRows = useMemo(() => {
+    if (!readyBoard) return [];
+    const items: Array<
+      | { kind: "human"; entry: PublicBoardResponse["entries"][number] }
+      | { kind: "pure_luck"; entry: NonNullable<PublicBoardResponse["pure_luck"]> }
+    > = [];
+    const pureLuck = readyBoard.pure_luck ?? null;
+    const entries = readyBoard.entries;
+    const isLastPage = readyBoard.page >= readyBoard.total_pages;
+    const includePureLuck = Boolean(
+      pureLuck &&
+        (entries.length === 0
+          ? readyBoard.page === 1
+          : (readyBoard.page === 1 || pureLuck.rank >= entries[0].rank) &&
+            (isLastPage || pureLuck.rank <= entries[entries.length - 1].rank)),
+    );
+    let inserted = false;
+    for (const entry of entries) {
+      if (includePureLuck && !inserted && pureLuck && entry.rank >= pureLuck.rank) {
+        items.push({ kind: "pure_luck", entry: pureLuck });
+        inserted = true;
+      }
+      items.push({ kind: "human", entry });
+    }
+    if (includePureLuck && !inserted && pureLuck) {
+      items.push({ kind: "pure_luck", entry: pureLuck });
+    }
+    return items;
+  }, [readyBoard]);
   return (
     <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 space-y-2.5" data-testid="public-board">
       <div className="flex items-baseline justify-between gap-2">
@@ -879,13 +908,13 @@ function PublicBoardPanel({
         </p>
       )}
 
-      {readyBoard && readyBoard.entries.length === 0 && (
+      {readyBoard && readyBoard.entries.length === 0 && !readyBoard.pure_luck && (
         <p className="text-sm text-text-secondary" data-testid="public-board-empty">
           No finished games saved on {dayPossessive} public board yet.
         </p>
       )}
 
-      {readyBoard && readyBoard.entries.length > 0 && (
+      {readyBoard && (readyBoard.entries.length > 0 || Boolean(readyBoard.pure_luck)) && (
         <div className="overflow-x-auto" data-testid="public-board-scroll">
           <table className="w-full text-left" data-testid="public-board-table">
             <thead>
@@ -901,7 +930,43 @@ function PublicBoardPanel({
               </tr>
             </thead>
             <tbody>
-              {readyBoard.entries.map((entry) => {
+              {visibleBoardRows.map((row) => {
+                if (row.kind === "pure_luck") {
+                  const pl = row.entry;
+                  return (
+                    <tr
+                      key="public-board-pure-luck"
+                      data-testid="public-board-pure-luck-row"
+                      className="border-t border-surface-border align-middle bg-surface-elevated/60"
+                    >
+                      <td className="py-1.5 pr-1 text-xs font-black tabular-nums text-text-secondary">
+                        {pl.rank}
+                      </td>
+                      <td className="py-1.5 pr-1">
+                        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span className="min-w-0 break-words text-xs min-[390px]:text-sm font-bold leading-tight text-text-primary">
+                            {pl.nickname}
+                          </span>
+                          <span className="shrink-0 rounded-full border border-surface-border bg-surface-card px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-text-secondary">
+                            House
+                          </span>
+                        </span>
+                      </td>
+                      {stepNames.map((stepName, sIdx) => (
+                        <td
+                          key={`pure-luck:${stepName}`}
+                          className="py-1.5 pl-1 text-right text-xs font-bold whitespace-nowrap tabular-nums text-text-secondary"
+                        >
+                          {pl.step_labels?.[sIdx] ?? String(pl.step_points?.[sIdx] ?? 0)}
+                        </td>
+                      ))}
+                      <td className="py-1.5 pl-1 text-right text-xs min-[390px]:text-sm font-black tabular-nums text-text-primary">
+                        {pl.points}
+                      </td>
+                    </tr>
+                  );
+                }
+                const entry = row.entry;
                 const isPrimary = primaryEntryId !== null && entry.entry_id === primaryEntryId;
                 const isMine = myEntryIds.has(entry.entry_id);
                 return (
@@ -2707,6 +2772,14 @@ export default function ChanceGame({
                 : "Right. Nothing to bet, nothing to buy."}
             </p>
           )}
+          {game.index === 0 && (
+            <p
+              className="rounded-2xl border-2 border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-bold text-text-primary"
+              data-testid="pure-luck-intro"
+            >
+              You&apos;re up against Pure Luck, which guesses at random. Beat it.
+            </p>
+          )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
             {game.index === 0 && game.here.length >= 2 && (
               <p className="rounded-2xl bg-surface-elevated px-3 py-2 text-sm font-bold text-text-primary" data-testid="pass-phone-notice">
@@ -2918,7 +2991,17 @@ export default function ChanceGame({
           : `${info.name} is done. ${cardsLeft} cards to go.`;
     const stepSummaryTotals =
       game.here.length === 1 && myRunningTotal !== null
-        ? `Your total ${myRunningTotal}, Pure Luck ${coinRunningTotal}.`
+        ? last
+          ? myRunningTotal > coinRunningTotal
+            ? `You beat Pure Luck, ${myRunningTotal} to ${coinRunningTotal}.`
+            : myRunningTotal < coinRunningTotal
+              ? `Pure Luck beat you, ${coinRunningTotal} to ${myRunningTotal}.`
+              : `You and Pure Luck tied at ${myRunningTotal}.`
+          : myRunningTotal > coinRunningTotal
+            ? `You lead Pure Luck, ${myRunningTotal} to ${coinRunningTotal}.`
+            : myRunningTotal < coinRunningTotal
+              ? `Pure Luck leads you, ${coinRunningTotal} to ${myRunningTotal}.`
+              : `You and Pure Luck are level at ${myRunningTotal}.`
         : null;
     return (
       <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">

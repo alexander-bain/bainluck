@@ -32,6 +32,7 @@ const SLOT_PREFIX = `${SLOT}:`;
 const PLAYER_NAME_SLOT = "bainluck_guess_player_name_v1";
 const DEVICE_DEFAULT_PLAYER_SLOT = "bainluck_guess_device_player_v1";
 const BET_CHECK_SLOT = "bainluck_guess_bet_check_v1";
+const FINISHED_ANY_SLOT = "bainluck_guess_finished_any_v1";
 const PENDING_GROUP_PREFIX = "bainluck_guess_group_v1:";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
 const pendingGroupSlotFor = (day: string) => `${PENDING_GROUP_PREFIX}${day.trim()}`;
@@ -86,6 +87,41 @@ export function hasSavedTodayGame(now: Date = new Date()): boolean {
         typeof raw.phase === "string" &&
         raw.phase !== "home",
     );
+  } catch {
+    return false;
+  }
+}
+
+function rawHasFinishedPhase(rawText: string | null): boolean {
+  if (!rawText) return false;
+  try {
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return false;
+    if (parsed.phase === "results") return true;
+    if (parsed.byPack && typeof parsed.byPack === "object" && !Array.isArray(parsed.byPack)) {
+      return Object.values(parsed.byPack as Record<string, unknown>).some(
+        (entry) => Boolean(entry && typeof entry === "object" && (entry as Record<string, unknown>).phase === "results"),
+      );
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function hasEverFinishedAnyDaily(): boolean {
+  if (typeof window === "undefined" || !window.localStorage) return false;
+  try {
+    if (window.localStorage.getItem(FINISHED_ANY_SLOT) === "1") return true;
+    if (hasPlayedTodayGame()) return true;
+    if (rawHasFinishedPhase(window.localStorage.getItem(SLOT))) return true;
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith(SLOT_PREFIX)) {
+        if (rawHasFinishedPhase(window.localStorage.getItem(key))) return true;
+      }
+    }
+    return false;
   } catch {
     return false;
   }
@@ -341,6 +377,9 @@ export function saveGame(game: SavedGame): void {
   try {
     pruneExpiredSavedGames();
     window.localStorage.setItem(slotFor(game.packId), JSON.stringify(game));
+    if (game.phase === "results") {
+      window.localStorage.setItem(FINISHED_ANY_SLOT, "1");
+    }
     notifyGuessStorageChanged();
   } catch {
     // Storage is a convenience. A phone that refuses it still plays.
