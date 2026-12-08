@@ -305,4 +305,130 @@ final class LabelerDailyReminder14562Tests: XCTestCase {
         XCTAssertFalse(labelingSource.contains("One on-device alert"))
         XCTAssertFalse(prefsSource.contains("On-device alert at 9:15 AM"))
     }
+
+    @MainActor
+    func testToggleWhenPermissionDeniedOrNotDeterminedUnticksBoxAndRequestsSettingsAction() async {
+        let suiteName = "LabelerDailyReminderToggleDenied.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var added: [UNNotificationRequest] = []
+        var canceledCount = 0
+        let reminder = LabelerDailyReminder14562(
+            defaults: defaults,
+            addRequestHandler: { req in added.append(req) },
+            cancelRequestsHandler: { _ in canceledCount += 1 },
+            authorizationStatusHandler: { .denied }
+        )
+
+        // iPhone after user said no before (.denied): box must not stay ticked, notice shows.
+        let deniedResult = await reminder.setReminderEnabledFromToggle(
+            desired: true,
+            userId: 902,
+            isListedLabeler: true,
+            remainingCount: 3,
+            requestPermission: { .denied }
+        )
+        XCTAssertEqual(deniedResult, LabelerDailyReminderToggleResult14562(isEnabled: false, permissionNotGranted: true))
+        XCTAssertFalse(reminder.isEnabled(for: 902))
+        XCTAssertTrue(added.isEmpty)
+        XCTAssertGreaterThanOrEqual(canceledCount, 1)
+
+        // macOS when user missed/dismissed banner (.notDetermined): same behavior.
+        let notDeterminedResult = await reminder.setReminderEnabledFromToggle(
+            desired: true,
+            userId: 902,
+            isListedLabeler: true,
+            remainingCount: 3,
+            requestPermission: { .notDetermined }
+        )
+        XCTAssertEqual(notDeterminedResult, LabelerDailyReminderToggleResult14562(isEnabled: false, permissionNotGranted: true))
+        XCTAssertFalse(reminder.isEnabled(for: 902))
+        XCTAssertTrue(added.isEmpty)
+    }
+
+    @MainActor
+    func testToggleWhenPermissionGrantedStaysTickedAndRefreshAfterSettingsResolves() async {
+        let suiteName = "LabelerDailyReminderToggleGranted.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var authStatus: UNAuthorizationStatus = .authorized
+        var added: [UNNotificationRequest] = []
+        var canceledCount = 0
+        let reminder = LabelerDailyReminder14562(
+            defaults: defaults,
+            addRequestHandler: { req in added.append(req) },
+            cancelRequestsHandler: { _ in canceledCount += 1 },
+            authorizationStatusHandler: { authStatus }
+        )
+
+        let grantedResult = await reminder.setReminderEnabledFromToggle(
+            desired: true,
+            userId: 903,
+            isListedLabeler: true,
+            remainingCount: 2,
+            requestPermission: { .authorized }
+        )
+        XCTAssertEqual(grantedResult, LabelerDailyReminderToggleResult14562(isEnabled: true, permissionNotGranted: false))
+        XCTAssertTrue(reminder.isEnabled(for: 903))
+        XCTAssertEqual(added.count, 1)
+
+        let offResult = await reminder.setReminderEnabledFromToggle(
+            desired: false,
+            userId: 903,
+            isListedLabeler: true,
+            remainingCount: 2
+        )
+        XCTAssertEqual(offResult, LabelerDailyReminderToggleResult14562(isEnabled: false, permissionNotGranted: false))
+        XCTAssertFalse(reminder.isEnabled(for: 903))
+        XCTAssertGreaterThanOrEqual(canceledCount, 2)
+
+        // User denied, tapped Open Notification Settings, and returned before granting -> stays unticked.
+        authStatus = .denied
+        let stillDenied = await reminder.refreshAfterSettingsReturn(
+            userId: 903,
+            isListedLabeler: true,
+            remainingCount: 2,
+            awaitingSettingsReturn: true,
+            authorizationStatus: { .denied }
+        )
+        XCTAssertEqual(stillDenied, LabelerDailyReminderRefreshResult14562(isEnabled: false, permissionNotGranted: true, resolved: false))
+        XCTAssertFalse(reminder.isEnabled(for: 903))
+
+        // User allowed notifications in Settings and returned -> box ticks and reminder schedules.
+        authStatus = .authorized
+        let resolved = await reminder.refreshAfterSettingsReturn(
+            userId: 903,
+            isListedLabeler: true,
+            remainingCount: 2,
+            awaitingSettingsReturn: true,
+            authorizationStatus: { .authorized }
+        )
+        XCTAssertEqual(resolved, LabelerDailyReminderRefreshResult14562(isEnabled: true, permissionNotGranted: false, resolved: true))
+        XCTAssertTrue(reminder.isEnabled(for: 903))
+        XCTAssertEqual(added.count, 2)
+    }
+
+    @MainActor
+    func testOpenNotificationSettingsInvokesPlatformSettingsURLAndViewsWireNotice() throws {
+        var opened: URL?
+        LabelerDailyReminder14562.openNotificationSettings { opened = $0 }
+        XCTAssertNotNil(opened)
+        XCTAssertEqual(opened, GameAlertsPreference13083.appNotificationSettingsURL)
+
+        let testFileURL = URL(fileURLWithPath: #filePath)
+        let rootURL = testFileURL.deletingLastPathComponent().deletingLastPathComponent()
+        let labelingSource = try String(contentsOf: rootURL.appendingPathComponent("Bain Luck/Views/DailyLabelingView14562.swift"), encoding: .utf8)
+        let prefsSource = try String(contentsOf: rootURL.appendingPathComponent("Bain Luck/Views/PreferencesView.swift"), encoding: .utf8)
+        let alertsPrefSource = try String(contentsOf: rootURL.appendingPathComponent("Bain Luck/Services/GameAlertsPreference13083.swift"), encoding: .utf8)
+
+        for source in [labelingSource, prefsSource] {
+            XCTAssertTrue(source.contains("setReminderEnabledFromToggle"))
+            XCTAssertTrue(source.contains("LabelerDailyReminderPermissionNotice14562"))
+            XCTAssertTrue(source.contains("openNotificationSettings"))
+            XCTAssertTrue(source.contains("refreshAfterSettingsReturn"))
+        }
+        XCTAssertTrue(alertsPrefSource.contains("x-apple.systempreferences:com.apple.Notifications-Settings.extension"))
+    }
 }
