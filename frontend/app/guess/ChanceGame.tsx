@@ -3771,47 +3771,82 @@ export default function ChanceGame({
             )}
           </section>
         )}
-        {(!boardLeaderAhead || (solo && me)) && (
-          <div className="text-center">
-            {!boardLeaderAhead && (
-              <>
+        {(() => {
+          const senderEntry =
+            !solo && game.here.length === 1 && me
+              ? (people.find((p) => p.from !== "here") ?? null)
+              : null;
+          if (senderEntry && me) {
+            const myTotal = totalPoints(pack, me);
+            const senderTotal = totalPoints(pack, senderEntry);
+            const vsSenderHeadline =
+              myTotal > senderTotal
+                ? `You beat ${senderEntry.name}, ${myTotal} to ${senderTotal}.`
+                : myTotal < senderTotal
+                  ? `${senderEntry.name} beat you, ${senderTotal} to ${myTotal}.`
+                  : `You and ${senderEntry.name} tied at ${myTotal}.`;
+            const pureLuckSummary =
+              myTotal > coinPoints && senderTotal > coinPoints
+                ? `Both of you beat Pure Luck (${coinPoints}).`
+                : myTotal > coinPoints
+                  ? `You beat Pure Luck (${coinPoints}); ${senderEntry.name} didn't.`
+                  : senderTotal > coinPoints
+                    ? `${senderEntry.name} beat Pure Luck (${coinPoints}); you didn't.`
+                    : myTotal === coinPoints && senderTotal === coinPoints
+                      ? `Pure Luck matched you both at ${coinPoints}.`
+                      : myTotal === coinPoints
+                        ? `You tied Pure Luck (${coinPoints}); ${senderEntry.name} trailed it.`
+                        : senderTotal === coinPoints
+                          ? `${senderEntry.name} tied Pure Luck (${coinPoints}); you trailed it.`
+                          : `Pure Luck (${coinPoints}) beat you both.`;
+            return (
+              <div className="text-center">
                 <div className="text-5xl" aria-hidden="true">
-                  {winners.includes(COIN_NAME) ? "🪙" : "🏆"}
+                  {myTotal > senderTotal ? "🏆" : myTotal === senderTotal ? "🤝" : "🪙"}
                 </div>
-                <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
-                  {winners.length === 1 && winners[0] === COIN_NAME
-                    ? "Pure Luck wins. Ouch."
-                    : winners.length === 1 && winners[0] === "You"
-                      ? "You win."
-                      : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
+                <h2 className="mt-1 text-2xl font-black text-text-primary" data-testid="winner">
+                  {vsSenderHeadline}
                 </h2>
-              </>
-            )}
-            {solo && me && (() => {
-              const myTotal = totalPoints(pack, me);
-              const marginCopy =
-                myTotal > coinPoints
-                  ? `You beat Pure Luck by ${myTotal - coinPoints}.`
-                  : myTotal < coinPoints
-                    ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
-                    : "You tied Pure Luck.";
-              return (
                 <p className="mt-1 text-base text-text-primary" data-testid="results-totals-line">
-                  You {myTotal}, Pure Luck {coinPoints}. {marginCopy}
+                  {pureLuckSummary}
                 </p>
-              );
-            })()}
-          </div>
-        )}
-
-        {!isLegacyPack && effectiveReturnStage === "first_session" && (
-          <ReturnForecastCard
-            forecast={liveReturnForecast}
-            selfForecast={returnSelfForecast}
-            onChooseSelf={chooseReturnSelfForecast}
-            showSelfForecast
-          />
-        )}
+              </div>
+            );
+          }
+          if (!(!boardLeaderAhead || (solo && me))) return null;
+          return (
+            <div className="text-center">
+              {!boardLeaderAhead && (
+                <>
+                  <div className="text-5xl" aria-hidden="true">
+                    {winners.includes(COIN_NAME) ? "🪙" : "🏆"}
+                  </div>
+                  <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
+                    {winners.length === 1 && winners[0] === COIN_NAME
+                      ? "Pure Luck wins. Ouch."
+                      : winners.length === 1 && winners[0] === "You"
+                        ? "You win."
+                        : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
+                  </h2>
+                </>
+              )}
+              {solo && me && (() => {
+                const myTotal = totalPoints(pack, me);
+                const marginCopy =
+                  myTotal > coinPoints
+                    ? `You beat Pure Luck by ${myTotal - coinPoints}.`
+                    : myTotal < coinPoints
+                      ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
+                      : "You tied Pure Luck.";
+                return (
+                  <p className="mt-1 text-base text-text-primary" data-testid="results-totals-line">
+                    You {myTotal}, Pure Luck {coinPoints}. {marginCopy}
+                  </p>
+                );
+              })()}
+            </div>
+          );
+        })()}
 
         {!isLegacyPack && effectiveReturnStage === "first_return" && returnSettlementLine && !settledOnHomeThisVisit && (
           <section className={PANEL} data-testid="return-settlement">
@@ -3941,6 +3976,15 @@ export default function ChanceGame({
               boardReport={boardReport}
             />
           </>
+        )}
+
+        {!isLegacyPack && effectiveReturnStage === "first_session" && (
+          <ReturnForecastCard
+            forecast={liveReturnForecast}
+            selfForecast={returnSelfForecast}
+            onChooseSelf={chooseReturnSelfForecast}
+            showSelfForecast
+          />
         )}
 
         {!isLegacyPack && adminToken && (
