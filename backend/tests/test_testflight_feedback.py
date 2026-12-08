@@ -346,6 +346,59 @@ def test_summarize_testflight_screenshot_respects_registry_cap_pii_and_cost_logg
     assert "visible names/numbers" not in user_text
 
 
+def test_call219_both_messages_require_controls_and_marks_in_reading_order(monkeypatch):
+    """Call 219: both system and user messages require listing every control and mark
+    in reading order (small unlabeled ones included, with where each sits), while
+    keeping #15081's privacy rules intact.
+    """
+    from types import SimpleNamespace
+    from app.services import llm_request
+
+    class _FakeRedis:
+        def register_script(self, _lua):
+            return lambda keys, args, client=None: 1
+
+    class _FakeLedger:
+        def reserve(self, day, task, micros, cap_micros):
+            return True
+
+        def adjust(self, day, task, delta):
+            return None
+
+    captured = []
+
+    class _Completions:
+        def create(self, **kwargs):
+            captured.append(kwargs["messages"])
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="- Control list OK."))],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+            )
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
+    monkeypatch.setattr(llm_request, "_get_ledger", lambda: _FakeLedger())
+    small_png_b64 = base64.b64encode(_make_png_bytes(64, 64)).decode("ascii")
+
+    out = tf.summarize_testflight_screenshot(
+        small_png_b64,
+        report_id=219,
+        client=fake_client,
+        redis_client=_FakeRedis(),
+        daily_cap=5,
+    )
+    assert out == "- Control list OK."
+    assert len(captured) == 1
+    sys_msg = captured[0][0]["content"]
+    usr_msg = captured[0][1]["content"][0]["text"]
+    for msg in (sys_msg, usr_msg):
+        low = msg.lower()
+        assert "control" in low and "mark" in low
+        assert "reading order" in low
+        assert "small unlabeled" in low
+        assert "where each sits" in low
+        assert "a player's name is visible" in msg
+
+
 def test_summarize_testflight_screenshot_returns_none_on_model_error(monkeypatch):
     from types import SimpleNamespace
     from app.services import llm_request
