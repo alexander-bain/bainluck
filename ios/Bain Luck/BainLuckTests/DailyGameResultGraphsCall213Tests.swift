@@ -225,7 +225,7 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
         .background(DS.surface)
 
         #if canImport(UIKit)
-        let renderer = ImageRenderer(content: soFarView)
+        let renderer = rendererForMeasurement(soFarView)
         renderer.proposedSize = ProposedViewSize(width: 390, height: nil)
         renderer.scale = 2.0
         XCTAssertNotNil(renderer.uiImage)
@@ -245,7 +245,7 @@ final class DailyGameResultGraphsCall213Tests: XCTestCase {
         .background(DS.surface)
 
         #if canImport(UIKit)
-        let renderer = ImageRenderer(content: view)
+        let renderer = rendererForMeasurement(view)
         renderer.proposedSize = ProposedViewSize(width: 390, height: nil)
         renderer.scale = 2.0
         let image = renderer.uiImage
