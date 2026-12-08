@@ -1,4 +1,6 @@
 import { PriceAgeMark } from "@/components/event/PriceAgeMark";
+import { FilmPosterThumb } from "@/components/discover/FilmPosterThumb";
+import { verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
 import type { RoundupRowModel } from "@/lib/discover/roundupCard";
 
 /**
@@ -16,6 +18,50 @@ import type { RoundupRowModel } from "@/lib/discover/roundupCard";
  * disagree with the model that decided the row was old.
  */
 export function RoundupRow({ row, nowMs }: { row: RoundupRowModel; nowMs: number }) {
+  const hasPoster = Boolean(verifiedFilmPosterUrl(row.posterArt));
+  const labelAndMeta = (
+    <span className="flex min-w-0 items-baseline justify-between gap-2">
+      <span className="min-w-0 break-words text-[15px] leading-[1.3] text-text-primary" data-testid="roundup-row-label">
+        {row.label}
+      </span>
+      {row.rowMark ? <PriceAgeMark observedAt={row.observedAt} nowMs={nowMs} cadence={row.cadence} scope="row" /> : null}
+    </span>
+  );
+  const primaryBar = (
+    <span
+      className={`${hasPoster ? "" : "col-start-2 "}mt-[7px] block h-[6px] overflow-hidden rounded-[3px] bg-surface-elevated`}
+      aria-hidden="true"
+    >
+      <i
+        className="block h-full min-w-[3px] rounded-r-[3px] bg-[var(--series-1)]"
+        style={{ width: `${Math.max(0, Math.min(1, row.fill)) * 100}%` }}
+        data-testid="roundup-row-bar"
+      />
+    </span>
+  );
+  const secondaryBlock = row.secondary ? (
+    <div
+      className={`${hasPoster ? "" : "col-start-2 "}mt-1.5 space-y-1 text-[12px] leading-none text-text-secondary`}
+      data-testid="roundup-row-secondary"
+    >
+      <span
+        className="block h-[5px] w-full overflow-hidden rounded-[3px] bg-surface-elevated"
+        aria-hidden="true"
+      >
+        <i
+          className="block h-full min-w-[3px] rounded-r-[3px] bg-text-muted"
+          style={{ width: `${Math.max(0, Math.min(1, row.secondary.fill)) * 100}%` }}
+          data-testid="roundup-row-secondary-bar"
+        />
+      </span>
+      <span className="block font-mono tabular-nums" data-testid="roundup-row-secondary-value">
+        {row.secondary.secondaryLabel} {row.secondary.marker}
+        {row.secondary.digits}% · {row.secondary.primaryLabel} {row.marker}
+        {row.digits}%
+      </span>
+    </div>
+  ) : null;
+
   return (
     <div
       className="grid grid-cols-[3.1rem_minmax(0,1fr)] items-start gap-x-[12px]"
@@ -27,44 +73,27 @@ export function RoundupRow({ row, nowMs }: { row: RoundupRowModel; nowMs: number
         {row.digits}
         <small className="ml-px text-[0.6em] font-medium tracking-normal text-text-secondary">%</small>
       </span>
-      <span className="flex min-w-0 items-baseline justify-between gap-2">
-        <span className="min-w-0 break-words text-[15px] leading-[1.3] text-text-primary" data-testid="roundup-row-label">
-          {row.label}
-        </span>
-        {row.rowMark ? <PriceAgeMark observedAt={row.observedAt} nowMs={nowMs} cadence={row.cadence} scope="row" /> : null}
-      </span>
-      <span
-        className="col-start-2 mt-[7px] block h-[6px] overflow-hidden rounded-[3px] bg-surface-elevated"
-        aria-hidden="true"
-      >
-        <i
-          className="block h-full min-w-[3px] rounded-r-[3px] bg-[var(--series-1)]"
-          style={{ width: `${Math.max(0, Math.min(1, row.fill)) * 100}%` }}
-          data-testid="roundup-row-bar"
-        />
-      </span>
-      {row.secondary ? (
-        <div
-          className="col-start-2 mt-1.5 space-y-1 text-[12px] leading-none text-text-secondary"
-          data-testid="roundup-row-secondary"
-        >
-          <span
-            className="block h-[5px] w-full overflow-hidden rounded-[3px] bg-surface-elevated"
-            aria-hidden="true"
-          >
-            <i
-              className="block h-full min-w-[3px] rounded-r-[3px] bg-text-muted"
-              style={{ width: `${Math.max(0, Math.min(1, row.secondary.fill)) * 100}%` }}
-              data-testid="roundup-row-secondary-bar"
-            />
-          </span>
-          <span className="block font-mono tabular-nums" data-testid="roundup-row-secondary-value">
-            {row.secondary.secondaryLabel} {row.secondary.marker}
-            {row.secondary.digits}% · {row.secondary.primaryLabel} {row.marker}
-            {row.digits}%
-          </span>
+      {hasPoster ? (
+        <div className="flex min-w-0 items-start gap-2.5">
+          <FilmPosterThumb
+            art={row.posterArt}
+            widthClass="w-7"
+            heightClass="h-[42px]"
+            testId="roundup-row-poster"
+          />
+          <div className="min-w-0 flex-1">
+            {labelAndMeta}
+            {primaryBar}
+            {secondaryBlock}
+          </div>
         </div>
-      ) : null}
+      ) : (
+        <>
+          {labelAndMeta}
+          {primaryBar}
+          {secondaryBlock}
+        </>
+      )}
     </div>
   );
 }
