@@ -237,21 +237,25 @@ func isEliminated(_ f: RelatedFuture) -> Bool {
     (f.probability ?? 1) <= 0.005
 }
 
+func relatedFutureVerdict(_ f: RelatedFuture) -> OutcomeVerdict? {
+    FuturesRungDisplay.verdict(
+        isWinner: f.isWinner,
+        resolutionSource: f.resolutionSource,
+        marketResolved: false
+    )
+}
+
 func relatedFutureDisplayText(_ f: RelatedFuture) -> String {
     FuturesRungDisplay.value(
         isWinner: f.isWinner,
         resolutionSource: f.resolutionSource,
         marketResolved: false,
         probability: f.probability
-    )?.text ?? formatProbabilityOrDash(f.probability)
+    )?.text ?? "—"
 }
 
 func settledProbabilityText(_ f: RelatedFuture) -> String {
-    if let graded = FuturesRungDisplay.verdict(
-        isWinner: f.isWinner,
-        resolutionSource: f.resolutionSource,
-        marketResolved: false
-    ) {
+    if let graded = relatedFutureVerdict(f) {
         return graded.label
     }
     if isClinched(f) { return "✓" }
@@ -811,11 +815,17 @@ struct RelatedFuturesView: View {
                                 }
                                 .frame(height: 6)
 
-                                Text(relatedFutureDisplayText(future))
+                                if let verdict = relatedFutureVerdict(future) {
+                                    Text(verdict.label)
+                                        .font(.system(size: caption11Size12312, weight: .black, design: .monospaced))
+                                        .foregroundStyle(verdict == .won ? DS.emerald : .primary)
+                                        .frame(minWidth: isAX ? probColWidth12312 : 32, maxWidth: isAX ? nil : 32, alignment: .trailing)
+                                        .fixedSize(horizontal: isAX, vertical: false)
+                                } else { Text(formatProbabilityOrDash(future.probability))
                                     .font(.system(size: caption11Size12312, weight: .black, design: .monospaced))
-                                    .foregroundStyle(future.isWinner == true ? DS.emerald : .primary)
                                     .frame(minWidth: isAX ? probColWidth12312 : 32, maxWidth: isAX ? nil : 32, alignment: .trailing)
                                     .fixedSize(horizontal: isAX, vertical: false)
+                                }
                             }
                         }
                         .padding(10)
@@ -1113,9 +1123,15 @@ struct PlayerAwardsRow: View {
                 }
             // `award.prob` is the nil-coerced sort/geometry key;
             // the TEXT reads the optional it was derived from.
-            Text(relatedFutureDisplayText(award.future))
-                .font(.system(size: typeSize, weight: .bold, design: .monospaced))
-                .foregroundStyle(award.future.isWinner == true ? DS.emerald : color)
+            if let verdict = relatedFutureVerdict(award.future) {
+                Text(verdict.label)
+                    .font(.system(size: typeSize, weight: .bold, design: .monospaced))
+                    .foregroundStyle(verdict == .won ? DS.emerald : color)
+            } else {
+                Text(formatProbabilityOrDash(award.future.probability))
+                    .font(.system(size: typeSize, weight: .bold, design: .monospaced))
+                    .foregroundStyle(color)
+            }
             if let mark = SourceMarkButton(
                 award.future.sourceMark,
                 number: award.future.sourceMark?.state == .settled ? nil : award.future.probability,
@@ -1887,10 +1903,16 @@ private struct ChampionshipCard: View {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(relatedFutureDisplayText(future))
+                            if let verdict = relatedFutureVerdict(future) {
+                                Text(verdict.label)
+                                    .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(verdict == .won ? DS.emerald : teamColor)
+                            } else { Text(formatProbabilityOrDash(future.probability))
                                 .font(.system(size: heroProb28Size12312, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(future.isWinner == true ? DS.emerald : teamColor)
+                                .foregroundStyle(teamColor)
+                            }
                             MovementPill(change: future.probabilityChange24h)
                         }
                     }
@@ -1993,11 +2015,18 @@ private struct AwardCard: View {
                 // Probability + movement + odds
                 VStack(alignment: isAX ? .leading : .trailing, spacing: 2) {
                     HStack(spacing: 4) {
-                        Text(relatedFutureDisplayText(future))
+                        if let verdict = relatedFutureVerdict(future) {
+                            Text(verdict.label)
+                                .font(.title3)
+                                .fontWeight(.bold)
+                                .monospacedDigit()
+                                .foregroundStyle(verdict == .won ? DS.emerald : teamColor)
+                        } else { Text(formatProbabilityOrDash(future.probability))
                             .font(.title3)
                             .fontWeight(.bold)
                             .monospacedDigit()
-                            .foregroundStyle(future.isWinner == true ? DS.emerald : teamColor)
+                            .foregroundStyle(teamColor)
+                        }
                         MovementPill(change: future.probabilityChange24h)
                     }
                     // L2-48: American moneyline removed — probability only (no-odds thesis).
@@ -2095,10 +2124,16 @@ private struct GameCell: View {
                             Spacer(minLength: 4)
                         }
                         HStack(spacing: 2) {
-                            Text(relatedFutureDisplayText(future))
+                            if let verdict = relatedFutureVerdict(future) {
+                                Text(verdict.label)
+                                    .font(.system(size: cellProb13Size12312, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(verdict == .won ? DS.emerald : (favored ? teamColor : .secondary))
+                            } else { Text(formatProbabilityOrDash(future.probability))
                                 .font(.system(size: cellProb13Size12312, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(future.isWinner == true ? DS.emerald : (favored ? teamColor : .secondary))
+                                .foregroundStyle(favored ? teamColor : .secondary)
+                            }
                             if let change = future.probabilityChange24h, abs(change) >= 0.005 {
                                 Image(systemName: change > 0 ? "arrow.up" : "arrow.down")
                                     .font(.system(size: arrowSize12312, weight: .bold))
