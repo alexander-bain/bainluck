@@ -5,7 +5,6 @@ import XCTest
 
 #if os(iOS)
 import UIKit
-import Vision
 #endif
 
 @MainActor
@@ -349,7 +348,7 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
             .environment(\.colorScheme, v.scheme)
             .environment(\.dynamicTypeSize, v.dynamicType)
 
-            let img = Self.renderPhoneFittingView(
+            let rendered = Self.renderPhoneFittingView(
                 content,
                 width: 390,
                 fallbackHeight: v.dynamicType.isAccessibilitySize ? 1400 : 820,
@@ -357,7 +356,8 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
                 dynamicType: v.dynamicType,
                 contentSize: v.uiSize
             )
-            let ocr = try Self.recognizeText(in: XCTUnwrap(img.cgImage))
+            let img = rendered.image
+            let ocr = rendered.strings.joined(separator: " | ")
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertFalse(flat.localizedCaseInsensitiveContains("Add my score"), "\(v.name) should reflect a submitted winner without 'Add my score': \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Top of the board."), "\(v.name) OCR: \(ocr)")
@@ -385,7 +385,7 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
             .environment(\.colorScheme, .light)
             .environment(\.dynamicTypeSize, v.dynamicType)
 
-            let img = Self.renderPhoneFittingView(
+            let rendered = Self.renderPhoneFittingView(
                 picker,
                 width: 390,
                 fallbackHeight: v.height,
@@ -393,7 +393,8 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
                 dynamicType: v.dynamicType,
                 contentSize: v.uiSize
             )
-            let ocr = try Self.recognizeText(in: XCTUnwrap(img.cgImage))
+            let img = rendered.image
+            let ocr = rendered.strings.joined(separator: " | ")
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Original"), "\(v.name) OCR: \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Crown"), "\(v.name) OCR: \(ocr)")
@@ -413,7 +414,7 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
         style: UIUserInterfaceStyle,
         dynamicType: DynamicTypeSize,
         contentSize: UIContentSizeCategory
-    ) -> UIImage {
+    ) -> (image: UIImage, strings: [String]) {
         let host = hostForMeasurement(view, at: dynamicType)
         host.safeAreaRegions = []
         host.overrideUserInterfaceStyle = style
@@ -450,20 +451,12 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 3.0
         fmt.opaque = true
-        return UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { ctx in
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { ctx in
             host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
             _ = ctx
         }
-    }
-
-    private static func recognizeText(in cgImage: CGImage) throws -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        try handler.perform([request])
-        let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        return strings.joined(separator: " | ")
+        let strings = DailyGameAXTreeCall227.strings(in: host)
+        return (image, strings)
     }
     #endif
 }

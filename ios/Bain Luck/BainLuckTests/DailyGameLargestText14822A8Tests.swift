@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
@@ -144,7 +143,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
         height: CGFloat = 2200,
         scrollFullContent: Bool = false,
         inspectAccessibility: ((UIViewController) -> Void)? = nil
-    ) throws -> (UIImage, [VNRecognizedTextObservation]) {
+    ) throws -> (UIImage, [String]) {
         // Keep the UIWindow height <= 2700pt (8100px at 3x) so Metal backing stores stay within 8192px.
         let windowHeight = min(height, 2600)
         let bounds = CGRect(x: 0, y: 0, width: width, height: windowHeight)
@@ -184,6 +183,14 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
         fmt.opaque = true
 
         let image: UIImage
+        var axStrings: [String] = []
+        var axSeen = Set<String>()
+        func appendAXStrings() {
+            for s in DailyGameAXTreeCall227.strings(in: host) where axSeen.insert(s).inserted {
+                axStrings.append(s)
+            }
+        }
+        appendAXStrings()
         if scrollFullContent, let sv = firstScrollView(in: host.view), sv.contentSize.height > bounds.height + 10 {
             let totalHeight = min(sv.contentSize.height + 24, 5200)
             var slices: [(CGFloat, UIImage)] = []
@@ -195,6 +202,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 sv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
                 host.view.layoutIfNeeded()
                 RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+                appendAXStrings()
                 let slice = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
                     _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
                 }
@@ -240,13 +248,8 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             try png.write(to: outDir.appendingPathComponent(fileName))
         }
 
-        let cg = try XCTUnwrap(image.cgImage)
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        let observations = req.results ?? []
-        return (image, observations)
+        _ = try XCTUnwrap(image.cgImage)
+        return (image, axStrings)
     }
 
     private func captureAX5<V: View>(
@@ -256,7 +259,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
         height: CGFloat = 1500,
         scrollFullContent: Bool = false
     ) throws -> (UIImage, [String]) {
-        let (image, obs) = try captureResultObservations(
+        try captureResultObservations(
             view,
             fileName: fileName,
             dynamicType: .accessibility5,
@@ -264,8 +267,6 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             height: height,
             scrollFullContent: scrollFullContent
         )
-        let lines = obs.compactMap { $0.topCandidates(1).first?.string }
-        return (image, lines)
     }
 
     func testExportsAllSixDailyGameScreensAt390ptLightAX5() async throws {
@@ -349,7 +350,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             vm.seedForTesting(edition, startAtIndex: 14, answers: finishedAnswers, phase: .finished, postResultAsk: .challenge)
             var scoreHeightAX5: CGFloat = 0
             var hasPureLuckAX5 = false
-            let (_, ax5Obs) = try captureResultObservations(
+            let (_, lines) = try captureResultObservations(
                 NavigationStack {
                     DailyGameView12619(
                         vm: vm,
@@ -371,7 +372,6 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                     }
                 }
             )
-            let lines = ax5Obs.compactMap { $0.topCandidates(1).first?.string }
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(hasPureLuckAX5, "Finished coin comparison missing in accessibility tree")
             XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Finished AX5: \(joined)")

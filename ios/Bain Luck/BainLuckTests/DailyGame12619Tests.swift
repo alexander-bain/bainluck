@@ -2,13 +2,18 @@ import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
 
 @MainActor
 final class DailyGame12619Tests: XCTestCase {
+    #if canImport(UIKit)
+    override class func setUp() {
+        super.setUp()
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+    }
+    #endif
 
     private func repoRoot(filePath: StaticString = #filePath) -> URL {
         // .../ios/Bain Luck/BainLuckTests/DailyGame12619Tests.swift -> repo root
@@ -338,6 +343,7 @@ final class DailyGame12619Tests: XCTestCase {
         width: CGFloat = 390,
         height: CGFloat = 844
     ) -> Harness12619 {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let style: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
         let host = UIHostingController(
             rootView: view
@@ -362,15 +368,6 @@ final class DailyGame12619Tests: XCTestCase {
         return Harness12619(host: host, window: window, bounds: bounds)
     }
 
-    private func ocrStrings(_ image: UIImage) throws -> [String] {
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        let cg = try XCTUnwrap(image.cgImage)
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-    }
-
     private func renderOutDir() -> URL? {
         guard let dir = ProcessInfo.processInfo.environment["DAILY_GAME_12619_RENDER_DIR"],
               !dir.isEmpty else {
@@ -382,6 +379,8 @@ final class DailyGame12619Tests: XCTestCase {
     }
 
     func testCaptures390ptLightDarkCardSliderAndFinishedRenders() async throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        try? await Task.sleep(nanoseconds: 200_000_000)
         let edition = try makeEdition()
         let outDir = renderOutDir()
 
@@ -395,7 +394,7 @@ final class DailyGame12619Tests: XCTestCase {
             vm.selectTapOption(0)
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) }, scheme: scheme)
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             XCTAssertTrue(ocr.contains { $0.contains("Sharks") }, "Missing card prompt in \(fileName): \(ocr)")
             XCTAssertFalse(
                 ocr.contains { $0.contains("30s card clock") || $0.contains("0:23") || $0.contains("locks at 0:00") },
@@ -420,7 +419,7 @@ final class DailyGame12619Tests: XCTestCase {
             vm.updateSliderGuess(62)
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) }, scheme: .light)
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             XCTAssertTrue(ocr.contains { $0.contains("62%") }, "Missing slider percentage: \(ocr)")
             XCTAssertTrue(ocr.contains { $0.contains("Played today") }, "Missing Played today pill after Easy: \(ocr)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-pr1-slider-light-390.png")) }
@@ -455,7 +454,7 @@ final class DailyGame12619Tests: XCTestCase {
                 scheme: .light
             )
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             XCTAssertTrue(ocr.contains { $0.contains("Today's Result") }, "Missing finished headline: \(ocr)")
             XCTAssertTrue(ocr.contains { $0.contains("Played today") }, "Missing Played today pill: \(ocr)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-pr1-finished-light-390.png")) }

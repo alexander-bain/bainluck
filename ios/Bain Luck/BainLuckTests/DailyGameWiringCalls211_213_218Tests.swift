@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
@@ -347,11 +346,9 @@ final class DailyGameWiringCalls211_213_218Tests: XCTestCase {
         .frame(width: 390)
         .padding(8)
         .background(DS.surface)
-        let renderer = rendererForMeasurement(boardView)
-        renderer.proposedSize = ProposedViewSize(width: 390, height: nil)
-        renderer.scale = 2.0
-        let img = try XCTUnwrap(renderer.uiImage)
-        let ocr = try Self.recognizeText(in: img)
+        let boardRendered = try Self.captureHostedScrollView(boardView, width: 390, height: 640)
+        _ = try XCTUnwrap(boardRendered.image.cgImage)
+        let ocr = boardRendered.strings.joined(separator: " ")
         XCTAssertTrue(ocr.contains("Pure Luck"), "Missing Pure Luck row: \(ocr)")
         XCTAssertTrue(ocr.contains("Random"), "Missing Random pill: \(ocr)")
         XCTAssertTrue(ocr.contains("124 points"), "Missing Pure Luck points: \(ocr)")
@@ -506,19 +503,22 @@ final class DailyGameWiringCalls211_213_218Tests: XCTestCase {
         }
 
         #if canImport(UIKit)
-        let resultImg = try Self.captureHostedScrollView(finishedView, width: 390, height: 844)
-        let resultOcr = try Self.recognizeText(in: resultImg)
+        let resultRendered = try Self.captureHostedScrollView(finishedView, width: 390, height: 844)
+        let resultImg = resultRendered.image
+        let resultOcr = resultRendered.strings.joined(separator: " ")
         XCTAssertTrue(resultOcr.contains("Points, card by card"), "Result missing points graph: \(resultOcr)")
         XCTAssertTrue(resultOcr.contains("Chance of winning, card by card"), "Result missing chance graph: \(resultOcr)")
         XCTAssertTrue(resultOcr.contains("Pure Luck") && resultOcr.contains("Random"), "Result missing Pure Luck Random row: \(resultOcr)")
 
-        let easyImg = try Self.captureHostedScrollView(afterEasyView, width: 390, height: 844)
-        let easyOcr = try Self.recognizeText(in: easyImg)
+        let easyRendered = try Self.captureHostedScrollView(afterEasyView, width: 390, height: 844)
+        let easyImg = easyRendered.image
+        let easyOcr = easyRendered.strings.joined(separator: " ")
         XCTAssertTrue(easyOcr.contains("Points, card by card"), "After-Easy missing points graph: \(easyOcr)")
         XCTAssertTrue(easyOcr.contains("Chance of winning, card by card"), "After-Easy missing chance graph: \(easyOcr)")
 
-        let inPlayImg = try Self.captureHostedScrollView(inPlayView, width: 390, height: 844)
-        let inPlayOcr = try Self.recognizeText(in: inPlayImg)
+        let inPlayRendered = try Self.captureHostedScrollView(inPlayView, width: 390, height: 844)
+        let inPlayImg = inPlayRendered.image
+        let inPlayOcr = inPlayRendered.strings.joined(separator: " ")
         XCTAssertTrue(inPlayOcr.contains("Points, card by card"), "In-play missing points graph: \(inPlayOcr)")
         XCTAssertTrue(inPlayOcr.contains("Chance of winning, card by card"), "In-play missing chance graph: \(inPlayOcr)")
 
@@ -531,15 +531,6 @@ final class DailyGameWiringCalls211_213_218Tests: XCTestCase {
     }
 
     #if canImport(UIKit)
-    private static func recognizeText(in image: UIImage) throws -> String {
-        let cg = try XCTUnwrap(image.cgImage)
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-    }
-
     private static func firstScrollView(in view: UIView) -> UIScrollView? {
         if let sv = view as? UIScrollView, sv.contentSize.height > 100 {
             return sv
@@ -556,7 +547,7 @@ final class DailyGameWiringCalls211_213_218Tests: XCTestCase {
         _ view: V,
         width: CGFloat,
         height: CGFloat
-    ) throws -> UIImage {
+    ) throws -> (image: UIImage, strings: [String]) {
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let host = hostForMeasurement(
             view.frame(width: width, height: height, alignment: .top)
@@ -592,19 +583,22 @@ final class DailyGameWiringCalls211_213_218Tests: XCTestCase {
         fmt.opaque = true
 
         guard let sv = firstScrollView(in: host.view), sv.contentSize.height > sv.bounds.height + 10 else {
-            return UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
+            let single = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
                 UIColor.white.setFill()
                 ctx.fill(window.bounds)
                 if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
                     window.layer.render(in: ctx.cgContext)
                 }
             }
+            return (single, DailyGameAXTreeCall227.strings(in: host))
         }
 
         let topInset = sv.adjustedContentInset.top
         let startY = -topInset
         let maxOffset = max(startY, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
         var slices: [(CGFloat, UIImage)] = []
+        var axStrings = DailyGameAXTreeCall227.strings(in: host)
+        var axSeen = Set(axStrings)
         var y = startY
         let overlap: CGFloat = max(140, topInset + 80)
         let cropTopPt: CGFloat = max(110, topInset + 20)
@@ -613,6 +607,9 @@ final class DailyGameWiringCalls211_213_218Tests: XCTestCase {
             sv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
             host.view.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            for s in DailyGameAXTreeCall227.strings(in: host) where axSeen.insert(s).inserted {
+                axStrings.append(s)
+            }
             let slice = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
                 UIColor.white.setFill()
                 ctx.fill(window.bounds)
@@ -631,7 +628,7 @@ final class DailyGameWiringCalls211_213_218Tests: XCTestCase {
         ]))
         stitchFmt.opaque = true
         let fullSize = CGSize(width: width, height: (slices.last?.0 ?? 0) + height)
-        return UIGraphicsImageRenderer(size: fullSize, format: stitchFmt).image { ctx in
+        let stitched = UIGraphicsImageRenderer(size: fullSize, format: stitchFmt).image { ctx in
             UIColor.white.setFill()
             ctx.fill(CGRect(origin: .zero, size: fullSize))
             for (index, pair) in slices.enumerated() {
@@ -654,6 +651,7 @@ final class DailyGameWiringCalls211_213_218Tests: XCTestCase {
                 }
             }
         }
+        return (stitched, axStrings)
     }
     #endif
 }
