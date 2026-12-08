@@ -1111,6 +1111,7 @@ struct DailyGameView12619: View {
             Text(DailyGameCopy12619.worldAnswerSummary(DailyGameScoring12619.answerSummaryText(for: card)))
                 .font(.title3.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
 
             Text(DailyGameCopy12619.yourPickSummary(DailyGameScoring12619.guessSummaryText(for: card, guess: reveal.guess)))
                 .font(.subheadline.weight(.medium))
@@ -1121,29 +1122,45 @@ struct DailyGameView12619: View {
             if !card.tapOptions.isEmpty {
                 VStack(spacing: 6) {
                     ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
-                        HStack(spacing: 6) {
-                            Text("\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(DS.textPrimary)
-                            Spacer()
-                            if reveal.coinTapIndex == idx {
-                                HStack(spacing: 4) {
-                                    PureLuckFaceView716A(pose: luckPose, size: 22)
-                                    Text(DailyGameCopy12619.inPlayPureLuckLabel)
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(DS.textSecondaryReadable)
+                        let optionTitle = Text("\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        let chanceText = Text("\(opt.percent)% chance")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        let showPureLuckChip = reveal.coinTapIndex == idx
+                        let pureLuckChip = HStack(spacing: 4) {
+                            PureLuckFaceView716A(pose: luckPose, size: 22)
+                            Text(DailyGameCopy12619.inPlayPureLuckLabel)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(DS.cardBg)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("dailyGame12619.revealOptionPureLuckChip")
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    optionTitle
+                                    chanceText
+                                    if showPureLuckChip { pureLuckChip }
                                 }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(DS.cardBg)
-                                .clipShape(Capsule())
-                                .overlay(Capsule().stroke(DS.border, lineWidth: 1))
-                                .accessibilityElement(children: .combine)
-                                .accessibilityIdentifier("dailyGame12619.revealOptionPureLuckChip")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            } else {
+                                HStack(spacing: 6) {
+                                    optionTitle
+                                    Spacer()
+                                    if showPureLuckChip { pureLuckChip }
+                                    chanceText
+                                }
                             }
-                            Text("\(opt.percent)%")
-                                .font(.caption.weight(.bold).monospacedDigit())
-                                .foregroundStyle(DS.textPrimary)
                         }
                         .padding(8)
                         .background(DS.trackBg)
@@ -1399,7 +1416,13 @@ struct DailyGameView12619: View {
                     if let finishedLuckPose {
                         PureLuckFaceView716A(pose: finishedLuckPose, size: 24)
                     }
-                    Text(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: vm.totalPoints, pureLuckTotal: vm.pureLuckTotalPoints))
+                    Text(
+                        DailyGameCopy12619.finishedTotalsSummaryLine(
+                            yourTotal: vm.totalPoints,
+                            pureLuckTotal: vm.pureLuckTotalPoints,
+                            maxPoints: vm.maxPossiblePoints
+                        )
+                    )
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(DS.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
