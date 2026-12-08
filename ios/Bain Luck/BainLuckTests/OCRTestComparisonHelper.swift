@@ -46,6 +46,12 @@ enum OCRTestText {
         ")", "(", "]", "[", ">", "<", "-", "—", "–", "/", "\\", "*", "+", "=", "•", "·", "~", "|"
     ]
 
+    /// Explicit set of stray single-glyph icon misreads (`V` / `v` / `o` from a checkmark,
+    /// circle, or chevron) allowed at most once between adjacent words of a phrase.
+    private static let allowedStrayIconGlyphs: Set<String> = [
+        "V", "v", "o", "O", ">", "›", "•", "·", "✓", "✔", "✕", "×"
+    ]
+
     /// Known single-token small-font Vision OCR misreads where the rendered copy
     /// is verified and truncation is still checked separately.
     private static let knownOCRWordConfusions: [String: Set<String>] = [
@@ -145,6 +151,7 @@ enum OCRTestText {
     ) -> Bool {
         var hi = startIdx
         var ni = 0
+        var usedStray = false
         while ni < needleWords.count {
             guard hi < haystackWords.count else { return false }
             if wordsMatch(haystackWords[hi], needleWords[ni], caseInsensitive: caseInsensitive) {
@@ -152,18 +159,16 @@ enum OCRTestText {
                 ni += 1
                 continue
             }
-            // Allow at most one stray icon-misread glyph (e.g. "V", "v", "o", ">")
-            // inserted BETWEEN adjacent expected words, never at index 0.
-            if ni > 0 && haystackWords[hi].count == 1 {
-                let single = haystackWords[hi]
-                if single.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) }),
-                   hi + 1 < haystackWords.count,
-                   wordsMatch(haystackWords[hi + 1], needleWords[ni], caseInsensitive: caseInsensitive)
-                {
-                    hi += 2
-                    ni += 1
-                    continue
-                }
+            // Allow at most ONE named stray icon-misread glyph ("V", "v", "o", ">", ...)
+            // per phrase, strictly BETWEEN adjacent expected words, never at index 0.
+            if ni > 0 && !usedStray && allowedStrayIconGlyphs.contains(haystackWords[hi]),
+               hi + 1 < haystackWords.count,
+               wordsMatch(haystackWords[hi + 1], needleWords[ni], caseInsensitive: caseInsensitive)
+            {
+                usedStray = true
+                hi += 2
+                ni += 1
+                continue
             }
             return false
         }
@@ -264,9 +269,11 @@ final class OCRTestComparisonHelperTests: XCTestCase {
         XCTAssertTrue(OCRTestText.contains("THE | PLAYERS | Champi- | onship | 12% Maclntyre-Campbell", phrase: "MacIntyre", caseInsensitive: true))
         XCTAssertTrue(OCRTestText.contains("#2 Minnesota | Timber- | wolves", phrase: "Minnesota Timberwolves", caseInsensitive: true))
 
-        // Real truncation or wrong words must still fail.
+        // Real truncation, non-icon single-letter words, or two strays in one phrase must fail.
         XCTAssertFalse(OCRTestText.contains("OKC by abo…", phrase: "OKC by about 2", caseInsensitive: false))
         XCTAssertFalse(OCRTestText.contains("Lakers by about 2", phrase: "OKC by about 2", caseInsensitive: false))
         XCTAssertFalse(OCRTestText.contains("Following Boston Celtics", phrase: "Following Miami Heat", caseInsensitive: false))
+        XCTAssertFalse(OCRTestText.contains("Following Boston x Celtics", phrase: "Following Boston Celtics", caseInsensitive: false))
+        XCTAssertFalse(OCRTestText.contains("Following Boston V Celtics o Today", phrase: "Following Boston Celtics Today", caseInsensitive: false))
     }
 }
