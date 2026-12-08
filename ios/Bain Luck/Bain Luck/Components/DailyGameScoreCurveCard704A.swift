@@ -1,0 +1,269 @@
+import Charts
+import SwiftUI
+
+nonisolated enum DailyGameScoreCurveCopy704A {
+    static func percentileSentence(beatPercent: Int, source: String, randomGamesCount: Int) -> String {
+        let clamped = max(0, min(100, beatPercent))
+        if source == "players" {
+            return "You beat \(clamped)% of today's players"
+        }
+        let formattedRandom = max(1, randomGamesCount).formatted(.number)
+        return "You beat \(clamped)% of \(formattedRandom) random games"
+    }
+
+    static func markerLabel(playerScore: Int) -> String {
+        "You · \(playerScore)"
+    }
+}
+
+nonisolated struct DailyGameScoreCurveBinPoint704A: Identifiable, Equatable, Sendable {
+    let x: Double
+    let count: Double
+
+    var id: Double { x }
+}
+
+nonisolated struct DailyGameScoreCurveModel704A: Equatable, Sendable {
+    let source: String
+    let randomGamesCount: Int
+    let playerCount: Int
+    let playerScore: Int
+    let beatPercent: Int
+    let xMin: Int
+    let xMax: Int
+    let bins: [DailyGameScoreCurveBinPoint704A]
+    let playerY: Double
+    let yMax: Double
+    let sentence: String
+    let markerLabel: String
+
+    static func build(
+        scoreCurve: DailyGamePublicBoardScoreCurve12619?,
+        playerScore: Int,
+        possibleTopScore: Int? = nil
+    ) -> DailyGameScoreCurveModel704A? {
+        guard let scoreCurve else { return nil }
+        let activeCounts = scoreCurve.source == "players"
+            ? scoreCurve.parsedPlayerCounts
+            : scoreCurve.parsedRandomCounts
+        return build(
+            source: scoreCurve.source,
+            counts: activeCounts,
+            randomGamesCount: scoreCurve.randomGamesCount,
+            playerCount: scoreCurve.playerCount,
+            playerScore: playerScore,
+            possibleTopScore: possibleTopScore
+        )
+    }
+
+    static func build(
+        source: String,
+        counts: [Int: Int],
+        randomGamesCount: Int,
+        playerCount: Int,
+        playerScore: Int,
+        possibleTopScore: Int? = nil
+    ) -> DailyGameScoreCurveModel704A? {
+        let positive = counts.filter { $0.value > 0 }
+        let totalCount = positive.values.reduce(0, +)
+        guard totalCount > 0 else { return nil }
+
+        // Call 224: exact share strictly below playerScore, rounded down (floor). Tie is not a beat;
+        // never reads 100% unless every other score is strictly lower.
+        let strictlyBelow = positive.reduce(0) { sum, item in
+            sum + (item.key < playerScore ? item.value : 0)
+        }
+        let beatPercent = max(0, min(100, (strictlyBelow * 100) / totalCount))
+
+        let observedMin = positive.keys.min() ?? 0
+        let observedMax = positive.keys.max() ?? 100
+        let rawTop = max(observedMax, playerScore, possibleTopScore ?? 0)
+        let xMin = max(0, (min(observedMin, playerScore) / 10) * 10)
+        let xMax = max(xMin + 20, ((rawTop + 9) / 10) * 10)
+
+        let bucketWidth = 10
+        var bucketStarts: [Int] = []
+        var cursor = xMin
+        while cursor < xMax {
+            bucketStarts.append(cursor)
+            cursor += bucketWidth
+        }
+
+        var bucketCounts = Array(repeating: 0, count: bucketStarts.count)
+        for (score, count) in positive {
+            let clampedOffset = max(0, min(xMax - xMin - 1, score - xMin))
+            let idx = min(bucketStarts.count - 1, clampedOffset / bucketWidth)
+            bucketCounts[idx] += count
+        }
+
+        var rawBins: [DailyGameScoreCurveBinPoint704A] = [
+            DailyGameScoreCurveBinPoint704A(x: Double(xMin), count: 0)
+        ]
+        rawBins.reserveCapacity(bucketStarts.count + 2)
+        for (idx, start) in bucketStarts.enumerated() {
+            let midpoint = Double(start) + Double(bucketWidth) / 2.0
+            rawBins.append(DailyGameScoreCurveBinPoint704A(x: midpoint, count: Double(bucketCounts[idx])))
+        }
+        rawBins.append(DailyGameScoreCurveBinPoint704A(x: Double(xMax), count: 0))
+
+        let playerX = Double(max(xMin, min(xMax, playerScore)))
+        let playerY = Self.interpolateY(at: playerX, in: rawBins)
+        let peakY = max(rawBins.map(\.count).max() ?? 1.0, playerY, 1.0)
+
+        let effectiveRandomTotal = max(totalCount, randomGamesCount)
+        let sentence = DailyGameScoreCurveCopy704A.percentileSentence(
+            beatPercent: beatPercent,
+            source: source,
+            randomGamesCount: effectiveRandomTotal
+        )
+
+        return DailyGameScoreCurveModel704A(
+            source: source,
+            randomGamesCount: effectiveRandomTotal,
+            playerCount: playerCount,
+            playerScore: playerScore,
+            beatPercent: beatPercent,
+            xMin: xMin,
+            xMax: xMax,
+            bins: rawBins,
+            playerY: playerY,
+            yMax: peakY * 1.14,
+            sentence: sentence,
+            markerLabel: DailyGameScoreCurveCopy704A.markerLabel(playerScore: playerScore)
+        )
+    }
+
+    static func interpolateY(at x: Double, in bins: [DailyGameScoreCurveBinPoint704A]) -> Double {
+        guard let first = bins.first else { return 0 }
+        if x <= first.x { return first.count }
+        for idx in 1..<bins.count {
+            let a = bins[idx - 1]
+            let b = bins[idx]
+            if x <= b.x {
+                let dx = b.x - a.x
+                guard dx > 0 else { return b.count }
+                let t = (x - a.x) / dx
+                return a.count + t * (b.count - a.count)
+            }
+        }
+        return bins.last?.count ?? 0
+    }
+}
+
+struct DailyGameScoreCurveCard704A: View {
+    let model: DailyGameScoreCurveModel704A
+
+    private var xTicks: [Int] {
+        let mid = (model.xMin + model.xMax) / 2
+        if mid == model.xMin || mid == model.xMax {
+            return [model.xMin, model.xMax]
+        }
+        return [model.xMin, mid, model.xMax]
+    }
+
+    private var markerAlignment: Alignment {
+        let span = max(1.0, Double(model.xMax - model.xMin))
+        let fraction = (Double(model.playerScore) - Double(model.xMin)) / span
+        if fraction <= 0.18 { return .leading }
+        if fraction >= 0.82 { return .trailing }
+        return .center
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(model.sentence)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dailyGame.scoreCurveSentence")
+
+            Chart {
+                ForEach(model.bins) { pt in
+                    AreaMark(
+                        x: .value("Score", pt.x),
+                        y: .value("Count", pt.count)
+                    )
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [
+                                DS.blueReadable.opacity(0.22),
+                                DS.blueReadable.opacity(0.03),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .interpolationMethod(.linear)
+
+                    LineMark(
+                        x: .value("Score", pt.x),
+                        y: .value("Count", pt.count)
+                    )
+                    .foregroundStyle(DS.blueReadable.opacity(0.9))
+                    .lineStyle(StrokeStyle(lineWidth: 2))
+                    .interpolationMethod(.linear)
+                }
+
+                RuleMark(
+                    x: .value("Your score", Double(model.playerScore)),
+                    yStart: .value("Baseline", 0),
+                    yEnd: .value("Curve", model.playerY)
+                )
+                .foregroundStyle(DS.blueReadable)
+                .lineStyle(StrokeStyle(lineWidth: 2))
+
+                PointMark(
+                    x: .value("Your score", Double(model.playerScore)),
+                    y: .value("Curve", model.playerY)
+                )
+                .symbolSize(72)
+                .foregroundStyle(DS.blueReadable)
+                .annotation(
+                    position: .top,
+                    alignment: markerAlignment,
+                    spacing: 6,
+                    overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))
+                ) {
+                    Text(model.markerLabel)
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(DS.blueReadable)
+                        .clipShape(Capsule())
+                        .accessibilityIdentifier("dailyGame.scoreCurveMarkerLabel")
+                }
+            }
+            .chartXScale(domain: Double(model.xMin)...Double(model.xMax))
+            .chartYScale(domain: 0...max(1.0, model.yMax))
+            .chartYAxis(.hidden)
+            .chartXAxis {
+                AxisMarks(values: xTicks) { value in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                        .foregroundStyle(DS.border)
+                    if let intVal = value.as(Int.self) {
+                        let anchor: UnitPoint = intVal == model.xMin
+                            ? .topLeading
+                            : (intVal == model.xMax ? .topTrailing : .top)
+                        AxisValueLabel(anchor: anchor) {
+                            Text("\(intVal)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(DS.textPrimary)
+                        }
+                    }
+                }
+            }
+            .frame(height: 114)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dailyGame.scoreCurveCard")
+    }
+}

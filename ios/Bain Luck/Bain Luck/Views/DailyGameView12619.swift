@@ -1357,6 +1357,16 @@ struct DailyGameView12619: View {
                     .stroke(DS.border, lineWidth: 1.5)
             )
 
+            if case .loaded(let board) = publicBoardVM.state,
+               let scoreCurve = board.scoreCurve,
+               let curveModel = DailyGameScoreCurveModel704A.build(
+                   scoreCurve: scoreCurve,
+                   playerScore: vm.totalPoints,
+                   possibleTopScore: vm.maxPossiblePoints
+               ) {
+                DailyGameScoreCurveCard704A(model: curveModel)
+            }
+
             backTomorrowCard
 
             if let forecastPercent = vm.returnForecastPercent {
