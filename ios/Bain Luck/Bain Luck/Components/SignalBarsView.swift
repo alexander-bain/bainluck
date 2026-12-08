@@ -2,7 +2,7 @@ import SwiftUI
 
 // #490 (L2-172 native half) — confidence signal bars.
 // A cell-signal-style 1-3 bar glyph showing how much we trust a probability
-// (sources + liquidity + freshness). Alex ruling 2026-07-23: signal bars.
+// (sources + activity + freshness). Alex ruling 2026-07-23: signal bars.
 //
 // The native mirror of the web treatment:
 //   glyph  -> frontend/components/discover/shared.tsx :: SignalBars
@@ -25,7 +25,7 @@ enum ConfidenceTier: String, CaseIterable {
         }
     }
 
-    /// Human label, used in the accessibility description.
+    /// Human label, used in the accessibility description and popup header.
     var label: String {
         switch self {
         case .high: return "High confidence"
@@ -33,11 +33,16 @@ enum ConfidenceTier: String, CaseIterable {
         case .low: return "Low confidence"
         }
     }
+
+    /// Call 216 (#15082) — one plain sentence explaining what the bars mean.
+    var explanation15082: String {
+        "\(label) in this number. More bars mean more sources, more activity and a more recent number."
+    }
 }
 
 enum Confidence {
     // Shown to screen readers so the glyph is never unexplained chrome.
-    static let tooltip = "Signal strength: sources + liquidity + freshness"
+    static let tooltip = "More bars mean more sources, more activity and a more recent number."
     /// #10830 — the event hero's tier reads only its source count and whether the
     /// line moved off open (`fromSources` at the hero's call site), so its popup
     /// says that, not the feed's generic `tooltip`.
@@ -93,28 +98,71 @@ enum Confidence {
     }
 }
 
-// MARK: - Glyph
+// MARK: - Glyph & Popup (#15082)
+
+/// Small popover shown when tapping the confidence bars (#15082 Call 216, modeled
+/// on `FreshnessRevealView` #10830).
+struct SignalBarsPopoverView15082: View {
+    let tier: ConfidenceTier
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(tier.label)
+                .font(.headline)
+            Text(tier.explanation15082)
+                .font(.callout)
+                .foregroundStyle(DS.textSecondaryReadable)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding()
+    }
+}
 
 /// Three ascending bars; filled ones take the tier color, the rest sit muted.
-/// Ships with its own accessibility label so it's never unexplained chrome.
+/// Tapping opens a small confidence popup without affecting neighboring controls (#15082).
 struct SignalBarsView: View {
     /// Tier string ("high"/"moderate"/"low"). Cards pass the API's
     /// `confidenceTier`; the hero passes `Confidence.fromSources(...)?.rawValue`.
     let tier: String?
+    var onPopupChange: ((Bool) -> Void)? = nil
 
+    @State private var showExplanation = false
     private let heights: [CGFloat] = [5, 8, 11]
 
     var body: some View {
         if let t = Confidence.normalize(tier) {
-            HStack(alignment: .bottom, spacing: 2) {
-                ForEach(Array(heights.enumerated()), id: \.offset) { index, height in
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(index < t.bars ? fill(t) : DS.border)
-                        .frame(width: 3, height: height)
+            Button {
+                showExplanation.toggle()
+                onPopupChange?(showExplanation)
+            } label: {
+                HStack(alignment: .bottom, spacing: 2) {
+                    ForEach(Array(heights.enumerated()), id: \.offset) { index, height in
+                        RoundedRectangle(cornerRadius: 1, style: .continuous)
+                            .fill(index < t.bars ? fill(t) : DS.border)
+                            .frame(width: 3, height: height)
+                    }
                 }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(t.label). \(Confidence.tooltip)")
+            .buttonStyle(.plain)
+            .accessibilityLabel(t.label)
+            .accessibilityHint("Explains confidence in this number")
+            .accessibilityIdentifier("signal.bars.button")
+            .popover(isPresented: $showExplanation, arrowEdge: .top) {
+                SignalBarsPopoverView15082(tier: t)
+                    .frame(idealWidth: 280, maxWidth: 300)
+                    #if os(iOS)
+                    .presentationCompactAdaptation(.popover)
+                    #endif
+            }
         }
     }
 
