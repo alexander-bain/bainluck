@@ -56,14 +56,6 @@ nonisolated struct DailyGameCardRatingResponse15018: Decodable, Sendable, Equata
     let target: String
     let vote: String
 
-    enum CodingKeys: String, CodingKey {
-        case status
-        case day
-        case cardId = "card_id"
-        case target
-        case vote
-    }
-
     init(status: String, day: String, cardId: String, target: String, vote: String) {
         self.status = status
         self.day = day
@@ -142,15 +134,17 @@ final class DailyGameCardRatingStore15018: @unchecked Sendable {
 
 /// Coordinates `"Was this a good card?"` voting and follow-up thumb-down reasons (`#15018`, `#15020`).
 ///
-/// Both taps send `POST /api/guess/rate` in the background without blocking `"Next card"`.
-/// On failure, no error is shown over the game and the control stays unmarked/untapped so the
-/// player can try again.
+/// Both taps mark the choice optimistically on tap and send `POST /api/guess/rate` in the
+/// background without blocking `"Next card"`. On failure, the optimistic mark reverts and
+/// `"Not saved. Tap again."` appears below the bar so the player can try again.
 @MainActor
 final class DailyGameCardRatingController15018: ObservableObject {
     @Published private(set) var votesByKey: [String: DailyGameCardRatingVote15018] = [:]
     @Published private(set) var sendingKeys: Set<String> = []
+    @Published private(set) var voteErrorsByKey: [String: String] = [:]
     @Published private(set) var reasonsByKey: [String: DailyGameCardDownvoteReason15020] = [:]
     @Published private(set) var sendingReasonKeys: Set<String> = []
+    @Published private(set) var reasonErrorsByKey: [String: String] = [:]
 
     private let store: DailyGameCardRatingStore15018
     private let submitter: @MainActor (DailyGameCardRatingRequest15018) async throws -> DailyGameCardRatingResponse15018
@@ -202,6 +196,11 @@ final class DailyGameCardRatingController15018: ObservableObject {
         return sendingReasonKeys.contains(k)
     }
 
+    func errorMessage(forDay day: String, cardId: String) -> String? {
+        guard let k = Self.key(day: day, cardId: cardId) else { return nil }
+        return voteErrorsByKey[k] ?? reasonErrorsByKey[k]
+    }
+
     func submitVote(
         day: String,
         cardId: String,
@@ -210,6 +209,9 @@ final class DailyGameCardRatingController15018: ObservableObject {
         guard let k = Self.key(day: day, cardId: cardId) else { return }
         guard self.vote(forDay: day, cardId: cardId) == nil, !sendingKeys.contains(k) else { return }
 
+        let previousVote = votesByKey[k]
+        voteErrorsByKey[k] = nil
+        votesByKey[k] = vote
         sendingKeys.insert(k)
         defer { sendingKeys.remove(k) }
 
@@ -222,10 +224,9 @@ final class DailyGameCardRatingController15018: ObservableObject {
         do {
             _ = try await submitter(request)
             store.saveVote(vote, day: day, cardId: cardId)
-            votesByKey[k] = vote
         } catch {
-            // Acceptance 2 (#15018): a failed send shows no error over the game;
-            // the thumb stays unmarked and can be tapped again.
+            votesByKey[k] = previousVote
+            voteErrorsByKey[k] = DailyGameCopy12619.cardRatingNotSaved
         }
     }
 
@@ -241,6 +242,9 @@ final class DailyGameCardRatingController15018: ObservableObject {
             return
         }
 
+        let previousReason = reasonsByKey[k]
+        reasonErrorsByKey[k] = nil
+        reasonsByKey[k] = reason
         sendingReasonKeys.insert(k)
         defer { sendingReasonKeys.remove(k) }
 
@@ -254,9 +258,9 @@ final class DailyGameCardRatingController15018: ObservableObject {
         do {
             _ = try await submitter(request)
             store.saveReason(reason, day: day, cardId: cardId)
-            reasonsByKey[k] = reason
         } catch {
-            // Failed reason send leaves choices unmarked and tappable with no error over the game.
+            reasonsByKey[k] = previousReason
+            reasonErrorsByKey[k] = DailyGameCopy12619.cardRatingNotSaved
         }
     }
 }
