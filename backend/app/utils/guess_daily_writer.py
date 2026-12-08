@@ -51,8 +51,10 @@ from app.utils.guess_daily import (
     _read_outcome_percent,
     build_daily_pack,
     load_daily_schedule,
+    leader_prompt_is_valid,
     resolve_card_from_markets,
     today_pt,
+    versus_prompt_is_valid,
 )
 
 logger = logging.getLogger(__name__)
@@ -1453,6 +1455,10 @@ def validate_written_card(
         return _reject("copy_too_long")
     if kind in ("side", "four", "chance") and _prompt_is_question(prompt):
         return _reject("statement_is_a_question")
+    if kind == "leader" and not leader_prompt_is_valid(prompt):
+        return _reject("leader_prompt_wrong_form")
+    if kind == "versus" and not versus_prompt_is_valid(prompt):
+        return _reject("versus_prompt_wrong_form")
 
     for txt in _all_card_strings(template):
         if has_banned_reader_language(txt):
@@ -1886,9 +1892,12 @@ def _build_writer_messages(
             'Write ONLY "medium" step cards: write ALL `count_requested` cards (5 primary + 2 spares = 7 on first call; '
             '4 `"four"` cards with `source {market_id, outcome_name}` '
             'and 3 `"leader"` cards with top-level `market_id` + 4 distinct `options` from that market). '
+            'Every `"leader"` `prompt` MUST ask which option is most likely (using `"most likely"`, `"likeliest"`, '
+            '`"the highest chance"`, or `"the best chance"`), never which one happens — e.g. '
+            '`"Which of these teams is most likely to win the 2027 cup?"`. '
             'Examples: '
             '{"kind":"four","topic":"Odd stuff","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"📈","extras":["📊","💼"],"source":{"market_id":1,"outcome_name":"Yes"}} '
-            'or {"kind":"leader","topic":"Sports","prompt":"...","short":"...","context":"One crisp sentence.","emoji":"🏆","market_id":4,"options":[{"outcome_name":"A","label":"...","short":"...","emoji":"🥇"},{"outcome_name":"B","label":"...","short":"...","emoji":"🥈"},{"outcome_name":"C","label":"...","short":"...","emoji":"🥉"},{"outcome_name":"D","label":"...","short":"...","emoji":"🏅"}]}.'
+            'or {"kind":"leader","topic":"Sports","prompt":"Which of these teams is most likely to win the 2027 cup?","short":"...","context":"One crisp sentence.","emoji":"🏆","market_id":4,"options":[{"outcome_name":"A","label":"...","short":"...","emoji":"🥇"},{"outcome_name":"B","label":"...","short":"...","emoji":"🥈"},{"outcome_name":"C","label":"...","short":"...","emoji":"🥉"},{"outcome_name":"D","label":"...","short":"...","emoji":"🏅"}]}.'
         ),
         "hard": (
             'Write ONLY "hard" step cards: write ALL `count_requested` `"chance"` cards (5 primary + 2 spares = 7 on first call; '

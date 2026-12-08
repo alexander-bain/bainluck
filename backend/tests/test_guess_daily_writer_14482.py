@@ -215,7 +215,7 @@ def _sample_written_cards(base_mid: int = 900000) -> list[dict]:
             "kind": "leader",
             "topic": "Odd stuff",
             "emoji": "🏛️",
-            "prompt": "Who leads next quarter's battery cost race?",
+            "prompt": "Which maker leads and has the best chance in next quarter's battery cost race?",
             "short": "Battery cost race leader",
             "context": "Cell makers post annual cost-per-kWh benchmarks in Q2.",
             "options": [
@@ -232,7 +232,7 @@ def _sample_written_cards(base_mid: int = 900000) -> list[dict]:
             "kind": "leader",
             "topic": "Stars",
             "emoji": "🏆",
-            "prompt": "Who leads best picture frontrunners this week?",
+            "prompt": "Which of these films is most likely to win best picture?",
             "short": "Best picture frontrunner",
             "context": "Critics groups announce early festival picks this month.",
             "options": [
@@ -1438,7 +1438,7 @@ async def test_pool_filter_blocks_dec3_eight_refusal_shapes_before_model():
         "kind": "leader",
         "topic": "Odd stuff",
         "emoji": "🏛️",
-        "prompt": "What will the Fed do at its December decision?",
+        "prompt": "Which Fed move is most likely at its December decision?",
         "short": "Fed December decision",
         "context": "Markets weigh odds ahead of December's policy meeting.",
         "market_id": 57574250,
@@ -1541,7 +1541,7 @@ def test_server_places_leader_and_versus_winner_regardless_of_written_order():
             "kind": "versus",
             "topic": "Stars",
             "emoji": "B",
-            "prompt": "V1",
+            "prompt": "Which is more likely?",
             "short": "V1",
             "context": "C",
             "options": [
@@ -1555,7 +1555,7 @@ def test_server_places_leader_and_versus_winner_regardless_of_written_order():
             "kind": "versus",
             "topic": "Sports",
             "emoji": "D",
-            "prompt": "V2",
+            "prompt": "Which is more likely?",
             "short": "V2",
             "context": "C",
             "options": [
@@ -1583,7 +1583,7 @@ def test_server_places_leader_and_versus_winner_regardless_of_written_order():
                 "kind": "leader",
                 "topic": topics[i % 3],
                 "emoji": "🏆",
-                "prompt": f"Who leads race {i}?",
+                "prompt": f"Which option is most likely to win race {i}?",
                 "short": f"Leader race {i}",
                 "context": "Weekly snapshot.",
                 "market_id": mid,
@@ -1802,3 +1802,95 @@ async def test_failed_night_reports_not_measured_instead_of_zero_and_one(monkeyp
     assert task_res["terminal"] == "failed"
     assert task_res["our_cards_count"] == "not measured"
     assert task_res["plain_restatement_share"] == "not measured"
+
+
+def test_writer_refuses_wrong_form_leader_and_versus_prompts_and_brief_teaches_714():
+    """Ruling 714 (#15174): writer brief/prompt teach most-likely leader form and validator refuses wrong form."""
+    from app.utils.guess_daily_writer import WRITER_BRIEF_PATH, _build_writer_messages
+
+    now = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
+    stamp = (now - timedelta(hours=1)).isoformat()
+    details = {
+        990001: _detail_for(
+            990001,
+            [("Alpha FC", 0.42), ("Beta FC", 0.28), ("Gamma FC", 0.16), ("Delta FC", 0.14)],
+            stamp=stamp,
+            name="2027 Cup winner",
+            resolution_date="2027-06-01T00:00:00+00:00",
+        ),
+        990002: _detail_for(
+            990002,
+            [("Yes", 0.61), ("No", 0.39)],
+            stamp=stamp,
+            name="Alpha event in 2027",
+            resolution_date="2027-06-01T00:00:00+00:00",
+        ),
+        990003: _detail_for(
+            990003,
+            [("Yes", 0.44), ("No", 0.56)],
+            stamp=stamp,
+            name="Beta event in 2027",
+            resolution_date="2027-06-01T00:00:00+00:00",
+        ),
+    }
+    bad_leader = {
+        "kind": "leader",
+        "topic": "Sports",
+        "emoji": "🏆",
+        "prompt": "Which of these teams wins the 2027 cup?",
+        "short": "2027 cup champion",
+        "context": "Thirty-two clubs enter the 2027 tournament in May.",
+        "market_id": 990001,
+        "options": [
+            {"outcome_name": "Alpha FC", "label": "Alpha FC", "short": "Alpha FC", "emoji": "🥇"},
+            {"outcome_name": "Beta FC", "label": "Beta FC", "short": "Beta FC", "emoji": "🥈"},
+            {"outcome_name": "Gamma FC", "label": "Gamma FC", "short": "Gamma FC", "emoji": "🥉"},
+            {"outcome_name": "Delta FC", "label": "Delta FC", "short": "Delta FC", "emoji": "🏅"},
+        ],
+    }
+    reasons_l: list[str] = []
+    assert not validate_written_card(
+        bad_leader,
+        expected_step="medium",
+        market_details=details,
+        reference_time=now,
+        day_seed="2026-12-09",
+        played_fps=set(),
+        reasons_out=reasons_l,
+    )
+    assert reasons_l == ["leader_prompt_wrong_form"]
+
+    bad_versus = {
+        "kind": "versus",
+        "topic": "Sports",
+        "emoji": "⚖️",
+        "prompt": "Which one happens first?",
+        "short": "Alpha vs Beta",
+        "context": "Both 2027 milestones settle on official results in June.",
+        "options": [
+            {"market_id": 990002, "outcome_name": "Yes", "label": "Alpha event happens in 2027", "short": "Alpha 2027", "emoji": "🅰️"},
+            {"market_id": 990003, "outcome_name": "Yes", "label": "Beta event happens in 2027", "short": "Beta 2027", "emoji": "🅱️"},
+        ],
+    }
+    reasons_v: list[str] = []
+    assert not validate_written_card(
+        bad_versus,
+        expected_step="easy",
+        market_details=details,
+        reference_time=now,
+        day_seed="2026-12-09",
+        played_fps=set(),
+        reasons_out=reasons_v,
+    )
+    assert reasons_v == ["versus_prompt_wrong_form"]
+
+    msgs = _build_writer_messages(
+        target_day=date(2026, 12, 9),
+        target_step="medium",
+        needed_count=7,
+        candidates=[],
+    )
+    sys_msg = msgs[0]["content"]
+    assert "Which of these teams is most likely to win the 2027 cup?" in sys_msg
+    brief_text = WRITER_BRIEF_PATH.read_text(encoding="utf-8")
+    assert "Which of these teams is most likely to win the 2027 cup?" in brief_text

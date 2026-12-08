@@ -151,7 +151,7 @@
             "emoji": "🏜️",
             "independent": false,
             "market_id": 68365233,
-            "prompt": "How big is Dune: Part Three’s opening weekend?",
+            "prompt": "Which range is most likely for Dune: Part Three’s opening weekend?",
             "short": "Dune: Part Three’s opening",
             "context": "Dune: Part Three opens in December, on the same weekend as Avengers: Doomsday.",
             "options": [
@@ -206,7 +206,7 @@
             "emoji": "⚽",
             "independent": false,
             "market_id": 59156924,
-            "prompt": "Who finishes as the Premier League’s top scorer?",
+            "prompt": "Who is most likely to finish as the Premier League’s top scorer?",
             "short": "Premier League top scorer",
             "context": "The season runs until May. The top scorer wins the Golden Boot.",
             "options": [
@@ -562,7 +562,7 @@
             "emoji": "🐺",
             "independent": false,
             "market_id": 70239581,
-            "prompt": "Which film wins the Golden Globe for best animated movie?",
+            "prompt": "Which film is most likely to win the Golden Globe for best animated movie?",
             "short": "Best animated movie",
             "context": "Wildwood comes from Laika, the studio that made Coraline. Hoppers is Pixar’s.",
             "options": [
@@ -617,7 +617,7 @@
             "emoji": "🎮",
             "independent": false,
             "market_id": 71652308,
-            "prompt": "Which video game’s music wins the Grammy?",
+            "prompt": "Which video game’s music is most likely to win the Grammy?",
             "short": "Grammy for video game music",
             "context": "The Grammys have had an award for video game music since 2023.",
             "options": [
@@ -1012,7 +1012,7 @@
             "emoji": "🌍",
             "independent": false,
             "market_id": 52755533,
-            "prompt": "Which country hosts the 2038 World Cup?",
+            "prompt": "Which country is most likely to host the 2038 World Cup?",
             "short": "The 2038 World Cup host",
             "context": "The 2030 World Cup is in Spain, Portugal and Morocco. The 2034 one is in Saudi Arabia.",
             "options": [
@@ -1049,7 +1049,7 @@
             "emoji": "📺",
             "independent": false,
             "market_id": 70239568,
-            "prompt": "Which show wins the Golden Globe for best TV comedy?",
+            "prompt": "Which show is most likely to win the Golden Globe for best TV comedy?",
             "short": "Best TV comedy",
             "context": "Hacks and The Bear have both won this award. The Golden Globes are handed out in January.",
             "options": [
@@ -1265,7 +1265,7 @@
             "emoji": "🏈",
             "independent": false,
             "market_id": 61470,
-            "prompt": "Who wins the Bear Bryant Award as college football’s coach of the year?",
+            "prompt": "Who is most likely to win the Bear Bryant Award as college football’s coach of the year?",
             "short": "Coach of the year",
             "context": "The award is named for Alabama’s Bear Bryant. It is handed out in January.",
             "options": [
@@ -1524,7 +1524,7 @@
             "emoji": "🏈",
             "independent": false,
             "market_id": 62368087,
-            "prompt": "Which division does the NFL’s MVP play in?",
+            "prompt": "Which division is the NFL’s MVP most likely to play in?",
             "short": "The MVP’s division",
             "context": "The AFC North is the Bengals, Ravens, Steelers and Browns. The MVP is named in February.",
             "options": [
@@ -1561,7 +1561,7 @@
             "emoji": "🎭",
             "independent": false,
             "market_id": 71652294,
-            "prompt": "Which cast album wins the Grammy for best musical theater album?",
+            "prompt": "Which cast album is most likely to win the Grammy for best musical theater album?",
             "short": "Best musical theater album",
             "context": "Cast recordings of stage musicals compete for this one. The Grammys are in February.",
             "options": [
@@ -1777,7 +1777,7 @@
             "emoji": "🥋",
             "independent": false,
             "market_id": 59693486,
-            "prompt": "Who holds the UFC featherweight title at the end of 2027?",
+            "prompt": "Who is most likely to hold the UFC featherweight title at the end of 2027?",
             "short": "The featherweight belt in 2027",
             "context": "Featherweights fight at 145 pounds. A belt can change hands at any title fight.",
             "options": [
@@ -2053,7 +2053,7 @@
             "emoji": "🏅",
             "independent": false,
             "market_id": 67804426,
-            "prompt": "Who is TIME’s Athlete of the Year?",
+            "prompt": "Who is most likely to be TIME’s Athlete of the Year?",
             "short": "TIME’s Athlete of the Year",
             "context": "TIME picks one every December. Caitlin Clark won in 2024.",
             "options": [
@@ -2090,7 +2090,7 @@
             "emoji": "🍸",
             "independent": false,
             "market_id": 70894050,
-            "prompt": "Who plays the female lead in the next James Bond film?",
+            "prompt": "Who is most likely to play the female lead in the next James Bond film?",
             "short": "The next Bond film’s female lead",
             "context": "Denis Villeneuve is directing the next Bond film, the first one made by Amazon.",
             "options": [
@@ -2306,7 +2306,7 @@
             "emoji": "🌍",
             "independent": false,
             "market_id": 70208637,
-            "prompt": "Which album wins the Grammy for best global music album?",
+            "prompt": "Which album is most likely to win the Grammy for best global music album?",
             "short": "Best global music album",
             "context": "The Grammys are handed out in February.",
             "options": [
@@ -2564,7 +2564,7 @@
             "emoji": "⚽",
             "independent": false,
             "market_id": 179,
-            "prompt": "Which club does Cristiano Ronaldo join next?",
+            "prompt": "Which club is Cristiano Ronaldo most likely to join next?",
             "short": "Ronaldo’s next club",
             "context": "Ronaldo turns 42 in February. He started his career at Sporting, in Lisbon.",
             "options": [
@@ -2601,7 +2601,7 @@
             "emoji": "🩺",
             "independent": false,
             "market_id": 70239565,
-            "prompt": "Which show wins the Golden Globe for best TV drama?",
+            "prompt": "Which show is most likely to win the Golden Globe for best TV drama?",
             "short": "Best TV drama",
             "context": "The Pitt is set in a Pittsburgh emergency room. The Golden Globes are handed out in January.",
             "options": [
@@ -2638,7 +2638,7 @@
             "emoji": "💿",
             "independent": false,
             "market_id": 71652277,
-            "prompt": "Which soundtrack wins the Grammy for best compilation soundtrack?",
+            "prompt": "Which soundtrack is most likely to win the Grammy for best compilation soundtrack?",
             "short": "Best soundtrack album",
             "context": "This one is for albums of songs from a movie or show. The Grammys are in February.",
             "options": [
@@ -2854,7 +2854,7 @@
             "emoji": "⚽",
             "independent": false,
             "market_id": 55674269,
-            "prompt": "Which club wins Mexico’s fall soccer championship?",
+            "prompt": "Which club is most likely to win Mexico’s fall soccer championship?",
             "short": "Mexico’s fall champion",
             "context": "Mexico’s top league crowns two champions a year. The fall final is in December.",
             "options": [
@@ -3130,7 +3130,7 @@
             "emoji": "🛡️",
             "independent": false,
             "market_id": 56933332,
-            "prompt": "Who is the NFL’s Defensive Rookie of the Year?",
+            "prompt": "Who is most likely to be the NFL’s Defensive Rookie of the Year?",
             "short": "Defensive Rookie of the Year",
             "context": "The award goes to the best first-year defender. It is handed out in February.",
             "options": [
@@ -3167,7 +3167,7 @@
             "emoji": "⭐",
             "independent": false,
             "market_id": 60607786,
-            "prompt": "Which team finishes first in the Champions League’s league phase?",
+            "prompt": "Which team is most likely to finish first in the Champions League’s league phase?",
             "short": "Top of the Champions League table",
             "context": "Thirty-six teams each play eight games. The league phase ends in January.",
             "options": [
@@ -3383,7 +3383,7 @@
             "emoji": "⚽",
             "independent": false,
             "market_id": 55674192,
-            "prompt": "Which club wins Mexico’s spring soccer championship?",
+            "prompt": "Which club is most likely to win Mexico’s spring soccer championship?",
             "short": "Mexico’s spring champion",
             "context": "Mexico’s top league crowns two champions a year, one in the fall and one in the spring.",
             "options": [
@@ -4146,7 +4146,7 @@
             "emoji": "🏀",
             "independent": false,
             "market_id": 20569230,
-            "prompt": "Which of these teams wins the 2027 NBA title?",
+            "prompt": "Which of these teams is most likely to win the 2027 NBA title?",
             "short": "The 2027 NBA champion",
             "context": "Thirty teams started the season. The Finals are in June 2027.",
             "options": [
@@ -4183,7 +4183,7 @@
             "emoji": "🍸",
             "independent": true,
             "market_id": 108263,
-            "prompt": "Which of these actresses is cast as a Bond girl in the next James Bond film?",
+            "prompt": "Which of these actresses is most likely to be cast as a Bond girl in the next James Bond film?",
             "short": "The next Bond girl",
             "context": "Denis Villeneuve, who made the Dune films, is directing the next James Bond film.",
             "options": [
@@ -4383,7 +4383,7 @@
             "emoji": "🏆",
             "independent": false,
             "market_id": 68948333,
-            "prompt": "Which of these teams wins the 2027 women’s college basketball national title?",
+            "prompt": "Which of these teams is most likely to win the 2027 women’s college basketball national title?",
             "short": "The 2027 women’s college basketball champion",
             "context": "Seventy-six teams make the tournament. It ends with the Final Four in April 2027.",
             "options": [
