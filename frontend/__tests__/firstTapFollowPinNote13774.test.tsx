@@ -81,8 +81,8 @@ describe("#13774 — first-tap Follow and Pin explanation notes", () => {
     });
   });
 
-  test("copy matches Decision 712: A word for word with no long dash", () => {
-    expect(FIRST_FOLLOW_NOTE).toBe("Following: more like this in Discover.");
+  test("copy matches Decision 720: A / Call 243 (Follow) and Decision 712: A (Pin) with no long dash", () => {
+    expect(FIRST_FOLLOW_NOTE).toBe("Following: always in My Stuff from now on.");
     expect(FIRST_PIN_NOTE).toBe("Pinned: it stays at the top of My Stuff.");
     for (const copy of [FIRST_FOLLOW_NOTE, FIRST_PIN_NOTE]) {
       expect(copy).not.toContain("\u2014");
