@@ -256,6 +256,17 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
     func testRendersFirstScreenAndPostResultStatesAt390DefaultAndAX5WithMadeUpNames() async throws {
         let outDir = Self.renderOutDir()
 
+        // 709: D/B — verify the sentence lays out via TextKit at default `.large` inside its 272pt
+        // column (on a 390pt screen) without an orphan word on the last line (>= 3 words).
+        let subtitleLines = Self.subtitleTextKitLines(width: 272)
+        XCTAssertEqual(subtitleLines.count, 3, "Expected three balanced lines at 390pt default: \(subtitleLines)")
+        let lastSubtitleWords = (subtitleLines.last ?? "").split(whereSeparator: \.isWhitespace)
+        XCTAssertGreaterThanOrEqual(
+            lastSubtitleWords.count,
+            3,
+            "Subtitle last line at 390pt must hold at least 3 words: '\(subtitleLines.last ?? "")' in \(subtitleLines)"
+        )
+
         // 1. Play first screen (390 default + AX5)
         let door = PlayDoorView14973(
             isPlayedToday: false,
@@ -264,7 +275,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             rodeoDestination: { Text("Rodeo") },
             showdownDestination: { Text("Showdown") }
         )
-        let doorLines = try Self.renderAndVerifyOCR(
+        try Self.renderAndVerifyOCR(
             NavigationStack { door },
             fileName: "first-run-play-door-390-light.png",
             width: 390,
@@ -280,15 +291,6 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 "Play today's game",
             ],
             forbidden: ["Just for fun", "Just a fun quiz", "The world thinks there's"]
-        )
-        let doorLastLine = try XCTUnwrap(
-            doorLines.first { $0.localizedCaseInsensitiveContains("know.") },
-            "Expected subtitle last line ending in 'know.': \(doorLines)"
-        )
-        XCTAssertGreaterThanOrEqual(
-            doorLastLine.split(whereSeparator: \.isWhitespace).count,
-            3,
-            "Subtitle last line at 390pt must hold at least 3 words: '\(doorLastLine)' in \(doorLines)"
         )
         try Self.renderAndVerifyOCR(
             NavigationStack { door },
@@ -314,7 +316,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             rodeoDestination: { Text("Rodeo") },
             showdownDestination: { Text("Showdown") }
         )
-        let examplesDoorLines = try Self.renderAndVerifyOCR(
+        try Self.renderAndVerifyOCR(
             NavigationStack { doorWithExamples },
             fileName: "first-run-play-door-examples-390-light.png",
             width: 390,
@@ -338,15 +340,6 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 "A free daily guessing game",
             ],
             forbidden: ["Just for fun", "Just a fun quiz"]
-        )
-        let examplesLastLine = try XCTUnwrap(
-            examplesDoorLines.first { $0.localizedCaseInsensitiveContains("know.") },
-            "Expected subtitle last line ending in 'know.': \(examplesDoorLines)"
-        )
-        XCTAssertGreaterThanOrEqual(
-            examplesLastLine.split(whereSeparator: \.isWhitespace).count,
-            3,
-            "Subtitle last line at 390pt must hold at least 3 words: '\(examplesLastLine)' in \(examplesDoorLines)"
         )
         try Self.renderAndVerifyOCR(
             NavigationStack { doorWithExamples },
@@ -1123,7 +1116,31 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         return accessibilityElement(identifiedBy: target, matchingButtonLabel: labelToken, in: host)
     }
 
-    @discardableResult
+    private static func subtitleTextKitLines(width: CGFloat) -> [String] {
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        let storage = NSTextStorage(
+            string: PlayDoorCopy14973.subtitle,
+            attributes: [.font: font]
+        )
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        let layoutManager = NSLayoutManager()
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        let fullGlyphRange = layoutManager.glyphRange(for: container)
+        var lines: [String] = []
+        let nsText = PlayDoorCopy14973.subtitle as NSString
+        layoutManager.enumerateLineFragments(forGlyphRange: fullGlyphRange) { _, _, _, glyphRange, _ in
+            let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            let line = nsText.substring(with: charRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !line.isEmpty {
+                lines.append(line)
+            }
+        }
+        return lines
+    }
+
     private static func renderAndVerifyOCR<V: View>(
         _ view: V,
         fileName: String,
@@ -1134,7 +1151,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         expected: [String],
         expectedAccessibility: [String] = [],
         forbidden: [String]
-    ) throws -> [String] {
+    ) throws {
         let windowHeight = min(height, 2200)
         let (host, window) = try mountWindow(view, width: width, height: windowHeight, dynamicType: dynamicType)
         defer {
@@ -1246,7 +1263,6 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             .replacingOccurrences(of: "The world thinks there's...", with: "")
             .replacingOccurrences(of: "The world thinks there's…", with: "")
         XCTAssertFalse(normalizedForTruncation.contains("…") || normalizedForTruncation.contains("..."), "Truncation in \(fileName): \(joined)")
-        return lines
     }
 
     private static func makeFinishedEdition() throws -> DailyGameEdition12619 {
