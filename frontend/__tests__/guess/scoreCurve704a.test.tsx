@@ -91,9 +91,10 @@ describe("704: A / Call 224 score curve card", () => {
     const youLabel = host.querySelector('[data-testid="score-curve-you-label"]');
 
     expect(card).not.toBeNull();
-    expect(headline?.textContent).toBe("You beat 83% of 10,000 random games");
+    expect(headline?.textContent).toBe("Pure Luck played today's game 10,000 times. It beat your score 1,000 times.");
     expect(card?.textContent).not.toContain("Score curve");
-    expect(card?.textContent).not.toContain("Pure Luck");
+    expect(card?.textContent).not.toContain("%");
+    expect((card?.textContent ?? "").toLowerCase()).not.toContain("random");
     expect(youLabel?.textContent).toBe("You · 89");
     expect(poly?.tagName.toLowerCase()).toBe("polyline");
     expect(ticks?.className).toContain("text-text-primary");
@@ -175,10 +176,10 @@ describe("704: A / Call 224 score curve card", () => {
       "You beat 100% of today's players",
     );
 
-    // 10,000 random games are never altered even if excludedOwnScore matches a bucket.
+    // 10,000 Pure Luck games are never altered even if excludedOwnScore matches a bucket.
     const randomSummary = summarizeScoreCurve(RANDOM_CURVE, 89, 89);
     expect(randomSummary?.beatPercent).toBe(83);
-    expect(randomSummary?.headline).toBe("You beat 83% of 10,000 random games");
+    expect(randomSummary?.headline).toBe("Pure Luck played today's game 10,000 times. It beat your score 1,000 times.");
 
     // Sole player whose own game was the only score hides cleanly.
     const soleCurve: ScoreCurve = { ...thirtyPlayerCurve, sample_count: 1, player_count: 1, player_counts: { "72": 1 } };

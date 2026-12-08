@@ -65,6 +65,20 @@ from app.utils.owner_card_ratings import owner_card_rating_for_statement
 logger = logging.getLogger(__name__)
 
 RODEO_REFRESH_WALL_BUDGET_S: float = 90.0
+RODEO_REFRESH_SOFT_LIMIT_S: float = 120.0
+RODEO_WRITER_CALL_TIMEOUT_S: float = 45.0
+RODEO_REFRESH_SAVE_RESERVE_S: float = 10.0
+
+
+def rodeo_latest_call_start_s(
+    *,
+    wall_budget_s: float = RODEO_REFRESH_WALL_BUDGET_S,
+    soft_limit_s: float = RODEO_REFRESH_SOFT_LIMIT_S,
+    call_timeout_s: float = RODEO_WRITER_CALL_TIMEOUT_S,
+    save_reserve_s: float = RODEO_REFRESH_SAVE_RESERVE_S,
+) -> float:
+    """Latest elapsed seconds at which a Rodeo writer model call may start."""
+    return min(wall_budget_s, max(0.0, soft_limit_s - call_timeout_s - save_reserve_s))
 RODEO_NEXT_RUN_WINDOW: timedelta = timedelta(hours=2)
 RODEO_WRITER_MAX_OUTPUT_TOKENS: int = 4096
 DAILY_STOCK_TAG_SOURCE = "daily_stock"
@@ -666,6 +680,9 @@ async def refresh_guess_rodeo_cards_bank(
     max_new_cards: int = RODEO_MAX_NEW_CARDS_PER_RUN,
     market_scan_limit: int = 1500,
     wall_budget_s: float = RODEO_REFRESH_WALL_BUDGET_S,
+    soft_limit_s: float = RODEO_REFRESH_SOFT_LIMIT_S,
+    call_timeout_s: float = RODEO_WRITER_CALL_TIMEOUT_S,
+    save_reserve_s: float = RODEO_REFRESH_SAVE_RESERVE_S,
     monotonic: Callable[[], float] = time.monotonic,
     stock_cards: Optional[Sequence[Mapping[str, Any]]] = None,
     schedule_path: Optional[Path] = None,
@@ -1298,8 +1315,14 @@ async def refresh_guess_rodeo_cards_bank(
     soft_limit_hit = False
 
     if client is not None and new_queue:
+        latest_call_start_s = rodeo_latest_call_start_s(
+            wall_budget_s=wall_budget_s,
+            soft_limit_s=soft_limit_s,
+            call_timeout_s=call_timeout_s,
+            save_reserve_s=save_reserve_s,
+        )
         for cand in new_queue:
-            if (monotonic() - started_mono) >= wall_budget_s:
+            if (monotonic() - started_mono) >= latest_call_start_s:
                 budget_exhausted = True
                 break
             topic = cand["topic"]
@@ -1324,6 +1347,8 @@ async def refresh_guess_rodeo_cards_bank(
                     temperature=0.1,
                     messages=[{"role": "user", "content": prompt_text}],
                     response_format={"type": "json_object"},
+                    timeout=call_timeout_s,
+                    max_retries=0,
                 )
                 content = _extract_response_text(result.response) or "{}"
                 card_prompt, card_sub, sub_sources, is_skip, skip_reason = _parse_writer_proposal(content)

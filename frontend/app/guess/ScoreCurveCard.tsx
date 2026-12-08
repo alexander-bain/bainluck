@@ -63,12 +63,14 @@ export function summarizeScoreCurve(
 
   let total = 0;
   let strictlyLower = 0;
+  let strictlyHigher = 0;
   let minScore = entries[0][0];
   let maxScore = entries[0][0];
 
   for (const [score, count] of entries) {
     total += count;
     if (score < playerScore) strictlyLower += count;
+    if (score > playerScore) strictlyHigher += count;
     if (score < minScore) minScore = score;
     if (score > maxScore) maxScore = score;
   }
@@ -78,11 +80,22 @@ export function summarizeScoreCurve(
   const rawPct = Math.floor((strictlyLower / total) * 100);
   const beatPercent = strictlyLower === total ? 100 : Math.min(99, rawPct);
 
-  const sampleLabel =
+  // Ruling 715: A (#15176): Pure Luck reports beat counts ("strictly higher" only, no tie, no '%' or 'random').
+  const headline =
     source === "players"
-      ? "today's players"
-      : `${(scoreCurve.random_games_count > 0 ? scoreCurve.random_games_count : total).toLocaleString("en-US")} random games`;
-  const headline = `You beat ${beatPercent}% of ${sampleLabel}`;
+      ? `You beat ${beatPercent}% of today's players`
+      : (() => {
+          const gamesCount = (
+            scoreCurve.random_games_count > 0 ? scoreCurve.random_games_count : total
+          ).toLocaleString("en-US");
+          if (strictlyHigher === 0) {
+            return `Pure Luck played today's game ${gamesCount} times. It never beat your score.`;
+          }
+          if (strictlyHigher === 1) {
+            return `Pure Luck played today's game ${gamesCount} times. It beat your score once.`;
+          }
+          return `Pure Luck played today's game ${gamesCount} times. It beat your score ${strictlyHigher.toLocaleString("en-US")} times.`;
+        })();
 
   const domainMinScore = Math.min(minScore, playerScore);
   const domainMaxScore = Math.max(maxScore, playerScore);
