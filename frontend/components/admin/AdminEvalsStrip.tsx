@@ -397,8 +397,57 @@ const FUNNEL_STEP_LABEL: Record<string, string> = {
   opened_within_week: "Within week",
 };
 
-/** Anonymous daily new-person funnel counts grouped by door (#14566, 608: A). */
+type CampaignShareDenominator = "arrived" | "d1_finishers" | "reminders";
+
+const CAMPAIGN_TABLE_COLUMNS: readonly {
+  step: string;
+  label: string;
+  denominator: CampaignShareDenominator;
+}[] = [
+  { step: "arrived", label: "Arrived", denominator: "arrived" },
+  { step: "first_card_answered", label: "First card", denominator: "arrived" },
+  { step: "easy_finished", label: "Finished 5", denominator: "arrived" },
+  { step: "all_fifteen_finished", label: "Finished 15", denominator: "arrived" },
+  { step: "invite_sent", label: "Invite sent", denominator: "arrived" },
+  { step: "opened_next_day", label: "Back next day", denominator: "arrived" },
+  {
+    step: "back_after_all_fifteen_finished",
+    label: "Back next day, of day-one finishers",
+    denominator: "d1_finishers",
+  },
+  { step: "opened_within_week", label: "Back in week", denominator: "arrived" },
+  { step: "reminder_yes", label: "Reminder yes", denominator: "reminders" },
+  { step: "account_yes", label: "Account yes", denominator: "arrived" },
+];
+
+const CAMPAIGN_SUM_STEPS: readonly string[] = [
+  ...CAMPAIGN_TABLE_COLUMNS.map((c) => c.step),
+  "d1_all_fifteen_finished",
+  "reminder_no",
+];
+
+function formatSharePercent(value: number, denominator: number): string {
+  if (denominator <= 0) return "—";
+  return `${Math.round((value / denominator) * 100)}%`;
+}
+
+function campaignColumnDenominator(
+  counts: Record<string, number>,
+  mode: CampaignShareDenominator
+): number {
+  if (mode === "d1_finishers") return counts.d1_all_fifteen_finished ?? 0;
+  if (mode === "reminders") return (counts.reminder_yes ?? 0) + (counts.reminder_no ?? 0);
+  return counts.arrived ?? 0;
+}
+
+function formatFunnelRatio(numerator: number, denominator: number): string {
+  if (denominator <= 0) return "—";
+  return (numerator / denominator).toFixed(2);
+}
+
+/** Anonymous daily new-person funnel counts grouped by door and campaign (#14566, #15210, 608: A). */
 export function AdminFunnelSummarySection({ secret }: { secret: string }) {
+  const [selectedDoor, setSelectedDoor] = useState<string>("all");
   const { data, error, isLoading } = useSWR<FunnelSummaryInput>(
     ["admin-funnel-summary", secret],
     () => adminFetchJSON<FunnelSummaryInput>("/api/admin/funnel-summary?days=7", secret),
@@ -407,12 +456,51 @@ export function AdminFunnelSummarySection({ secret }: { secret: string }) {
 
   const steps = data?.steps ?? [];
   const doors = data?.doors ?? [];
+  const campaigns = data?.campaigns ?? [];
+
+  const activeCampaignRows = useMemo(() => {
+    const rows: { campaign: string; counts: Record<string, number> }[] = [];
+    for (const c of campaigns) {
+      const counts = selectedDoor === "all" ? c.totals : c.by_door?.[selectedDoor] ?? {};
+      const hasCount = Object.values(counts).some((v) => v > 0);
+      if (hasCount) {
+        rows.push({ campaign: c.campaign, counts });
+      }
+    }
+    return rows;
+  }, [campaigns, selectedDoor]);
+
+  const allCampaignCounts = useMemo(() => {
+    const totals: Record<string, number> = {};
+    for (const step of CAMPAIGN_SUM_STEPS) {
+      totals[step] = activeCampaignRows.reduce(
+        (sum, r) => sum + (r.counts[step] ?? 0),
+        0
+      );
+    }
+    return totals;
+  }, [activeCampaignRows]);
+
+  const inviteCampaignCounts =
+    activeCampaignRows.find((r) => r.campaign === "invite")?.counts ?? {};
+  const invitesPerFinisher = formatFunnelRatio(
+    allCampaignCounts.invite_sent ?? 0,
+    allCampaignCounts.all_fifteen_finished ?? 0
+  );
+  const arrivalsPerInvite = formatFunnelRatio(
+    inviteCampaignCounts.arrived ?? 0,
+    allCampaignCounts.invite_sent ?? 0
+  );
+  const newFinishersPerFinisher = formatFunnelRatio(
+    inviteCampaignCounts.all_fifteen_finished ?? 0,
+    allCampaignCounts.all_fifteen_finished ?? 0
+  );
 
   return (
     <section
       id="new-person-funnel"
       data-testid="admin-funnel-summary"
-      className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-2"
+      className="bg-surface-card rounded-xl border border-surface-border p-4 space-y-3"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-sm font-semibold text-text-primary">
@@ -430,6 +518,112 @@ export function AdminFunnelSummarySection({ secret }: { secret: string }) {
         <p className="text-xs text-text-secondary">
           Funnel counter table pending migration ({data.error ?? "table_missing"}).
         </p>
+      )}
+      {!isLoading && !error && data?.available && campaigns.length > 0 && (
+        <div data-testid="admin-funnel-campaigns" className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-text-primary">
+              By campaign ({data.window_days}d)
+            </span>
+            <label className="flex items-center gap-1.5 text-xs text-text-primary">
+              <span>Door</span>
+              <select
+                aria-label="Campaign door filter"
+                value={selectedDoor}
+                onChange={(e) => setSelectedDoor(e.target.value)}
+                className="rounded border border-surface-border bg-surface-elevated px-2 py-1 text-xs text-text-primary"
+              >
+                <option value="all">All doors</option>
+                {doors.map((d) => (
+                  <option key={d.door} value={d.door}>
+                    {FUNNEL_DOOR_LABEL[d.door] ?? `Door ${d.door}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {activeCampaignRows.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse text-text-primary">
+                <thead>
+                  <tr className="border-b border-surface-border text-text-primary">
+                    <th className="text-left py-2 pr-2 font-medium align-bottom whitespace-nowrap">
+                      Campaign
+                    </th>
+                    {CAMPAIGN_TABLE_COLUMNS.map((col) => (
+                      <th
+                        key={col.step}
+                        className="text-right py-2 px-1.5 font-medium align-bottom leading-tight max-w-[120px]"
+                      >
+                        {col.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {[
+                    ...activeCampaignRows,
+                    { campaign: "all", counts: allCampaignCounts },
+                  ].map((row) => {
+                    const isAll = row.campaign === "all";
+                    return (
+                      <tr
+                        key={row.campaign}
+                        data-campaign-row={row.campaign}
+                        className={
+                          isAll
+                            ? "border-t border-surface-border font-semibold bg-surface-elevated/40 text-text-primary"
+                            : "border-b border-surface-border/60 text-text-primary"
+                        }
+                      >
+                        <td className="py-1.5 pr-2 font-medium text-text-primary whitespace-nowrap">
+                          {row.campaign}
+                        </td>
+                        {CAMPAIGN_TABLE_COLUMNS.map((col) => {
+                          const count = row.counts[col.step] ?? 0;
+                          const denominator = campaignColumnDenominator(row.counts, col.denominator);
+                          return (
+                            <td
+                              key={`${row.campaign}-${col.step}`}
+                              className="py-1.5 px-1.5 text-right tabular-nums text-text-primary whitespace-nowrap"
+                            >
+                              {count.toLocaleString()} ({formatSharePercent(count, denominator)})
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="text-xs text-text-primary">No campaign counts for this door.</p>
+          )}
+          <div
+            data-testid="admin-funnel-campaign-ratios"
+            className="flex flex-wrap gap-x-6 gap-y-1 pt-1 text-xs text-text-primary"
+          >
+            <span>
+              Invites per finisher:{" "}
+              <strong className="font-semibold text-text-primary tabular-nums">
+                {invitesPerFinisher}
+              </strong>
+            </span>
+            <span>
+              Arrivals per invite:{" "}
+              <strong className="font-semibold text-text-primary tabular-nums">
+                {arrivalsPerInvite}
+              </strong>
+            </span>
+            <span>
+              New finishers per finisher:{" "}
+              <strong className="font-semibold text-text-primary tabular-nums">
+                {newFinishersPerFinisher}
+              </strong>
+            </span>
+          </div>
+        </div>
       )}
       {!isLoading && !error && data?.available && doors.length > 0 && (
         <div className="overflow-x-auto">
