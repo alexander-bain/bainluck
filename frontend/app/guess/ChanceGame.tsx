@@ -3217,7 +3217,7 @@ export default function ChanceGame({
         )
       : "";
     return (
-      <div className="px-1 pb-4">
+      <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
         <div className="mx-auto max-w-md space-y-2">
           {boardError && (
             <BoardErrorBanner

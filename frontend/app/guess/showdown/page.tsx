@@ -361,7 +361,7 @@ export default function ShowdownPage() {
   useEngagementTime({ pageType: "guess" });
 
   return (
-    <div className="px-1 pb-8">
+    <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-8">
       <div className="mx-auto max-w-md space-y-4">
         <div className="pt-4 text-center">
           <h1 className="text-3xl font-black text-text-primary">Oddly Fun Showdown</h1>
