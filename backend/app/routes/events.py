@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager, suppress
 logger = logging.getLogger(__name__)
 from copy import copy as shallow_copy, deepcopy
 from dataclasses import dataclass, field, fields as dataclass_fields, replace as dataclass_replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 from typing import Annotated, Any, Optional, Sequence
@@ -1161,6 +1161,9 @@ def _search_same_question_as_a_kept_card(market, withheld, kept: list) -> bool:
     A row whose facts cannot be built is left out of the comparison and kept
     (gotcha 42) — it is not appended, so it cannot fold a later row either.
     """
+    if _search_next_team_close_date(market) is not None:
+        return False
+
     from app.utils.discover_bundles import fold_same_question_cards
 
     try:
@@ -1219,13 +1222,40 @@ def _search_ladder_key(market) -> Optional[str]:
     return "ladder:" + _SEARCH_LADDER_LINE.sub(r"\1#", name.lower())
 
 
+_SEARCH_NEXT_TEAM_TITLE = re.compile(r"\w['’]?\s+next\s+team\s*[?!]?\s*$", re.I)
+
+
+def _search_next_team_close_date(market) -> date | None:
+    """The published close date for an open, one-winner next-team field."""
+    if (
+        getattr(market, "market_type", None) != "field"
+        or getattr(market, "mutually_exclusive", None) is not True
+        or getattr(market, "status", None) not in ("open", "active")
+        or not _SEARCH_NEXT_TEAM_TITLE.search(futures_reader_name(market) or "")
+    ):
+        return None
+    close = getattr(market, "resolution_date", None)
+    if getattr(close, "tzinfo", None) is None:
+        return None
+    return close.astimezone(ZoneInfo(_EASTERN_TZ_NAME)).date()
+
+
+def _search_futures_reader_name(market) -> str | None:
+    name = futures_reader_name(market)
+    close = _search_next_team_close_date(market)
+    if close is None:
+        return name
+    return f"{name.rstrip(' ?!')} (closes {close:%b} {close.day}, {close.year})"
+
+
 def _admit_search_future(
     market, seen_keys: set, kept_sources_by_question: dict, kept_boards: list
 ) -> bool:
     """The search page's per-row dedup decision, and its bookkeeping.
 
-    False = drop the row: its tiered key is already on the page (the rule since
-    #993/#1769), or it is another venue's copy of a question already kept
+    A dated next-team field repeats only within its venue and close date.
+    For other markets, False = drop the row: its tiered key is already on the
+    page (the rule since #993/#1769), or it is another venue's copy of a question already kept
     (#8378), or another series of one race (#8410), or another rung of an O/U
     ladder already kept (#8628), or another venue's paraphrase of a kept board
     with the same field (#8843), or another venue's board for the same award race
@@ -1235,6 +1265,16 @@ def _admit_search_future(
     required, not defaulted, for the same reason.
     """
     dkey = _normalize_futures_dedup_key(market)
+    close = _search_next_team_close_date(market)
+    if close is not None:
+        # #14658: the same player and team field can have different cutoffs and
+        # rules about staying with the current team. Only the verified pair
+        # resolver can prove that two venues' boards belong together.
+        key = f"{dkey}:next-team:{market.source}:{close.isoformat()}"
+        first = key not in seen_keys
+        seen_keys.add(key)
+        return first
+
     lkey = _search_ladder_key(market)
     if (
         dkey in seen_keys
@@ -15368,6 +15408,7 @@ async def search_events(
         m.id: _format_futures_for_search(
             m, _withheld_by_market.get(m.id), query_terms=expanded,  # #8842
             verified=_verified_by_id.get(m.id),
+            include_next_team_close=True,
         )
         for m in (*deduped_futures, *futures_markets)
     }
@@ -18360,7 +18401,7 @@ async def typeahead_search(
             # reader meet `Pro Football` first and `NFL` second, for one market.
             # Display only; `_ta_market_facts` above still carries the raw name,
             # so ranking and the club-name repair are unaffected.
-            "text": rewrite_venue_league_vocabulary(futures_reader_name(market)),
+            "text": rewrite_venue_league_vocabulary(_search_futures_reader_name(market)),
             "market_id": market.id,
             "market_tier": market.market_tier,
             "market_type_label": label or market.market_type or "Market",
@@ -46766,6 +46807,8 @@ def _format_futures_for_search(
     withheld: Optional[set[int]] = None,
     query_terms: Optional[list[tuple[str, str | None]]] = None,
     verified=None,
+    *,
+    include_next_team_close: bool = False,
 ) -> dict:
     """Format a futures market for search results (answer-first, #23-normalized).
 
@@ -46819,6 +46862,11 @@ def _format_futures_for_search(
     # single-pass win (filter once, hand the same list to both call sites) is
     # latency's under notice 41 and is named in #5516's remainder.
     real_count = len(_search_surviving_legs(market))
+    display_name = getattr(verified, "canonical_market_name", None) or (
+        _search_futures_reader_name(market)
+        if include_next_team_close
+        else futures_reader_name(market)
+    )
 
     _TIER_LABELS_SEARCH = {1: "Championship", 2: "Conference", 3: "Award", 4: "Division", 5: "Prop"}
     return {
@@ -46845,9 +46893,7 @@ def _format_futures_for_search(
         # cleaner's four blank-template rules have never reached this card and
         # still do not. Applied to THIS output only: the dedup, family and
         # eligibility steps upstream read `market.name`.
-        "name": rewrite_question_colon_display(rewrite_venue_league_vocabulary(
-            getattr(verified, "canonical_market_name", None) or futures_reader_name(market)
-        )),
+        "name": rewrite_question_colon_display(rewrite_venue_league_vocabulary(display_name)),
         "sport": market.sport.key if market.sport else None,
         # #6444: the FUTURES arm of the same search response Alex photographed.
         # #5657 fixed the facet chips and the events arm; `GET /api/events/
