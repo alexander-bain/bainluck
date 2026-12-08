@@ -1397,6 +1397,18 @@ async def test_rodeo_route_default_stock_only_all_param_and_cleared_flag(monkeyp
     from app.services.database import get_db
 
     now = datetime(2026, 12, 6, 22, 0, tzinfo=timezone.utc)
+
+    # The route reads the bank module's own clock and drops any outcome older
+    # than MAX_OUTCOME_AGE (48 hours). These rows are stamped at the fixed
+    # ``now`` above, so the route must be asked at that same moment, or the
+    # test starts answering 503 forty-eight hours after that date (it did, at
+    # 2026-12-08 22:00 UTC). Same freeze as the sibling route test above.
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(bank_mod, "datetime", _FrozenDatetime)
     db, sync_db = _make_session()
     try:
         _seed_market(
@@ -2190,3 +2202,28 @@ def test_rodeo_soft_limit_constant_matches_celery_task_and_fits_call_plus_reserv
         + bank_mod.RODEO_REFRESH_SAVE_RESERVE_S
         <= task_soft_limit
     )
+
+
+def test_every_test_here_that_asks_the_rodeo_route_freezes_the_bank_clock():
+    """Class guard for the Dec 8 2026 red: rows stamped at a fixed date + a route on the real clock.
+
+    Any test in this file that requests the Rodeo cards route must freeze
+    ``bank_mod.datetime`` (the route's clock), or it passes only until its
+    fixed date is 48 hours old and then fails on every branch at once.
+    """
+    import ast
+    from pathlib import Path
+
+    source = Path(__file__).read_text(encoding="utf-8")
+    route = "/api/guess/" + "rodeo/cards"
+    freeze = 'monkeypatch.setattr(bank_mod, "datetime"'
+    unpinned = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not node.name.startswith("test_"):
+            continue
+        body = ast.get_source_segment(source, node) or ""
+        if route in body and freeze not in body:
+            unpinned.append(node.name)
+    assert unpinned == []

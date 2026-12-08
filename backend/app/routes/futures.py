@@ -2053,6 +2053,7 @@ async def browse_futures(
     from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
     from app.utils.futures_liveness import leg_is_graded
     from app.utils.futures_source_mark import mark_futures_card_rows
+    from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
         drop_dominant_field_outcomes,
         drop_incoherent_ladder_outcomes,
@@ -2231,7 +2232,7 @@ async def browse_futures(
         mark_futures_card_rows(project_dated_trade_market(market, withheld), top3)
         items.append({
             "id": market.id,
-            "name": market.name,
+            "name": rewrite_playoff_round_shorthand(market.name),
             "llm_sport_category": correct_rate_decision_category(
                 market.name, market.llm_sport_category
             ),
@@ -6244,6 +6245,7 @@ def _apply_verified_title_to_detail(
     requested row's provenance. Badges are renumbered by the canonical
     `assign_display_ranks`, because the client sorts on the value it is given.
     """
+    from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
         assign_display_ranks, encode_one_cent_kalshi_bounds, normalize_display_probs,
     )
@@ -10970,6 +10972,7 @@ async def get_futures_history(
     # two-scale defect above, re-entering through four doors the comment above
     # said were closed. The union is composed in one place so this route cannot
     # disagree with the page about which rows are refused.
+    from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
         board_uses_scaled_display,
         display_field_is_complete,
@@ -12505,6 +12508,88 @@ def _lone_market_page_quote(
     return None
 
 
+def _parse_board_timestamp(value: object) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    elif isinstance(value, datetime):
+        parsed = value
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _normalize_open_threshold_board_rungs(
+    outcomes: list[dict],
+    *,
+    market_status: str | None,
+    market_name: str | None,
+    now: datetime | None = None,
+) -> tuple[list[dict], int, bool]:
+    """Normalize ungraded flags and drop >1d unpriced undecided rungs on open boards."""
+    if market_status != "open":
+        return outcomes, 0, False
+    from app.utils.ladder_monotonicity import cumulative_outcome_ladder
+
+    if cumulative_outcome_ladder(outcomes, dates=False, question=market_name) is None:
+        return outcomes, 0, False
+
+    for row in outcomes:
+        if row.get("is_winner") is False and row.get("resolution_source") is None:
+            row["is_winner"] = None
+
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=1)
+    fresh_or_priced = [
+        row
+        for row in outcomes
+        if not (
+            row.get("is_winner") is None
+            and row.get("probability") is None
+            and (stamp := _parse_board_timestamp(row.get("last_updated"))) is not None
+            and stamp < cutoff
+        )
+    ]
+    dropped = 0
+    if fresh_or_priced and len(fresh_or_priced) < len(outcomes):
+        dropped = len(outcomes) - len(fresh_or_priced)
+        outcomes = fresh_or_priced
+    return outcomes, dropped, True
+
+
+def _order_open_threshold_board_rungs(
+    outcomes: list[dict],
+    *,
+    is_threshold_board: bool,
+    market_name: str | None,
+    withheld_ids: set[int] | None = None,
+) -> list[dict]:
+    """Order open threshold-board rungs low-to-high, sinking withheld rows last."""
+    if not is_threshold_board:
+        return outcomes
+    from app.utils.ladder_monotonicity import cumulative_outcome_ladder
+
+    reordered = cumulative_outcome_ladder(outcomes, dates=False, question=market_name)
+    if reordered is None:
+        return outcomes
+    ordered = [row for _, row in reordered[0]]
+    if withheld_ids:
+        return [
+            row for row in ordered if row["id"] not in withheld_ids
+        ] + [
+            row for row in ordered if row["id"] in withheld_ids
+        ]
+    return ordered
+
+
 def _format_market_detail(
     market: FuturesMarket,
     bookmakers: list[str] = None,
@@ -12546,6 +12631,7 @@ def _format_market_detail(
         board_touched_at,
         unobserved_board_keys,
     )
+    from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
         assign_display_ranks,
         is_field_outcome,
@@ -12896,6 +12982,7 @@ def _format_market_detail(
         }
         for o in sorted_outcomes
     ]
+    _board_status = getattr(market, "status", None)
 
     # 🔴 #7274 — ONE DIVISOR RULE, OR THE CARD AND THIS PAGE PRINT TWO NUMBERS
     # FOR ONE LEG.
@@ -12975,6 +13062,14 @@ def _format_market_detail(
             if live_rungs:
                 expired_rungs_dropped = len(outcomes) - len(live_rungs)
                 outcomes = live_rungs
+
+    outcomes, stale_unpriced_rungs_dropped, is_threshold_board = (
+        _normalize_open_threshold_board_rungs(
+            outcomes,
+            market_status=_board_status,
+            market_name=getattr(market, "name", None),
+        )
+    )
 
     # #5611/#5876: a price no book and no trade supports — and a Polymarket
     # midpoint the newest trade refutes — are not published. The rules and
@@ -13056,7 +13151,6 @@ def _format_market_detail(
     # mutually-exclusive boards: 758 carry at least one such leg, 100 of those
     # are squeezed today and change what a reader sees (48 stop being squeezed
     # at all, 52 are squeezed less), and 0 have every leg stale.
-    _board_status = getattr(market, "status", None)
     _board_verdict = _board_has_a_verdict(sorted_outcomes)
 
     stale_outcome_ids: set[int] = set()
@@ -13456,7 +13550,10 @@ def _format_market_detail(
     # expiry drop feed this would invent a breadcrumb on a river-level market.
     # The identity answer stays bit-identical to the one served before #7274.
     concept_outcome_count = len(outcomes) + (
-        len(eliminated) + expired_rungs_dropped + raw_dominant_dropped
+        len(eliminated)
+        + expired_rungs_dropped
+        + stale_unpriced_rungs_dropped
+        + raw_dominant_dropped
     )
 
     # #4253: a single-winner field cannot have five different winners. Measured
@@ -13557,6 +13654,12 @@ def _format_market_detail(
         for row in outcomes:
             if is_grammy_tie(row["name"]):
                 row["name"] = GRAMMY_TIE_LABEL
+    outcomes = _order_open_threshold_board_rungs(
+        outcomes,
+        is_threshold_board=is_threshold_board,
+        market_name=getattr(market, "name", None),
+        withheld_ids=withheld,
+    )
     assign_display_ranks(outcomes)
     if eliminated:
         append_grammy_out_rows(outcomes, eliminated)
@@ -14010,19 +14113,39 @@ async def get_group(
                     or o.name
                 ),
                 "probability": probability,
-                "american_odds": probability_to_american(probability) if probability and 0 < probability < 1 and trade is None else None,
+                "american_odds": (
+                    probability_to_american(probability)
+                    if probability is not None and 0 < probability < 1 and trade is None
+                    else None
+                ),
+                "is_winner": getattr(o, "is_winner", None),
+                "resolution_source": o.resolution_source,
                 "market_id": m.id,
                 "source": m.source,
                 "last_updated": observed_at.isoformat() if observed_at else None,
                 "observed_at": observed_at.isoformat() if observed_at else None,
             }
-            if o.id in withheld:
-                # Keyed on presence so the refusal covers any price field this
-                # payload gains later, the way the detail arm's does.
-                for field in WITHHELD_PRICE_FIELDS:
-                    if field in od:
-                        od[field] = None
             outcomes.append(od)
+
+        outcomes, _, is_threshold_board = _normalize_open_threshold_board_rungs(
+            outcomes,
+            market_status=getattr(m, "status", None),
+            market_name=getattr(m, "name", None),
+        )
+        if withheld:
+            for od in outcomes:
+                if od["id"] in withheld:
+                    # Keyed on presence so the refusal covers any price field this
+                    # payload gains later, the way the detail arm's does.
+                    for field in WITHHELD_PRICE_FIELDS:
+                        if field in od:
+                            od[field] = None
+        outcomes = _order_open_threshold_board_rungs(
+            outcomes,
+            is_threshold_board=is_threshold_board,
+            market_name=getattr(m, "name", None),
+            withheld_ids=withheld,
+        )
 
         # #11942: keep every outcome on the market row in `markets`, and refuse
         # feeding `detect_threshold_groups` when this open market's cumulative
