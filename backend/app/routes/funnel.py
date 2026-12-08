@@ -33,7 +33,17 @@ logger = logging.getLogger(__name__)
 _PT_TZ = ZoneInfo("America/Los_Angeles")
 
 FUNNEL_DOORS: Tuple[str, ...] = ("G", "S", "E")
-FUNNEL_CAMPAIGNS: Tuple[str, ...] = ("family", "friends", "post1", "post2", "none")
+FUNNEL_CAMPAIGN_SLOTS: Tuple[str, ...] = tuple(f"m{i:02d}" for i in range(1, 41))
+FUNNEL_CAMPAIGNS: Tuple[str, ...] = (
+    "family",
+    "friends",
+    "post1",
+    "post2",
+    "test",
+    "invite",
+    *FUNNEL_CAMPAIGN_SLOTS,
+    "none",
+)
 ALLOWED_FUNNEL_CAMPAIGNS = frozenset(FUNNEL_CAMPAIGNS)
 DEFAULT_FUNNEL_CAMPAIGN = "none"
 FUNNEL_STEPS: Tuple[str, ...] = (
@@ -337,6 +347,12 @@ async def get_funnel_summary(
     by_campaign_totals: Dict[str, Dict[str, int]] = {
         campaign: {step: 0 for step in FUNNEL_STEPS} for campaign in FUNNEL_CAMPAIGNS
     }
+    by_campaign_door_totals: Dict[str, Dict[str, Dict[str, int]]] = {
+        campaign: {
+            door: {step: 0 for step in FUNNEL_STEPS} for door in FUNNEL_DOORS
+        }
+        for campaign in FUNNEL_CAMPAIGNS
+    }
 
     for row in rows:
         if row.door not in by_door_day_step or row.step not in FUNNEL_STEPS:
@@ -349,6 +365,9 @@ async def get_funnel_summary(
         campaign_key = row.campaign if row.campaign in by_campaign_totals else DEFAULT_FUNNEL_CAMPAIGN
         by_campaign_totals[campaign_key][row.step] = (
             by_campaign_totals[campaign_key].get(row.step, 0) + value
+        )
+        by_campaign_door_totals[campaign_key][row.door][row.step] = (
+            by_campaign_door_totals[campaign_key][row.door].get(row.step, 0) + value
         )
 
     doors_payload = [
@@ -369,8 +388,10 @@ async def get_funnel_summary(
         {
             "campaign": campaign,
             "totals": by_campaign_totals[campaign],
+            "by_door": by_campaign_door_totals[campaign],
         }
         for campaign in FUNNEL_CAMPAIGNS
+        if any(v > 0 for v in by_campaign_totals[campaign].values())
     ]
 
     return {
