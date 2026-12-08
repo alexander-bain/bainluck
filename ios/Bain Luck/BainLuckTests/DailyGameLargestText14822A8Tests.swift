@@ -283,11 +283,31 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
 
         // 5. Result (`finished`)
         do {
+            let suiteName = "DailyGameLargestText14822A8.Result.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let emptyGroup = DailyGameGroupBoardResponse12619(day: "2026-12-04", editionCode: "7Q", groupCode: "a8mockgrp", entries: [])
+            let emptyPublic = DailyGamePublicBoardResponse12619(day: "2026-12-04", editionCode: "7Q", totalCount: 0, page: 1, pageSize: 20, totalPages: 1, entries: [], me: nil)
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in emptyGroup }, submitter: { _, _ in emptyGroup })
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in emptyPublic })
+            let groupStore = DailyGameGroupStore12619(defaults: defaults)
+
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             let finishedAnswers = [0, 1, 0, 1, 1, 1, 0, 1, 0, 2, 64, 38, 70, 75, 80]
             vm.seedForTesting(edition, startAtIndex: 14, answers: finishedAnswers, phase: .finished, postResultAsk: .challenge)
             let (ax5Image, ax5Obs) = try captureResultObservations(
-                NavigationStack { DailyGameView12619(vm: vm, isSignedIn: true, playerName: "Sam") },
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        isSignedIn: true,
+                        playerName: "Sam",
+                        groupBoardVM: groupVM,
+                        groupStore: groupStore,
+                        publicBoardVM: pubVM
+                    )
+                },
                 fileName: "a8-5-result.png",
                 dynamicType: .accessibility5,
                 height: 2200,
@@ -300,7 +320,16 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
 
             // #14848 review: finished score scales with Dynamic Type and stays larger than the caption above it at AX5.
             let (_, defaultObs) = try captureResultObservations(
-                NavigationStack { DailyGameView12619(vm: vm, isSignedIn: true, playerName: "Sam") },
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        isSignedIn: true,
+                        playerName: "Sam",
+                        groupBoardVM: groupVM,
+                        groupStore: groupStore,
+                        publicBoardVM: pubVM
+                    )
+                },
                 dynamicType: .large,
                 height: 1200,
                 scrollFullContent: false
