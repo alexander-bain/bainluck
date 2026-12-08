@@ -380,7 +380,17 @@ async def test_insufficient_live_cards_falls_back_as_unscheduled_and_logs_loudly
     auto_bank_env, caplog
 ):
     client, clock, sched, details_override = auto_bank_env
-    clock["now"] = datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc)
+    first_unscheduled = max(date.fromisoformat(dk) for dk in sched["days"]) + timedelta(
+        days=1
+    )
+    clock["now"] = datetime(
+        first_unscheduled.year,
+        first_unscheduled.month,
+        first_unscheduled.day,
+        16,
+        0,
+        tzinfo=timezone.utc,
+    )
 
     # Leave only 10 open markets so the Hard step cannot fill 5 playable cards.
     details = _build_full_bank_details(
@@ -417,7 +427,9 @@ def test_synthesize_day_before_scheduled_day_excludes_coming_day_cards_call183()
     import copy
 
     sched = gd_mod.load_daily_schedule()
-    coming_days = ("2026-12-07", "2026-12-08")
+    coming_days = tuple(
+        dk for dk in sorted(sched["days"]) if date.fromisoformat(dk) > date(2026, 12, 6)
+    )
     prior_fps = {
         _template_fingerprint(tmpl)
         for dk, dv in sched["days"].items()
@@ -433,7 +445,7 @@ def test_synthesize_day_before_scheduled_day_excludes_coming_day_cards_call183()
         for bucket in ("step_cards", "spares")
         for tmpl in (sched["days"][dk].get(bucket) or {}).get(st) or ()
     } - prior_fps
-    assert coming_only_fps, "Expected scheduled days Dec 7 / Dec 8 to add fresh cards"
+    assert coming_only_fps, "Expected scheduled days after Dec 6 to add fresh cards"
 
     synth_dec6 = gd_mod.synthesize_daily_schedule_day(date(2026, 12, 6), sched)
     assert synth_dec6 is not None
@@ -445,23 +457,28 @@ def test_synthesize_day_before_scheduled_day_excludes_coming_day_cards_call183()
     }
     assert not (dec6_fps & coming_only_fps)
 
-    # Sentinel card scheduled only on 2026-12-10 must not enter synthesis on 2026-12-09.
+    # Sentinel card scheduled one day after the first unscheduled day must not enter synthesis on it.
+    last_day = max(date.fromisoformat(dk) for dk in sched["days"])
+    first_unscheduled = last_day + timedelta(days=1)
+    sentinel_day = last_day + timedelta(days=2)
+    after_sentinel = last_day + timedelta(days=3)
+
     custom = copy.deepcopy(sched)
-    sentinel = copy.deepcopy(sched["days"]["2026-12-08"])
+    sentinel = copy.deepcopy(sched["days"][last_day.isoformat()])
     sentinel_card = sentinel["step_cards"]["hard"][0]
-    sentinel_card["prompt"] = "Sentinel future card scheduled only on Dec 10 2026"
+    sentinel_card["prompt"] = "Sentinel future card scheduled only after first unscheduled day"
     sentinel_card["context"] = "Unique future card context for Call 183."
     sentinel_fp = _template_fingerprint(sentinel_card)
-    custom["days"]["2026-12-10"] = sentinel
+    custom["days"][sentinel_day.isoformat()] = sentinel
 
-    synth_dec9 = gd_mod.synthesize_daily_schedule_day(date(2026, 12, 9), custom)
-    assert synth_dec9 is not None
-    dec9_fps = {
+    synth_unscheduled = gd_mod.synthesize_daily_schedule_day(first_unscheduled, custom)
+    assert synth_unscheduled is not None
+    unscheduled_fps = {
         _template_fingerprint(tmpl)
         for st in ("easy", "medium", "hard")
         for bucket in ("step_cards", "spares")
-        for tmpl in (synth_dec9.get(bucket) or {}).get(st) or ()
+        for tmpl in (synth_unscheduled.get(bucket) or {}).get(st) or ()
     }
-    assert sentinel_fp not in dec9_fps
-    bank_after, _ = gd_mod._extract_schedule_bank(custom, before_day=date(2026, 12, 11))
+    assert sentinel_fp not in unscheduled_fps
+    bank_after, _ = gd_mod._extract_schedule_bank(custom, before_day=after_sentinel)
     assert any(fp == sentinel_fp for fp, _ in bank_after["hard"])

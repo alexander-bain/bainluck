@@ -1484,9 +1484,21 @@ async def test_rodeo_route_default_stock_only_all_param_and_cleared_flag(monkeyp
 
 
 def test_real_daily_schedule_chance_stock_loader():
-    """Verify daily_schedule.json chance stock count (59 total including 2026-12-07..2026-12-08)."""
-    cards = bank_mod._load_daily_stock_chance_cards(today_pt=date(2027, 1, 1))
-    assert len(cards) == 59
+    """Verify daily_schedule.json chance stock count dynamically across all scheduled days."""
+    raw = json.loads(bank_mod.SCHEDULE_PATH.read_text(encoding="utf-8"))
+    days = raw.get("days") or {}
+    first_unscheduled = max(date.fromisoformat(dk) for dk in days) + timedelta(days=1)
+    expected_keys = {
+        (int(card["source"]["market_id"]), str(card["source"]["outcome_name"]).strip().lower())
+        for day_key, day_obj in days.items()
+        if date.fromisoformat(day_key) < first_unscheduled
+        for bucket in ("step_cards", "spares")
+        for step in ("easy", "medium", "hard")
+        for card in (day_obj.get(bucket) or {}).get(step) or ()
+        if card.get("kind") == "chance"
+    }
+    cards = bank_mod._load_daily_stock_chance_cards(today_pt=first_unscheduled)
+    assert len(cards) == len(expected_keys) > 0
     assert all(len(c["prompt"]) <= 90 for c in cards)
     assert all(len(c["sub"]) <= 200 for c in cards)
 
