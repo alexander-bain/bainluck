@@ -192,6 +192,7 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
 /// (supports both full-game results and `completedCount` "so far" views between steps or mid-game).
 struct DailyGameResultGraphsViewCall213: View {
     let model: DailyGameResultGraphsModelCall213
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         pack: DailyGamePack12619,
@@ -270,7 +271,7 @@ struct DailyGameResultGraphsViewCall213: View {
                 ForEach(model.roundDividerIndices, id: \.self) { divider in
                     RuleMark(x: .value("Round", divider))
                         .foregroundStyle(DS.border)
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
                 }
 
                 ForEach(pureLuckMarks) { point in
@@ -280,7 +281,7 @@ struct DailyGameResultGraphsViewCall213: View {
                         series: .value("Series", point.seriesName)
                     )
                     .foregroundStyle(DS.textSecondaryReadable)
-                    .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                    .lineStyle(StrokeStyle(lineWidth: 2, dash: [9, 4]))
                     .interpolationMethod(.linear)
                 }
 
@@ -344,27 +345,40 @@ struct DailyGameResultGraphsViewCall213: View {
         .accessibilityIdentifier(accessibilityId)
     }
 
+    @ViewBuilder
     private var legendRow: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(DS.blueReadable)
-                    .frame(width: 16, height: 3)
-                Text(model.playerName)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DS.textPrimary)
-            }
+        let playerItem = HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(DS.blueReadable)
+                .frame(width: 18, height: 3)
+            Text(model.playerName)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
 
-            HStack(spacing: 6) {
-                Path { path in
-                    path.move(to: CGPoint(x: 0, y: 1.5))
-                    path.addLine(to: CGPoint(x: 16, y: 1.5))
-                }
-                .stroke(DS.textSecondaryReadable, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
-                .frame(width: 16, height: 3)
-                Text(DailyGameResultGraphsCopyCall213.pureLuckLabel)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DS.textSecondaryReadable)
+        let pureLuckItem = HStack(spacing: 6) {
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 1.5))
+                path.addLine(to: CGPoint(x: 22, y: 1.5))
+            }
+            .stroke(DS.textSecondaryReadable, style: StrokeStyle(lineWidth: 2, dash: [9, 4]))
+            .frame(width: 22, height: 3)
+            Text(DailyGameResultGraphsCopyCall213.pureLuckLabel)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 6) {
+                playerItem
+                pureLuckItem
+            }
+        } else {
+            HStack(spacing: 14) {
+                playerItem
+                pureLuckItem
             }
         }
     }

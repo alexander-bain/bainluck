@@ -46,6 +46,7 @@ struct DailyGameView12619: View {
     @State private var crownOfferError: String?
     @State private var showPrePlayPublicBoard = false
     @State private var showPrePlayBoardSheet = false
+    @State private var showInPlayGraphsCall218 = false
 
     private enum BoardNamePromptPurpose: String, Identifiable {
         case challenge
@@ -145,7 +146,7 @@ struct DailyGameView12619: View {
                             headerSection(pack: pack)
                             cardProgressMarksRow(pack: pack, currentPlayed: false)
                             if let scoreboard = vm.inPlayScoreboard {
-                                inPlayScoreboardBar(scoreboard)
+                                inPlayScoreboardSection(pack: pack, scoreboard: scoreboard)
                             }
                             if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
                                 card1IntroBanner(betCheckChoice: vm.betCheckBannerChoice)
@@ -165,7 +166,7 @@ struct DailyGameView12619: View {
                             headerSection(pack: pack)
                             cardProgressMarksRow(pack: pack, currentPlayed: true)
                             if let scoreboard = vm.inPlayScoreboard {
-                                inPlayScoreboardBar(scoreboard)
+                                inPlayScoreboardSection(pack: pack, scoreboard: scoreboard)
                             }
                             cardRevealSection(card: card, pack: pack, reveal: reveal)
                         }
@@ -230,6 +231,14 @@ struct DailyGameView12619: View {
             let streak = vm.currentStreak
             Task {
                 await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
+            }
+        }
+        .onChange(of: vm.phase) { _, newPhase in
+            switch newPhase {
+            case .loading, .stepComplete, .finished:
+                showInPlayGraphsCall218 = false
+            case .failed, .betCheckGate, .playingCard, .revealedCard:
+                break
             }
         }
         .sheet(
@@ -590,6 +599,32 @@ struct DailyGameView12619: View {
     }
 
     // MARK: - In-Play Scoreboard (`#14822` Row A9 / Decision `670: A`)
+
+    @ViewBuilder
+    private func inPlayScoreboardSection(
+        pack: DailyGamePack12619,
+        scoreboard: DailyGameInPlayScoreboardA9
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                showInPlayGraphsCall218.toggle()
+            } label: {
+                inPlayScoreboardBar(scoreboard)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Toggles your points and win-chance graphs so far.")
+
+            if showInPlayGraphsCall218 {
+                DailyGameResultGraphsViewCall213(
+                    pack: pack,
+                    playerAnswers: vm.answers,
+                    playerName: groupStore.boardName ?? "You",
+                    coinSliders: pack.coinSliders,
+                    completedCount: scoreboard.completedCount
+                )
+            }
+        }
+    }
 
     @ViewBuilder
     private func inPlayScoreboardBar(_ snapshot: DailyGameInPlayScoreboardA9) -> some View {
@@ -1246,6 +1281,14 @@ struct DailyGameView12619: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dailyGame12619.stepComplete.runningTotals")
 
+            DailyGameResultGraphsViewCall213(
+                pack: pack,
+                playerAnswers: vm.answers,
+                playerName: groupStore.boardName ?? "You",
+                coinSliders: pack.coinSliders,
+                completedCount: completedCards
+            )
+
             if let nextStep {
                 Button {
                     vm.advanceToNextStep()
@@ -1476,6 +1519,15 @@ struct DailyGameView12619: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
             }
+
+            DailyGameResultGraphsViewCall213(
+                pack: pack,
+                playerAnswers: vm.answers,
+                playerName: activeGroupBoardCode.flatMap { activeBoardDisplayNickname(for: $0) }
+                    ?? groupStore.boardName
+                    ?? "You",
+                coinSliders: pack.coinSliders
+            )
 
             likedCardsSection(pack: pack)
         }
