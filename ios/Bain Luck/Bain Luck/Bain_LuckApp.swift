@@ -372,6 +372,7 @@ struct Bain_LuckApp: App {
                         remainingCount: DailyLabelingStore14562.shared.remainingDailyCount
                     )
                     await DailyGameMorningReminder14725.shared.syncFromDeviceState()
+                    await PlayDoorExamplesStore14966.shared.prefetch()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in

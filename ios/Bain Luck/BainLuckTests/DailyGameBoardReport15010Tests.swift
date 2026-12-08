@@ -119,6 +119,8 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
     }
 
     func testCopyContainsNoLongDash() {
+        XCTAssertEqual(DailyGameCopy12619.boardReportError, "Could not send that report right now.")
+        XCTAssertFalse(DailyGameCopy12619.boardReportError.contains(DailyGameCopy12619.boardReportRetry))
         let strings = [
             DailyGameCopy12619.boardReportButton,
             DailyGameCopy12619.boardReportConfirmPrompt,

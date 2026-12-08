@@ -151,7 +151,7 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         }
 
         // Reason cannot fire before thumb down is recorded.
-        await controller.submitReason(day: "2026-12-07", cardId: "c04", reason: .tooObvious)
+        await controller.submitReason(day: "2026-12-07", cardId: "c04", reason: .tooHard)
         XCTAssertTrue(mock.requests.isEmpty)
 
         await controller.submitVote(day: "2026-12-07", cardId: "c04", vote: .down)
@@ -180,13 +180,13 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         XCTAssertEqual(reloaded.reason(forDay: "2026-12-07", cardId: "c04"), .unknownSubject)
     }
 
-    func testCopyMatchesDecision686AAndContainsNoLongDash() {
+    func testCopyMatchesDecision691AAndContainsNoLongDash() {
         let strings = [
             DailyGameCopy12619.cardRatingPrompt,
             DailyGameCopy12619.cardRatingUpAccessibilityLabel,
             DailyGameCopy12619.cardRatingDownAccessibilityLabel,
             DailyGameCopy12619.cardRatingReasonUnknownSubject,
-            DailyGameCopy12619.cardRatingReasonTooObvious,
+            DailyGameCopy12619.cardRatingReasonTooHard,
             DailyGameCopy12619.cardRatingReasonConfusing,
             DailyGameCopy12619.cardRatingReasonNotInteresting,
             DailyGameCopy12619.cardRatingReasonThanks,
@@ -198,7 +198,7 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         XCTAssertEqual(DailyGameCopy12619.cardRatingUpAccessibilityLabel, "Good card")
         XCTAssertEqual(DailyGameCopy12619.cardRatingDownAccessibilityLabel, "Not a good card")
         XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.unknownSubject), "Didn't know the subject")
-        XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.tooObvious), "Too obvious")
+        XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.tooHard), "Too hard to guess")
         XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.confusing), "Confusing")
         XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.notInteresting), "Not interesting")
     }
@@ -372,7 +372,7 @@ final class DailyGameCardRating15018Tests: XCTestCase {
             let ocr = try Self.recognizeText(in: XCTUnwrap(img.cgImage))
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Didn't know the subject"), "\(v.name): \(ocr)")
-            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Too obvious"), "\(v.name): \(ocr)")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Too hard to guess"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Confusing"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Not interesting"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Thanks."), "\(v.name): \(ocr)")
