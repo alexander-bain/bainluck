@@ -423,7 +423,7 @@ def _validate_current_composed_promotion(
     assert jobs["frontend-build"].get("if") == (
         f"{LIVE} && needs.change-scope.outputs.scope != 'native' && "
         "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || "
-        "(needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true'))) && "
+        "(needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.needs_frontend_build != 'true'))) && "
         f"{NOT_SUPERSEDED_ANY}"
     )
     assert jobs["e2e-contract"].get("if") is None
