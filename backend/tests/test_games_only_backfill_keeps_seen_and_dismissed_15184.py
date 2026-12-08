@@ -203,6 +203,7 @@ async def _run_feed_request(
     from app.dependencies.auth import get_optional_user
     from app.main import app
     from app.services.database import get_db, get_db_rw
+    from app.utils import request_cache as rc
     from app.utils.principal_independent_cache import clear_shared_builds
 
     clear_shared_builds()
@@ -239,6 +240,7 @@ async def _run_feed_request(
         with (
             patch("app.main.init_db", new_callable=AsyncMock),
             patch.dict("os.environ", {"BYPASS_RATE_LIMITS": "1"}),
+            patch.object(rc, "get_shared_async_redis", new=AsyncMock(return_value=None)),
             patch.object(feed_mod, "_load_personalization_context", side_effect=_mock_ctx),
             patch.object(feed_mod, "_score_futures", side_effect=_empty),
             patch.object(feed_mod, "_score_sports_mode_futures", side_effect=_empty),
