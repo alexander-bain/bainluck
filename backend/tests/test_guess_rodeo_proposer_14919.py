@@ -654,3 +654,371 @@ async def test_rodeo_task_default_arguments_pass_rule_constants_to_bank(monkeypa
     assert res == {"terminal": "complete", "reason": "ok"}
     assert captured["max_new_cards"] == RODEO_MAX_NEW_CARDS_PER_RUN == 6
     assert captured["max_per_topic"] == RODEO_MAX_PER_TOPIC
+
+
+@pytest.mark.asyncio
+async def test_keep_pass_preserves_fault_free_old_rows_despite_overflow_uncarded_and_deactivates_faulty():
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=90)
+    db, sync_db = _make_session()
+    try:
+        # Three high-volume uncarded sports markets fill new_by_topic["Sports"] ahead
+        # of the older rows when max_per_topic=2.
+        for mid, title in (
+            (8301, "Alpha Club wins League Cup"),
+            (8302, "Bravo FC wins League Trophy"),
+            (8303, "Charlie United wins Charity Shield"),
+        ):
+            m = _seed_market(
+                sync_db,
+                market_id=mid,
+                name=title,
+                description=f"Played at {title} stadium.",
+                topic="sports",
+                last_updated=now,
+                resolution_date=res_dt,
+            )
+            m.volume_24h = 10000.0
+
+        # Old pre-proposer fault-free active card scanned after overflow uncarded markets.
+        m_good = _seed_market(
+            sync_db,
+            market_id=8304,
+            name="Novak Djokovic wins Australian Open",
+            description="Played on hard courts in Melbourne.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_good.volume_24h = 500.0
+
+        # Old pre-proposer faulty active card scanned after overflow uncarded markets.
+        m_faulty = _seed_market(
+            sync_db,
+            market_id=8305,
+            name="Will Novak Djokovic win Wimbledon",
+            description="Played on grass courts in London.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_faulty.volume_24h = 400.0
+        sync_db.commit()
+
+        assert not statement_faults(
+            "Novak Djokovic wins Australian Open",
+            "Played on hard courts in Melbourne.",
+            market_name=m_good.name,
+            outcome_name="Yes",
+        )
+        assert statement_faults(
+            "Will Novak Djokovic win Wimbledon?",
+            "Tennis.",
+            market_name=m_faulty.name,
+            outcome_name="Yes",
+        )
+
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9304,
+                    market_id=8304,
+                    outcome_id=83041,
+                    topic="Sports",
+                    prompt="Novak Djokovic wins Australian Open",
+                    sub="Played on hard courts in Melbourne.",
+                    tags={"subtopic": "tennis"},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9305,
+                    market_id=8305,
+                    outcome_id=83051,
+                    topic="Sports",
+                    prompt="Will Novak Djokovic win Wimbledon?",
+                    sub="Tennis.",
+                    tags={"subtopic": "tennis"},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        calls: list[str] = []
+
+        def _respond(msg: str) -> dict:
+            for name in ("Alpha Club", "Bravo FC", "Charlie United"):
+                if name in msg:
+                    return {
+                        "prompt": f"{name} wins title",
+                        "sub": f"Played at {name} stadium.",
+                        "sub_sources": [{"sentence": 1, "input": "description"}],
+                    }
+            return {
+                "prompt": "Novak Djokovic wins the Australian Open",
+                "sub": "Played on hard courts in Melbourne.",
+                "sub_sources": [{"sentence": 1, "input": "description"}],
+            }
+
+        cli = _fake_client(_respond, db, calls)
+        res = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=cli, max_per_topic=2, max_new_cards=2
+        )
+
+        sync_db.expire_all()
+        row_good = sync_db.get(GuessRodeoCard, 9304)
+        row_faulty = sync_db.get(GuessRodeoCard, 9305)
+        assert row_good is not None and row_good.active is True
+        assert row_faulty is not None and row_faulty.active is False
+        assert res["cards_deactivated"] >= 1
+        active_sports = sync_db.scalars(
+            select(GuessRodeoCard).where(
+                GuessRodeoCard.active.is_(True),
+                GuessRodeoCard.topic == "Sports",
+            )
+        ).all()
+        assert len(active_sports) <= 2
+    finally:
+        set_ledger(None)
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_keep_pass_reactivates_swept_fault_free_rows_and_keeps_rejected_inactive():
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=90)
+    db, sync_db = _make_session()
+    try:
+        for mid, title, desc in (
+            (8401, "Scottie Scheffler wins the Masters", "Played at Augusta National."),
+            (8402, "Iga Swiatek wins French Open", "Played on clay courts in Paris."),
+            (8403, "Rejected Market Alpha", "Settled by official rules."),
+            (8404, "Skipped Niche Market", "Settled by official rules."),
+        ):
+            _seed_market(
+                sync_db,
+                market_id=mid,
+                name=title,
+                description=desc,
+                topic="sports",
+                last_updated=now,
+                resolution_date=res_dt,
+            )
+
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9401,
+                    market_id=8401,
+                    outcome_id=84011,
+                    topic="Sports",
+                    prompt="Scottie Scheffler wins the Masters",
+                    sub="Played at Augusta National.",
+                    tags={"subtopic": "golf"},
+                    active=False,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9402,
+                    market_id=8402,
+                    outcome_id=84021,
+                    topic="Sports",
+                    prompt="Iga Swiatek wins French Open",
+                    sub="Played on clay courts in Paris.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=False,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9403,
+                    market_id=8403,
+                    outcome_id=84031,
+                    topic="Sports",
+                    prompt="Rejected Market Alpha",
+                    sub="Settled by official rules.",
+                    tags={
+                        "rejected_faults": ["sub_not_sentence"],
+                        "proposer_version": bank_mod.PROPOSER_VERSION,
+                    },
+                    active=False,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9404,
+                    market_id=8404,
+                    outcome_id=84041,
+                    topic="Sports",
+                    prompt="<skipped>",
+                    sub="Niche market",
+                    tags={
+                        "skip_reason": "niche",
+                        "proposer_version": bank_mod.PROPOSER_VERSION,
+                    },
+                    active=False,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        res = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=None)
+        assert res["cards_reactivated"] == 2
+        assert res["cards_active"] == 2
+
+        sync_db.expire_all()
+        assert sync_db.get(GuessRodeoCard, 9401).active is True
+        assert sync_db.get(GuessRodeoCard, 9402).active is True
+        assert sync_db.get(GuessRodeoCard, 9403).active is False
+        assert sync_db.get(GuessRodeoCard, 9404).active is False
+
+        # Re-running once active does not recount already-active rows as reactivated.
+        res_again = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now + timedelta(minutes=5), client=None
+        )
+        assert res_again["cards_reactivated"] == 0
+        assert res_again["cards_active"] == 2
+    finally:
+        set_ledger(None)
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_owner_good_machine_cards_stay_untouched_and_reactivated_without_writer(
+    monkeypatch, tmp_path
+):
+    from app.utils import owner_card_ratings
+
+    good_inactive_prompt = "Scheffler wins the green jacket at Augusta"
+    good_active_prompt = "Jon Rahm captures the PGA Championship"
+    ratings_path = tmp_path / "owner_card_ratings.json"
+    ratings_path.write_text(
+        json.dumps(
+            {
+                "rows": [
+                    {"h": owner_card_ratings.owner_statement_hash(good_inactive_prompt), "v": "good"},
+                    {"h": owner_card_ratings.owner_statement_hash(good_active_prompt), "v": "good"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    owner_card_ratings.load_owner_card_ratings_map.cache_clear()
+    ratings_map = owner_card_ratings.load_owner_card_ratings_map(ratings_path)
+    monkeypatch.setattr(
+        bank_mod,
+        "owner_card_rating_for_statement",
+        lambda prompt: owner_card_ratings.owner_card_rating_for_statement(
+            prompt, ratings_map=ratings_map
+        ),
+    )
+
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=90)
+    db, sync_db = _make_session()
+    try:
+        for mid, title, desc in (
+            (8501, "Scottie Scheffler wins the Masters", "Played at Augusta National."),
+            (8502, "Jon Rahm wins PGA Championship", "Played in May."),
+            (8503, "Rory McIlroy wins US Open", "Settled after 72 holes at Oakmont."),
+        ):
+            _seed_market(
+                sync_db,
+                market_id=mid,
+                name=title,
+                description=desc,
+                topic="sports",
+                last_updated=now,
+                resolution_date=res_dt,
+            )
+
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9501,
+                    market_id=8501,
+                    outcome_id=85011,
+                    topic="Sports",
+                    prompt=good_inactive_prompt,
+                    sub="Original hand-approved copy.",
+                    tags={"subtopic": "golf"},
+                    active=False,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9502,
+                    market_id=8502,
+                    outcome_id=85021,
+                    topic="Sports",
+                    prompt=good_active_prompt,
+                    sub="Saved owner favorite line.",
+                    tags={"subtopic": "golf"},
+                    active=True,
+                    version=2,
+                ),
+                GuessRodeoCard(
+                    id=9503,
+                    market_id=8503,
+                    outcome_id=85031,
+                    topic="Sports",
+                    prompt="Rory McIlroy wins US Open",
+                    sub="Golf major",
+                    tags={"subtopic": "golf"},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        calls: list[str] = []
+
+        def _respond(msg: str) -> dict:
+            assert "McIlroy" in msg
+            return {
+                "prompt": "Rory McIlroy wins the US Open",
+                "sub": "Settled after 72 holes at Oakmont.",
+                "sub_sources": [{"sentence": 1, "input": "description"}],
+            }
+
+        cli = _fake_client(_respond, db, calls)
+        res = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=cli, max_new_cards=6
+        )
+
+        assert res["llm_calls"] == 1
+        assert res["cards_reactivated"] == 1
+        assert len(calls) == 1 and "McIlroy" in calls[0]
+        assert all("Scheffler" not in c and "Rahm" not in c for c in calls)
+
+        sync_db.expire_all()
+        row_9501 = sync_db.get(GuessRodeoCard, 9501)
+        row_9502 = sync_db.get(GuessRodeoCard, 9502)
+        row_9503 = sync_db.get(GuessRodeoCard, 9503)
+
+        assert row_9501 is not None
+        assert row_9501.active is True
+        assert row_9501.prompt == good_inactive_prompt
+        assert row_9501.sub == "Original hand-approved copy."
+        assert row_9501.tags == {"subtopic": "golf"}
+        assert row_9501.version == 1
+
+        assert row_9502 is not None
+        assert row_9502.active is True
+        assert row_9502.prompt == good_active_prompt
+        assert row_9502.sub == "Saved owner favorite line."
+        assert row_9502.tags == {"subtopic": "golf"}
+        assert row_9502.version == 2
+
+        assert row_9503 is not None
+        assert row_9503.active is True
+        assert row_9503.version == 2
+        assert row_9503.tags.get("proposer_version") == bank_mod.PROPOSER_VERSION
+    finally:
+        owner_card_ratings.load_owner_card_ratings_map.cache_clear()
+        set_ledger(None)
+        sync_db.close()
