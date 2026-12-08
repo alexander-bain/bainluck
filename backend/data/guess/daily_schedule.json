@@ -4662,7 +4662,7 @@
             "market_id": 7266302,
             "prompt": "Which of these quarterbacks is most likely to lead the NFL in passing yards this season?",
             "short": "Most likely passing yards leader",
-            "context": "Each team plays 17 games. Burrow led the NFL in passing yards in 2024.",
+            "context": "Each team plays 17 games. The regular season ends on January 10, 2027.",
             "options": [
               {
                 "outcome_name": "Joe Burrow",
@@ -4741,7 +4741,7 @@
             ],
             "prompt": "Tesla and SpaceX officially announce a merger by June 30, 2027",
             "short": "Tesla and SpaceX announce a merger by June",
-            "context": "Elon Musk runs both companies. On Monday they called off merger talks, unable to agree on terms.",
+            "context": "Elon Musk runs both companies. On December 7, 2026, they called off merger talks, unable to agree on terms.",
             "roastHigh": "{n} said {g}%. {n} {has} the new logo sketched.",
             "roastLow": "{n} said {g}%. Musk has changed his mind before.",
             "source": {
