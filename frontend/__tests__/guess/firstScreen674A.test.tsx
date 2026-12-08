@@ -20,7 +20,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
-import StartPage from "@/app/guess/start/page";
+import StartPage from "@/app/guess/start/StartPageClient";
 import { pacificTodayPackId } from "@/lib/guess/storage";
 
 jest.mock("@/hooks", () => ({
