@@ -7,17 +7,44 @@
         {
           "market_id": 20569230,
           "outcome": "Boston Celtics",
-          "clause": "the Celtics win the 2027 NBA Finals"
+          "clause": "the Celtics win the 2027 NBA Finals",
+          "subject_words": ["celtics"]
         },
         {
           "market_id": 129037,
           "outcome": "Buffalo Bills",
-          "clause": "the Bills win the Super Bowl in February"
+          "clause": "the Bills win the Super Bowl in February",
+          "subject_words": ["bills"]
         },
         {
           "market_id": 67792267,
           "outcome": "1+ major championship wins",
-          "clause": "Scottie Scheffler wins a major in 2027"
+          "clause": "Scottie Scheffler wins a major in 2027",
+          "subject_words": ["scheffler"]
+        },
+        {
+          "market_id": 68198529,
+          "outcome": "Los Angeles Dodgers",
+          "clause": "the Dodgers win the 2027 World Series",
+          "subject_words": ["dodgers"]
+        },
+        {
+          "market_id": 52755659,
+          "outcome": "Carolina Hurricanes",
+          "clause": "the Hurricanes win the 2027 Stanley Cup",
+          "subject_words": ["hurricanes"]
+        },
+        {
+          "market_id": 31834301,
+          "outcome": "Arsenal",
+          "clause": "Arsenal wins the Premier League this season",
+          "subject_words": ["arsenal", "premier league"]
+        },
+        {
+          "market_id": 70732924,
+          "outcome": "Barcelona",
+          "clause": "Barcelona wins the 2027 Champions League",
+          "subject_words": ["barcelona", "champions league"]
         }
       ]
     },
@@ -27,17 +54,32 @@
         {
           "market_id": 108273,
           "outcome": "Yes",
-          "clause": "SpaceX lands something on Mars before 2030"
+          "clause": "SpaceX lands something on Mars before 2030",
+          "subject_words": ["spacex", "mars"]
         },
         {
           "market_id": 12924898,
           "outcome": "Yes",
-          "clause": "the U.S. has a recession in 2027"
+          "clause": "the U.S. has a recession in 2027",
+          "subject_words": ["recession"]
         },
         {
           "market_id": 60197872,
           "outcome": "June 30, 2027",
-          "clause": "Claude 6 is out by the end of June"
+          "clause": "Claude 6 is out by the end of June",
+          "subject_words": ["claude"]
+        },
+        {
+          "market_id": 113184,
+          "outcome": "June 30, 2027",
+          "clause": "OpenAI goes public by mid-2027",
+          "subject_words": ["openai"]
+        },
+        {
+          "market_id": 60199694,
+          "outcome": "December 31, 2027",
+          "clause": "GPT-7 is out before the end of 2027",
+          "subject_words": ["gpt-7", "gpt"]
         }
       ]
     },
@@ -47,12 +89,32 @@
         {
           "market_id": 6173044,
           "outcome": "The Odyssey",
-          "clause": "The Odyssey wins Best Picture at the 2027 Oscars"
+          "clause": "The Odyssey wins Best Picture at the 2027 Oscars",
+          "subject_words": ["odyssey"]
         },
         {
           "market_id": 108263,
           "outcome": "Zendaya",
-          "clause": "Zendaya is cast as a Bond girl in the next James Bond film"
+          "clause": "Zendaya is cast as a Bond girl in the next James Bond film",
+          "subject_words": ["zendaya", "bond"]
+        },
+        {
+          "market_id": 52755801,
+          "outcome": "Lux",
+          "clause": "Lux wins Album of the Year at the 2027 Grammys",
+          "subject_words": ["lux"]
+        },
+        {
+          "market_id": 5869747,
+          "outcome": "Christopher Nolan",
+          "clause": "Christopher Nolan wins Best Director at the 2027 Oscars",
+          "subject_words": ["nolan"]
+        },
+        {
+          "market_id": 69851943,
+          "outcome": "June 30, 2027",
+          "clause": "GTA VI Online launches by mid-2027",
+          "subject_words": ["gta", "grand theft auto"]
         }
       ]
     }

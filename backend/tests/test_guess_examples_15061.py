@@ -14,6 +14,7 @@ from app.utils import guess_daily
 from app.utils.guess_examples import (
     MAX_EXAMPLE_PERCENT,
     MIN_EXAMPLE_PERCENT,
+    collect_excluded_subject_text,
     load_first_screen_examples_config,
     resolve_first_screen_examples,
 )
@@ -25,12 +26,20 @@ from tests.test_guess_daily_443a_12619 import (  # noqa: F401 - shared fixture
 
 def _example_details(ref_utc: datetime) -> dict[int, dict]:
     stamp = ref_utc.isoformat()
+    cfg = load_first_screen_examples_config()
+    claude_outcome = next(
+        str(e["outcome"])
+        for g in cfg["groups"]
+        for e in g["entries"]
+        if int(e["market_id"]) == 60197872
+    )
     return {
         20569230: _make_detail(20569230, [("Boston Celtics", 0.071)], name="NBA: 2027 Champion", last_updated=stamp),
         129037: _make_detail(129037, [("Buffalo Bills", 0.145)], name="Pro Football: 2027 Champion", last_updated=stamp),
         67792267: _make_detail(67792267, [("1+ major championship wins", 0.33)], name="Scottie Scheffler: Golf Majors in 2027", last_updated=stamp),
         108273: _make_detail(108273, [("Yes", 0.28)], name="SpaceX Mars before 2030?", last_updated=stamp),
         12924898: _make_detail(12924898, [("Yes", 0.265)], name="Recession in 2027?", last_updated=stamp),
+        60197872: _make_detail(60197872, [(claude_outcome, 0.71)], name="Claude 6 released?", last_updated=stamp),
         6173044: _make_detail(6173044, [("The Odyssey", 0.425)], name="Oscar Winner: Best Picture", last_updated=stamp),
         108263: _make_detail(108263, [("Zendaya", 0.195)], name="Next James Bond film", last_updated=stamp),
     }
@@ -42,11 +51,15 @@ def test_first_screen_examples_json_shape():
     assert len(groups) == 3
     assert [g["key"] for g in groups] == ["sports", "the_world", "stars"]
     for g in groups:
-        assert len(g["entries"]) >= 2
+        assert len(g["entries"]) >= 5
         for e in g["entries"]:
             assert isinstance(e["market_id"], int)
             assert isinstance(e["outcome"], str) and e["outcome"].strip()
             assert isinstance(e["clause"], str) and e["clause"].strip()
+            words = e.get("subject_words")
+            assert isinstance(words, list) and len(words) >= 1
+            for w in words:
+                assert isinstance(w, str) and w.strip() and w == w.lower()
 
 
 @pytest.mark.asyncio
@@ -126,7 +139,8 @@ async def test_excludes_frozen_edition_and_coming_hand_written_day_markets(
     )
     assert examples == [
         {"percent": 15, "clause": "the Bills win the Super Bowl in February"},
-        {"percent": 27, "clause": "the U.S. has a recession in 2027"},
+        # 108273 excluded by future market_id, 12924898 ("recession") excluded by frozen card text -> picks 60197872
+        {"percent": 71, "clause": "Claude 6 is out by the end of June"},
         # Past scheduled day (2025-01-01) does NOT exclude 6173044
         {"percent": 43, "clause": "The Odyssey wins Best Picture at the 2027 Oscars"},
     ]
@@ -279,6 +293,176 @@ async def test_route_caches_ten_minutes_per_day_and_makes_no_llm_call(
 
 
 @pytest.mark.asyncio
+async def test_skips_entries_matching_subject_words_under_other_market_ids():
+    ref_utc = datetime(2025, 11, 15, 22, 0, tzinfo=timezone.utc)
+    stamp = ref_utc.isoformat()
+    config = {
+        "version": 1,
+        "groups": [
+            {
+                "key": "sports",
+                "entries": [
+                    {
+                        "market_id": 9101,
+                        "outcome": "Harbor Gulls",
+                        "clause": "the Harbor Gulls win the 2027 cup",
+                        "subject_words": ["harbor gulls"],
+                    },
+                    {
+                        "market_id": 9102,
+                        "outcome": "Oak Valley",
+                        "clause": "Oak Valley wins the 2027 shield",
+                        "subject_words": ["oak valley"],
+                    },
+                ],
+            },
+            {
+                "key": "the_world",
+                "entries": [
+                    {
+                        "market_id": 9111,
+                        "outcome": "Yes",
+                        "clause": "the North Tunnel opens before 2030",
+                        "subject_words": ["north tunnel"],
+                    },
+                    {
+                        "market_id": 9112,
+                        "outcome": "Yes",
+                        "clause": "the East Bridge opens in 2027",
+                        "subject_words": ["east bridge"],
+                    },
+                ],
+            },
+            {
+                "key": "stars",
+                "entries": [
+                    {
+                        "market_id": 9121,
+                        "outcome": "Silver Screen",
+                        "clause": "Silver Screen wins Best Film in 2027",
+                        "subject_words": ["silver screen"],
+                    },
+                    {
+                        "market_id": 9122,
+                        "outcome": "Golden Stage",
+                        "clause": "Golden Stage wins Best Play in 2027",
+                        "subject_words": ["golden stage"],
+                    },
+                ],
+            },
+        ],
+    }
+    details = {
+        9101: _make_detail(9101, [("Harbor Gulls", 0.22)], name="Gulls 2027", last_updated=stamp),
+        9102: _make_detail(9102, [("Oak Valley", 0.35)], name="Oak 2027", last_updated=stamp),
+        9111: _make_detail(9111, [("Yes", 0.44)], name="Tunnel", last_updated=stamp),
+        9112: _make_detail(9112, [("Yes", 0.55)], name="Bridge", last_updated=stamp),
+        9121: _make_detail(9121, [("Silver Screen", 0.29)], name="Film", last_updated=stamp),
+        9122: _make_detail(9122, [("Golden Stage", 0.41)], name="Play", last_updated=stamp),
+    }
+    # Different market_ids (8801..8803) mention Harbor Gulls (choice label), North Tunnel (short), Silver Screen (sub)
+    schedule = {
+        "version": 1,
+        "days": {
+            "2025-11-16": {
+                "step_cards": {
+                    "easy": [
+                        {
+                            "market_id": 8801,
+                            "prompt": "Which team wins the trophy?",
+                            "short": "Trophy race",
+                            "options": [
+                                {"label": "Harbor Gulls beat Silver Bay", "short": "Gulls"},
+                                {"label": "Pine Crest", "short": "Crest"},
+                            ],
+                        },
+                        {
+                            "market_id": 8802,
+                            "prompt": "Major transit milestone this decade",
+                            "short": "North Tunnel completion",
+                        },
+                    ],
+                    "medium": [
+                        {
+                            "market_id": 8803,
+                            "prompt": "Top festival pick",
+                            "short": "Festival pick",
+                            "sub": "Watch for Silver Screen at the awards.",
+                        },
+                    ],
+                },
+            },
+        },
+    }
+
+    examples = await resolve_first_screen_examples(
+        None,
+        today_pt=date(2025, 11, 15),
+        now=ref_utc,
+        config=config,
+        schedule=schedule,
+        market_details=details,
+    )
+    assert examples == [
+        {"percent": 35, "clause": "Oak Valley wins the 2027 shield"},
+        {"percent": 55, "clause": "the East Bridge opens in 2027"},
+        {"percent": 41, "clause": "Golden Stage wins Best Play in 2027"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_real_schedule_returns_three_examples_without_subject_overlap():
+    import re
+
+    cfg = load_first_screen_examples_config()
+    sched = guess_daily.load_daily_schedule()
+    real_today = guess_daily.today_pt()
+    stamp = datetime.now(timezone.utc).isoformat()
+    all_details = {
+        int(e["market_id"]): _make_detail(
+            int(e["market_id"]),
+            [(str(e["outcome"]), 0.42)],
+            name=f"Synthetic {e['market_id']}",
+            last_updated=stamp,
+        )
+        for g in cfg["groups"]
+        for e in g["entries"]
+    }
+
+    scheduled_dates = sorted(
+        date.fromisoformat(d) for d in (sched.get("days") or {}) if date.fromisoformat(d) >= real_today
+    )
+    probe_days = [real_today]
+    if scheduled_dates:
+        next_scheduled = next((d for d in scheduled_dates if d > real_today), scheduled_dates[0])
+        if next_scheduled not in probe_days:
+            probe_days.append(next_scheduled)
+    else:
+        probe_days.append(date.fromordinal(real_today.toordinal() + 1))
+
+    clause_to_subjects = {
+        str(e["clause"]).strip(): [str(w).strip().lower() for w in e["subject_words"]]
+        for g in cfg["groups"]
+        for e in g["entries"]
+    }
+
+    for day_pt in probe_days:
+        examples = await resolve_first_screen_examples(
+            None,
+            today_pt=day_pt,
+            now=datetime.now(timezone.utc),
+            config=cfg,
+            schedule=sched,
+            market_details=all_details,
+        )
+        assert len(examples) == 3
+        excluded_text = collect_excluded_subject_text(day_pt, schedule=sched)
+        for ex in examples:
+            for sw in clause_to_subjects[ex["clause"]]:
+                assert not re.search(rf"(?<!\w){re.escape(sw)}(?!\w)", excluded_text)
+
+
+@pytest.mark.asyncio
 async def test_route_returns_empty_and_no_store_on_db_error(monkeypatch):
     _reset_rate_limits_for_tests()
     from app.main import app
@@ -307,3 +491,173 @@ async def test_route_returns_empty_and_no_store_on_db_error(monkeypatch):
             assert res.headers.get("cache-control") == "no-store"
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_skips_entries_matching_subject_words_under_other_market_ids():
+    ref_utc = datetime(2025, 11, 15, 22, 0, tzinfo=timezone.utc)
+    stamp = ref_utc.isoformat()
+    config = {
+        "version": 1,
+        "groups": [
+            {
+                "key": "sports",
+                "entries": [
+                    {
+                        "market_id": 9101,
+                        "outcome": "Harbor Gulls",
+                        "clause": "the Harbor Gulls win the 2027 cup",
+                        "subject_words": ["harbor gulls"],
+                    },
+                    {
+                        "market_id": 9102,
+                        "outcome": "Oak Valley",
+                        "clause": "Oak Valley wins the 2027 shield",
+                        "subject_words": ["oak valley"],
+                    },
+                ],
+            },
+            {
+                "key": "the_world",
+                "entries": [
+                    {
+                        "market_id": 9111,
+                        "outcome": "Yes",
+                        "clause": "the North Tunnel opens before 2030",
+                        "subject_words": ["north tunnel"],
+                    },
+                    {
+                        "market_id": 9112,
+                        "outcome": "Yes",
+                        "clause": "the East Bridge opens in 2027",
+                        "subject_words": ["east bridge"],
+                    },
+                ],
+            },
+            {
+                "key": "stars",
+                "entries": [
+                    {
+                        "market_id": 9121,
+                        "outcome": "Silver Screen",
+                        "clause": "Silver Screen wins Best Film in 2027",
+                        "subject_words": ["silver screen"],
+                    },
+                    {
+                        "market_id": 9122,
+                        "outcome": "Golden Stage",
+                        "clause": "Golden Stage wins Best Play in 2027",
+                        "subject_words": ["golden stage"],
+                    },
+                ],
+            },
+        ],
+    }
+    details = {
+        9101: _make_detail(9101, [("Harbor Gulls", 0.22)], name="Gulls 2027", last_updated=stamp),
+        9102: _make_detail(9102, [("Oak Valley", 0.35)], name="Oak 2027", last_updated=stamp),
+        9111: _make_detail(9111, [("Yes", 0.44)], name="Tunnel", last_updated=stamp),
+        9112: _make_detail(9112, [("Yes", 0.55)], name="Bridge", last_updated=stamp),
+        9121: _make_detail(9121, [("Silver Screen", 0.29)], name="Film", last_updated=stamp),
+        9122: _make_detail(9122, [("Golden Stage", 0.41)], name="Play", last_updated=stamp),
+    }
+    # Different market_ids (8801..8803) mention Harbor Gulls (choice label), North Tunnel (short), Silver Screen (sub)
+    schedule = {
+        "version": 1,
+        "days": {
+            "2025-11-16": {
+                "step_cards": {
+                    "easy": [
+                        {
+                            "market_id": 8801,
+                            "prompt": "Which team wins the trophy?",
+                            "short": "Trophy race",
+                            "options": [
+                                {"label": "Harbor Gulls beat Silver Bay", "short": "Gulls"},
+                                {"label": "Pine Crest", "short": "Crest"},
+                            ],
+                        },
+                        {
+                            "market_id": 8802,
+                            "prompt": "Major transit milestone this decade",
+                            "short": "North Tunnel completion",
+                        },
+                    ],
+                    "medium": [
+                        {
+                            "market_id": 8803,
+                            "prompt": "Top festival pick",
+                            "short": "Festival pick",
+                            "sub": "Watch for Silver Screen at the awards.",
+                        },
+                    ],
+                },
+            },
+        },
+    }
+
+    examples = await resolve_first_screen_examples(
+        None,
+        today_pt=date(2025, 11, 15),
+        now=ref_utc,
+        config=config,
+        schedule=schedule,
+        market_details=details,
+    )
+    assert examples == [
+        {"percent": 35, "clause": "Oak Valley wins the 2027 shield"},
+        {"percent": 55, "clause": "the East Bridge opens in 2027"},
+        {"percent": 41, "clause": "Golden Stage wins Best Play in 2027"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_real_schedule_returns_three_examples_without_subject_overlap():
+    import re
+
+    cfg = load_first_screen_examples_config()
+    sched = guess_daily.load_daily_schedule()
+    real_today = guess_daily.today_pt()
+    stamp = datetime.now(timezone.utc).isoformat()
+    all_details = {
+        int(e["market_id"]): _make_detail(
+            int(e["market_id"]),
+            [(str(e["outcome"]), 0.42)],
+            name=f"Synthetic {e['market_id']}",
+            last_updated=stamp,
+        )
+        for g in cfg["groups"]
+        for e in g["entries"]
+    }
+
+    scheduled_dates = sorted(
+        date.fromisoformat(d) for d in (sched.get("days") or {}) if date.fromisoformat(d) >= real_today
+    )
+    probe_days = [real_today]
+    if scheduled_dates:
+        next_scheduled = next((d for d in scheduled_dates if d > real_today), scheduled_dates[0])
+        if next_scheduled not in probe_days:
+            probe_days.append(next_scheduled)
+    else:
+        probe_days.append(date.fromordinal(real_today.toordinal() + 1))
+
+    clause_to_subjects = {
+        str(e["clause"]).strip(): [str(w).strip().lower() for w in e["subject_words"]]
+        for g in cfg["groups"]
+        for e in g["entries"]
+    }
+
+    for day_pt in probe_days:
+        examples = await resolve_first_screen_examples(
+            None,
+            today_pt=day_pt,
+            now=datetime.now(timezone.utc),
+            config=cfg,
+            schedule=sched,
+            market_details=all_details,
+        )
+        assert len(examples) == 3
+        excluded_text = collect_excluded_subject_text(day_pt, schedule=sched)
+        for ex in examples:
+            for sw in clause_to_subjects[ex["clause"]]:
+                assert not re.search(rf"(?<!\w){re.escape(sw)}(?!\w)", excluded_text)

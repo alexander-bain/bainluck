@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
@@ -104,6 +105,76 @@ def collect_excluded_market_ids(
     return excluded
 
 
+def _extract_card_texts(card: Mapping[str, Any]) -> list[str]:
+    texts: list[str] = []
+    for key in ("prompt", "statement", "short", "sub"):
+        val = card.get(key)
+        if isinstance(val, str) and val.strip():
+            texts.append(val)
+    for opt in card.get("options") or ():
+        if not isinstance(opt, Mapping):
+            continue
+        for key in ("label", "short"):
+            val = opt.get(key)
+            if isinstance(val, str) and val.strip():
+                texts.append(val)
+    return texts
+
+
+def collect_excluded_subject_text(
+    day_pt: date,
+    *,
+    schedule: Optional[Mapping[str, Any]] = None,
+    edition: Optional[GuessDailyEdition] = None,
+) -> str:
+    """Gather lowercased card/choice text from today's frozen edition and scheduled days >= day_pt."""
+    parts: list[str] = []
+    sched = schedule if schedule is not None else guess_daily.load_daily_schedule()
+    days = sched.get("days") if isinstance(sched, Mapping) else None
+    if isinstance(days, Mapping):
+        for raw_day, raw_entry in days.items():
+            if not isinstance(raw_day, str) or not isinstance(raw_entry, Mapping):
+                continue
+            try:
+                entry_day = date.fromisoformat(raw_day)
+            except ValueError:
+                continue
+            if entry_day < day_pt:
+                continue
+            for bucket_name in ("step_cards", "spares"):
+                bucket = raw_entry.get(bucket_name)
+                if not isinstance(bucket, Mapping):
+                    continue
+                for tmpls in bucket.values():
+                    for tmpl in tmpls or ():
+                        if isinstance(tmpl, Mapping):
+                            parts.extend(_extract_card_texts(tmpl))
+
+    if edition is not None and isinstance(getattr(edition, "pack_json", None), Mapping):
+        for card in edition.pack_json.get("cards") or ():
+            if isinstance(card, Mapping):
+                parts.extend(_extract_card_texts(card))
+
+    return "\n".join(parts).lower()
+
+
+def _entry_matches_excluded_subjects(entry: Mapping[str, Any], excluded_text: str) -> bool:
+    if not excluded_text:
+        return False
+    raw_words = entry.get("subject_words")
+    if not isinstance(raw_words, Sequence) or isinstance(raw_words, (str, bytes)):
+        return False
+    for raw in raw_words:
+        if not isinstance(raw, str):
+            continue
+        term = raw.strip().lower()
+        if not term:
+            continue
+        if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", excluded_text):
+            return True
+    return False
+
+
 async def _load_today_edition(db: Optional[AsyncSession], day_pt: date) -> Optional[GuessDailyEdition]:
     if db is None:
         return None
@@ -146,6 +217,11 @@ async def resolve_first_screen_examples(
         schedule=schedule,
         edition=edition,
     )
+    excluded_subject_text = collect_excluded_subject_text(
+        target_day,
+        schedule=schedule,
+        edition=edition,
+    )
 
     picked: list[dict[str, Any]] = []
     chosen_market_ids: set[int] = set()
@@ -174,6 +250,8 @@ async def resolve_first_screen_examples(
             ):
                 continue
             if raw_mid in excluded_ids or raw_mid in chosen_market_ids:
+                continue
+            if _entry_matches_excluded_subjects(entry, excluded_subject_text):
                 continue
 
             if market_details is not None:
