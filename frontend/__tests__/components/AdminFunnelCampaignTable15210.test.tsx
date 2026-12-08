@@ -17,8 +17,8 @@ const useSWRMock = useSWR as jest.Mock;
 
 const MADE_UP_FUNNEL_FIXTURE: FunnelSummaryInput = {
   window_days: 7,
-  start_day: "2026-12-02",
-  end_day: "2026-12-08",
+  start_day: "2025-11-08",
+  end_day: "2025-11-15",
   available: true,
   steps: [
     "arrived",
