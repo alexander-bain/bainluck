@@ -52,6 +52,14 @@ class TestRoundShorthandDisplayedName:
                 "NBA: teams to reach the playoffs",
             ),
             (
+                "NFL: Team to Make the Playoffs",
+                "NFL: teams to reach the playoffs",
+            ),
+            (
+                "Patriots to Make the Playoffs",
+                "Patriots to Make the Playoffs",
+            ),
+            (
                 "Will Georgia Make the 2026-27 CFB Playoffs?",
                 "Will Georgia reach the 2026-27 College Football Playoff?",
             ),

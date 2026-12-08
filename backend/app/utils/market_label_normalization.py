@@ -579,8 +579,8 @@ _ROUND_TARGET_WORDS = (
     r"the\s+quarterfinals?|quarterfinals?|the\s+quarters|quarters"
     r"|the\s+semifinals?|semifinals?|the\s+semis|semis"
     r"|the\s+finals?|finals?|the\s+final|final"
-    r"|the\s+playoffs?|playoffs?"
-    r"|the\s+postseason|postseason"
+    r"|playoffs?"
+    r"|postseason"
     r"|the\s+play-?in|play-?in"
     r"|the\s+national\s+championship|national\s+championship"
     r"|the\s+college\s+football\s+playoffs?|college\s+football\s+playoffs?"
@@ -592,8 +592,11 @@ _ROUND_TARGET_WORDS = (
     r"|the\s+2\d{3}(?:-\d{2,4})?\s+(?:quarters?|semis?|finals?|final|quarterfinals?|semifinals?|playoffs?|postseason|cfb\s+playoffs?|college\s+football\s+playoffs?|ncaa\s+tournament)"
     r")"
 )
+_TEAM_ROUND_TARGET_WORDS = (
+    rf"(?:{_ROUND_TARGET_WORDS}|the\s+playoffs?|the\s+postseason)"
+)
 _TEAM_TO_MAKE_ROUND_RE = re.compile(
-    rf"(?P<team>\bteam\b)\s+to\s+make\s+(?P<target>{_ROUND_TARGET_WORDS})(?=\s|$|[?!.,:;])",
+    rf"(?P<team>\bteam\b)\s+to\s+make\s+(?P<target>{_TEAM_ROUND_TARGET_WORDS})(?=\s|$|[?!.,:;])",
     re.I,
 )
 _TO_MAKE_ROUND_RE = re.compile(
@@ -637,6 +640,8 @@ def _normalize_round_target(target: str) -> str:
         first = inner.split()[0] if inner.split() else ""
         if first.lower() in {"quarters", "semis", "final", "finals"}:
             return f"the {_spell_round_word(first, force_lower=True)}{inner[len(first):]}"
+        if re.match(r"^(?:playoffs?|postseason)\b", inner, re.I):
+            return f"the {inner.lower()}"
         return f"the {inner}"
     first = trimmed.split()[0] if trimmed.split() else ""
     if first.lower() in {"quarters", "semis", "final", "finals"}:
