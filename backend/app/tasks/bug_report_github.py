@@ -16,6 +16,118 @@ import httpx
 
 from app.utils.issue_labels import ensure_taxonomy, priority_label, triage_at_birth
 
+GAME_SCREEN_WITHHELD_NOTICE = "A game screen. Its description is in Admin."
+PRIVACY_WITHHELD_NOTICE = "Screenshot description withheld. Its description is in Admin."
+
+_EMAIL_IN_SUMMARY_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_YOU_MARKER_RE = re.compile(r"\(\s*you\s*\)", re.IGNORECASE)
+_NAME_SCORE_LINE_RE = re.compile(
+    r"^\s*(?:[#•\-*]\s*|\d+[.)]\s+)?[A-Za-z@][A-Za-z0-9_.']*(?:\s+[A-Za-z0-9_.']+){0,2}"
+    r"\s*(?:[:\-–—|·]|\s+)\s*\+?\d[\d,]*(?:\.\d+)?"
+    r"(?:\s*(?:pts?|points?)\b|\s*/\s*\d+\b)",
+    re.IGNORECASE,
+)
+_RANKED_SCORE_LINE_RE = re.compile(
+    r"^\s*(?:#\d+|\d+[.)])\s+[A-Za-z@][A-Za-z0-9_.']*(?:\s+[A-Za-z0-9_.']+){0,2}"
+    r"\s*(?:[:\-–—|·]|\s+)\s*\+?\d[\d,]*(?:\s*(?:pts?|points?))?\s*$",
+    re.IGNORECASE,
+)
+_GAME_ROUTE_OR_TAB_RE = re.compile(
+    r"(?:^|/)(?:guess|play|rodeo|showdown)(?:/|$|\?)"
+    r"|\b(?:play|guess|rodeo|showdown|daily[_\s-]?game|pure[_\s-]?luck|leaderboard|standings|friends?[_\s-]?board)\b",
+    re.IGNORECASE,
+)
+_GAME_TEXT_SIGNAL_RE = re.compile(
+    r"(?:"
+    r"\bpure\s+luck\b"
+    r"|\byou\s+vs\.?\s+pure\s+luck\b"
+    r"|\bdaily\s+(?:game|guess|board|challenge|rodeo|showdown|set|slate|picks?)\b"
+    r"|\b(?:leaderboard|standings)\b"
+    r"|\b(?:group|friend|friends|family|daily)['’]?s?\s+board\b"
+    r"|\bjoin\s+a\s+friend['’]?s?\s+board\b"
+    r"|\bboard\s+(?:members?|title|rank|names?)\b"
+    r"|\ball\s+\d+\s+cards?\b"
+    r"|\bcard\s+#?\d+(?:\s*(?:/|of)\s*\d+)?\b"
+    r"|\b(?:tap|slider|flip)\s+cards?\b"
+    r"|\bpick\s+the\s+favorite\b"
+    r"|\bmost\s+likely\b"
+    r"|\b(?:right\s+on|not\s+quite|nice\s+call|your\s+pick)\b"
+    r"|\b\d+\s*/\s*\d+\s*\((?:taps|cards)\)"
+    r"|\byou\s+\d+\s*/\s*\d+\b"
+    r"|\bcard\b[^\n]{0,80}(?:\b(?:prompt|answer|pick|result|reveal|swipe|slider|tap|likely|percent|pts?|points)\b|%)"
+    r"|\b(?:prompt|answer|pick|result|reveal|swipe|slider|tap)\b[^\n]{0,80}\bcard\b"
+    r"|\b\d+\s*(?:pts?|points)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _app_state_signals_game_screen(app_state: dict | None) -> bool:
+    if app_state is None:
+        return False
+    if not isinstance(app_state, dict):
+        return True  # fail closed on malformed app_state
+    for key in (
+        "current_page",
+        "current_tab",
+        "page",
+        "route",
+        "screen",
+        "screen_name",
+        "view",
+        "tab",
+        "url",
+        "path",
+    ):
+        val = app_state.get(key)
+        if val is not None and _GAME_ROUTE_OR_TAB_RE.search(str(val).strip()):
+            return True
+    for key in ("game_state", "daily_game", "game_mode", "board_id", "edition_code", "card_id"):
+        if app_state.get(key):
+            return True
+    return False
+
+
+def public_screenshot_summary_for_issue(
+    screenshot_summary: str | None,
+    *,
+    app_state: dict | None = None,
+    description: str | None = None,
+) -> tuple[str | None, bool]:
+    """Return ``(public_text, is_withheld)`` for the GitHub issue body (Call 251 / #15238).
+
+    A game screen never prints its model-written description publicly. Any other screen
+    still publishes unless code detects personal/game-privacy risks (email, ``(You)``,
+    or a name paired with a score/points). Unsure / errors fail closed.
+    """
+    if screenshot_summary is None:
+        return None, False
+    if not isinstance(screenshot_summary, str):
+        return PRIVACY_WITHHELD_NOTICE, True
+    cleaned = screenshot_summary.strip()
+    if not cleaned:
+        return None, False
+    try:
+        # Call 251 Rule 1: game screen detection from page/app state, reporter description, or model text.
+        if _app_state_signals_game_screen(app_state):
+            return GAME_SCREEN_WITHHELD_NOTICE, True
+        for text_blob in (description or "", cleaned):
+            if text_blob and _GAME_TEXT_SIGNAL_RE.search(text_blob):
+                return GAME_SCREEN_WITHHELD_NOTICE, True
+
+        # Call 251 Rule 2: non-game privacy check before publishing.
+        if _EMAIL_IN_SUMMARY_RE.search(cleaned) or _YOU_MARKER_RE.search(cleaned):
+            return PRIVACY_WITHHELD_NOTICE, True
+        for line in cleaned.splitlines():
+            if _NAME_SCORE_LINE_RE.search(line) or _RANKED_SCORE_LINE_RE.search(line):
+                return PRIVACY_WITHHELD_NOTICE, True
+
+        # Call 251 Rule 4: safe non-game screen publishes as written.
+        return cleaned, False
+    except Exception:
+        # Call 251 Rule 3: unsure is withheld.
+        return PRIVACY_WITHHELD_NOTICE, True
+
 logger = logging.getLogger(__name__)
 
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
@@ -144,12 +256,17 @@ def format_issue_body(
         head = "\n".join(str(crash_log).splitlines()[:60]).replace("`", "'")
         lines += ["<details><summary>Crash log (first 60 lines)</summary>", "", "```", head, "```", "</details>", ""]
 
-    cleaned_summary = (screenshot_summary or "").strip()
-    if cleaned_summary:
+    public_summary, is_withheld = public_screenshot_summary_for_issue(
+        screenshot_summary,
+        app_state=app_state,
+        description=description,
+    )
+    if public_summary:
         lines.append("### Screenshot description")
-        lines.append("*Written by a model from the screenshot (the image itself stays private in Admin).*")
+        if not is_withheld:
+            lines.append("*Written by a model from the screenshot (the image itself stays private in Admin).*")
         lines.append("")
-        lines.append(cleaned_summary)
+        lines.append(public_summary)
         lines.append("")
 
     if has_screenshot:
