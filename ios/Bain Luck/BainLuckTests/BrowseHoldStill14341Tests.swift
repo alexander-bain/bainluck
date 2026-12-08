@@ -331,11 +331,62 @@ final class BrowseHoldStill14341Tests: XCTestCase {
         }?.topPt
     }
 
+    /// Asserts exact 0.0 px horizontal band equality between `before` and `after` (#15068).
+    private func bandPixelsAreIdentical14341(
+        _ before: UIImage,
+        _ after: UIImage,
+        topPt: CGFloat,
+        bandHeightPt: CGFloat,
+        canvasHeightPt: CGFloat
+    ) -> Bool {
+        guard let cgBefore = before.cgImage,
+              let cgAfter = after.cgImage,
+              cgBefore.width == cgAfter.width,
+              cgBefore.height == cgAfter.height else {
+            return false
+        }
+        let scale = CGFloat(cgBefore.height) / canvasHeightPt
+        let y0 = max(0, Int((topPt * scale).rounded(.down)))
+        let y1 = min(cgBefore.height, Int(((topPt + bandHeightPt) * scale).rounded(.down)))
+        let rect = CGRect(x: 0, y: y0, width: cgBefore.width, height: max(1, y1 - y0))
+        guard let cropBefore = cgBefore.cropping(to: rect),
+              let cropAfter = cgAfter.cropping(to: rect),
+              let dataBefore = UIImage(cgImage: cropBefore).pngData(),
+              let dataAfter = UIImage(cgImage: cropAfter).pngData() else {
+            return false
+        }
+        return dataBefore == dataAfter
+    }
+
+    private func assertBandPixelsStationary14341(
+        _ before: UIImage,
+        _ after: UIImage,
+        topPt: CGFloat,
+        bandHeightPt: CGFloat,
+        canvasHeightPt: CGFloat,
+        label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertTrue(
+            bandPixelsAreIdentical14341(
+                before,
+                after,
+                topPt: topPt,
+                bandHeightPt: bandHeightPt,
+                canvasHeightPt: canvasHeightPt
+            ),
+            "\(label) shifted in rendered pixels within band y=\(topPt)...\(topPt + bandHeightPt)pt",
+            file: file,
+            line: line
+        )
+    }
+
     func testColdOpenHoldsCategoriesAndLeaguesStillAtDefaultAndLargeText() async throws {
         let emptyDiscovery = try decodeDiscovery(names: [])
-        for (size, tag, tolerance, h) in [
-            (DynamicTypeSize.large, "default", CGFloat(1.0), CGFloat(1120)),
-            (DynamicTypeSize.xxxLarge, "xxxl", CGFloat(1.0), CGFloat(1400)),
+        for (size, tag, h) in [
+            (DynamicTypeSize.large, "default", CGFloat(1120)),
+            (DynamicTypeSize.xxxLarge, "xxxl", CGFloat(1400)),
         ] {
             let (window, container) = makeHostedBrowse(
                 discoveryService: DelayedDiscoveryService14341(delayMs: 150, nflResponse: emptyDiscovery),
@@ -359,16 +410,13 @@ final class BrowseHoldStill14341Tests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(1000))
             let img1 = snapshot(container, height: h)
             let obs1 = try ocrObservations(img1, heightPt: h)
-            let catY1 = try XCTUnwrap(topY(exact: "CATEGORIES", in: obs1), "t=1s missing CATEGORIES [\(tag)]")
-            let polY1 = try XCTUnwrap(topY(containing: "Politics", in: obs1), "t=1s missing Politics [\(tag)]")
-            let leaguesY1 = try XCTUnwrap(topY(containing: "MAJOR US LEAGUES", in: obs1), "t=1s missing MAJOR US LEAGUES [\(tag)]")
+            _ = try XCTUnwrap(topY(exact: "CATEGORIES", in: obs1), "t=1s missing CATEGORIES [\(tag)]")
+            _ = try XCTUnwrap(topY(containing: "Politics", in: obs1), "t=1s missing Politics [\(tag)]")
+            _ = try XCTUnwrap(topY(containing: "MAJOR US LEAGUES", in: obs1), "t=1s missing MAJOR US LEAGUES [\(tag)]")
 
-            let catDelta = abs(catY1 - catY0)
-            let polDelta = abs(polY1 - polY0)
-            let leaguesDelta = abs(leaguesY1 - leaguesY0)
-            XCTAssertLessThanOrEqual(catDelta, tolerance, "CATEGORIES shifted by \(catDelta)pt [\(tag)] (\(catY0) -> \(catY1))")
-            XCTAssertLessThanOrEqual(polDelta, tolerance, "Politics shifted by \(polDelta)pt [\(tag)] (\(polY0) -> \(polY1))")
-            XCTAssertLessThanOrEqual(leaguesDelta, tolerance, "MAJOR US LEAGUES shifted by \(leaguesDelta)pt [\(tag)] (\(leaguesY0) -> \(leaguesY1))")
+            assertBandPixelsStationary14341(img0, img1, topPt: catY0 - 2, bandHeightPt: 18, canvasHeightPt: h, label: "CATEGORIES [\(tag)]")
+            assertBandPixelsStationary14341(img0, img1, topPt: polY0 - 2, bandHeightPt: 20, canvasHeightPt: h, label: "Politics [\(tag)]")
+            assertBandPixelsStationary14341(img0, img1, topPt: leaguesY0 - 2, bandHeightPt: 18, canvasHeightPt: h, label: "MAJOR US LEAGUES [\(tag)]")
 
             let text1 = obs1.map { $0.text }.joined(separator: " ")
             XCTAssertTrue(text1.contains("World Chess & Grandmaster Races"), "Missing 1st set [\(tag)]")
@@ -511,5 +559,32 @@ final class BrowseHoldStill14341Tests: XCTestCase {
         XCTAssertTrue(textAfter.contains("World Chess & Grandmaster Races"), "Failed refresh wiped already-displayed sets: \(textAfter)")
         let catYAfter = try XCTUnwrap(topY(exact: "CATEGORIES", in: obsAfter))
         XCTAssertLessThanOrEqual(abs(catYAfter - catYBefore), 1.0, "CATEGORIES shifted after failed refresh (\(catYBefore) -> \(catYAfter))")
+    }
+
+    func testStationaryBandHelperDetectsTwoPointVerticalShift() {
+        let size = CGSize(width: 100, height: 100)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 2.0
+        fmt.opaque = true
+        let img0 = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 10, y: 40, width: 80, height: 10))
+        }
+        let imgSame = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 10, y: 40, width: 80, height: 10))
+        }
+        let imgShifted2Pt = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 10, y: 42, width: 80, height: 10))
+        }
+        XCTAssertTrue(bandPixelsAreIdentical14341(img0, imgSame, topPt: 38, bandHeightPt: 18, canvasHeightPt: 100))
+        XCTAssertFalse(bandPixelsAreIdentical14341(img0, imgShifted2Pt, topPt: 38, bandHeightPt: 18, canvasHeightPt: 100))
     }
 }
