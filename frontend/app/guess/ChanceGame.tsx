@@ -3773,8 +3773,17 @@ export default function ChanceGame({
         )}
         {(() => {
           const senderEntry =
-            !solo && game.here.length === 1 && me
-              ? (people.find((p) => p.from !== "here") ?? null)
+            game.here.length === 1 && me
+              ? ((linkSenderName
+                  ? people.find(
+                      (p) =>
+                        p.from !== "here" &&
+                        p.from !== "house" &&
+                        p.name.trim().toLowerCase() === linkSenderName.trim().toLowerCase(),
+                    )
+                  : null) ??
+                  game.link[0] ??
+                  null)
               : null;
           if (senderEntry && me) {
             const myTotal = totalPoints(pack, me);

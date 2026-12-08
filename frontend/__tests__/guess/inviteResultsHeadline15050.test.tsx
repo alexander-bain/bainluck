@@ -189,4 +189,99 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
       host.querySelector('[data-testid="return-self-forecast"]')!;
     expect(Boolean(boardEl.compareDocumentPosition(returnCard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
+
+  it("picks the actual invite sender when stored group entries exist and ignores non-invite stored entries", async () => {
+    const me = makePlayerScore("You", "here", 10);
+    const maya = makePlayerScore("Maya", "link", 14);
+    const cedar = makePlayerScore("Cedar Wren", "here", 2);
+    const myTotal = totalPoints(GUESS_PACK, me);
+    const mayaTotal = totalPoints(GUESS_PACK, maya);
+    const baseFetch = globalThis.fetch;
+
+    globalThis.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const s = String(url);
+      if (s.includes("/api/guess/groups/testgroup24")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            group_code: "testgroup24",
+            day: GUESS_PACK.id,
+            edition_code: GUESS_PACK.code,
+            entries: [
+              { entry_id: 101, nickname: "Cedar Wren", answers: cedar.guesses.map((g) => g ?? 0), step_times: [10, 10, 10], updated_at: "2025-11-15T18:00:00Z" },
+              { entry_id: 102, nickname: "Maya", answers: maya.guesses.map((g) => g ?? 0), step_times: [10, 10, 10], updated_at: "2025-11-15T18:01:00Z" },
+              { entry_id: 103, nickname: "You", answers: me.guesses.map((g) => g ?? 0), step_times: [10, 10, 10], updated_at: "2025-11-15T18:02:00Z" },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return baseFetch(url, init);
+    }) as typeof fetch;
+
+    root = createRoot(host);
+
+    // 1. Stored group entry + #g= link from Maya -> names Maya, not Cedar Wren
+    window.history.replaceState(null, "", `/guess?group=testgroup24#${encodeGroup(GUESS_PACK, [maya])}`);
+    saveGame({
+      packId: GUESS_PACK.id,
+      groupCode: "testgroup24",
+      joinedGroups: ["testgroup24"],
+      boardNickname: "You",
+      boardEntryId: 103,
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [maya],
+    });
+    await act(async () => {
+      root!.render(<ChanceGame key="stored-with-hash-link" pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe(`Maya beat you, ${mayaTotal} to ${myTotal}.`);
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).not.toContain("Cedar Wren");
+
+    // 2. Stored group entry with NO link and NO linkSenderName -> standard direct headline, not invite headline
+    window.history.replaceState(null, "", "/guess?group=testgroup24");
+    saveGame({
+      packId: GUESS_PACK.id,
+      groupCode: "testgroup24",
+      joinedGroups: ["testgroup24"],
+      boardNickname: "You",
+      boardEntryId: 103,
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+    });
+    await act(async () => {
+      root!.render(<ChanceGame key="stored-no-invite" pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="winner"]')?.textContent ?? "").not.toMatch(/beat you|You beat|tied at/);
+    expect(host.querySelector('[data-testid="results-totals-line"]')).toBeNull();
+
+    // 3. ?group=testgroup24&n=Maya invite -> names Maya from storedEntries, not Cedar Wren
+    window.history.replaceState(null, "", "/guess?group=testgroup24&n=Maya");
+    saveGame({
+      packId: GUESS_PACK.id,
+      groupCode: "testgroup24",
+      joinedGroups: ["testgroup24"],
+      boardNickname: "You",
+      boardEntryId: 103,
+      linkSenderName: "Maya",
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+    });
+    await act(async () => {
+      root!.render(<ChanceGame key="group-query-invite" pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe(`Maya beat you, ${mayaTotal} to ${myTotal}.`);
+  });
 });
