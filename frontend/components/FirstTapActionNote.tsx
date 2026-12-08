@@ -5,7 +5,14 @@ import { createPortal } from "react-dom";
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
-import { useOptionalAuthContext } from "@/components/AuthProvider";
+import * as AuthProviderModule from "@/components/AuthProvider";
+
+const useResolvedAuth =
+  typeof AuthProviderModule.useOptionalAuthContext === "function"
+    ? AuthProviderModule.useOptionalAuthContext
+    : typeof AuthProviderModule.useAuthContext === "function"
+      ? AuthProviderModule.useAuthContext
+      : () => null;
 import {
   claimFirstTapNote,
   FIRST_TAP_FADE_MS,
@@ -16,7 +23,7 @@ import {
 import { cn } from "@/lib/utils";
 
 export function useFirstTapNote(kind: FirstTapKind) {
-  const auth = useOptionalAuthContext();
+  const auth = useResolvedAuth();
   const userId = auth?.user?.uid ?? null;
   const [phase, setPhase] = useState<"hidden" | "visible" | "fading">("hidden");
   const timersRef = useRef<{
