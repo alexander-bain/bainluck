@@ -133,6 +133,24 @@ final class FeedViewModel: ObservableObject {
     /// moment the view disappeared cannot start a fresh owned load after teardown.
     /// Cleared by `viewDidStart()` on (re)appearance.
     private var isStopped = false
+    /// #15184 — retain the previous events-only backfill across refreshes until the
+    /// new load's backfill answers, bounded to 90 seconds (3 live refreshes) so a
+    /// prolonged backfill outage never leaves stale live games frozen on screen.
+    static let retainedBackfillMaxAge: TimeInterval = 90
+    private var lastMainItems: [FeedItem] = []
+    private var lastMainTotal = 0
+    private var lastBackfillItems: [FeedItem] = []
+    private var lastBackfillReceivedAt: Date?
+
+    private func freshRetainedBackfillItemsClearingIfExpired() -> [FeedItem] {
+        guard let receivedAt = lastBackfillReceivedAt,
+              clock().timeIntervalSince(receivedAt) < Self.retainedBackfillMaxAge else {
+            lastBackfillItems = []
+            lastBackfillReceivedAt = nil
+            return []
+        }
+        return lastBackfillItems
+    }
 
     /// Monotonic load identity (mirrors `DiscoverViewModel`, L2-201/L2-207). Each
     /// `load()` claims the next value; a load superseded by a newer `load()`
@@ -320,8 +338,10 @@ final class FeedViewModel: ObservableObject {
         do {
             let feed = try await client.fetchSportsFeed()
             guard generation == loadGeneration else { return }
-            items = feed.items
-            total = max(feed.total, items.count)
+            lastMainItems = feed.items
+            lastMainTotal = feed.total
+            items = Self.mergeFeedItems(feed.items, withEventsFrom: freshRetainedBackfillItemsClearingIfExpired())
+            total = max(lastMainTotal, items.count)
             error = nil
             refreshFailed = false
             mainAnswered = true
@@ -472,11 +492,17 @@ final class FeedViewModel: ObservableObject {
     @MainActor
     private func applyBackfill(_ backfill: FeedResponse?, start: Date) {
         if let backfill {
-            items = Self.mergeFeedItems(items, withEventsFrom: backfill.items)
-            total = max(total, items.count)
+            lastBackfillItems = backfill.items
+            lastBackfillReceivedAt = clock()
+            items = Self.mergeFeedItems(lastMainItems, withEventsFrom: backfill.items)
+            total = max(lastMainTotal, items.count)
             liveCount = Self.tabBadgeLiveCount(items)
             emit(.eventsBackfill, start: start, count: items.count, success: true)
         } else {
+            let retained = freshRetainedBackfillItemsClearingIfExpired()
+            items = Self.mergeFeedItems(lastMainItems, withEventsFrom: retained)
+            total = max(lastMainTotal, items.count)
+            liveCount = Self.tabBadgeLiveCount(items)
             emit(.eventsBackfill, start: start, count: items.count, success: false)
         }
     }

@@ -13,7 +13,7 @@ jest.mock("@/hooks", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
-import { coinEntry, emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
+import { coinEntry, emptyEntry, fullGuess, packMax, totalPoints } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { encodeGroup } from "@/lib/guess/link";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
@@ -181,7 +181,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
 
     expect(host.querySelector('[data-testid="winner"]')).toBeNull();
     expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toBe(
-      `You ${myTotal}, Pure Luck ${coinTotal}. You beat Pure Luck by ${myTotal - coinTotal}.`,
+      `You ${myTotal} of ${packMax(GUESS_PACK)}, Pure Luck ${coinTotal}. You beat Pure Luck by ${myTotal - coinTotal}.`,
     );
     const boardEl = host.querySelector('[data-testid="public-board"]')!;
     const returnCard =
