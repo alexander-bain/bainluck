@@ -73,6 +73,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @State private var showQuietSignInSheet = false
     /// Locked once before the appearance's first frame so a late fetch never shifts this screen.
     @State private var lockedExamplesForAppearance: [GuessFirstScreenExample14966]
+    @State private var inlinePlayButtonMaxY: CGFloat? = nil
+    @State private var viewportHeight: CGFloat? = nil
 
     init(
         isPlayedToday: Bool,
@@ -112,12 +114,25 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         GuessFirstScreenExample14966.validatedThree(lockedExamplesForAppearance)
     }
 
+    private var isPlayButtonPinned: Bool {
+        guard !isPlayedToday else { return false }
+        if let maxY = inlinePlayButtonMaxY, let vh = viewportHeight, vh > 0 {
+            return maxY > vh - 1
+        }
+        if let vh = viewportHeight, vh > 0 {
+            return (validatedExamples.count == 3 && vh < 650)
+                || (dynamicTypeSize.isAccessibilitySize && vh < 1000)
+        }
+        return false
+    }
+
     var body: some View {
+        let isPinned = isPlayButtonPinned
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     heroHeader
-                    todayCard
+                    todayCard(isButtonPinned: isPinned)
 
                     if !isPlayedToday && !isSignedIn && hasFinishedAnyGame {
                         quietSignInButton
@@ -135,6 +150,18 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .padding(.vertical, 16)
                 .frame(maxWidth: 520, alignment: .leading)
                 .frame(maxWidth: .infinity)
+            }
+        }
+        .coordinateSpace(name: "playDoorScroll14973")
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+            viewportHeight = newHeight
+        }
+        .onPreferenceChange(PlayDoorInlineButtonMaxYKey14973.self) { val in
+            inlinePlayButtonMaxY = val
+        }
+        .overlay(alignment: .bottom) {
+            if isPinned {
+                pinnedPlayTodayBar
             }
         }
         .background(DS.surface.ignoresSafeArea())
@@ -361,7 +388,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         .accessibilityIdentifier("playDoor14973.examplesCard")
     }
 
-    private var todayCard: some View {
+    private func todayCard(isButtonPinned: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(isPlayedToday ? PlayDoorCopy14973.todayDonePill : PlayDoorCopy14973.todayPill)
                 .font(.caption.weight(.bold))
@@ -393,19 +420,18 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("playDoor14973.seeToday")
             } else {
-                NavigationLink(value: PlayDoorRoute14973.daily) {
-                    Text(PlayDoorCopy14973.playTodayButton)
-                        .font(.headline.weight(.black))
-                        .foregroundStyle(Color.white)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 14)
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("playDoor14973.playToday")
+                playTodayButtonView(isAccessibilityActive: !isButtonPinned)
+                    .opacity(isButtonPinned ? 0 : 1)
+                    .allowsHitTesting(!isButtonPinned)
+                    .accessibilityHidden(isButtonPinned)
+                    .background(
+                        GeometryReader { buttonGeo in
+                            Color.clear.preference(
+                                key: PlayDoorInlineButtonMaxYKey14973.self,
+                                value: buttonGeo.frame(in: .named("playDoorScroll14973")).maxY
+                            )
+                        }
+                    )
 
                 Text(PlayDoorCopy14973.freeNoAccountNote)
                     .font(.subheadline)
@@ -422,6 +448,43 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(DS.border, lineWidth: 1.5)
         )
+    }
+
+    @ViewBuilder
+    private func playTodayButtonView(isAccessibilityActive: Bool) -> some View {
+        let link = NavigationLink(value: PlayDoorRoute14973.daily) {
+            Text(PlayDoorCopy14973.playTodayButton)
+                .font(.headline.weight(.black))
+                .foregroundStyle(Color.white)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, minHeight: 54)
+                .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+
+        if isAccessibilityActive {
+            link.accessibilityIdentifier("playDoor14973.playToday")
+        } else {
+            link
+        }
+    }
+
+    private var pinnedPlayTodayBar: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(DS.border)
+                .frame(height: 1)
+
+            playTodayButtonView(isAccessibilityActive: true)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+        }
+        .background(DS.surface)
     }
 
     private func moreWaysSection(scrollProxy: ScrollViewProxy) -> some View {
@@ -614,5 +677,15 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .stroke(DS.blueReadable, lineWidth: 1.5)
         )
         .accessibilityIdentifier("playDoor14973.signInCard")
+    }
+}
+
+private struct PlayDoorInlineButtonMaxYKey14973: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() {
+            value = next
+        }
     }
 }
