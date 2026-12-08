@@ -153,7 +153,7 @@ _CURATED_TITLES: dict[str, tuple[str, tuple[str, ...]]] = {
 _CURATED_PERSONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "donald trump": ("Donald Trump", ("Donald Trump", "Donald J. Trump", "President Trump", "Trump")),
     "joe biden": ("Joe Biden", ("Joe Biden", "President Biden", "Biden")),
-    "elon musk": ("Elon Musk", ("Elon Musk", "Musk")),
+    "elon musk": ("Elon Musk", ("Elon Musk", "Musk", "Elon")),
     "kamala harris": ("Kamala Harris", ("Kamala Harris", "Harris")),
     "gavin newsom": ("Gavin Newsom", ("Gavin Newsom", "Newsom")),
     "jd vance": ("JD Vance", ("JD Vance", "J.D. Vance", "Vance")),
@@ -555,6 +555,14 @@ def _all_fields(layers: Sequence[Any], *keys: str) -> list[str]:
     return out
 
 
+def _row_subject_texts(layers: Sequence[Any]) -> list[str]:
+    """Return the row's market-question texts, avoiding outcome-suffixed display titles when raw exists."""
+    primary = _all_fields(layers, "raw_title", "market_name", "name")
+    if primary:
+        return primary
+    return _all_fields(layers, "title", "label")
+
+
 def _canonicalize_team(name: str, index: _EntityPatternIndex) -> tuple[str, str]:
     folded = _fold_ascii(name)
     if folded in index.team_aliases:
@@ -586,7 +594,7 @@ def extract_row_traits(
     layers = _row_mappings(row)
     result: dict[str, list[tuple[str, str]]] = {t: [] for t in traits}
 
-    texts = _all_fields(layers, "market_name", "name", "title", "label")
+    texts = _row_subject_texts(layers)
     combined_text = " | ".join(texts)
 
     if "league" in result:
@@ -661,16 +669,6 @@ def extract_row_traits(
             canon, disp = _canonicalize_person(person, index)
             if canon and canon not in seen_persons:
                 seen_persons[canon] = disp
-        for layer in layers:
-            art = _read_attr_or_key(layer, "art")
-            if isinstance(art, Mapping):
-                kind = str(art.get("kind") or "").strip().lower()
-                if kind in _PERSON_ART_KINDS:
-                    cname = str(art.get("canonical_name") or "").strip()
-                    if cname:
-                        canon, disp = _canonicalize_person(cname, index)
-                        if canon and canon not in seen_persons:
-                            seen_persons[canon] = disp
         if combined_text:
             for pat, canon, disp in index.person_patterns:
                 if canon not in seen_persons and pat.search(combined_text):
@@ -748,7 +746,7 @@ def _rows_with_group_traits(
                 prefix_by_row.append(None)
                 continue
             layers = _row_mappings(row)
-            texts = _all_fields(layers, "market_name", "name", "title", "label")
+            texts = _row_subject_texts(layers)
             cand = _candidate_title_prefix(texts[0]) if texts else None
             if cand is not None:
                 key, _ = cand
@@ -824,7 +822,7 @@ def _row_has_trait(
         return True
     if trait == "title" and extract_fn is None and shared_title_fallback is not None:
         layers = _row_mappings(row)
-        texts = _all_fields(layers, "market_name", "name", "title", "label")
+        texts = _row_subject_texts(layers)
         cand = _candidate_title_prefix(texts[0]) if texts else None
         if cand is not None and cand[0] == key:
             return True

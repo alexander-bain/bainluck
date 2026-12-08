@@ -704,3 +704,62 @@ async def test_container_machinery_field_races_leading_same_film_not_flagged_lop
     res = await produce_container_machinery({"events": [], "markets": [m1, m2, m3]}, defn, now=NOW)
     assert isinstance(res, RoundupMembers)
     assert [m["id"] for m in res.members] == [9101, 9102, 9103]
+
+
+def test_call_217_does_not_misclassify_leading_outcome_or_shorthand_person():
+    from app.utils.lopsided_group_guard import find_lopsided_trait
+
+    # 1. max_outcomes=1 box-office rows append ": <leader>" to display `title`, while `raw_title`
+    # holds the true question -> judge by `raw_title`/`card.name`, not the repeated winner.
+    box_office_rows = [
+        {
+            "market_id": 114149,
+            "title": "Bigger opening weekend than Dune 3: Avengers: Doomsday",
+            "raw_title": "Will Dune 3 or Avengers: Doomsday gross more on opening weekend?",
+            "card": {"name": "Will Dune 3 or Avengers: Doomsday gross more on opening weekend?"},
+        },
+        {
+            "market_id": 113355,
+            "title": "Top-grossing movie of 2026: Spider-Man: Brand New Day",
+            "raw_title": "Highest grossing movie in 2026?",
+            "card": {"name": "Highest grossing movie in 2026?"},
+        },
+        {
+            "market_id": 113356,
+            "title": "Biggest 2026 opening weekend: Avengers: Doomsday",
+            "raw_title": "Which movie has biggest opening weekend in 2026?",
+            "card": {"name": "Which movie has biggest opening weekend in 2026?"},
+        },
+    ]
+    assert find_lopsided_trait(box_office_rows) is None
+
+    # 2. Multi-outcome golf tournaments carry the favorite's headshot in `art.canonical_name`,
+    # which is NOT the market's subject.
+    golf_rows = [
+        {
+            "market_id": 61056094,
+            "raw_title": "2027 The Masters Champion",
+            "title": "2027 The Masters Champion",
+            "art": {"kind": "headshot", "canonical_name": "Scottie Scheffler"},
+        },
+        {
+            "market_id": 176,
+            "raw_title": "Will Scottie Scheffler win the grand slam before 2028?",
+            "title": "Will Scottie Scheffler win the grand slam before 2028?",
+        },
+        {
+            "market_id": 11224673,
+            "raw_title": "Will LIV Golf announce shutdown in 2026?",
+            "title": "Will LIV Golf announce shutdown in 2026?",
+        },
+    ]
+    assert find_lopsided_trait(golf_rows) is None
+
+    # 3. Shorthand "Elon" in "Will Elon purchase Ryanair?" resolves to the same Elon Musk person key
+    # as "Will Elon Musk visit Mars in his lifetime?", making a 3-row Elon card 3/3 uniform.
+    elon_rows = [
+        {"market_id": 108218, "raw_title": "Will Elon Musk visit Mars in his lifetime?"},
+        {"market_id": 109412, "raw_title": "Will Elon purchase Ryanair?"},
+        {"market_id": 109633, "raw_title": "Next Superman film: Will Elon Musk be cast?"},
+    ]
+    assert find_lopsided_trait(elon_rows) is None
