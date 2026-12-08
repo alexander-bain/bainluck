@@ -789,4 +789,199 @@ final class FeedViewModelSportsLoadTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(sink.stage(.eventsBackfill)).success, "backfill miss reported")
         XCTAssertFalse(try XCTUnwrap(sink.stage(.grouped)).success, "grouped miss reported")
     }
+
+    // MARK: - #15184: retain prior backfill games across refreshes until new backfill answers
+
+    private nonisolated final class ScriptedSportsRefreshClient: SportsFeedProviding, @unchecked Sendable {
+        struct Step: Sendable {
+            let main: Result<FeedResponse, Error>
+            let backfill: Result<FeedResponse, Error>
+            let backfillArrived: AsyncGate?
+            let backfillGate: AsyncGate?
+        }
+
+        private let lock = NSLock()
+        private var mainIdx = 0
+        private var backfillIdx = 0
+        private let steps: [Step]
+        private let grouped: GroupedFeedResponse
+
+        init(steps: [Step], grouped: GroupedFeedResponse) {
+            self.steps = steps
+            self.grouped = grouped
+        }
+
+        nonisolated func fetchSportsFeed() async throws -> FeedResponse {
+            let step = lock.withLock { () -> Step in
+                let s = steps[min(mainIdx, steps.count - 1)]
+                mainIdx += 1
+                return s
+            }
+            return try step.main.get()
+        }
+
+        nonisolated func fetchSportsEventBackfill(limit: Int) async throws -> FeedResponse {
+            let step = lock.withLock { () -> Step in
+                let s = steps[min(backfillIdx, steps.count - 1)]
+                backfillIdx += 1
+                return s
+            }
+            step.backfillArrived?.open()
+            if let gate = step.backfillGate { await gate.wait() }
+            return try step.backfill.get()
+        }
+
+        nonisolated func fetchSportsGroupedFeed(limit: Int) async throws -> GroupedFeedResponse {
+            grouped
+        }
+    }
+
+    func testRefreshRetainsLastBackfillWhileNewBackfillInFlightAndReplacesWhenItAnswers() async throws {
+        let refreshBackfillArrived = AsyncGate()
+        let refreshBackfillGate = AsyncGate()
+        let client = ScriptedSportsRefreshClient(
+            steps: [
+                .init(
+                    main: .success(try feed([eventJSON(1, status: "live")])),
+                    backfill: .success(try feed([eventJSON(101, status: "live"), eventJSON(102, status: "scheduled")])),
+                    backfillArrived: nil,
+                    backfillGate: nil
+                ),
+                .init(
+                    main: .success(try feed([eventJSON(1, status: "live"), eventJSON(2, status: "scheduled")])),
+                    backfill: .success(try feed([eventJSON(103, status: "live")])),
+                    backfillArrived: refreshBackfillArrived,
+                    backfillGate: refreshBackfillGate
+                ),
+            ],
+            grouped: try emptyGrouped()
+        )
+        let vm = FeedViewModel(client: client, telemetry: nil, autoRefreshEnabled: false)
+
+        await vm.load()
+        XCTAssertEqual(vm.items.map(\.id), ["event-1", "event-101", "event-102"])
+
+        let refreshTask = Task { await vm.load() }
+        await refreshBackfillArrived.wait()
+        // Main #2 has published while backfill #2 is still waiting: prior backfill's games stay visible.
+        await waitUntil { vm.items.contains { $0.id == "event-2" } }
+        XCTAssertEqual(
+            vm.items.map(\.id),
+            ["event-1", "event-2", "event-101", "event-102"],
+            "Prior backfill games must not blink out during refresh before the new backfill answers"
+        )
+
+        refreshBackfillGate.open()
+        await refreshTask.value
+
+        XCTAssertEqual(
+            vm.items.map(\.id),
+            ["event-1", "event-2", "event-103"],
+            "Once new backfill answers, it replaces the retained backfill cleanly"
+        )
+    }
+
+    private final class MutableClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: Date
+        init(_ initial: Date) { self.current = initial }
+        func now() -> Date { lock.withLock { current } }
+        func advance(by seconds: TimeInterval) {
+            lock.withLock { current = current.addingTimeInterval(seconds) }
+        }
+    }
+
+    func testRefreshKeepsPriorBackfillWhenNewBackfillFails() async throws {
+        let sink = TelemetrySink()
+        let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
+        let client = ScriptedSportsRefreshClient(
+            steps: [
+                .init(
+                    main: .success(try feed([eventJSON(1, status: "scheduled")])),
+                    backfill: .success(try feed([eventJSON(101, status: "live")])),
+                    backfillArrived: nil,
+                    backfillGate: nil
+                ),
+                .init(
+                    main: .success(try feed([eventJSON(1, status: "scheduled")])),
+                    backfill: .failure(URLError(.timedOut)),
+                    backfillArrived: nil,
+                    backfillGate: nil
+                ),
+            ],
+            grouped: try emptyGrouped()
+        )
+        let vm = FeedViewModel(
+            client: client,
+            telemetry: { sink.record($0) },
+            clock: { clock.now() },
+            autoRefreshEnabled: false
+        )
+
+        await vm.load()
+        XCTAssertEqual(vm.items.map(\.id), ["event-1", "event-101"])
+        XCTAssertEqual(vm.liveCount, 1)
+
+        // Failed backfill within the 90s retention window keeps the prior backfill games.
+        clock.advance(by: 30)
+        await vm.load()
+        XCTAssertEqual(
+            vm.items.map(\.id),
+            ["event-1", "event-101"],
+            "Failed refresh backfill within 90s must preserve prior backfill games on screen"
+        )
+        XCTAssertEqual(vm.liveCount, 1)
+        XCTAssertEqual(
+            sink.all.filter { $0.kind == .eventsBackfill }.map(\.success),
+            [true, false]
+        )
+    }
+
+    func testRefreshDropsPriorBackfillWhenFailedPastMaxAge() async throws {
+        let sink = TelemetrySink()
+        let clock = MutableClock(Date(timeIntervalSince1970: 1_700_000_000))
+        let client = ScriptedSportsRefreshClient(
+            steps: [
+                .init(
+                    main: .success(try feed([eventJSON(1, status: "scheduled")])),
+                    backfill: .success(try feed([eventJSON(101, status: "live")])),
+                    backfillArrived: nil,
+                    backfillGate: nil
+                ),
+                .init(
+                    main: .success(try feed([eventJSON(1, status: "scheduled")])),
+                    backfill: .failure(URLError(.timedOut)),
+                    backfillArrived: nil,
+                    backfillGate: nil
+                ),
+            ],
+            grouped: try emptyGrouped()
+        )
+        let vm = FeedViewModel(
+            client: client,
+            telemetry: { sink.record($0) },
+            clock: { clock.now() },
+            autoRefreshEnabled: false
+        )
+
+        await vm.load()
+        XCTAssertEqual(vm.items.map(\.id), ["event-1", "event-101"])
+        XCTAssertEqual(vm.liveCount, 1)
+
+        // Once the retained backfill is older than 90s, a failed backfill leaves main alone.
+        clock.advance(by: FeedViewModel.retainedBackfillMaxAge + 1)
+        await vm.load()
+        XCTAssertEqual(
+            vm.items.map(\.id),
+            ["event-1"],
+            "Stale retained backfill past 90s must be dropped on failure rather than freezing live games"
+        )
+        let expectedMainTotal = try feed([eventJSON(1, status: "scheduled")]).total
+        XCTAssertEqual(vm.liveCount, 0)
+        XCTAssertEqual(vm.total, expectedMainTotal)
+        XCTAssertEqual(
+            sink.all.filter { $0.kind == .eventsBackfill }.map(\.success),
+            [true, false]
+        )
+    }
 }
