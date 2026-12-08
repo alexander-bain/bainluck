@@ -3565,8 +3565,15 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
 
             issue_number, issue_node_id = create_github_issue(title, body, labels)
 
+            update_vals: dict = {"backlog_ref": f"#{issue_number}"}
+            cleaned_summary = (screenshot_summary or "").strip() if isinstance(screenshot_summary, str) else ""
+            if cleaned_summary:
+                update_vals["app_state"] = {
+                    **(report.app_state if isinstance(report.app_state, dict) else {}),
+                    "screenshot_summary": cleaned_summary,
+                }
             await db.execute(
-                sa_update(BugReport).where(BugReport.id == report_id).values(backlog_ref=f"#{issue_number}")
+                sa_update(BugReport).where(BugReport.id == report_id).values(**update_vals)
             )
             logger.info("Created GitHub issue #%d for bug report #%d", issue_number, report_id)
 
