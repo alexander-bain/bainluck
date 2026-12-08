@@ -60,6 +60,8 @@ struct Bain_LuckApp: App {
 
 
     init() {
+        // #15087: Block production network access before any client or session initializes under XCTest.
+        ProductionNetworkBlockerURLProtocol15087.installIfRunningUnderXCTest()
         // Pin the launch reference as early as app code can run, so "cold" means
         // time since launch rather than time since whichever screen happened to
         // measure itself first (latency/121).

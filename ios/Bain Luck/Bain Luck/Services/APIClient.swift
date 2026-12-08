@@ -402,6 +402,7 @@ actor APIClient {
         session suppliedSession: URLSession? = nil,
         rateLimitSleep: (@Sendable (TimeInterval) async throws -> Void)? = nil
     ) {
+        ProductionNetworkBlockerURLProtocol15087.installIfRunningUnderXCTest()
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60
