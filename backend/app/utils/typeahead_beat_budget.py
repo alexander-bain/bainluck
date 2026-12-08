@@ -2267,8 +2267,12 @@ def free_background_slots(
 #: 160 -> 161, explicit 123 -> 124, fall-through UNMOVED at 37
 #: (`sync-resolved-bug-reports-and-notify` `crontab(minute="*/30")` on `background`,
 #: bounded `<= 50` row scan and `<= 10` emails/run with `2026-12-08T00:00:00Z` cutoff).
-#: Census over assembled `beat_schedule`: `explicit 124 implicit 37 total 161`.
-BACKGROUND_BEAT_COUNT = 161
+#: RE-DERIVED at speed/684a-weekly-model-check (#15015, Decision 684: A item 6):
+#: 161 -> 162, explicit 124 -> 125, fall-through UNMOVED at 37
+#: (`check-strongest-model-updates-weekly` weekly Monday 15:15 UTC on `background`,
+#: `soft_time_limit=120` / `time_limit=180`, 1 paginated `models.list()` + Postgres/GitHub dedup).
+#: Census over assembled `beat_schedule`: `explicit 125 implicit 37 total 162`.
+BACKGROUND_BEAT_COUNT = 162
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT
