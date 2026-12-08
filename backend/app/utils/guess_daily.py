@@ -1301,6 +1301,102 @@ def _draw_coin_taps(cards: Sequence[Mapping[str, Any]], seed_str: str) -> list[O
     return [*easy, *med, None, None, None, None, None]
 
 
+def _draw_coin_sliders(cards: Sequence[Mapping[str, Any]], seed_str: str) -> list[Optional[int]]:
+    """Draw deterministic ordinary 0..100 guesses for slider cards (None on tap cards)."""
+    rng = _seeded_rng(f"coin_sliders:{seed_str}")
+    slider_cards = [(idx, card) for idx, card in enumerate(cards) if not is_tap(card)]
+    if not slider_cards:
+        return [None] * len(cards)
+
+    expected_pts = 0.0
+    for _, card in slider_cards:
+        upper = max_guess(card)
+        expected_pts += sum(points_for(card, g) for g in range(upper + 1)) / (upper + 1)
+    target = round(expected_pts)
+
+    best_vals: Optional[list[int]] = None
+    best_dist: Optional[float] = None
+    min_distinct = min(3, len(slider_cards))
+    for _ in range(256):
+        vals = [min(max_guess(card), int(rng() * (max_guess(card) + 1))) for _, card in slider_cards]
+        if len(set(vals)) < min_distinct or all(v == 50 for v in vals):
+            continue
+        pts = sum(points_for(card, val) for (_, card), val in zip(slider_cards, vals, strict=True))
+        dist = abs(pts - expected_pts)
+        if best_dist is None or dist < best_dist:
+            best_vals = vals
+            best_dist = dist
+        if abs(pts - target) <= 12:
+            best_vals = vals
+            break
+
+    if best_vals is None:
+        best_vals = [min(max_guess(card), int(rng() * (max_guess(card) + 1))) for _, card in slider_cards]
+
+    out: list[Optional[int]] = [None] * len(cards)
+    for (idx, _), val in zip(slider_cards, best_vals, strict=True):
+        out[idx] = val
+    return out
+
+
+def _slider_middle_guess(card: Mapping[str, Any]) -> int:
+    """Return the middle slider guess used by sets built before Call 212."""
+    kind = card.get("kind")
+    if kind == "count":
+        return max(0, max_guess(card) // 2)
+    if kind == "duo":
+        return 50 * DUO_BASE + 50
+    return 50
+
+
+def pure_luck_answers_for_pack(pack: Mapping[str, Any]) -> list[int]:
+    """Resolve Pure Luck's 15 guesses from ``coinTaps`` and ``coinSliders`` (50 fallback)."""
+    cards = pack.get("cards") or ()
+    coin_taps = pack.get("coinTaps") or ()
+    coin_sliders = pack.get("coinSliders") or ()
+    seed_base = str(pack.get("code") or pack.get("id") or "")
+    answers: list[int] = []
+    for idx, card in enumerate(cards):
+        if is_tap(card):
+            drawn = coin_taps[idx] if idx < len(coin_taps) else None
+            if is_valid_guess(card, drawn):
+                answers.append(int(drawn))
+            else:
+                rng = _seeded_rng(f"{seed_base}:coin:{card.get('id') or idx}")
+                count = max(1, option_count(card))
+                answers.append(int(rng() * count) % count)
+        else:
+            drawn = coin_sliders[idx] if idx < len(coin_sliders) else None
+            if is_valid_guess(card, drawn):
+                answers.append(int(drawn))
+            else:
+                answers.append(_slider_middle_guess(card))
+    return answers
+
+
+def build_pure_luck_board_row(
+    pack: Mapping[str, Any],
+    human_entries: Sequence[Mapping[str, Any]],
+) -> Optional[dict[str, Any]]:
+    """Build Pure Luck's marked public-board row and whole-game total without storing answers."""
+    cards = pack.get("cards") or ()
+    if not cards:
+        return None
+    answers = pure_luck_answers_for_pack(pack)
+    steps = pack.get("steps") or ()
+    scored = score_answers(pack, answers, [0] * len(steps))
+    rank = 1 + sum(1 for item in human_entries if int(item.get("points") or 0) > scored["points"])
+    return {
+        "nickname": "Pure Luck",
+        "is_pure_luck": True,
+        "rank": rank,
+        "points": scored["points"],
+        "step_points": scored["step_points"],
+        "step_labels": scored["step_labels"],
+        "total_time_seconds": 0,
+    }
+
+
 def _resolve_with_step_fit(
     template: Mapping[str, Any],
     market_details: Mapping[int, Mapping[str, Any]],
@@ -1463,6 +1559,7 @@ def build_daily_pack(
             "perRound": 5,
             "steps": [{"name": str(s["name"]), "how": str(s["how"])} for s in steps],
             "coinTaps": _draw_coin_taps(list(resolved_cards), day_str),
+            "coinSliders": _draw_coin_sliders(list(resolved_cards), day_str),
             "topics": list(schedule_day["topics"]),
             "cards": list(resolved_cards),
         }
@@ -2554,11 +2651,20 @@ async def build_public_board_snapshot(
     ).all()
     pack = edition.pack_json
     entries_out: list[dict[str, Any]] = []
+    seen_games: dict[tuple[str, tuple[int, ...]], int] = {}
+    aliases: dict[str, int] = {}
     for row in rows:
         scored = score_answers(pack, row.answers, row.step_times)
+        nick_norm = (getattr(row, "nickname_lower", None) or (row.nickname or "").strip()).lower()
+        dedup_key = (nick_norm, tuple(scored["answers"]))
+        row_id = int(row.id)
+        if dedup_key in seen_games:
+            aliases[str(row_id)] = seen_games[dedup_key]
+            continue
+        seen_games[dedup_key] = row_id
         entries_out.append(
             {
-                "entry_id": int(row.id),
+                "entry_id": row_id,
                 "nickname": row.nickname,
                 "points": scored["points"],
                 "step_points": scored["step_points"],
@@ -2580,11 +2686,14 @@ async def build_public_board_snapshot(
         {"name": str(step.get("name") or "")}
         for step in (pack.get("steps") or ())
     ]
+    pure_luck_row = build_pure_luck_board_row(pack, entries_out)
     return {
         "day": edition.day_pt.isoformat(),
         "edition_code": edition.edition_code,
         "steps": steps_meta,
         "entries": entries_out,
+        "pure_luck": pure_luck_row,
+        "_entry_id_aliases": aliases,
     }
 
 
@@ -2606,7 +2715,8 @@ def slice_public_board_page(
 
     me_entry = None
     if entry_id is not None:
-        target_id = int(entry_id)
+        aliases = snapshot.get("_entry_id_aliases") or {}
+        target_id = int(aliases.get(str(int(entry_id)), int(entry_id)))
         for item in entries:
             if int(item.get("entry_id") or -1) == target_id:
                 me_entry = item
@@ -2622,6 +2732,7 @@ def slice_public_board_page(
         "total_pages": total_pages,
         "entries": page_entries,
         "me": me_entry,
+        "pure_luck": snapshot.get("pure_luck"),
     }
 
 
