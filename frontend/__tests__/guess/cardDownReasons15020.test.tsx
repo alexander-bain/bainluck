@@ -223,8 +223,9 @@ describe("#15020 website thumb-down one-tap reasons", () => {
     await flushUi();
 
     expect(loadCardVote("2025-11-15", "harbor_c3", "card")).toBe("down");
+    expect(loadCardDownReason("2025-11-15", "harbor_c3")).toBeNull();
     const text = container!.textContent ?? "";
-    expect(text).toBe("Thanks.");
+    expect(text).not.toContain("Thanks.");
     expect(text.toLowerCase()).not.toContain("error");
     expect(text.toLowerCase()).not.toContain("fail");
     expect(container!.querySelector('[role="alert"]')).toBeNull();

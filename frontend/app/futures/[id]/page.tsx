@@ -1509,7 +1509,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           href={categoryPagePath(categorySlug)}
           className="inline-flex items-center gap-1 text-sm font-medium text-accent-brand hover:underline"
         >
-          Part of: {categoryLinkLabel}
+          All {categoryLinkLabel}
           <span aria-hidden="true">→</span>
         </Link>
       ) : sportPageKey && sportLinkLabel ? (
@@ -1517,7 +1517,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           href={sportPagePath(sportPageKey)}
           className="inline-flex items-center gap-1 text-sm font-medium text-accent-brand hover:underline"
         >
-          Part of: {sportLinkLabel}
+          All {sportLinkLabel}
           <span aria-hidden="true">→</span>
         </Link>
       ) : null}

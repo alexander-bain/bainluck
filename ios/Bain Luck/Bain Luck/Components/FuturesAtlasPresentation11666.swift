@@ -2315,6 +2315,7 @@ struct FuturesAtlasFullFieldSheetView11666: View {
     let onSelectOutcome: (Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var searchText: String = ""
 
     private var filteredRows: [FuturesAtlasPresentation11666.ContenderRow] {
@@ -2389,7 +2390,10 @@ struct FuturesAtlasFullFieldSheetView11666: View {
                     NoRecentProbabilityOutcomes(names: foldedNames, hasListedOutcomes: !listed.isEmpty)
                 }
             }
-            .searchable(text: $searchText, prompt: "Search outcomes")
+            .searchable(
+                text: $searchText,
+                prompt: dynamicTypeSize.isAccessibilitySize ? "Search" : "Search outcomes"
+            )
             .navigationTitle("")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

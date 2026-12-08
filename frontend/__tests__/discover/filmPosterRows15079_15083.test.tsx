@@ -176,13 +176,15 @@ describe("#15079 & #15083 website TMDB poster rendering on film cards", () => {
     });
 
     const posters = Array.from(host!.querySelectorAll<HTMLImageElement>('[data-testid="distribution-row-poster"]'));
+    const spacers = Array.from(host!.querySelectorAll('[data-testid="distribution-row-poster-spacer"]'));
     expect(posters).toHaveLength(2);
+    expect(spacers).toHaveLength(2);
     expect(posters.map((img) => img.getAttribute("src"))).toEqual([
       "https://image.tmdb.org/t/p/w500/harbor-lantern.jpg",
       "https://image.tmdb.org/t/p/w500/velvet-compass.jpg",
     ]);
 
-    // Trigger error on the first poster: it must collapse with no empty gap element left behind.
+    // Trigger error on the first poster: image disappears and an aligned spacer keeps the rail aligned.
     await act(async () => {
       posters[0].dispatchEvent(new Event("error"));
     });
@@ -191,8 +193,9 @@ describe("#15079 & #15083 website TMDB poster rendering on film cards", () => {
     );
     expect(remainingPosters).toHaveLength(1);
     expect(remainingPosters[0].getAttribute("src")).toBe("https://image.tmdb.org/t/p/w500/velvet-compass.jpg");
+    expect(host!.querySelectorAll('[data-testid="distribution-row-poster-spacer"]')).toHaveLength(3);
 
-    // Card without any row art renders zero poster elements and no gap wrapper.
+    // Card without any row art renders zero poster elements and zero spacers.
     const noArtData = makeFilmDistributionFuturesData({ withArt: false });
     await act(async () => {
       root!.render(
@@ -206,6 +209,47 @@ describe("#15079 & #15083 website TMDB poster rendering on film cards", () => {
       );
     });
     expect(host!.querySelectorAll('[data-testid="distribution-row-poster"]')).toHaveLength(0);
+    expect(host!.querySelectorAll('[data-testid="distribution-row-poster-spacer"]')).toHaveLength(0);
+  });
+
+  it("FuturesCard omits header avatar when image_url matches a row poster and keeps it otherwise (#15166)", async () => {
+    const dupHeaderData = {
+      ...makeFilmDistributionFuturesData({ withArt: true }),
+      image_url: "https://image.tmdb.org/t/p/w780/harbor-lantern.jpg",
+      image_presentation: "photo",
+    } as unknown as FeedFuturesData;
+
+    root = createRoot(host!);
+    await act(async () => {
+      root!.render(
+        <FuturesCard
+          item={makeFuturesItem(dupHeaderData)}
+          data={dupHeaderData}
+          liked={false}
+          setLiked={() => {}}
+          trending={false}
+        />,
+      );
+    });
+    expect(host!.querySelector('[data-testid="futures-subject-avatar"]')).toBeNull();
+
+    const distinctHeaderData = {
+      ...makeFilmDistributionFuturesData({ withArt: true }),
+      image_url: "https://image.tmdb.org/t/p/w780/different-poster.jpg",
+      image_presentation: "photo",
+    } as unknown as FeedFuturesData;
+    await act(async () => {
+      root!.render(
+        <FuturesCard
+          item={makeFuturesItem(distinctHeaderData)}
+          data={distinctHeaderData}
+          liked={false}
+          setLiked={() => {}}
+          trending={false}
+        />,
+      );
+    });
+    expect(host!.querySelector('[data-testid="futures-subject-avatar"]')).not.toBeNull();
   });
 
   it("FeedCard FuturesFeedCard renders posters only when row art is present (#15083)", async () => {
@@ -217,6 +261,7 @@ describe("#15079 & #15083 website TMDB poster rendering on film cards", () => {
 
     const boardPosters = Array.from(host!.querySelectorAll<HTMLImageElement>('[data-testid="feed-board-row-poster"]'));
     expect(boardPosters).toHaveLength(2);
+    expect(host!.querySelectorAll('[data-testid="feed-board-row-poster-spacer"]')).toHaveLength(2);
     expect(boardPosters[0].getAttribute("src")).toBe("https://image.tmdb.org/t/p/w500/harbor-lantern.jpg");
     expect(boardPosters[1].getAttribute("src")).toBe("https://image.tmdb.org/t/p/w500/velvet-compass.jpg");
 
@@ -225,6 +270,7 @@ describe("#15079 & #15083 website TMDB poster rendering on film cards", () => {
       root!.render(<FeedCard item={makeFuturesItem(noArtData)} />);
     });
     expect(host!.querySelectorAll('[data-testid="feed-board-row-poster"]')).toHaveLength(0);
+    expect(host!.querySelectorAll('[data-testid="feed-board-row-poster-spacer"]')).toHaveLength(0);
   });
 
   it("RoundupCard renders TMDB posters from box_office_card.art only where present (#15079)", async () => {
@@ -298,5 +344,6 @@ describe("#15079 & #15083 website TMDB poster rendering on film cards", () => {
     expect(poster0?.getAttribute("src")).toBe("https://image.tmdb.org/t/p/w500/harbor-lantern.jpg");
     expect(poster1?.getAttribute("src")).toBe("https://image.tmdb.org/t/p/w500/copper-horizon.jpg");
     expect(poster2).toBeNull();
+    expect(rows[2].querySelector('[data-testid="roundup-row-poster-spacer"]')).not.toBeNull();
   });
 });

@@ -21,6 +21,7 @@ export interface MovementLeader {
   // opening probability; never printed (D1) and never substituted.
   opening_american_odds?: number | null;
   probability_change_24h?: number | null;
+  rendered_percent?: number | null;
 }
 
 /**
@@ -876,7 +877,7 @@ export function futuresTitleText(opts: {
  */
 export function futuresBoardPrice(leader: MovementLeader | null | undefined): string | null {
   if (!leader) return null;
-  return formatShareProbability(leader.probability);
+  return formatShareProbability(leader.probability, { rendered: leader.rendered_percent });
 }
 
 /* ───────────────────────────────────────────────────────────────────────────

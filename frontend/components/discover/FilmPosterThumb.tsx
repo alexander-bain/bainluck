@@ -8,11 +8,13 @@ export function FilmPosterThumb({
   widthClass = "w-7",
   heightClass = "h-[42px]",
   testId = "film-poster-thumb",
+  reserveSlot = false,
 }: {
   art?: FilmPosterArt | null;
   widthClass?: string;
   heightClass?: string;
   testId?: string;
+  reserveSlot?: boolean;
 }) {
   const url = verifiedFilmPosterUrl(art);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -21,7 +23,16 @@ export function FilmPosterThumb({
     setFailedUrl(null);
   }, [url]);
 
-  if (!url || failedUrl === url) return null;
+  if (!url || failedUrl === url) {
+    if (!reserveSlot) return null;
+    return (
+      <span
+        aria-hidden="true"
+        data-testid={`${testId}-spacer`}
+        className={`shrink-0 ${widthClass} ${heightClass}`}
+      />
+    );
+  }
 
   return (
     <img

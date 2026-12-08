@@ -466,6 +466,235 @@ final class GameCardAX5Layout466ATests: XCTestCase {
         }
     }
 
+    func testWiderLargeGapPreservesChanceSizeAndStackingAcrossTable15069() throws {
+        // Fixture metrics matching UIFontMetrics at AX1 / AX3 / AX5 for HeadlineStyleTable199(.card):
+        // AX1: now 28, score 24, header 16, pregame 21, name 24
+        // AX3: now 38, score 34, header 22, pregame 29, name 33
+        // AX5: now 49, score 53, header 34, pregame 42, name 53
+        let searchSchedAX5 = GameCardAXLayout466A.resolve(
+            cardWidth: 282,
+            awayName: "Rockets",
+            homeName: "Nuggets",
+            scaledNameSize: 53,
+            scaledScoreSize: 53,
+            scaledNowSize: 49,
+            scaledHeaderSize: 34,
+            scaledPregameSize: 42,
+            hasMedium: false,
+            hasLiveProjected: false,
+            hasLarge: true,
+            isFinished: false,
+            hasDrawRow: false,
+            mediumHeaderText: "",
+            projectedHeaderText: "",
+            largeHeaderText: "Chance",
+            mediumSamples: [],
+            projectedSamples: [],
+            largeSamples: ["47%", "53%"]
+        )
+        XCTAssertEqual(searchSchedAX5.nowFontSize, 49)
+        XCTAssertEqual(searchSchedAX5.scoreFontSize, 44)
+        XCTAssertTrue(searchSchedAX5.usesStackedRow)
+        XCTAssertEqual(searchSchedAX5.largeLeadingGap, 0)
+
+        let searchLiveAX5 = GameCardAXLayout466A.resolve(
+            cardWidth: 282,
+            awayName: "Jazz",
+            homeName: "Clippers",
+            scaledNameSize: 53,
+            scaledScoreSize: 53,
+            scaledNowSize: 49,
+            scaledHeaderSize: 34,
+            scaledPregameSize: 42,
+            hasMedium: true,
+            hasLiveProjected: false,
+            hasLarge: true,
+            isFinished: false,
+            hasDrawRow: false,
+            mediumHeaderText: "Score",
+            projectedHeaderText: "",
+            largeHeaderText: "Now",
+            mediumSamples: ["58", "62"],
+            projectedSamples: [],
+            largeSamples: ["30%", "70%"]
+        )
+        XCTAssertEqual(searchLiveAX5.nowFontSize, 49)
+        XCTAssertEqual(searchLiveAX5.scoreFontSize, 44)
+        XCTAssertTrue(searchLiveAX5.usesStackedRow)
+        XCTAssertEqual(searchLiveAX5.largeLeadingGap, 22)
+
+        // Fallback width (232 pt, e.g. ImageRenderer initial pass) also separates 62 and 70% cleanly.
+        let searchLiveFallbackAX5 = GameCardAXLayout466A.resolve(
+            cardWidth: 232,
+            awayName: "Jazz",
+            homeName: "Clippers",
+            scaledNameSize: 53,
+            scaledScoreSize: 53,
+            scaledNowSize: 49,
+            scaledHeaderSize: 34,
+            scaledPregameSize: 42,
+            hasMedium: true,
+            hasLiveProjected: false,
+            hasLarge: true,
+            isFinished: false,
+            hasDrawRow: false,
+            mediumHeaderText: "Score",
+            projectedHeaderText: "",
+            largeHeaderText: "Now",
+            mediumSamples: ["58", "62"],
+            projectedSamples: [],
+            largeSamples: ["30%", "70%"]
+        )
+        XCTAssertEqual(searchLiveFallbackAX5.nowFontSize, 49)
+        XCTAssertEqual(searchLiveFallbackAX5.scoreFontSize, 44)
+        XCTAssertTrue(searchLiveFallbackAX5.usesStackedRow)
+        XCTAssertEqual(searchLiveFallbackAX5.largeLeadingGap, 22)
+
+        // 390 pt phone -> card width ~366 pt at AX5 with Proj. column: fits at scale 1 with 22 pt gap.
+        let liveProj390AX5 = GameCardAXLayout466A.resolve(
+            cardWidth: 366,
+            awayName: "Timberwolves",
+            homeName: "Celtics",
+            scaledNameSize: 53,
+            scaledScoreSize: 53,
+            scaledNowSize: 49,
+            scaledHeaderSize: 34,
+            scaledPregameSize: 42,
+            hasMedium: true,
+            hasLiveProjected: true,
+            hasLarge: true,
+            isFinished: false,
+            hasDrawRow: false,
+            mediumHeaderText: "Score",
+            projectedHeaderText: "Proj.",
+            largeHeaderText: "Now",
+            mediumSamples: ["78", "84"],
+            projectedSamples: ["109", "114"],
+            largeSamples: ["36%", "64%"]
+        )
+        XCTAssertEqual(liveProj390AX5.largeLeadingGap, 22)
+        XCTAssertEqual(liveProj390AX5.nowFontSize, 49)
+        XCTAssertEqual(liveProj390AX5.scoreFontSize, 44)
+        XCTAssertTrue(liveProj390AX5.usesStackedRow)
+
+        // 390 pt phone -> card width ~366 pt at AX3 with Proj. column: fits at scale 1 with 17 pt gap.
+        let liveProj390AX3 = GameCardAXLayout466A.resolve(
+            cardWidth: 366,
+            awayName: "Timberwolves",
+            homeName: "Celtics",
+            scaledNameSize: 33,
+            scaledScoreSize: 34,
+            scaledNowSize: 38,
+            scaledHeaderSize: 22,
+            scaledPregameSize: 29,
+            hasMedium: true,
+            hasLiveProjected: true,
+            hasLarge: true,
+            isFinished: false,
+            hasDrawRow: false,
+            mediumHeaderText: "Score",
+            projectedHeaderText: "Proj.",
+            largeHeaderText: "Now",
+            mediumSamples: ["78", "84"],
+            projectedSamples: ["109", "114"],
+            largeSamples: ["36%", "64%"]
+        )
+        XCTAssertEqual(liveProj390AX3.nowFontSize, 38)
+        XCTAssertEqual(liveProj390AX3.scoreFontSize, 34)
+        XCTAssertTrue(liveProj390AX3.usesStackedRow)
+        XCTAssertEqual(liveProj390AX3.largeLeadingGap, 17)
+
+        // 320 pt phone -> card width ~296 pt at AX1 with Proj. column: fits at scale 1 with 13 pt gap.
+        let liveProj320AX1 = GameCardAXLayout466A.resolve(
+            cardWidth: 296,
+            awayName: "Timberwolves",
+            homeName: "Celtics",
+            scaledNameSize: 24,
+            scaledScoreSize: 24,
+            scaledNowSize: 28,
+            scaledHeaderSize: 16,
+            scaledPregameSize: 21,
+            hasMedium: true,
+            hasLiveProjected: true,
+            hasLarge: true,
+            isFinished: false,
+            hasDrawRow: false,
+            mediumHeaderText: "Score",
+            projectedHeaderText: "Proj.",
+            largeHeaderText: "Now",
+            mediumSamples: ["78", "84"],
+            projectedSamples: ["109", "114"],
+            largeSamples: ["36%", "64%"]
+        )
+        XCTAssertEqual(liveProj320AX1.nowFontSize, 28)
+        XCTAssertEqual(liveProj320AX1.scoreFontSize, 24)
+        XCTAssertTrue(liveProj320AX1.usesStackedRow)
+        XCTAssertEqual(liveProj320AX1.largeLeadingGap, 13)
+
+        if let outDir = ProcessInfo.processInfo.environment["RENDER_15069_AFTER_DIR"], !outDir.isEmpty {
+            let liveJSON = """
+            {
+              "id": 15350104,
+              "sport": "basketball_nba",
+              "sport_name": "NBA",
+              "away_team": "Utah Jazz",
+              "home_team": "Los Angeles Clippers",
+              "away_team_data": {"primary_color": "#002B5C", "abbreviation": "UTA"},
+              "home_team_data": {"primary_color": "#C8102E", "abbreviation": "LAC"},
+              "commence_time": "2026-11-18T02:00:00Z",
+              "status": "live",
+              "away_score": 58,
+              "home_score": 62,
+              "espn": {"period": "Q2", "game_clock": "3:12"},
+              "hero_probability_source": "blend",
+              "current_odds": {
+                "away_probability": 0.30,
+                "home_probability": 0.70,
+                "away_rendered_percent": 30,
+                "home_rendered_percent": 70,
+                "live_projection": {
+                  "projected_away_score": 116.0,
+                  "projected_home_score": 120.0,
+                  "kind": "in_play",
+                  "captured_at": "2026-11-18T03:10:00Z",
+                  "scheduled_start": "2026-11-18T02:00:00Z",
+                  "source": "sportsbooks",
+                  "basis": "consensus_spread_total",
+                  "bookmaker_count": 4,
+                  "unit": "points",
+                  "period": "full_game"
+                }
+              },
+              "prematch_odds": {
+                "away_probability": 0.33,
+                "home_probability": 0.67,
+                "away_rendered_percent": 33,
+                "home_rendered_percent": 67,
+                "source": "books"
+              }
+            }
+            """
+            let searchEvent = try decodeJSON(SearchEvent.self, json: liveJSON)
+            let feedEvent = SearchEventCardAdapter183A.fromSearchResult(searchEvent, sportDisplayName: "NBA")
+            let suiteName = "gamecard-15069-after-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+            let pins = PinManager(defaults: defaults, serverLoad: { PinsResponse(events: [], futures: []) }, serverSync: { _, _, _ in })
+            let card = EventCardView(event: feedEvent, reason: nil)
+                .padding(.horizontal, 12)
+                .environmentObject(pins)
+                .frame(width: 306)
+                .padding(.vertical, 8)
+                .background(Color.white)
+                .environment(\.colorScheme, .light)
+            let renderer = rendererForMeasurement(card, at: .accessibility5)
+            renderer.scale = 3.0
+            let img = try XCTUnwrap(renderer.uiImage)
+            try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+            try XCTUnwrap(img.pngData()).write(to: URL(fileURLWithPath: "\(outDir)/search-live-306-ax5-after.png"))
+        }
+    }
+
     func testOrdinarySizeRemainsUntouchedAtLargeDynamicType() async throws {
         let times = makeEventTimestamps(now: Date())
         let liveNFL = try decodeJSON(FeedEventData.self, json: makeLiveNFLJSON(commence: times.live1))

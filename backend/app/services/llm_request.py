@@ -437,6 +437,22 @@ def _anthropic_payload(
     return payload
 
 
+def _find_soft_time_limit(exc: BaseException) -> Optional[BaseException]:
+    """Return any ``SoftTimeLimitExceeded`` in ``exc``'s cause/context chain, or ``None``."""
+    try:
+        from celery.exceptions import SoftTimeLimitExceeded
+    except ImportError:  # pragma: no cover - optional in slim test envs
+        return None
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, SoftTimeLimitExceeded):
+            return cur
+        cur = cur.__cause__ if cur.__cause__ is not None else cur.__context__
+    return None
+
+
 def _retry_delay(attempt: int, exc: Any) -> float:
     """Full-jitter exponential backoff, honouring a short ``Retry-After``."""
     headers = getattr(getattr(exc, "response", None), "headers", None) or {}
@@ -615,6 +631,10 @@ def complete_chat_detailed(
                 else:
                     response = client.chat.completions.create(**request, messages=messages, **extra)
             except status_errors as exc:
+                soft_exc = _find_soft_time_limit(exc)
+                if soft_exc is not None:
+                    hold.keep()  # interrupted locally by Celery soft limit: cost unknown, never retry
+                    raise soft_exc from exc
                 hold.settle(0)  # the provider answered with an error: nothing was generated
                 status = getattr(exc, "status_code", None)
                 if attempt >= retries or not (status in _RETRYABLE_STATUS or (status or 0) >= 500):
@@ -622,6 +642,9 @@ def complete_chat_detailed(
                 delay = _retry_delay(attempt, exc)
             except transport_errors as exc:
                 hold.keep()  # timed out or dropped: the provider may have finished it
+                soft_exc = _find_soft_time_limit(exc)
+                if soft_exc is not None:
+                    raise soft_exc from exc
                 if attempt >= retries:
                     raise
                 delay = _retry_delay(attempt, exc)

@@ -5,6 +5,7 @@ import XCTest
 
 #if os(iOS)
 import UIKit
+import Vision
 #endif
 
 @MainActor
@@ -39,9 +40,13 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
             playerScore: 89
         ))
         XCTAssertEqual(floorModel.beatPercent, 83)
-        XCTAssertEqual(floorModel.sentence, "You beat 83% of 10,000 random games")
+        XCTAssertEqual(
+            floorModel.sentence,
+            "Pure Luck played today's game 10,000 times. It beat your score 1,601 times."
+        )
         XCTAssertEqual(floorModel.markerLabel, "You · 89")
-        XCTAssertFalse(floorModel.sentence.localizedCaseInsensitiveContains("Pure Luck"))
+        XCTAssertFalse(floorModel.sentence.contains("%"))
+        XCTAssertFalse(floorModel.sentence.localizedCaseInsensitiveContains("random"))
         XCTAssertFalse(floorModel.markerLabel.localizedCaseInsensitiveContains("Pure Luck"))
 
         // Tie is not a beat: even if no one scored higher, a tie at 100 prevents 100%.
@@ -177,6 +182,63 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
         XCTAssertEqual(model.playerY, 9.2, accuracy: 0.001)
     }
 
+    func testPureLuckBeatCountTableAndNoPercentOrRandomGuard715A() throws {
+        // 1. N >= 2 games strictly above playerScore (thousands comma formatted)
+        let manyBeatsModel = try XCTUnwrap(DailyGameScoreCurveModel704A.build(
+            source: "random_games",
+            counts: [50: 3_788, 95: 6_212],
+            randomGamesCount: 10_000,
+            playerCount: 5,
+            playerScore: 80
+        ))
+        XCTAssertEqual(
+            manyBeatsModel.sentence,
+            "Pure Luck played today's game 10,000 times. It beat your score 6,212 times."
+        )
+        XCTAssertFalse(manyBeatsModel.sentence.contains("%"))
+        XCTAssertFalse(manyBeatsModel.sentence.localizedCaseInsensitiveContains("random"))
+
+        // 2. Once (exact 1 game strictly above, plus a tie that must NOT count as a beat)
+        let onceModel = try XCTUnwrap(DailyGameScoreCurveModel704A.build(
+            source: "random_games",
+            counts: [60: 9_990, 80: 9, 95: 1],
+            randomGamesCount: 10_000,
+            playerCount: 5,
+            playerScore: 80
+        ))
+        XCTAssertEqual(
+            onceModel.sentence,
+            "Pure Luck played today's game 10,000 times. It beat your score once."
+        )
+        XCTAssertFalse(onceModel.sentence.contains("%"))
+        XCTAssertFalse(onceModel.sentence.localizedCaseInsensitiveContains("random"))
+
+        // 3. Never (0 games strictly above; tie at playerScore does NOT count as a beat)
+        let neverModel = try XCTUnwrap(DailyGameScoreCurveModel704A.build(
+            source: "random_games",
+            counts: [60: 9_995, 100: 5],
+            randomGamesCount: 10_000,
+            playerCount: 5,
+            playerScore: 100
+        ))
+        XCTAssertEqual(
+            neverModel.sentence,
+            "Pure Luck played today's game 10,000 times. It never beat your score."
+        )
+        XCTAssertFalse(neverModel.sentence.contains("%"))
+        XCTAssertFalse(neverModel.sentence.localizedCaseInsensitiveContains("random"))
+
+        // 4. 30+ players unchanged
+        let playersModel = try XCTUnwrap(DailyGameScoreCurveModel704A.build(
+            source: "players",
+            counts: [70: 25, 110: 5],
+            randomGamesCount: 10_000,
+            playerCount: 30,
+            playerScore: 90
+        ))
+        XCTAssertEqual(playersModel.sentence, "You beat 83% of today's players")
+    }
+
     #if os(iOS)
     func testRendersBothStatesAndRangeEndsAt390ptWithCall224Rules() throws {
         var randomCounts: [Int: Int] = [:]
@@ -252,13 +314,15 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
         ))
 
         let randomAx = try hostAndReadAccessibilityText(randomModel)
-        XCTAssertTrue(randomAx.contains("You beat 83% of 10,000 random games"), "randomAx=[\(randomAx)]")
+        let expectedRandomSentence = "Pure Luck played today's game 10,000 times. It beat your score \(randomModel.strictlyAboveCount.formatted(.number.locale(Locale(identifier: "en_US")))) times."
+        XCTAssertTrue(randomAx.contains(expectedRandomSentence), "randomAx=[\(randomAx)]")
         XCTAssertTrue(randomAx.contains("You · 89"), "randomAx=[\(randomAx)]")
         XCTAssertTrue(randomAx.contains("10"), "randomAx=[\(randomAx)]")
         XCTAssertTrue(randomAx.contains("80"), "randomAx=[\(randomAx)]")
         XCTAssertTrue(randomAx.contains("150"), "randomAx=[\(randomAx)]")
         XCTAssertFalse(randomAx.contains("Score curve"), "randomAx=[\(randomAx)]")
-        XCTAssertFalse(randomAx.localizedCaseInsensitiveContains("Pure Luck"), "randomAx=[\(randomAx)]")
+        XCTAssertFalse(randomAx.contains("%"), "Pure Luck screen reader text must omit %: \(randomAx)")
+        XCTAssertFalse(randomAx.localizedCaseInsensitiveContains("random"), "Pure Luck screen reader text must omit 'random': \(randomAx)")
 
         let playersAx = try hostAndReadAccessibilityText(playersModel)
         XCTAssertTrue(playersAx.contains("You beat 83% of today's players"), "playersAx=[\(playersAx)]")
@@ -543,7 +607,7 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
             }
 
             let loadingBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
-            XCTAssertFalse(Self.accessibilityText(in: host).contains("of 10,000 random games"))
+            XCTAssertFalse(Self.accessibilityText(in: host).contains("Pure Luck played today's game 10,000 times."))
             if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_704A_PLACEHOLDER_DIR"], !outDir.isEmpty {
                 let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
                 try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
@@ -574,7 +638,13 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
             }
 
             let loadedBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
-            XCTAssertTrue(Self.accessibilityText(in: host).contains("of 10,000 random games"))
+            let loadedCurveText = try XCTUnwrap(
+                Self.firstAccessibilityText(matching: "Pure Luck played today's game 10,000 times.", in: host),
+                "Missing Pure Luck count sentence in loaded view: \(Self.accessibilityText(in: host))"
+            )
+            XCTAssertFalse(loadedCurveText.contains("%"), "Loaded Pure Luck curve line must omit %: \(loadedCurveText)")
+            XCTAssertFalse(loadedCurveText.localizedCaseInsensitiveContains("random"), "Loaded Pure Luck curve line must omit 'random': \(loadedCurveText)")
+            XCTAssertFalse(Self.accessibilityText(in: host).localizedCaseInsensitiveContains("random games"))
             if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_704A_PLACEHOLDER_DIR"], !outDir.isEmpty {
                 let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
                 let fmt = UIGraphicsImageRendererFormat()
@@ -695,7 +765,7 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
             }
 
             let collapsedBackFrame = try XCTUnwrap(Self.accessibilityFrame(matchingText: DailyGameCopy12619.backTomorrowPrompt, in: host))
-            XCTAssertFalse(Self.accessibilityText(in: host).contains("of 10,000 random games"))
+            XCTAssertFalse(Self.accessibilityText(in: host).contains("Pure Luck played today's game 10,000 times."))
             XCTAssertLessThan(
                 collapsedBackFrame.minY,
                 loadingBackFrame.minY - 120.0,
@@ -714,6 +784,27 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
                     return view.convert(view.bounds, to: view.window)
                 }
                 return current.accessibilityFrame
+            }
+            for child in accessibilityChildren(of: current) {
+                let id = ObjectIdentifier(child)
+                if visited.insert(id).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func firstAccessibilityText(matching needle: String, in root: NSObject) -> String? {
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if let label = current.accessibilityLabel, label.contains(needle) {
+                return label
+            }
+            if let value = current.accessibilityValue, value.contains(needle) {
+                return value
             }
             for child in accessibilityChildren(of: current) {
                 let id = ObjectIdentifier(child)
@@ -767,6 +858,53 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
         """
         let data = try XCTUnwrap(json.data(using: .utf8))
         return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
+    }
+
+    func testPureLuckLineRendersWholeWithoutPercentOrRandomAt375ptDefaultAndAX5() throws {
+        let model = try XCTUnwrap(DailyGameScoreCurveModel704A.build(
+            source: "random_games",
+            counts: [50: 3_788, 95: 6_212],
+            randomGamesCount: 10_000,
+            playerCount: 5,
+            playerScore: 80,
+            possibleTopScore: 150
+        ))
+        let expected = "Pure Luck played today's game 10,000 times. It beat your score 6,212 times."
+        XCTAssertEqual(model.sentence, expected)
+
+        for (size, tag) in [(DynamicTypeSize.large, "default"), (.accessibility5, "ax5")] {
+            let view = DailyGameScoreCurveCard704A(model: model)
+                .padding(16)
+                .frame(width: 375, alignment: .leading)
+                .background(DS.surface)
+                .environment(\.horizontalSizeClass, .compact)
+                .environment(\.colorScheme, .light)
+                .environment(\.dynamicTypeSize, size)
+
+            let renderer = rendererForMeasurement(view, at: size)
+            renderer.proposedSize = ProposedViewSize(width: 375, height: nil)
+            renderer.scale = 2.0
+            let img = try XCTUnwrap(renderer.uiImage)
+            let cg = try XCTUnwrap(img.cgImage)
+
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            let ocr = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+
+            XCTAssertTrue(ocr.contains("Pure Luck played today's game 10,000 times."), "[\(tag)] ocr=[\(ocr)]")
+            XCTAssertTrue(ocr.contains("It beat your score 6,212 times."), "[\(tag)] ocr=[\(ocr)]")
+            XCTAssertFalse(ocr.contains("…") || ocr.contains("..."), "[\(tag)] unexpected ellipsis in ocr=[\(ocr)]")
+            XCTAssertFalse(ocr.contains("%"), "[\(tag)] unexpected % in ocr=[\(ocr)]")
+            XCTAssertFalse(ocr.localizedCaseInsensitiveContains("random"), "[\(tag)] unexpected 'random' in ocr=[\(ocr)]")
+
+            if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_15176_DIR"], !outDir.isEmpty {
+                let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+                try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                try XCTUnwrap(img.pngData()).write(to: dirURL.appendingPathComponent("15176-curve-\(tag)-375.png"))
+            }
+        }
     }
     #endif
 }

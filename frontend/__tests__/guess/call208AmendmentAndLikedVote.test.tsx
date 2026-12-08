@@ -553,7 +553,7 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
     const betReply = host.querySelector('[data-testid="bet-check-reply"]');
     const pureLuckIntro = host.querySelector('[data-testid="pure-luck-intro"]');
     expect(pureLuckIntro?.textContent).toBe(
-      "You're up against Pure Luck, which guesses at random. Beat it.",
+      "You're up against Pure Luck, which picks at random. Beat it.",
     );
     expect(betReply?.parentElement).toBe(pureLuckIntro?.parentElement);
     expect(pureLuckIntro?.className).toContain("font-normal");

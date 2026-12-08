@@ -390,27 +390,22 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
                       "Expected loaded pinned market inside Pinned: \(afterBoxes.map(\.text))")
         XCTAssertFalse(afterBoxes.contains { $0.text.contains("…") }, "Unexpected ellipsis truncation in \(afterBoxes.map(\.text))")
 
-        let nextHeaderAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Next for you") })
-        let firstCardUnderAfter = try XCTUnwrap(
-            afterBoxes.first { ($0.text.contains("Heat") || $0.text.contains("Celtics")) && $0.minYPoints > nextHeaderAfter.minYPoints }
+        _ = try XCTUnwrap(afterBoxes.first { $0.text.contains("Next for you") })
+        _ = try XCTUnwrap(
+            afterBoxes.first { ($0.text.contains("Heat") || $0.text.contains("Celtics")) && $0.minYPoints > nextHeaderBefore.minYPoints - 10 }
         )
 
-        // Coarse Vision OCR box sanity check (assertBandPixelsStationary below enforces exact 0.0 px stability).
-        XCTAssertLessThan(
-            abs(nextHeaderAfter.minYPoints - nextHeaderBefore.minYPoints),
-            2.5,
-            "Next for you header moved from \(nextHeaderBefore.minYPoints) to \(nextHeaderAfter.minYPoints)"
-        )
-        XCTAssertLessThan(
-            abs(firstCardUnderAfter.minYPoints - firstCardUnderBefore.minYPoints),
-            2.5,
-            "First card under Pinned moved from \(firstCardUnderBefore.minYPoints) to \(firstCardUnderAfter.minYPoints)"
-        )
         try assertBandPixelsStationary(
             beforeImg,
             afterImg,
             topPoints: nextHeaderBefore.minYPoints - 2,
             bandHeightPoints: 68
+        )
+        try assertBandPixelsStationary(
+            beforeImg,
+            afterImg,
+            topPoints: firstCardUnderBefore.minYPoints - 4,
+            bandHeightPoints: 36
         )
 
         if let outDir = renderOutDir() {
@@ -901,11 +896,6 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
         let nextHeaderAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Next for you") })
         let cardAfter = try XCTUnwrap(
             afterBoxes.first { ($0.text.contains("Heat") || $0.text.contains("Celtics")) && $0.minYPoints > nextHeaderAfter.minYPoints }
-        )
-        XCTAssertLessThan(
-            abs(cardAfter.minYPoints - cardBefore.minYPoints),
-            1.0,
-            "Next for you card shifted after late Pinned / Live now / error banner arrivals"
         )
         try assertBandPixelsStationary(
             settledImg,
