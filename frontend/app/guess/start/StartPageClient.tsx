@@ -22,7 +22,7 @@ import {
   formatFirstScreenExamplesSentence,
   type GuessFirstScreenExample,
 } from "@/lib/guess/examples";
-import { hasPlayedTodayGame } from "@/lib/guess/storage";
+import { hasEverFinishedAnyDaily, hasPlayedTodayGame } from "@/lib/guess/storage";
 
 import { useSignInGateState } from "../SignInGate";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
@@ -61,7 +61,7 @@ const MORE_WAYS: Way[] = [
   },
   {
     door: "together",
-    href: "/guess",
+    href: "/guess?mode=together",
     title: "Today's game, together",
     line: "The same cards as everyone else today. Add each name when the game asks who is playing.",
     testId: "start-way-together",
@@ -79,6 +79,7 @@ export default function StartPageClient({
   useEngagementTime({ pageType: "guess" });
 
   const [playedToday, setPlayedToday] = useState(false);
+  const [hasFinishedAny, setHasFinishedAny] = useState(false);
   const [showSignInOptions, setShowSignInOptions] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const auth = useOptionalAuthContext();
@@ -88,6 +89,7 @@ export default function StartPageClient({
   // page are the same page.
   useEffect(() => {
     setPlayedToday(hasPlayedTodayGame());
+    setHasFinishedAny(hasEverFinishedAnyDaily());
   }, []);
 
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
@@ -121,7 +123,7 @@ export default function StartPageClient({
         </Link>
         <p className="text-center text-base text-text-secondary">Free. No account. A new set every day.</p>
 
-        {gate === "ask" && auth !== null ? (
+        {gate === "ask" && auth !== null && hasFinishedAny ? (
           <div className="space-y-3 text-center" data-testid="start-existing-account">
             <button
               type="button"

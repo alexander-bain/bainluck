@@ -38,6 +38,16 @@ export interface PublicBoardEntry {
   total_time_seconds: number;
 }
 
+export interface PublicBoardPureLuckRow {
+  nickname: string;
+  is_pure_luck: boolean;
+  rank: number;
+  points: number;
+  step_points: number[];
+  step_labels: string[];
+  total_time_seconds: number;
+}
+
 export interface PublicBoardResponse {
   day: string;
   edition_code: string;
@@ -48,6 +58,7 @@ export interface PublicBoardResponse {
   total_pages: number;
   entries: PublicBoardEntry[];
   me: PublicBoardEntry | null;
+  pure_luck?: PublicBoardPureLuckRow | null;
 }
 
 export interface GroupBoardResponse {
