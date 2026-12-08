@@ -102,7 +102,7 @@ describe("#15129 thumb-down reasons stay in view above bottom overlays", () => {
 
     root = createRoot(container!);
     await act(async () => {
-      root!.render(<CardRatingBar day="2026-12-08" cardId="srv-15129" />);
+      root!.render(<CardRatingBar day="2025-11-15" cardId="srv-15129" />);
     });
     await flushUi();
 
