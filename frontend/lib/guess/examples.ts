@@ -9,6 +9,7 @@ export const FIRST_SCREEN_EXAMPLES_REVALIDATE_S = 600;
 export interface GuessFirstScreenExample {
   percent: number;
   clause: string;
+  emoji?: string;
 }
 
 export function normalizeFirstScreenExamples(raw: unknown): GuessFirstScreenExample[] {
@@ -24,6 +25,7 @@ export function normalizeFirstScreenExamples(raw: unknown): GuessFirstScreenExam
     if (!item || typeof item !== "object") return [];
     const percent = (item as { percent?: unknown }).percent;
     const clause = (item as { clause?: unknown }).clause;
+    const emoji = (item as { emoji?: unknown }).emoji;
     if (
       typeof percent !== "number" ||
       !Number.isInteger(percent) ||
@@ -37,9 +39,23 @@ export function normalizeFirstScreenExamples(raw: unknown): GuessFirstScreenExam
     if (typeof clause !== "string" || clause.trim().length === 0) {
       return [];
     }
-    out.push({ percent, clause: clause.trim() });
+    const cleanEmoji = typeof emoji === "string" && emoji.trim().length > 0 ? emoji.trim() : undefined;
+    out.push(
+      cleanEmoji
+        ? { percent, clause: clause.trim(), emoji: cleanEmoji }
+        : { percent, clause: clause.trim() },
+    );
   }
   return out;
+}
+
+export function allFirstScreenExamplesHaveEmoji(
+  examples: readonly GuessFirstScreenExample[],
+): boolean {
+  return (
+    examples.length === 3 &&
+    examples.every((example) => typeof example.emoji === "string" && example.emoji.trim().length > 0)
+  );
 }
 
 /**
@@ -67,6 +83,20 @@ export async function fetchFirstScreenExamples(): Promise<GuessFirstScreenExampl
       next: { revalidate: FIRST_SCREEN_EXAMPLES_REVALIDATE_S },
       signal: AbortSignal.timeout(2500),
     });
+    if (!res.ok) return [];
+    const data: unknown = await res.json();
+    return normalizeFirstScreenExamples(data);
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchClientFirstScreenExamples(
+  signal?: AbortSignal,
+): Promise<GuessFirstScreenExample[]> {
+  if (typeof fetch !== "function") return [];
+  try {
+    const res = await fetch(`${API_URL}/api/guess/examples`, { signal });
     if (!res.ok) return [];
     const data: unknown = await res.json();
     return normalizeFirstScreenExamples(data);

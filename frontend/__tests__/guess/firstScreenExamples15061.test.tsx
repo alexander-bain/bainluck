@@ -12,25 +12,42 @@ jest.mock("@/hooks", () => ({
   useEngagementTime: jest.fn(),
 }));
 
+import ChanceGame from "@/app/guess/ChanceGame";
 import StartPageClient from "@/app/guess/start/StartPageClient";
 import StartPage, { revalidate as startPageRevalidate } from "@/app/guess/start/page";
+import { LATEST_PACK } from "@/lib/guess/packs";
 import {
   FIRST_SCREEN_EXAMPLES_REVALIDATE_S,
-  articleForPercent,
-  formatFirstScreenExamplesSentence,
+  allFirstScreenExamplesHaveEmoji,
   normalizeFirstScreenExamples,
   type GuessFirstScreenExample,
 } from "@/lib/guess/examples";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const THREE_LIVE: GuessFirstScreenExample[] = [
-  { percent: 7, clause: "the Celtics win the 2027 NBA Finals" },
-  { percent: 28, clause: "SpaceX lands something on Mars before 2030" },
-  { percent: 43, clause: "The Odyssey wins Best Picture at the 2027 Oscars" },
+const THREE_WITH_EMOJI: GuessFirstScreenExample[] = [
+  { percent: 18, clause: "the Harbor Gulls win the 2027 cup", emoji: "🏒" },
+  { percent: 27, clause: "North Shore adds a new winter rail line before 2028", emoji: "📉" },
+  {
+    percent: 44,
+    clause: "Golden Pine wins Best Feature at the 2027 Pacific Film Festival even after a late theater run",
+    emoji: "🎬",
+  },
 ];
 
-describe("#15061 first-screen live examples (695: A)", () => {
+const THREE_WITHOUT_EMOJI: GuessFirstScreenExample[] = [
+  { percent: 18, clause: "the Harbor Gulls win the 2027 cup" },
+  { percent: 27, clause: "North Shore adds a new winter rail line before 2028" },
+  { percent: 44, clause: "Golden Pine wins Best Feature at the 2027 Pacific Film Festival" },
+];
+
+const TWO_OF_THREE_EMOJI: GuessFirstScreenExample[] = [
+  { percent: 18, clause: "the Harbor Gulls win the 2027 cup", emoji: "🏒" },
+  { percent: 27, clause: "North Shore adds a new winter rail line before 2028" },
+  { percent: 44, clause: "Golden Pine wins Best Feature at the 2027 Pacific Film Festival", emoji: "🎬" },
+];
+
+describe("709: D and B first screen (#15061 updated)", () => {
   const origFetch = globalThis.fetch;
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
@@ -53,54 +70,106 @@ describe("#15061 first-screen live examples (695: A)", () => {
     globalThis.fetch = origFetch;
   });
 
-  it("renders the three live examples in the owner's form under 'Just for fun' and above 'Nothing to bet, nothing to buy.' in regular main ink", async () => {
+  it("renders all 7 parts cleanly on /guess/start and /guess home via one shared component", async () => {
     root = createRoot(container!);
     await act(async () => {
-      root!.render(<StartPageClient examples={THREE_LIVE} />);
+      root!.render(<StartPageClient examples={THREE_WITH_EMOJI} />);
     });
 
-    const tagline = container!.querySelector('[data-testid="start-tagline"]')!;
-    const examplesEl = container!.querySelector<HTMLElement>('[data-testid="start-examples"]')!;
+    const identity = container!.querySelector('[data-testid="first-screen-identity"]')!;
+    const notGamblingRow = container!.querySelector('[data-testid="identity-row-not-gambling"]')!;
+    const notMarketRow = container!.querySelector('[data-testid="identity-row-not-market"]')!;
+    const guessingRow = container!.querySelector('[data-testid="identity-row-guessing-game"]')!;
+    const tagline = container!.querySelector<HTMLElement>('[data-testid="start-tagline"]')!;
+    const card = container!.querySelector<HTMLElement>('[data-testid="start-examples"]')!;
     const noBet = container!.querySelector('[data-testid="start-not-betting"]')!;
 
-    expect(examplesEl).not.toBeNull();
-    expect(examplesEl.textContent).toBe(
-      "The world thinks there's a 7% chance that the Celtics win the 2027 NBA Finals, a 28% chance that SpaceX lands something on Mars before 2030, and a 43% chance that The Odyssey wins Best Picture at the 2027 Oscars.",
+    expect(identity).not.toBeNull();
+    // Screen readers hear "Not gambling" and "Not a prediction market"; marks/struck words are aria-hidden.
+    expect(notGamblingRow.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    expect(notGamblingRow.querySelector('[aria-hidden="true"].line-through')?.textContent).toBe("Gambling");
+    expect(notGamblingRow.querySelector(".sr-only")?.textContent).toBe("Not gambling");
+
+    expect(notMarketRow.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    expect(notMarketRow.querySelector('[aria-hidden="true"].line-through')?.textContent).toBe("A prediction market");
+    expect(notMarketRow.querySelector(".sr-only")?.textContent).toBe("Not a prediction market");
+
+    expect(guessingRow.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    expect(guessingRow.textContent).toBe("A free daily guessing game");
+    expect(guessingRow.querySelector(".font-black")).not.toBeNull();
+
+    expect(tagline.textContent).toBe(
+      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
     );
-    expect(examplesEl.className).toContain("text-text-primary");
-    expect(examplesEl.className).toContain("font-normal");
-    expect(examplesEl.className).not.toContain("font-bold");
-    expect(examplesEl.className).not.toContain("font-black");
-    expect((tagline.compareDocumentPosition(examplesEl) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
-    expect((examplesEl.compareDocumentPosition(noBet) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    expect(tagline.textContent).not.toContain("Just for fun");
+    expect(tagline.className).toContain("font-normal");
+    expect(tagline.className).toContain("text-text-primary");
+
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain("The world thinks there's…");
+    expect(container!.querySelector('[data-testid="start-example-symbol-0"]')?.textContent).toBe("🏒");
+    expect(container!.querySelector('[data-testid="start-example-symbol-1"]')?.textContent).toBe("📉");
+    expect(container!.querySelector('[data-testid="start-example-symbol-2"]')?.textContent).toBe("🎬");
+    expect(container!.querySelector('[data-testid="start-example-percent-0"]')?.textContent).toBe("18%");
+    expect(container!.querySelector('[data-testid="start-example-percent-0"]')?.className).toContain("tabular-nums");
+    expect(container!.querySelector('[data-testid="start-example-row-2"]')?.textContent).toContain(
+      "chance that Golden Pine wins Best Feature at the 2027 Pacific Film Festival even after a late theater run",
+    );
+    expect(container!.querySelector('[data-testid="start-example-row-2"]')?.innerHTML).not.toContain("truncate");
+    expect(noBet.textContent).toBe("Nothing to bet, nothing to buy.");
+
+    // Exact document order: identity -> tagline -> examples card -> not-betting
+    expect((identity.compareDocumentPosition(tagline) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    expect((tagline.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    expect((card.compareDocumentPosition(noBet) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+
+    // Same shared component on ChanceGame home start state
+    await act(async () => {
+      root!.render(
+        <ChanceGame pack={LATEST_PACK} isLegacyPack={false} isToday={true} examples={THREE_WITH_EMOJI} />,
+      );
+    });
+    expect(container!.querySelector('[data-testid="identity-row-not-gambling"] .sr-only')?.textContent).toBe(
+      "Not gambling",
+    );
+    expect(container!.querySelector('[data-testid="home-tagline"]')?.textContent).toBe(
+      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+    );
+    expect(container!.querySelector('[data-testid="start-examples"]')?.textContent).toContain(
+      "The world thinks there's…",
+    );
+    expect(container!.querySelector('[data-testid="home-not-betting"]')?.textContent).toBe(
+      "Nothing to bet, nothing to buy.",
+    );
   });
 
-  it("says 'an' before a number that starts with a vowel sound (8, 11, 18, the eighties) and 'a' before every other", () => {
-    const an = [8, 11, 18, 80, 81, 85, 89];
-    for (let percent = 1; percent <= 99; percent += 1) {
-      expect(articleForPercent(percent)).toBe(an.includes(percent) || (percent >= 80 && percent <= 89) ? "an" : "a");
+  it("draws the symbol column only when all three examples carry a symbol", async () => {
+    root = createRoot(container!);
+
+    for (const list of [TWO_OF_THREE_EMOJI, THREE_WITHOUT_EMOJI]) {
+      await act(async () => {
+        root!.render(<StartPageClient examples={list} />);
+      });
+      expect(allFirstScreenExamplesHaveEmoji(list)).toBe(false);
+      expect(container!.querySelector('[data-testid="start-examples"]')).not.toBeNull();
+      expect(container!.querySelector('[data-testid="start-example-row-0"]')).not.toBeNull();
+      expect(container!.querySelector('[data-testid="start-example-row-1"]')).not.toBeNull();
+      expect(container!.querySelector('[data-testid="start-example-row-2"]')).not.toBeNull();
+      expect(container!.querySelector('[data-testid="start-example-symbol-0"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="start-example-symbol-1"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="start-example-symbol-2"]')).toBeNull();
     }
-    expect(
-      formatFirstScreenExamplesSentence([
-        { percent: 18, clause: "the Harbor Gulls win the 2027 cup" },
-        { percent: 27, clause: "a crewed ship lands on the Moon before 2028" },
-        { percent: 84, clause: "Maya Okafor wins best director at the 2027 awards" },
-      ]),
-    ).toBe(
-      "The world thinks there's an 18% chance that the Harbor Gulls win the 2027 cup, a 27% chance that a crewed ship lands on the Moon before 2028, and an 84% chance that Maya Okafor wins best director at the 2027 awards.",
-    );
-    expect(formatFirstScreenExamplesSentence(THREE_LIVE)).not.toMatch(/\ba (8|11|18|8\d)%/);
   });
 
-  it("renders no sentence and no gap when examples are empty, partial (1-2), or carry 0/100/2/98 percents", async () => {
+  it("renders no card and no gap when examples are empty, partial (1-2), or carry 0/100/2/98 percents", async () => {
     const cases: GuessFirstScreenExample[][] = [
       [],
-      THREE_LIVE.slice(0, 1),
-      THREE_LIVE.slice(0, 2),
-      [{ percent: 0, clause: "a" }, THREE_LIVE[1], THREE_LIVE[2]],
-      [{ percent: 2, clause: "a" }, THREE_LIVE[1], THREE_LIVE[2]],
-      [{ percent: 98, clause: "a" }, THREE_LIVE[1], THREE_LIVE[2]],
-      [{ percent: 100, clause: "a" }, THREE_LIVE[1], THREE_LIVE[2]],
+      THREE_WITH_EMOJI.slice(0, 1),
+      THREE_WITH_EMOJI.slice(0, 2),
+      [{ percent: 0, clause: "a", emoji: "🏒" }, THREE_WITH_EMOJI[1], THREE_WITH_EMOJI[2]],
+      [{ percent: 2, clause: "a", emoji: "🏒" }, THREE_WITH_EMOJI[1], THREE_WITH_EMOJI[2]],
+      [{ percent: 98, clause: "a", emoji: "🏒" }, THREE_WITH_EMOJI[1], THREE_WITH_EMOJI[2]],
+      [{ percent: 100, clause: "a", emoji: "🏒" }, THREE_WITH_EMOJI[1], THREE_WITH_EMOJI[2]],
     ];
 
     root = createRoot(container!);
@@ -111,11 +180,10 @@ describe("#15061 first-screen live examples (695: A)", () => {
       expect(container!.querySelector('[data-testid="start-examples"]')).toBeNull();
       expect(container!.textContent).not.toContain("The world thinks there's");
       expect(normalizeFirstScreenExamples(list)).toEqual([]);
-      expect(formatFirstScreenExamplesSentence(list)).toBeNull();
     }
   });
 
-  it("server-renders /guess/start with 10-minute revalidation so the sentence is in first paint", async () => {
+  it("server-renders /guess/start with 10-minute revalidation and optional emoji symbols in first paint", async () => {
     expect(startPageRevalidate).toBe(FIRST_SCREEN_EXAMPLES_REVALIDATE_S);
     expect(startPageRevalidate).toBe(600);
 
@@ -125,7 +193,7 @@ describe("#15061 first-screen live examples (695: A)", () => {
       return {
         ok: true,
         status: 200,
-        json: async () => ({ examples: THREE_LIVE }),
+        json: async () => ({ examples: THREE_WITH_EMOJI }),
       } as unknown as Response;
     }) as typeof fetch;
 
@@ -134,8 +202,10 @@ describe("#15061 first-screen live examples (695: A)", () => {
     await act(async () => {
       root!.render(el);
     });
-    expect(container!.querySelector('[data-testid="start-examples"]')?.textContent).toBe(
-      "The world thinks there's a 7% chance that the Celtics win the 2027 NBA Finals, a 28% chance that SpaceX lands something on Mars before 2030, and a 43% chance that The Odyssey wins Best Picture at the 2027 Oscars.",
-    );
+    const card = container!.querySelector('[data-testid="start-examples"]');
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("The world thinks there's…");
+    expect(card?.textContent).toContain("18%chance that the Harbor Gulls win the 2027 cup");
+    expect(container!.querySelector('[data-testid="start-example-symbol-0"]')?.textContent).toBe("🏒");
   });
 });

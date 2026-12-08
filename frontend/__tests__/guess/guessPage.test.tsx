@@ -160,9 +160,10 @@ describe("/guess — the page", () => {
     const text = visibleTextFromHtml(html);
     expect(text).toContain("Oddly Fun");
     expect(text).toContain("Your name on the board (optional)");
-    expect(text.replace(/\s+:/g, ":")).toContain(
-      "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+    expect(text).toContain(
+      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
     );
+    expect(text).not.toContain("Just for fun");
     expect(text).toContain(`Numbers as of ${GUESS_PACK.asOf}`);
     expect(html).toContain('data-testid="start-button"');
     expect(findBannedCopy(text, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);

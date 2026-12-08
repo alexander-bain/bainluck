@@ -93,6 +93,8 @@ import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, uniqueName } fro
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
+import { fetchClientFirstScreenExamples, type GuessFirstScreenExample } from "@/lib/guess/examples";
+import FirstScreenHero from "./FirstScreenHero";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import {
   trackGuessBoardOpen,
@@ -1211,6 +1213,7 @@ export default function ChanceGame({
   initialGroupError = null,
   earlierDayNotice = null,
   expiredDayNotice = null,
+  examples,
 }: {
   pack: GamePack;
   initialGroupCode?: string | null;
@@ -1220,10 +1223,12 @@ export default function ChanceGame({
   initialGroupError?: string | null;
   earlierDayNotice?: string | null;
   expiredDayNotice?: string | null;
+  examples?: GuessFirstScreenExample[];
 }) {
   const isDesktop = useIsDesktopGuess();
   const [hydrated, setHydrated] = useState(!autoStartFromDoor);
   const autoStartedRef = useRef(false);
+  const [fetchedExamples, setFetchedExamples] = useState<GuessFirstScreenExample[]>([]);
   const [game, setGame] = useState<Game>(FRESH);
   const [saved, setSaved] = useState<SavedGame | null>(null);
   const [linkNote, setLinkNote] = useState<"" | "other-edition" | "unreadable">("");
@@ -1255,6 +1260,17 @@ export default function ChanceGame({
   const [publicPage, setPublicPage] = useState(1);
   const [publicRefreshTick, setPublicRefreshTick] = useState(0);
   const [showStartBoard, setShowStartBoard] = useState(false);
+
+  useEffect(() => {
+    if (examples !== undefined || game.phase !== "home") return;
+    const controller = new AbortController();
+    void fetchClientFirstScreenExamples(controller.signal).then((items) => {
+      if (!controller.signal.aborted && items.length === 3) {
+        setFetchedExamples(items);
+      }
+    });
+    return () => controller.abort();
+  }, [examples, game.phase]);
   const [inviteSenderFromUrl, setInviteSenderFromUrl] = useState<string | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [hiddenEntries, setHiddenEntries] = useState<AdminHiddenEntry[]>([]);
@@ -2400,19 +2416,14 @@ export default function ChanceGame({
     return (
       <div className="px-1 pb-4 lg:px-6">
         <div className="mx-auto max-w-md space-y-4 lg:max-w-[1080px] lg:space-y-6" data-testid="guess-home-container">
-          <div className="pt-4 text-center lg:pt-6">
-            <div className="mb-2 inline-flex items-center justify-center text-5xl">
-              <BainLuckMark size={44} />
-            </div>
-            <h1 className="text-3xl font-black text-text-primary lg:text-4xl">Oddly Fun</h1>
-            <p className="mt-1 text-sm text-text-secondary">
+          <div>
+            <FirstScreenHero
+              examples={examples ?? fetchedExamples}
+              taglineTestId="home-tagline"
+              notBettingTestId="home-not-betting"
+            />
+            <p className="mt-1.5 text-center text-sm text-text-secondary">
               {total} cards in {pack.steps.length} steps.
-            </p>
-            <p className="mt-1 text-base text-text-primary" data-testid="home-tagline">
-              <strong className="font-black">Just for fun</strong>: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.
-            </p>
-            <p className="mt-1 text-base font-bold text-text-primary" data-testid="home-not-betting">
-              Nothing to bet, nothing to buy.
             </p>
           </div>
 
