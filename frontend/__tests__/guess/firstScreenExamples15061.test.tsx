@@ -90,13 +90,17 @@ describe("709: D and B first screen (#15061 updated)", () => {
     expect(identity).not.toBeNull();
     // Screen readers hear "Not gambling" and "Not a prediction market"; marks/struck words are aria-hidden.
     expect(notGamblingRow.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
-    expect(notGamblingRow.querySelector('[aria-hidden="true"].line-through')?.textContent).toBe("Gambling");
-    expect(notGamblingRow.querySelector('[aria-hidden="true"].line-through')?.className).toContain("text-lg");
+    expect(notGamblingRow.querySelector(".line-through")).toBeNull();
+    expect(notGamblingRow.querySelector('[data-testid="identity-word"][aria-hidden="true"]')?.textContent).toBe("Gambling");
+    expect(notGamblingRow.querySelector('[data-testid="identity-word"][aria-hidden="true"]')?.className).toContain("text-lg");
+    expect(notGamblingRow.querySelector('[data-testid="identity-strike-line"]')?.className).toContain("bg-accent-danger");
     expect(notGamblingRow.querySelector(".sr-only")?.textContent).toBe("Not gambling");
 
     expect(notMarketRow.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
-    expect(notMarketRow.querySelector('[aria-hidden="true"].line-through')?.textContent).toBe("A prediction market");
-    expect(notMarketRow.querySelector('[aria-hidden="true"].line-through')?.className).toContain("text-lg");
+    expect(notMarketRow.querySelector(".line-through")).toBeNull();
+    expect(notMarketRow.querySelector('[data-testid="identity-word"][aria-hidden="true"]')?.textContent).toBe("A prediction market");
+    expect(notMarketRow.querySelector('[data-testid="identity-word"][aria-hidden="true"]')?.className).toContain("text-lg");
+    expect(notMarketRow.querySelector('[data-testid="identity-strike-line"]')?.className).toContain("bg-accent-danger");
     expect(notMarketRow.querySelector(".sr-only")?.textContent).toBe("Not a prediction market");
 
     expect(guessingRow.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
