@@ -15,6 +15,7 @@ from app.utils.guess_examples import (
     MAX_EXAMPLE_PERCENT,
     MIN_EXAMPLE_PERCENT,
     collect_excluded_subject_text,
+    example_emoji_for_market,
     load_first_screen_examples_config,
     resolve_first_screen_examples,
 )
@@ -441,6 +442,113 @@ async def test_skips_entries_matching_subject_words_under_other_market_ids():
     ]
 
 
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ({"sport": "icehockey_nhl"}, "🏒"),
+        ({"sport": "basketball_nba"}, "🏀"),
+        ({"sport": "americanfootball_nfl"}, "🏈"),
+        ({"sport": "baseball_mlb"}, "⚾"),
+        ({"sport": "soccer_epl"}, "⚽"),
+        ({"sport": "golf_pga"}, "⛳"),
+        ({"sport": "tennis_atp"}, "🎾"),
+        ({"category": "entertainment", "llm_sport_category": "film"}, "🎬"),
+        ({"category": "economics"}, "📈"),
+        ({"category": "politics"}, "🗳️"),
+        ({"category": "tech", "llm_sport_category": "space"}, "🚀"),
+        ({"category": "weather"}, "⛅"),
+        ({"category": "entertainment", "llm_sport_category": "music"}, "🎵"),
+        ({"category": "tech"}, "💻"),
+        ({"category": "world"}, None),
+        ({"category": "sports"}, None),
+        ({}, None),
+        (None, None),
+    ],
+)
+def test_example_emoji_for_market_covers_fixed_map_and_omits_unknown(detail, expected):
+    assert example_emoji_for_market(detail) == expected
+
+
+@pytest.mark.asyncio
+async def test_route_emits_emoji_when_matched_and_omits_when_unmatched(
+    guess_test_env,  # noqa: F811
+    monkeypatch,
+):
+    client, _db, _details, _sched, _clock = guess_test_env
+    _reset_rate_limits_for_tests()
+    from app.main import app
+    from app.services.database import get_db, get_db_rw
+
+    stamp = datetime.now(timezone.utc).isoformat()
+    app.dependency_overrides[get_db] = app.dependency_overrides[get_db_rw]
+    try:
+        monkeypatch.setattr(
+            guess_daily, "load_daily_schedule", lambda: {"version": 1, "days": {}}
+        )
+        matched_details = {
+            20569230: {
+                **_make_detail(20569230, [("Boston Celtics", 0.08)], last_updated=stamp),
+                "sport": "basketball_nba",
+                "category": "sports",
+            },
+            108273: {
+                **_make_detail(108273, [("Yes", 0.28)], last_updated=stamp),
+                "category": "tech",
+                "llm_sport_category": "space",
+            },
+            6173044: {
+                **_make_detail(6173044, [("The Odyssey", 0.43)], last_updated=stamp),
+                "category": "entertainment",
+                "llm_sport_category": "film",
+            },
+        }
+
+        async def fake_matched(db, market_ids):
+            return {
+                int(mid): matched_details[int(mid)]
+                for mid in market_ids
+                if int(mid) in matched_details
+            }
+
+        monkeypatch.setattr(guess_daily, "load_site_market_details", fake_matched)
+        guess_routes._EXAMPLES_MEM_CACHE.clear()
+        res = await client.get("/api/guess/examples")
+        assert res.status_code == 200
+        assert res.json()["examples"] == [
+            {"percent": 8, "clause": "the Celtics win the 2027 NBA Finals", "emoji": "🏀"},
+            {"percent": 28, "clause": "SpaceX lands something on Mars before 2030", "emoji": "🚀"},
+            {"percent": 43, "clause": "The Odyssey wins Best Picture at the 2027 Oscars", "emoji": "🎬"},
+        ]
+
+        # When one market lacks a fitting sport/category, its "emoji" key is omitted cleanly.
+        partial_details = {
+            **matched_details,
+            108273: {
+                **_make_detail(108273, [("Yes", 0.28)], last_updated=stamp),
+                "category": "world",
+            },
+        }
+
+        async def fake_partial(db, market_ids):
+            return {
+                int(mid): partial_details[int(mid)]
+                for mid in market_ids
+                if int(mid) in partial_details
+            }
+
+        monkeypatch.setattr(guess_daily, "load_site_market_details", fake_partial)
+        guess_routes._EXAMPLES_MEM_CACHE.clear()
+        res2 = await client.get("/api/guess/examples")
+        assert res2.status_code == 200
+        items2 = res2.json()["examples"]
+        assert items2[0]["emoji"] == "🏀"
+        assert "emoji" not in items2[1]
+        assert items2[2]["emoji"] == "🎬"
+    finally:
+        guess_routes._EXAMPLES_MEM_CACHE.clear()
+        app.dependency_overrides.pop(get_db, None)
+
+
 @pytest.mark.asyncio
 async def test_real_schedule_returns_three_examples_without_subject_overlap():
     import re
@@ -616,3 +724,110 @@ async def test_win_clause_entries_include_contest_in_subject_words():
         {"percent": 55, "clause": "the East Bridge opens in 2027"},
         {"percent": 41, "clause": "Golden Stage wins Best Play in 2027"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ({"sport": "icehockey_nhl"}, "🏒"),
+        ({"sport": "basketball_nba"}, "🏀"),
+        ({"sport": "americanfootball_nfl"}, "🏈"),
+        ({"sport": "baseball_mlb"}, "⚾"),
+        ({"sport": "soccer_epl"}, "⚽"),
+        ({"sport": "golf_pga"}, "⛳"),
+        ({"sport": "tennis_atp"}, "🎾"),
+        ({"category": "entertainment", "llm_sport_category": "film"}, "🎬"),
+        ({"category": "economics"}, "📈"),
+        ({"category": "politics"}, "🗳️"),
+        ({"category": "tech", "llm_sport_category": "space"}, "🚀"),
+        ({"category": "weather"}, "⛅"),
+        ({"category": "entertainment", "llm_sport_category": "music"}, "🎵"),
+        ({"category": "tech"}, "💻"),
+        ({"category": "world"}, None),
+        ({"category": "sports"}, None),
+        ({}, None),
+        (None, None),
+    ],
+)
+def test_example_emoji_for_market_covers_fixed_map_and_omits_unknown(detail, expected):
+    assert example_emoji_for_market(detail) == expected
+
+
+@pytest.mark.asyncio
+async def test_route_emits_emoji_when_matched_and_omits_when_unmatched(
+    guess_test_env,  # noqa: F811
+    monkeypatch,
+):
+    client, _db, _details, _sched, _clock = guess_test_env
+    _reset_rate_limits_for_tests()
+    from app.main import app
+    from app.services.database import get_db, get_db_rw
+
+    stamp = datetime.now(timezone.utc).isoformat()
+    app.dependency_overrides[get_db] = app.dependency_overrides[get_db_rw]
+    try:
+        monkeypatch.setattr(
+            guess_daily, "load_daily_schedule", lambda: {"version": 1, "days": {}}
+        )
+        matched_details = {
+            20569230: {
+                **_make_detail(20569230, [("Boston Celtics", 0.08)], last_updated=stamp),
+                "sport": "basketball_nba",
+                "category": "sports",
+            },
+            108273: {
+                **_make_detail(108273, [("Yes", 0.28)], last_updated=stamp),
+                "category": "tech",
+                "llm_sport_category": "space",
+            },
+            6173044: {
+                **_make_detail(6173044, [("The Odyssey", 0.43)], last_updated=stamp),
+                "category": "entertainment",
+                "llm_sport_category": "film",
+            },
+        }
+
+        async def fake_matched(db, market_ids):
+            return {
+                int(mid): matched_details[int(mid)]
+                for mid in market_ids
+                if int(mid) in matched_details
+            }
+
+        monkeypatch.setattr(guess_daily, "load_site_market_details", fake_matched)
+        guess_routes._EXAMPLES_MEM_CACHE.clear()
+        res = await client.get("/api/guess/examples")
+        assert res.status_code == 200
+        assert res.json()["examples"] == [
+            {"percent": 8, "clause": "the Celtics win the 2027 NBA Finals", "emoji": "🏀"},
+            {"percent": 28, "clause": "SpaceX lands something on Mars before 2030", "emoji": "🚀"},
+            {"percent": 43, "clause": "The Odyssey wins Best Picture at the 2027 Oscars", "emoji": "🎬"},
+        ]
+
+        # When one market lacks a fitting sport/category, its "emoji" key is omitted cleanly.
+        partial_details = {
+            **matched_details,
+            108273: {
+                **_make_detail(108273, [("Yes", 0.28)], last_updated=stamp),
+                "category": "world",
+            },
+        }
+
+        async def fake_partial(db, market_ids):
+            return {
+                int(mid): partial_details[int(mid)]
+                for mid in market_ids
+                if int(mid) in partial_details
+            }
+
+        monkeypatch.setattr(guess_daily, "load_site_market_details", fake_partial)
+        guess_routes._EXAMPLES_MEM_CACHE.clear()
+        res2 = await client.get("/api/guess/examples")
+        assert res2.status_code == 200
+        items2 = res2.json()["examples"]
+        assert items2[0]["emoji"] == "🏀"
+        assert "emoji" not in items2[1]
+        assert items2[2]["emoji"] == "🎬"
+    finally:
+        guess_routes._EXAMPLES_MEM_CACHE.clear()
+        app.dependency_overrides.pop(get_db, None)
