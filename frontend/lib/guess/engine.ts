@@ -307,6 +307,11 @@ export function stepMax(pack: GamePack, step: number): number {
   return pack.cards.slice(from, to).reduce((sum, card) => sum + fullPoints(card), 0);
 }
 
+/** The most points the whole set can pay (computed from `stepMax` across all steps). */
+export function packMax(pack: GamePack): number {
+  return pack.steps.reduce((sum, _, step) => sum + stepMax(pack, step), 0);
+}
+
 /** A step's score as a player reads it: "4 of 5" for taps, points for sliders, a dash when not played. */
 export function stepScoreLabel(pack: GamePack, entry: PlayerEntry, step: number): string {
   const score = stepScore(pack, entry, step);
