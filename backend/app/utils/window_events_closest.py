@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from app.utils.team_short_name import is_college_sport, school_label
 from app.utils.container_presentation import MEMBER_EVENT, event_destination
 from app.utils.field_band import _validate_narrative_copy
+from app.utils.lopsided_group_guard import repair_lopsided_group
 from app.utils.source_mark import no_source_mark
 from app.utils.tonights_games import _is_eligible, _parse_dt
 
@@ -413,15 +414,30 @@ def select_closest_window_events(
         eligible,
         key=lambda g: (g.leader_prob, g.commence_iso, g.event_id),
     )
-    closest, repaired_league = _repair_lopsided_league_group(
+    repaired, repaired_hit = repair_lopsided_group(
         ranked[: int(count)],
         fallback_pool=ranked[int(count) :],
+        traits=("league",),
+        min_members=2,
         target_count=int(count),
+        id_fn=lambda g: g.event_id,
     )
-    if len(closest) < 2:
+    if repaired is None:
+        assert repaired_hit is not None
         return _rc().RoundupRefusal(
-            (("window", f"eligible_{len(closest)}_below_minimum_2"),)
+            (("window", f"lopsided_{repaired_hit.trait}_{repaired_hit.key}"),)
         )
+    closest = repaired
+    repaired_league: Optional[str] = (
+        repaired_hit.key
+        if repaired_hit is not None and repaired_hit.trait == "league"
+        else None
+    )
+    repaired_team_label: Optional[str] = (
+        repaired_hit.display_name
+        if repaired_hit is not None and repaired_hit.trait == "team"
+        else None
+    )
     if repaired_league is not None and not (league and str(league).strip()):
         repaired_label = _league_display_label(repaired_league)
         if repaired_label is None:
@@ -465,6 +481,24 @@ def select_closest_window_events(
             footer = f"The {len(shown)} closest of {league_eligible} {repaired_label} games tonight"
         else:
             footer = f"The {len(shown)} closest {repaired_label} games tonight"
+        return _rc().RoundupMembers(
+            members=members,
+            rows=rows,
+            footer=footer,
+            title=title,
+            sections=(
+                {
+                    "class": "title",
+                    "title": section_title,
+                    "layout": "field",
+                    "members": members,
+                },
+            ),
+        )
+    if repaired_team_label is not None:
+        title = f"Closest {repaired_team_label} games"
+        section_title = f"The {len(shown)} closest {repaired_team_label} games"
+        footer = f"The {len(shown)} closest {repaired_team_label} games tonight"
         return _rc().RoundupMembers(
             members=members,
             rows=rows,
