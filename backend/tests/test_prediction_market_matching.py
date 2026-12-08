@@ -990,6 +990,37 @@ class TestScoreCandidatesSportGuardrails:
             sport_id=event_id,
         )
 
+    @pytest.mark.parametrize(
+        ("sport_key", "matches"),
+        [
+            ("soccer_uefa_champs_league", True),
+            ("soccer_uefa_champs_league_women", False),
+            ("soccer_uefa_champs_league_qualification", False),
+            ("soccer_uefa_europa_league", False),
+            ("soccer_other", False),
+        ],
+    )
+    def test_kalshi_champions_league_market_reaches_its_own_competition(
+        self, sport_key, matches
+    ):
+        market = SimpleNamespace(
+            source="kalshi",
+            name="Viking vs Feyenoord",
+            external_id="KXUCLGAME-26DEC08VIKFEY",
+            llm_sport_category="soccer",
+        )
+        event = self._event(15354416, sport_key, "Viking FK", "Feyenoord")
+        event.commence_time = datetime(2026, 12, 8, 17, 45, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 8, 14, 30, tzinfo=timezone.utc)
+        matchup = extract_matchup_with_ticker_fallback(market.name, market.external_id)
+        assert matchup is not None
+
+        result = _score_candidates(
+            [event], matchup, market, now, extract_game_date_from_ticker(market.external_id)
+        )
+
+        assert (result["event_id"] if result else None) == (event.id if matches else None)
+
     def test_ticker_sport_rejects_wrong_category_city_collision(self):
         """Ticker-derived sport should win over stale llm_sport_category."""
         matchup = MatchupInfo("New York", "Boston", yes_team="New York", format_type="bare_matchup")
