@@ -142,7 +142,7 @@ final class PlayDoor14973Tests: XCTestCase {
             view: beforeView,
             fileName: "door-before-daily-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 1750,
+            height: 2050,
             expectedWords: ["Oddly Fun", "A free daily guessing game", "Play today's game", "new set every day"],
             forbiddenWords: ["Just for fun", "Keep going: the Rodeo", "Sign in to play", "Just a fun quiz"]
         )
@@ -448,6 +448,222 @@ final class PlayDoor14973Tests: XCTestCase {
                 "Unexpected '\(bad)' in \(fileName) OCR: \(joined)"
             )
         }
+    }
+
+    func testPlayTodayButtonPinnedAboveTabBarOnSmallPhonesFirstFrameAndDoesNotMove() throws {
+        if let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+           let symbol = dlsym(lib, "_AXSSetAutomationEnabled") {
+            typealias SetEnabled = @convention(c) (Int32) -> Void
+            unsafeBitCast(symbol, to: SetEnabled.self)(1)
+        }
+        defer {
+            if let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+               let symbol = dlsym(lib, "_AXSSetAutomationEnabled") {
+                typealias SetEnabled = @convention(c) (Int32) -> Void
+                unsafeBitCast(symbol, to: SetEnabled.self)(0)
+            }
+        }
+
+        let examples3: [GuessFirstScreenExample14966] = [
+            GuessFirstScreenExample14966(percent: 18, clause: "the Harbor City Comets win the North Cup", emoji: "🏒"),
+            GuessFirstScreenExample14966(percent: 27, clause: "a mild winter hits the valley", emoji: "❄️"),
+            GuessFirstScreenExample14966(percent: 44, clause: "Cedar Valley wins Best Picture", emoji: "🎬")
+        ]
+
+        let configs: [(String, CGFloat, CGFloat, CGFloat, DynamicTypeSize)] = [
+            ("se-375x667-large", 667, 20, 49, .large),
+            ("se-375x667-ax5", 667, 20, 49, .accessibility5),
+            ("13mini-375x812-large", 812, 50, 83, .large),
+            ("13mini-375x812-ax5", 812, 50, 83, .accessibility5),
+        ]
+
+        for (label, height, topInset, botInset, dtSize) in configs {
+            let width: CGFloat = 375
+            let tabTop = height - botInset
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let view = PlayDoorView14973(
+                isPlayedToday: false,
+                hasFinishedAnyGame: false,
+                isSignedIn: false,
+                preloadedExamples: examples3,
+                dailyDestination: { Text("Daily") },
+                rodeoDestination: { Text("Rodeo") },
+                showdownDestination: { Text("Showdown") }
+            )
+            let wrapped = NavigationStack {
+                view
+            }
+            .frame(width: width, height: height, alignment: .top)
+            .background(DS.surface)
+            .environment(\.colorScheme, .light)
+            .environment(\.horizontalSizeClass, .compact)
+
+            let host = hostForMeasurement(wrapped, at: dtSize)
+            host.safeAreaRegions = []
+            host.additionalSafeAreaInsets = UIEdgeInsets(top: topInset, left: 0, bottom: botInset, right: 0)
+            host.overrideUserInterfaceStyle = .light
+            host.traitOverrides.horizontalSizeClass = .compact
+
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            host.view.frame = bounds
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+
+            let firstFrames = Self.findAccessibilityFrames(identifier: "playDoor14973.playToday", in: host, window: window)
+            XCTAssertEqual(firstFrames.count, 1, "\(label): expected exactly 1 playToday button on first frame")
+            let firstFrame = try XCTUnwrap(firstFrames.first, "\(label): missing playToday on first frame")
+            XCTAssertGreaterThanOrEqual(firstFrame.minY, 0, "\(label): firstFrame clipped at top: \(firstFrame)")
+            XCTAssertLessThanOrEqual(firstFrame.maxY, tabTop + 0.5, "\(label): firstFrame below tab bar (\(tabTop)): \(firstFrame)")
+            XCTAssertGreaterThanOrEqual(firstFrame.height, 53.5, "\(label): button height too short: \(firstFrame)")
+
+            for _ in 0..<8 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+
+            let settledFrames = Self.findAccessibilityFrames(identifier: "playDoor14973.playToday", in: host, window: window)
+            XCTAssertEqual(settledFrames.count, 1, "\(label): expected exactly 1 playToday button after settle")
+            let settledFrame = try XCTUnwrap(settledFrames.first, "\(label): missing playToday after settle")
+            XCTAssertLessThanOrEqual(settledFrame.maxY, tabTop + 0.5, "\(label): settledFrame below tab bar (\(tabTop)): \(settledFrame)")
+            XCTAssertLessThanOrEqual(
+                abs(settledFrame.minY - firstFrame.minY),
+                1.0,
+                "\(label): playToday moved after first frame (\(firstFrame.minY) -> \(settledFrame.minY))"
+            )
+
+            if label == "se-375x667-large",
+               let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_229_DIR"],
+               !outDir.isEmpty {
+                let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+                try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                let fmt = UIGraphicsImageRendererFormat()
+                fmt.scale = 2.0
+                fmt.opaque = true
+                let image = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { ctx in
+                    if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                        host.view.layer.render(in: ctx.cgContext)
+                    }
+                    // Draw a visual marker line showing where the 49pt iPhone SE tab bar begins (`y = 618`).
+                    UIColor.systemGray4.setFill()
+                    ctx.fill(CGRect(x: 0, y: tabTop, width: width, height: botInset))
+                }
+                try XCTUnwrap(image.pngData()).write(
+                    to: dirURL.appendingPathComponent("play-door-229-se-375x667-3ex.png")
+                )
+            }
+        }
+
+        // Verify natural unpinned placement when button already fits (`375x667` with 0 examples at default size).
+        do {
+            let width: CGFloat = 375
+            let height: CGFloat = 667
+            let botInset: CGFloat = 49
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let view = PlayDoorView14973(
+                isPlayedToday: false,
+                hasFinishedAnyGame: false,
+                isSignedIn: false,
+                preloadedExamples: [],
+                dailyDestination: { Text("Daily") },
+                rodeoDestination: { Text("Rodeo") },
+                showdownDestination: { Text("Showdown") }
+            )
+            let wrapped = NavigationStack { view }
+                .frame(width: width, height: height, alignment: .top)
+                .background(DS.surface)
+                .environment(\.colorScheme, .light)
+                .environment(\.horizontalSizeClass, .compact)
+
+            let host = hostForMeasurement(wrapped, at: .large)
+            host.safeAreaRegions = []
+            host.additionalSafeAreaInsets = UIEdgeInsets(top: 20, left: 0, bottom: botInset, right: 0)
+            host.overrideUserInterfaceStyle = .light
+            host.traitOverrides.horizontalSizeClass = .compact
+
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            host.view.frame = bounds
+            for _ in 0..<8 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+            let frames = Self.findAccessibilityFrames(identifier: "playDoor14973.playToday", in: host, window: window)
+            XCTAssertEqual(frames.count, 1)
+            let frame = try XCTUnwrap(frames.first)
+            // With 0 examples it fits well above the pinned bar slot (`y ~ 466..520` vs pinned bottom `554..608`).
+            XCTAssertLessThan(frame.maxY, height - botInset - 30)
+        }
+    }
+
+    private static func findAccessibilityFrames(
+        identifier: String,
+        in root: NSObject,
+        window: UIWindow
+    ) -> [CGRect] {
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        var matches: [CGRect] = []
+        while !queue.isEmpty {
+            let cur = queue.removeFirst()
+            let accId: String? = (cur as? UIAccessibilityIdentification)?.accessibilityIdentifier
+                ?? (cur.responds(to: NSSelectorFromString("accessibilityIdentifier"))
+                    ? cur.value(forKey: "accessibilityIdentifier") as? String
+                    : nil)
+            if accId == identifier {
+                let rect: CGRect
+                if let view = cur as? UIView {
+                    rect = view.convert(view.bounds, to: window)
+                } else {
+                    rect = cur.accessibilityFrame
+                }
+                matches.append(rect)
+                continue
+            }
+            if let elements = cur.accessibilityElements as? [NSObject] {
+                for el in elements where visited.insert(ObjectIdentifier(el)).inserted { queue.append(el) }
+            }
+            let count = cur.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for idx in 0..<count {
+                    if let el = cur.accessibilityElement(at: idx) as? NSObject, visited.insert(ObjectIdentifier(el)).inserted {
+                        queue.append(el)
+                    }
+                }
+            }
+            if let v = cur as? UIView {
+                for s in v.subviews where visited.insert(ObjectIdentifier(s)).inserted { queue.append(s) }
+            }
+            if let vc = cur as? UIViewController {
+                if visited.insert(ObjectIdentifier(vc.view)).inserted { queue.append(vc.view) }
+                for c in vc.children where visited.insert(ObjectIdentifier(c)).inserted { queue.append(c) }
+            }
+        }
+        return matches
     }
     #endif
 }
