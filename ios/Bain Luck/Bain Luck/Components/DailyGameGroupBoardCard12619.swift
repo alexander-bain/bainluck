@@ -73,6 +73,8 @@ struct DailyGameGroupBoardCard12619: View {
                     Text("Updated \(Self.updatedTimeText(refreshedAt))")
                         .font(.caption)
                         .foregroundStyle(DS.textSecondaryReadable)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                         .accessibilityIdentifier("dailyGame12619.groupBoard.refreshedAt")
                 }
             }
