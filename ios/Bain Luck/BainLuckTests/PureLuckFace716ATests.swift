@@ -245,9 +245,11 @@ final class PureLuckFace716ATests: XCTestCase {
             DailyGameCopy12619.pureLuckCard1Intro,
             "You're up against Pure Luck, which picks at random. Beat it."
         )
+        XCTAssertEqual(RodeoCopy14973.sliderMidLabel, "50% even chance")
 
         let readerCopySamples: [String] = [
             DailyGameCopy12619.pureLuckCard1Intro,
+            RodeoCopy14973.sliderMidLabel,
             DailyGameCopy12619.inPlayPureLuckLabel,
             DailyGameCopy12619.inPlayPureLuckScoreText(45),
             DailyGameCopy12619.coinCompareTitle,
@@ -341,10 +343,11 @@ final class PureLuckFace716ATests: XCTestCase {
                 )
                 defer { cleanup() }
                 XCTAssertTrue(labels.contains("Pure Luck got it right"), "Missing .right Pure Luck face on reveal right: \(labels)")
+                XCTAssertTrue(labels.contains { $0.contains("Pure Luck picked") }, "Single-row card without choices must keep Pure Luck summary line: \(labels)")
                 assertNoForbiddenRenderedText(labels, context: "reveal-right")
             }
 
-            // Card 2 reveal -> Pure Luck missed
+            // Card 2 reveal -> Pure Luck missed (`r2` draws choice rows, so Pure Luck pick appears only in row chip, never repeated below)
             vm.advanceAfterReveal()
             vm.selectTapOption(0)
             vm.lockInCurrentAnswer()
@@ -356,7 +359,8 @@ final class PureLuckFace716ATests: XCTestCase {
                     height: 844
                 )
                 defer { cleanup() }
-                XCTAssertTrue(labels.contains("Pure Luck missed"), "Missing .wrong Pure Luck face on reveal wrong: \(labels)")
+                XCTAssertTrue(labels.contains { $0.contains("Pure Luck missed") }, "Missing .wrong Pure Luck face on reveal wrong: \(labels)")
+                XCTAssertFalse(labels.contains { $0.contains("Pure Luck picked") }, "Choice-list reveal must not repeat Pure Luck pick below rows: \(labels)")
                 assertNoForbiddenRenderedText(labels, context: "reveal-wrong")
             }
         }

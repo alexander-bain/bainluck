@@ -1169,7 +1169,7 @@ struct DailyGameView12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let coinPick = reveal.coinTapIndex {
+            if card.tapOptions.isEmpty, let coinPick = reveal.coinTapIndex {
                 let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: coinPick)
                 HStack(alignment: .center, spacing: 6) {
                     PureLuckFaceView716A(pose: luckPose, size: 22)
