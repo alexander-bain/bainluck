@@ -273,6 +273,20 @@ def test_build_dependent_frontend_readers_route_to_frontend_build_not_fast_gate(
     assert pr_impact._frontend_test_needs_build(REPO_ROOT, "__tests__/components/shippedCopyBans.test.ts") is True
     assert pr_impact._frontend_test_needs_build(REPO_ROOT, "__tests__/components/forYouCueRenderPaths.test.tsx") is False
 
+    # Call 227 guard: `frontend-build` is skipped when `scope == 'native'`, so no test routed
+    # by `_frontend_test_needs_build` may read a path under `ios/`.
+    routed_ios_readers = [
+        (test_rel, sorted(r for r in refs if r.startswith("ios/")))
+        for test_rel, refs in pr_impact.iter_frontend_cross_tier_refs(REPO_ROOT)
+        if pr_impact._frontend_test_needs_build(REPO_ROOT, test_rel)
+        and any(r.startswith("ios/") for r in refs)
+    ]
+    assert not routed_ios_readers, (
+        "Build-dependent frontend test(s) read ios/ paths, which would run nowhere on native PRs "
+        f"(because frontend-build skips on scope=='native'): {routed_ios_readers}. "
+        "Keep such tests in fast-gate for native scope or let frontend-build run for them."
+    )
+
     # `frontend-build` workflow condition evaluates True when `needs_frontend_build == 'true'`.
     wf = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))
     fe_if = wf["jobs"]["frontend-build"]["if"]
