@@ -17,7 +17,7 @@ export default function BottomNav() {
   const { track } = useAnalyticsContext();
   const [browseOpen, setBrowseOpen] = useState(false);
   const [showPlayDot, setShowPlayDot] = useState(false);
-  const [playHref, setPlayHref] = useState("/guess");
+  const [playHref, setPlayHref] = useState("/guess/start");
   const browseRef = useRef<HTMLDivElement>(null);
   const browseButtonRef = useRef<HTMLButtonElement>(null);
 

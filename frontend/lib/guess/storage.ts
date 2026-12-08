@@ -206,11 +206,11 @@ export function clearPendingGroup(day: string): void {
 }
 
 export function loadTodayPendingPlayHref(now: Date = new Date()): string {
-  if (typeof window === "undefined" || !window.localStorage) return "/guess";
+  if (typeof window === "undefined" || !window.localStorage) return "/guess/start";
   const todayDay = pacificTodayPackId(now);
   const group = loadPendingGroup(todayDay);
-  if (!group) return "/guess";
-  return `/guess?group=${encodeURIComponent(group)}&day=${encodeURIComponent(todayDay)}`;
+  if (group) return `/guess?group=${encodeURIComponent(group)}&day=${encodeURIComponent(todayDay)}`;
+  return hasPlayedTodayGame(now) ? "/guess" : "/guess/start";
 }
 
 /** Finished daily `/guess` games and boards are kept with no 30-day deletion (470: A). */

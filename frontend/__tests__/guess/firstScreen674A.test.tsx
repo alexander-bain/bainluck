@@ -201,6 +201,17 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "start-way-showdown-sign-in")).toBeUndefined();
     });
 
+    it("Call 210: before today's game is played, a signed-in person sees the Rodeo and Showdown on /guess/start while signed out stays unchanged", async () => {
+      mockAuth = auth({ isAuthenticated: true });
+      await mount(<StartPage />);
+      expect(byTestId(host, "start-today")?.textContent).toBe("Play today's game");
+      expect(byTestId(host, "start-more-ways")).toBeDefined();
+      expect(byTestId(host, "start-way-rodeo")).toBeDefined();
+      expect(byTestId(host, "start-way-showdown")).toBeDefined();
+      expect(byTestId(host, "start-way-rodeo-sign-in")).toBeUndefined();
+      expect(byTestId(host, "start-way-showdown-sign-in")).toBeUndefined();
+    });
+
     it("while sign-in is being read, no row is marked: the mark does not flash for a signed-in person", async () => {
       finishTodaysGame();
       mockAuth = auth({ isLoading: true });
