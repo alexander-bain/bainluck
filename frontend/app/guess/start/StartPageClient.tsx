@@ -90,7 +90,7 @@ export default function StartPageClient({
     setPlayedToday(hasPlayedTodayGame());
   }, []);
 
-  const showMore = playedToday;
+  const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
   const examplesSentence = formatFirstScreenExamplesSentence(examples);
 
   return (
