@@ -271,7 +271,7 @@ describe("#14729 rows 2, 3, 4 — waiting screen vs start over, send today's gam
     await flushUi();
     expect(homeSend?.textContent).toContain("Oddly Fun. Your turn:");
     expect(homeSend?.textContent).toContain(
-      "https://www.bainluck.com/guess?utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-04",
+      "https://www.bainluck.com/guess?c=invite&utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-04",
     );
 
     await act(async () => {
@@ -336,7 +336,7 @@ describe("#14729 rows 2, 3, 4 — waiting screen vs start over, send today's gam
     expect(revealSend?.textContent).toContain("They play the same cards and see your answers if you have played any so far.");
     expect(revealSend?.textContent).toContain("Oddly Fun. Your turn:");
     expect(revealSend?.textContent).toContain(
-      "https://www.bainluck.com/guess?utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-04",
+      "https://www.bainluck.com/guess?c=invite&utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-04",
     );
     expect(revealSend?.textContent).toContain("#g=");
 
