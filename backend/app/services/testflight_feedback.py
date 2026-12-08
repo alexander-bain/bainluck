@@ -49,9 +49,10 @@ TOKEN_LIFETIME_SECONDS = 15 * 60
 MAX_DAILY_SCREENSHOT_SUMMARIES = 25
 SCREENSHOT_SUMMARY_DAILY_CAP_ENV = "TESTFLIGHT_SCREENSHOT_SUMMARY_DAILY_CAP"
 SCREENSHOT_SUMMARY_TIMEOUT_SECONDS = 8.0
-SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS = 220
+SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS = 700
 SCREENSHOT_SUMMARY_MAX_EDGE = 1024
-SCREENSHOT_SUMMARY_MAX_CHARS = 1200
+SCREENSHOT_SUMMARY_MAX_CHARS = 4000
+SCREENSHOT_SUMMARY_TRUNCATED_NOTICE = "(Description cut short at the length limit.)"
 _SUMMARY_CAP_KEY_PREFIX = "bainluck:tf_screenshot_summary"
 _SUMMARY_CAP_TTL_S = 48 * 3600
 
@@ -380,13 +381,22 @@ def summarize_testflight_screenshot(
             report_id, result.model, cost_str,
         )
         choices = getattr(result.response, "choices", None) or []
-        raw_text = getattr(getattr(choices[0], "message", None), "content", None) if choices else None
+        first_choice = choices[0] if choices else None
+        raw_text = getattr(getattr(first_choice, "message", None), "content", None) if first_choice is not None else None
         if not isinstance(raw_text, str):
             return None
         cleaned = strip_emails_and_phones(raw_text)
         if not cleaned:
             return None
-        return cleaned[:SCREENSHOT_SUMMARY_MAX_CHARS]
+        finish_reason = getattr(first_choice, "finish_reason", None) if first_choice is not None else None
+        hit_token_limit = str(finish_reason or "").lower() == "length"
+        hit_char_limit = len(cleaned) > SCREENSHOT_SUMMARY_MAX_CHARS
+        if hit_token_limit or hit_char_limit:
+            suffix = f"\n{SCREENSHOT_SUMMARY_TRUNCATED_NOTICE}"
+            max_body = max(0, SCREENSHOT_SUMMARY_MAX_CHARS - len(suffix))
+            body = cleaned[:max_body].rstrip()
+            return f"{body}{suffix}" if body else SCREENSHOT_SUMMARY_TRUNCATED_NOTICE
+        return cleaned
     except Exception as exc:
         logger.warning("TestFlight screenshot summary skipped for report #%d: %s", report_id, exc)
         return None

@@ -399,6 +399,99 @@ def test_call219_both_messages_require_controls_and_marks_in_reading_order(monke
         assert "a player's name is visible" in msg
 
 
+def test_call219_output_limit_ledger_reservation_and_cut_short_notice(monkeypatch):
+    """Fable review on #15100: limit >= 600 (700), ledger reserves for that limit,
+    and hitting the limit appends one plain cut-short line.
+    """
+    from types import SimpleNamespace
+    from app.services import llm_models, llm_request
+
+    assert tf.SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS >= 600
+    assert tf.SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS == 700
+
+    class _FakeRedis:
+        def register_script(self, _lua):
+            return lambda keys, args, client=None: 1
+
+    reserved_micros = []
+
+    class _FakeLedger:
+        def reserve(self, day, task, micros, cap_micros):
+            reserved_micros.append((task, micros))
+            return True
+
+        def adjust(self, day, task, delta):
+            return None
+
+    created_kwargs = []
+
+    def _make_client(finish_reason: str, content: str):
+        class _Completions:
+            def create(self, **kwargs):
+                created_kwargs.append(kwargs)
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason=finish_reason,
+                            message=SimpleNamespace(content=content),
+                        )
+                    ],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                )
+
+        return SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
+
+    monkeypatch.setattr(llm_request, "_get_ledger", lambda: _FakeLedger())
+    small_png_b64 = base64.b64encode(_make_png_bytes(64, 64)).decode("ascii")
+
+    # 1. finish_reason == "length": reservation matches 700 tokens and notice is appended
+    out_cut = tf.summarize_testflight_screenshot(
+        small_png_b64,
+        report_id=220,
+        client=_make_client("length", "- Header bar\n- Card 1 title\n- Half cut"),
+        redis_client=_FakeRedis(),
+        daily_cap=5,
+    )
+    assert out_cut is not None
+    assert out_cut.endswith(f"\n{tf.SCREENSHOT_SUMMARY_TRUNCATED_NOTICE}")
+    assert len(created_kwargs) == 1
+    sent_limit = created_kwargs[0].get("max_completion_tokens") or created_kwargs[0].get("max_tokens")
+    assert sent_limit == tf.SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS == 700
+
+    model = llm_models.resolve_model("testflight_screenshot_summary")
+    expected_upper = llm_models.cost_upper_bound_usd(
+        model,
+        created_kwargs[0]["messages"],
+        tf.SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS,
+    )
+    assert reserved_micros[-1][0] == "testflight_screenshot_summary"
+    assert reserved_micros[-1][1] >= int(expected_upper * 1_000_000)
+
+    # 2. Normal stop within char limit: no cut-short notice
+    out_ok = tf.summarize_testflight_screenshot(
+        small_png_b64,
+        report_id=221,
+        client=_make_client("stop", "- Header bar\n- Back arrow top left"),
+        redis_client=_FakeRedis(),
+        daily_cap=5,
+    )
+    assert out_ok == "- Header bar\n- Back arrow top left"
+    assert tf.SCREENSHOT_SUMMARY_TRUNCATED_NOTICE not in out_ok
+
+    # 3. Exceeding SCREENSHOT_SUMMARY_MAX_CHARS appends the notice within max chars
+    long_text = "x" * (tf.SCREENSHOT_SUMMARY_MAX_CHARS + 200)
+    out_long = tf.summarize_testflight_screenshot(
+        small_png_b64,
+        report_id=222,
+        client=_make_client("stop", long_text),
+        redis_client=_FakeRedis(),
+        daily_cap=5,
+    )
+    assert out_long is not None
+    assert len(out_long) <= tf.SCREENSHOT_SUMMARY_MAX_CHARS
+    assert out_long.endswith(f"\n{tf.SCREENSHOT_SUMMARY_TRUNCATED_NOTICE}")
+
+
 def test_summarize_testflight_screenshot_returns_none_on_model_error(monkeypatch):
     from types import SimpleNamespace
     from app.services import llm_request
