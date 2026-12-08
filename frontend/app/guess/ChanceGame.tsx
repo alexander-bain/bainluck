@@ -96,6 +96,15 @@ import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
 import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "./FirstScreenHero";
+
+/**
+ * Sticky class for the active card's pinned answer button so it clears both
+ * the mobile tab bar (57px + safe area) and any active privacy consent banner
+ * (`--consent-banner-height`), settling cleanly when the banner is dismissed
+ * without shifting surrounding elements (#15155).
+ */
+export const GAME_STICKY_CTA_CLASS =
+  "sticky bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+8px)] z-40 mt-3 md:bottom-4";
 import CardRatingBar from "./CardRatingBar";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
@@ -3162,7 +3171,7 @@ export default function ChanceGame({
             {cardHead(false)}
             <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={setDraft} />
           </section>
-          <div className="sticky bottom-20 z-30 mt-3 md:bottom-4">
+          <div className={GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
             <button
               type="button"
               className={`${PRIMARY} flex items-center justify-center gap-2 shadow-lg`}
@@ -3272,9 +3281,11 @@ export default function ChanceGame({
                 {line.text}
               </p>
             )}
-            <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
-              {nextWord}
-            </button>
+            <div className={GAME_STICKY_CTA_CLASS} data-testid="next-button-sticky">
+              <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
+                {nextWord}
+              </button>
+            </div>
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {line && (
               <div>
@@ -3388,9 +3399,11 @@ export default function ChanceGame({
               </p>
             )}
           </div>
-          <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
-            {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
-          </button>
+          <div className={GAME_STICKY_CTA_CLASS} data-testid="round-button-sticky">
+            <button type="button" className={`${PRIMARY} shadow-lg`} onClick={leaveRound} data-testid="round-button">
+              {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
+            </button>
+          </div>
           {!last && (
             <p className="-mt-2 text-center text-sm text-text-secondary" data-testid="next-round-instruction">
               {formatNextRoundInstruction(pack.steps[step + 1])}
