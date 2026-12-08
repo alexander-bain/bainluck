@@ -19,10 +19,10 @@ class TestRoundShorthandDisplayedName:
     @pytest.mark.parametrize(
         "raw,expected",
         [
-            ("to make Quarters", "to reach the quarterfinals"),
-            ("to make Semis", "to reach the semifinals"),
-            ("Conference Semis", "Conference Semifinals"),
-            ("to make the Final", "to reach the final"),
+            ("to reach Quarters", "to reach the quarterfinals"),
+            ("to reach Semis", "to reach the semifinals"),
+            ("to advance to semis", "to reach the semifinals"),
+            ("Teams to make the Final Four", "Teams to reach the Final Four"),
             (
                 "NCAA Football: CFB Playoffs team to make Quarters",
                 "College Football Playoff: teams to reach the quarterfinals",
@@ -33,19 +33,15 @@ class TestRoundShorthandDisplayedName:
             ),
             (
                 "UEFA Champions League: Team to advance to 2027 quarters",
-                "UEFA Champions League: Team to advance to the 2027 quarterfinals",
+                "UEFA Champions League: Team to reach the 2027 quarterfinals",
             ),
             (
                 "UEFA Europa League: Team to advance to 2027 semis",
-                "UEFA Europa League: Team to advance to the 2027 semifinals",
+                "UEFA Europa League: Team to reach the 2027 semifinals",
             ),
             (
-                "UEFA Champions League: Team to advance to 2027 final",
-                "UEFA Champions League: Team to advance to the 2027 final",
-            ),
-            (
-                "NBA Playoffs: Eastern Conference Semis",
-                "NBA Playoffs: Eastern Conference Semifinals",
+                "UEFA Champions League: Team to reach 2027 quarters",
+                "UEFA Champions League: Team to reach the 2027 quarterfinals",
             ),
             (
                 "NBA: Team to Make Playoffs",
@@ -56,12 +52,20 @@ class TestRoundShorthandDisplayedName:
                 "NFL: teams to reach the playoffs",
             ),
             (
-                "Patriots to Make the Playoffs",
-                "Patriots to Make the Playoffs",
+                "Will Georgia Make the 2026-27 CFB Playoffs?",
+                "Will Georgia Make the 2026-27 College Football Playoff?",
             ),
             (
-                "Will Georgia Make the 2026-27 CFB Playoffs?",
-                "Will Georgia reach the 2026-27 College Football Playoff?",
+                "NCAA Tournament: Team to make the Final Four",
+                "NCAA Tournament: teams to reach the Final Four",
+            ),
+            (
+                "NCAA Tournament: Team to make the Elite Eight",
+                "NCAA Tournament: teams to reach the Elite Eight",
+            ),
+            (
+                "NCAA Tournament: Team to make the Sweet Sixteen",
+                "NCAA Tournament: teams to reach the Sweet Sixteen",
             ),
         ],
     )
@@ -85,6 +89,19 @@ class TestRoundShorthandDisplayedName:
             "Players to Make One Three-Pointer this Season",
             "Team to make the 1st Overall Pick in the 2027 NFL Draft",
             "SEC removes quarterly reporting requirement?",
+            "Patriots to Make the Playoffs",
+            "Will the Harbor Gulls make the playoffs?",
+            "US GDP: negative growth in back-to-back quarters?",
+            "Will Apple report revenue growth in the coming quarters?",
+            "How many quarters will the Fed hold rates in 2027?",
+            "Semis ETF (SMH) above 300 by June?",
+            "Will semis outperform the S&P 500 in 2027?",
+            "Will the Fed make the final cut of the cycle in March?",
+            "Will the Senate make final passage of the act by June?",
+            "Will the company make final investment decision by 2027?",
+            "Team to win the most quarters",
+            "Quarters won by the home team: over 2.5",
+            "Who will make the Final Four?",
         ],
     )
     def test_leaves_game_periods_and_non_round_phrases_unchanged(self, raw: str):

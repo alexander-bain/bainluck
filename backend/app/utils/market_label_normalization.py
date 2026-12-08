@@ -574,49 +574,32 @@ _QUALIFIED_CFB_PREFIX_RE = re.compile(r"\bNCAA\s+Football:\s+CFB\s+Playoffs?\b:?
 _CFB_PLAYOFF_RE = re.compile(r"\bCFB\s+Playoffs?\b", re.I)
 _COLLEGE_FOOTBALL_PLAYOFFS_RE = re.compile(r"\bCollege\s+Football\s+Playoffs\b", re.I)
 
-_ROUND_TARGET_WORDS = (
+_TEAM_ROUND_TARGET_WORDS = (
     r"(?:"
     r"the\s+quarterfinals?|quarterfinals?|the\s+quarters|quarters"
     r"|the\s+semifinals?|semifinals?|the\s+semis|semis"
+    r"|the\s+final\s+four|final\s+four"
+    r"|the\s+elite\s+eight|elite\s+eight"
+    r"|the\s+sweet\s+sixteen|sweet\s+sixteen"
     r"|the\s+finals?|finals?|the\s+final|final"
-    r"|playoffs?"
-    r"|postseason"
+    r"|the\s+playoffs?|playoffs?"
+    r"|the\s+postseason|postseason"
     r"|the\s+play-?in|play-?in"
     r"|the\s+national\s+championship|national\s+championship"
     r"|the\s+college\s+football\s+playoffs?|college\s+football\s+playoffs?"
     r"|the\s+cfb\s+playoffs?|cfb\s+playoffs?"
-    r"|the\s+final\s+four|final\s+four"
-    r"|the\s+elite\s+eight|elite\s+eight"
-    r"|the\s+sweet\s+sixteen|sweet\s+sixteen"
     r"|the\s+\d{4}(?:-\d{2,4})?\s+(?:men['’]s|women['’]s)?\s*college\s+basketball\s+tournament"
     r"|the\s+2\d{3}(?:-\d{2,4})?\s+(?:quarters?|semis?|finals?|final|quarterfinals?|semifinals?|playoffs?|postseason|cfb\s+playoffs?|college\s+football\s+playoffs?|ncaa\s+tournament)"
     r")"
 )
-_TEAM_ROUND_TARGET_WORDS = (
-    rf"(?:{_ROUND_TARGET_WORDS}|the\s+playoffs?|the\s+postseason)"
-)
 _TEAM_TO_MAKE_ROUND_RE = re.compile(
-    rf"(?P<team>\bteam\b)\s+to\s+make\s+(?P<target>{_TEAM_ROUND_TARGET_WORDS})(?=\s|$|[?!.,:;])",
-    re.I,
-)
-_TO_MAKE_ROUND_RE = re.compile(
-    rf"\bto\s+make\s+(?P<target>{_ROUND_TARGET_WORDS})(?=\s|$|[?!.,:;])",
-    re.I,
-)
-_BARE_MAKE_ROUND_RE = re.compile(
-    rf"\bmake\s+(?P<target>{_ROUND_TARGET_WORDS})(?=\s|$|[?!.,:;])",
+    rf"(?P<team>\bteams?\b)\s+to\s+make\s+(?P<target>{_TEAM_ROUND_TARGET_WORDS})(?=\s|$|[?!.,:;])",
     re.I,
 )
 _ADVANCE_OR_REACH_ROUND_RE = re.compile(
-    r"\b(?P<verb>to\s+reach|to\s+advance\s+to)\s+(?:(?P<year>2\d{3}(?:-\d{2,4})?)\s+)?(?P<round>quarters|semis|finals|final)\b",
+    r"\b(?:to\s+reach|to\s+advance\s+to)\s+(?:(?P<year>2\d{3}(?:-\d{2,4})?)\s+)?(?P<round>quarters|semis)\b",
     re.I,
 )
-_SEMIS_RE = re.compile(r"\bsemis\b", re.I)
-_QUARTERS_PERIOD_GUARD_RE = re.compile(
-    r"(?:four|three|two|both|all|\d+|last|first|opening|closing|consecutive|straight)\s+$",
-    re.I,
-)
-_QUARTERS_RE = re.compile(r"\bquarters\b(?!\s+of\b)", re.I)
 
 
 def _spell_round_word(word: str, *, force_lower: bool = False) -> str:
@@ -626,25 +609,29 @@ def _spell_round_word(word: str, *, force_lower: bool = False) -> str:
         return "Quarterfinals" if cap else "quarterfinals"
     if low == "semis":
         return "Semifinals" if cap else "semifinals"
-    if low == "final":
-        return "Final" if cap else "final"
-    if low == "finals":
-        return "Finals" if cap else "finals"
     return word
 
 
+def _preserve_proper_round_capitals(phrase: str) -> str:
+    """Keep Final Four, Elite Eight, and Sweet Sixteen capitalized wherever they appear."""
+    phrase = re.sub(r"\bfinal\s+four\b", "Final Four", phrase, flags=re.I)
+    phrase = re.sub(r"\belite\s+eight\b", "Elite Eight", phrase, flags=re.I)
+    phrase = re.sub(r"\bsweet\s+sixteen\b", "Sweet Sixteen", phrase, flags=re.I)
+    return phrase
+
+
 def _normalize_round_target(target: str) -> str:
-    trimmed = target.strip()
+    trimmed = _preserve_proper_round_capitals(target.strip())
     if re.match(r"^the\s+", trimmed, re.I):
         inner = trimmed[4:].lstrip()
         first = inner.split()[0] if inner.split() else ""
-        if first.lower() in {"quarters", "semis", "final", "finals"}:
+        if first.lower() in {"quarters", "semis"}:
             return f"the {_spell_round_word(first, force_lower=True)}{inner[len(first):]}"
         if re.match(r"^(?:playoffs?|postseason)\b", inner, re.I):
             return f"the {inner.lower()}"
         return f"the {inner}"
     first = trimmed.split()[0] if trimmed.split() else ""
-    if first.lower() in {"quarters", "semis", "final", "finals"}:
+    if first.lower() in {"quarters", "semis"}:
         return f"the {_spell_round_word(first, force_lower=True)}{trimmed[len(first):]}"
     if re.match(r"^(?:playoffs?|postseason)\b", trimmed, re.I):
         return f"the {trimmed.lower()}"
@@ -654,10 +641,16 @@ def _normalize_round_target(target: str) -> str:
 def rewrite_playoff_round_shorthand(raw_name: str) -> str:
     """Spell out playoff/tournament round shorthand in display titles (Call 237, #15191).
 
-    Rewrites round shorthand ("Quarters", "Semis", "to make <round>", "CFB Playoffs")
-    for display across every sport without touching game-period phrases such as
-    "1st Quarter Winner" or "Most points in a quarter". Whitespace outside matched
-    phrases is preserved verbatim, and stored names / matching keys stay unchanged.
+    Rewrites ONLY:
+    1) CFB Playoffs / College Football Playoffs prefix -> College Football Playoff
+    2) ``team(s) to make <round>`` -> ``teams to reach <the round>``
+    3) ``to reach`` / ``to advance to`` + optional year + ``quarters`` / ``semis``
+       -> unified ``to reach the [year ]quarterfinals|semifinals``.
+
+    Keeps Final Four, Elite Eight, and Sweet Sixteen capitalized and leaves ordinary
+    English sentences, economic quarters, equities ("Semis"), and game-period stats
+    untouched. Whitespace outside matched phrases is preserved verbatim, and stored
+    names / matching keys stay unchanged.
     """
     if not raw_name:
         return raw_name
@@ -673,35 +666,15 @@ def rewrite_playoff_round_shorthand(raw_name: str) -> str:
         return f"{plural} to reach {_normalize_round_target(match.group('target'))}"
 
     label = _TEAM_TO_MAKE_ROUND_RE.sub(_rep_team_to_make, label)
-    label = _TO_MAKE_ROUND_RE.sub(
-        lambda m: f"to reach {_normalize_round_target(m.group('target'))}",
-        label,
-    )
-    label = _BARE_MAKE_ROUND_RE.sub(
-        lambda m: f"reach {_normalize_round_target(m.group('target'))}",
-        label,
-    )
 
     def _rep_advance_or_reach(match: re.Match) -> str:
-        verb = match.group("verb")
         year = match.group("year")
         rnd = _spell_round_word(match.group("round"), force_lower=True)
         if year:
-            return f"{verb} the {year} {rnd}"
-        return f"{verb} the {rnd}"
+            return f"to reach the {year} {rnd}"
+        return f"to reach the {rnd}"
 
-    label = _ADVANCE_OR_REACH_ROUND_RE.sub(_rep_advance_or_reach, label)
-    label = _SEMIS_RE.sub(
-        lambda m: "Semifinals" if m.group(0)[0].isupper() else "semifinals",
-        label,
-    )
-
-    def _rep_quarters(match: re.Match) -> str:
-        if _QUARTERS_PERIOD_GUARD_RE.search(match.string[: match.start()]):
-            return match.group(0)
-        return "Quarterfinals" if match.group(0)[0].isupper() else "quarterfinals"
-
-    return _QUARTERS_RE.sub(_rep_quarters, label)
+    return _ADVANCE_OR_REACH_ROUND_RE.sub(_rep_advance_or_reach, label)
 
 
 def rewrite_venue_league_vocabulary(raw_name: str) -> str:
