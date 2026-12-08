@@ -13908,7 +13908,7 @@ async def get_group(
                 "probability": o.current_probability,
                 "american_odds": probability_to_american(o.current_probability) if o.current_probability and 0 < o.current_probability < 1 else None,
                 "is_winner": getattr(o, "is_winner", None),
-                "resolution_source": getattr(o, "resolution_source", None),
+                "resolution_source": o.resolution_source,
                 "market_id": m.id,
                 "source": m.source,
                 "last_updated": o.last_updated.isoformat() if getattr(o, "last_updated", None) else None,
