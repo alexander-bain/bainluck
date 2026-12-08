@@ -66,7 +66,7 @@ jest.mock("@/lib/firebase", () => ({
 import ChanceGame from "@/app/guess/ChanceGame";
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
-import StartPage from "@/app/guess/start/page";
+import StartPage from "@/app/guess/start/StartPageClient";
 import { emptyEntry, fullGuess, packDuo, totalPoints } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";

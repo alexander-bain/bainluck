@@ -22,7 +22,8 @@ import {
   formatFirstScreenExamplesSentence,
   type GuessFirstScreenExample,
 } from "@/lib/guess/examples";
-import { hasPlayedTodayGame } from "@/lib/guess/storage";
+import { hasPlayedTodayGame, pacificTodayPackId } from "@/lib/guess/storage";
+import { fetchMyGuessGames } from "@/lib/guess/sync";
 
 import { useSignInGateState } from "../SignInGate";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
@@ -87,8 +88,24 @@ export default function StartPageClient({
   // Read after the first paint, so the server's page and the browser's first
   // page are the same page.
   useEffect(() => {
-    setPlayedToday(hasPlayedTodayGame());
-  }, []);
+    const localPlayed = hasPlayedTodayGame();
+    setPlayedToday(localPlayed);
+    if (localPlayed || !auth || auth.isLoading || !auth.isAuthenticated) return;
+    let cancelled = false;
+    void fetchMyGuessGames(pacificTodayPackId(), {
+      includeAnswers: false,
+      getToken: auth.getToken,
+    })
+      .then((resp) => {
+        if (!cancelled && resp?.daily_played) {
+          setPlayedToday(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [auth]);
 
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
   const examplesSentence = formatFirstScreenExamplesSentence(examples);
