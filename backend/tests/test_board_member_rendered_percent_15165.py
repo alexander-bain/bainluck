@@ -164,8 +164,18 @@ class TestContainerMemberRenderedPercent15165:
             market_type="field",
             outcomes=[_outcome(2, "Option A", 0.795, external_id=None)],
         )
+        exclusive_board = _board_market(
+            market_type="field",
+            outcomes=[_outcome(3, "Option B", 0.795, external_id="0xabc123")],
+        )
+        exclusive_board.mutually_exclusive = True
 
-        assert await load_board_member_rendered_percents(db, [binary_market, no_ext_board]) == {}
+        assert (
+            await load_board_member_rendered_percents(
+                db, [binary_market, no_ext_board, exclusive_board]
+            )
+            == {}
+        )
         db.execute.assert_not_awaited()
 
     def test_apply_card_percents_preserves_member_rendered_percent(self):

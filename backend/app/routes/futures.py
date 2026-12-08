@@ -5606,16 +5606,20 @@ async def get_futures_market(
         and not any(row.get("rendered_percent") for row in served_outcomes)
     ):
         detail["outcome_prices_are_independent"] = True
-    from app.utils.container_member_rendered_percent import (
-        apply_board_member_rendered_percents,
-        load_board_member_rendered_percents,
-    )
+    if detail.get("container_of_event_id") is None and any(
+        row.get("rendered_percent") is None and row.get("probability") is not None
+        for row in served_outcomes
+    ):
+        from app.utils.container_member_rendered_percent import (
+            apply_board_member_rendered_percents,
+            load_board_member_rendered_percents,
+        )
 
-    member_rps = (await load_board_member_rendered_percents(db, [market])).get(
-        market.id
-    )
-    if member_rps:
-        apply_board_member_rendered_percents(served_outcomes, member_rps)
+        member_rps = (await load_board_member_rendered_percents(db, [market])).get(
+            market.id
+        )
+        if member_rps:
+            apply_board_member_rendered_percents(served_outcomes, member_rps)
     return detail
 
 

@@ -85,7 +85,9 @@ async def load_board_member_rendered_percents(
     field_markets = [
         m
         for m in markets
-        if getattr(m, "market_type", None) == "field" and getattr(m, "group_id", None)
+        if getattr(m, "market_type", None) == "field"
+        and getattr(m, "group_id", None)
+        and getattr(m, "mutually_exclusive", None) is not True
     ]
     if not field_markets:
         return {}
