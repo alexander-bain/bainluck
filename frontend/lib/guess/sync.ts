@@ -189,9 +189,7 @@ export function buildDailySyncPayload(
         sliderErrors.push(absError);
         isCorrect = absError <= 10;
         if (isCorrect) correctCount += 1;
-        if (guessNum > 100) {
-          rawGuessOverrides[String(cardIndex)] = guessNum;
-        }
+        rawGuessOverrides[String(cardIndex)] = guessNum;
       } else {
         isCorrect = false;
       }

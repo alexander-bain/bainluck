@@ -2227,7 +2227,6 @@ export default function ChanceGame({
         const currentGame = gameRef.current;
         const primary = currentGame.here[0];
         if (currentGame.phase === "results" && primary && !hasCarriedInDay(authUserKey, pack.id)) {
-          markCarriedInDay(authUserKey, pack.id);
           const payload = buildDailySyncPayload(pack, primary, {
             editionCode: pack.code,
             boardEntryId: boardEntryIdRef.current,
@@ -2236,6 +2235,7 @@ export default function ChanceGame({
           });
           const carryResp = await carryInMyGuessGames([payload], { getToken: auth.getToken });
           if (cancelled || !carryResp) return;
+          markCarriedInDay(authUserKey, pack.id);
           syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${boardEntryIdRef.current ?? 0}`;
           const item = carryResp.results?.[0];
           if (item?.status === "kept_existing_daily") {
@@ -2274,7 +2274,6 @@ export default function ChanceGame({
     const syncKey = `${authUserKey}:${pack.id}:${boardEntryId ?? 0}`;
     if (syncedDailyKeyRef.current === syncKey) return;
     syncedDailyKeyRef.current = syncKey;
-    markCarriedInDay(authUserKey, pack.id);
     const payload = buildDailySyncPayload(pack, primary, {
       editionCode: pack.code,
       boardEntryId,
@@ -2283,11 +2282,18 @@ export default function ChanceGame({
     });
     void saveMyGuessGame(payload, { getToken: auth.getToken })
       .then((res) => {
-        if (res?.status === "saved") {
+        if (!res) {
+          if (syncedDailyKeyRef.current === syncKey) syncedDailyKeyRef.current = null;
+          return;
+        }
+        markCarriedInDay(authUserKey, pack.id);
+        if (res.status === "saved") {
           setAccountStreak((s) => Math.max(s, 1));
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (syncedDailyKeyRef.current === syncKey) syncedDailyKeyRef.current = null;
+      });
   }, [
     hydrated,
     isLegacyPack,

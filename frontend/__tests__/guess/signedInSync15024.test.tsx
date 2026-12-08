@@ -67,10 +67,11 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
 import StartPage from "@/app/guess/start/page";
-import { emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
+import { emptyEntry, fullGuess, packDuo, totalPoints } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
+import { buildDailySyncPayload, hydrateDailyFromSyncedGame } from "@/lib/guess/sync";
 import type { GamePack } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -717,5 +718,60 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
     expect(rawJson).not.toContain("AliceSecret");
     expect(rawJson).not.toContain("BobSecret");
     expect(rawJson).not.toContain("Secret Real Name");
+  });
+
+  test("Duo guess with a = 0 (packDuo(0, 40) <= 100) round-trips losslessly through sync payload and hydration", () => {
+    const duoPack: GamePack = {
+      ...DAY_TEST,
+      cards: DAY_TEST.cards.map((card, idx) =>
+        idx === 0
+          ? {
+              id: "duo-zero",
+              flavor: "duo",
+              kind: "duo",
+              ours: false,
+              topic: card.topic,
+              emoji: "🎯",
+              prompt: "Two targets",
+              short: "Two targets",
+              context: "Test duo card",
+              parts: [
+                { label: "First", short: "First", emoji: "1️⃣", answer: 10 },
+                { label: "Second", short: "Second", emoji: "2️⃣", answer: 40 },
+              ],
+              roastFar: "{part} missed.",
+            }
+          : card,
+      ),
+    };
+    const entry = emptyEntry(duoPack, "You", "here");
+    entry.guesses = duoPack.cards.map((card, idx) => (idx === 0 ? packDuo(0, 40) : fullGuess(card)));
+
+    const payload = buildDailySyncPayload(duoPack, entry, {
+      editionCode: duoPack.code,
+      boardEntryId: 912,
+      groupCode: "grp12345678",
+      source: "live",
+    });
+    expect(payload.answers[0].guess_value).toBe(20);
+    const hydrated = hydrateDailyFromSyncedGame(duoPack, {
+      id: 700,
+      game_kind: "daily",
+      day_pt: duoPack.id,
+      client_game_id: payload.client_game_id,
+      edition_code: payload.edition_code,
+      board_entry_id: payload.board_entry_id,
+      score: payload.score,
+      correct_count: payload.correct_count,
+      cards_count: payload.cards_count,
+      avg_miss: payload.avg_miss,
+      step_times: payload.step_times,
+      meta_json: payload.meta_json,
+      completed_at: "2025-11-15T20:00:00+00:00",
+      answers: payload.answers.map((a) => ({ ...a, answered_at: "2025-11-15T20:00:00+00:00" })),
+    });
+
+    expect(hydrated.entry.guesses[0]).toBe(packDuo(0, 40));
+    expect(totalPoints(duoPack, hydrated.entry)).toBe(payload.score);
   });
 });
