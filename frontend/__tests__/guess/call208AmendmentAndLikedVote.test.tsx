@@ -370,7 +370,7 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
     expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("/api/guess/rate"))).toHaveLength(1);
   });
 
-  test("Call 212: coinGuess reads pack.coinSliders (with 50 fallback) and PublicBoardPanel renders Pure Luck row in score order without changing player count", async () => {
+  test("Call 212: coinGuess reads pack.coinSliders (with 50 fallback) and PublicBoardPanel renders Pure Luck row with no rank and Random pill above and below players", async () => {
     const sliderIndex = GUESS_PACK.cards.findIndex((c) => c.kind === "chance");
     expect(sliderIndex).toBeGreaterThanOrEqual(0);
     expect(coinGuess(GUESS_PACK, sliderIndex)).toBe(50);
@@ -382,65 +382,116 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
     const todayId = packWithSliders.id;
     const entry = emptyEntry(packWithSliders, "You", "here");
     entry.guesses = packWithSliders.cards.map((c) => fullGuess(c));
-    saveGame({
-      packId: todayId,
-      groupCode: "grp12345678",
-      joinedGroups: ["grp12345678"],
-      phase: "results",
-      index: packWithSliders.cards.length - 1,
-      turn: 0,
-      here: [entry],
-      link: [],
-    });
 
-    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.includes("/api/guess/board")) {
-        return mockJsonResponse(200, {
-          day: todayId,
-          edition_code: "p145",
-          steps: packWithSliders.steps.map((s) => ({ name: s.name })),
-          total_count: 2,
-          page: 1,
-          page_size: 20,
-          total_pages: 1,
-          entries: [
-            { entry_id: 201, rank: 1, nickname: "Top Player", points: 180, step_points: [50, 60, 70], step_labels: ["5/5", "4/5", "70"], total_time_seconds: 15 },
-            { entry_id: 202, rank: 3, nickname: "Later Player", points: 40, step_points: [10, 15, 15], step_labels: ["1/5", "1/5", "15"], total_time_seconds: 22 },
-          ],
-          me: null,
-          pure_luck: {
-            nickname: "Pure Luck",
-            is_pure_luck: true,
-            rank: 2,
-            points: 95,
-            step_points: [30, 30, 35],
-            step_labels: ["3/5", "2/5", "35"],
-            total_time_seconds: 0,
-          },
+    const mountWithBoard = async (boardPayload: Record<string, unknown>) => {
+      if (root) {
+        await act(async () => {
+          root?.unmount();
         });
+        root = null;
       }
-      return mockJsonResponse(200, { entries: [] });
-    }) as typeof fetch;
+      window.localStorage.clear();
+      saveGame({
+        packId: todayId,
+        groupCode: "grp12345678",
+        joinedGroups: ["grp12345678"],
+        phase: "results",
+        index: packWithSliders.cards.length - 1,
+        turn: 0,
+        here: [entry],
+        link: [],
+      });
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/guess/board")) {
+          return mockJsonResponse(200, boardPayload);
+        }
+        return mockJsonResponse(200, { entries: [] });
+      }) as typeof fetch;
 
-    await act(async () => {
-      root = createRoot(host);
-      root.render(
-        <ChanceGame pack={packWithSliders} initialGroupCode="grp12345678" isLegacyPack={false} isToday={true} />,
-      );
+      await act(async () => {
+        root = createRoot(host);
+        root.render(
+          <ChanceGame pack={packWithSliders} initialGroupCode="grp12345678" isLegacyPack={false} isToday={true} />,
+        );
+      });
+      await flushUi(6);
+    };
+
+    // Case 1: Pure Luck above a player (Pure Luck 54 rank 1, player 30 rank 1)
+    await mountWithBoard({
+      day: todayId,
+      edition_code: "p145",
+      steps: packWithSliders.steps.map((s) => ({ name: s.name })),
+      total_count: 1,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+      entries: [
+        { entry_id: 202, rank: 1, nickname: "Cedar Wren", points: 30, step_points: [10, 10, 10], step_labels: ["1/5", "1/5", "10"], total_time_seconds: 22 },
+      ],
+      me: null,
+      pure_luck: {
+        nickname: "Pure Luck",
+        is_pure_luck: true,
+        rank: 1,
+        points: 54,
+        step_points: [20, 20, 14],
+        step_labels: ["2/5", "2/5", "14"],
+        total_time_seconds: 0,
+      },
     });
-    await flushUi(6);
+
+    expect(host.querySelector('[data-testid="public-board-count"]')?.textContent).toBe("1 game");
+    const aboveRows = Array.from(host.querySelectorAll('[data-testid="public-board-table"] tbody tr'));
+    expect(aboveRows).toHaveLength(2);
+    expect(aboveRows[0].textContent).toContain("Pure Luck");
+    expect(aboveRows[0].textContent).toContain("Random");
+    expect(aboveRows[0].textContent).not.toContain("House");
+    expect(aboveRows[0].querySelector("td")?.textContent).toBe("");
+    expect(aboveRows[1].textContent).toContain("Cedar Wren");
+    expect(aboveRows[1].querySelector("td")?.textContent).toBe("1");
+
+    // Case 2: Pure Luck below a player (Harbor Gull 180 rank 1, Pure Luck 95 rank 2, Cedar Wren 40 rank 3)
+    await mountWithBoard({
+      day: todayId,
+      edition_code: "p145",
+      steps: packWithSliders.steps.map((s) => ({ name: s.name })),
+      total_count: 2,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+      entries: [
+        { entry_id: 201, rank: 1, nickname: "Harbor Gull", points: 180, step_points: [50, 60, 70], step_labels: ["5/5", "4/5", "70"], total_time_seconds: 15 },
+        { entry_id: 202, rank: 3, nickname: "Cedar Wren", points: 40, step_points: [10, 15, 15], step_labels: ["1/5", "1/5", "15"], total_time_seconds: 22 },
+      ],
+      me: null,
+      pure_luck: {
+        nickname: "Pure Luck",
+        is_pure_luck: true,
+        rank: 2,
+        points: 95,
+        step_points: [30, 30, 35],
+        step_labels: ["3/5", "2/5", "35"],
+        total_time_seconds: 0,
+      },
+    });
 
     expect(host.querySelector('[data-testid="public-board-count"]')?.textContent).toBe("2 games");
     const pureLuckRow = host.querySelector('[data-testid="public-board-pure-luck-row"]');
     expect(pureLuckRow).not.toBeNull();
-    expect(pureLuckRow?.textContent).toContain("Pure Luck");
-    expect(pureLuckRow?.textContent).toContain("95");
-    const bodyRows = Array.from(host.querySelectorAll('[data-testid="public-board-table"] tbody tr')).map((tr) => tr.textContent ?? "");
-    expect(bodyRows).toHaveLength(3);
-    expect(bodyRows[0]).toContain("Top Player");
-    expect(bodyRows[1]).toContain("Pure Luck");
-    expect(bodyRows[2]).toContain("Later Player");
+    expect(host.querySelector('[data-testid="public-board-pure-luck-rank"]')?.textContent).toBe("");
+    expect(host.querySelector('[data-testid="public-board-pure-luck-pill"]')?.textContent).toBe("Random");
+    const belowRows = Array.from(host.querySelectorAll('[data-testid="public-board-table"] tbody tr'));
+    expect(belowRows).toHaveLength(3);
+    expect(belowRows[0].textContent).toContain("Harbor Gull");
+    expect(belowRows[0].querySelector("td")?.textContent).toBe("1");
+    expect(belowRows[1].textContent).toContain("Pure Luck");
+    expect(belowRows[1].textContent).toContain("Random");
+    expect(belowRows[1].textContent).not.toContain("House");
+    expect(belowRows[1].querySelector("td")?.textContent).toBe("");
+    expect(belowRows[2].textContent).toContain("Cedar Wren");
+    expect(belowRows[2].querySelector("td")?.textContent).toBe("3");
   });
 
   test("Call 215: Pure Luck intro shows in bet-check reply box on card 1 and clears on reveal/card 2; totals verdict line says leads/beat", async () => {
