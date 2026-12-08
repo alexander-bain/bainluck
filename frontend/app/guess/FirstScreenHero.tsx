@@ -22,7 +22,7 @@ interface FirstScreenHeroProps {
 }
 
 /**
- * Call 247 (#15230): draw a solid danger-color line at least 2pt tall (scaling with
+ * Call 247 (#15230): draw a solid danger-color line at least 3pt tall (scaling with
  * text size) across ordinary-ink words, wrapping cleanly across lines at 200% text.
  */
 function CrossedOutWords({ text }: { text: string }) {
@@ -40,7 +40,7 @@ function CrossedOutWords({ text }: { text: string }) {
           <span
             aria-hidden="true"
             data-testid="identity-strike-line"
-            className="pointer-events-none absolute inset-x-0 top-1/2 h-[max(2px,0.12em)] -translate-y-1/2 bg-accent-danger"
+            className="pointer-events-none absolute inset-x-0 top-1/2 h-[max(3px,0.16em)] -translate-y-1/2 bg-accent-danger"
           />
         </span>
       ))}

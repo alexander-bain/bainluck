@@ -100,7 +100,7 @@ describe("#15230 Call 247 first-screen identity rows", () => {
       for (const strike of strikes) {
         const strikeCls = String(getProps(strike).className ?? "");
         expect(strikeCls).toContain("bg-accent-danger");
-        expect(strikeCls).toContain("h-[max(2px,0.12em)]");
+        expect(strikeCls).toContain("h-[max(3px,0.16em)]");
       }
 
       const srNode = walk(row).find((node) => String(getProps(node).className ?? "").includes("sr-only"));
