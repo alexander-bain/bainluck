@@ -2743,7 +2743,10 @@ export default function ChanceGame({
     const earlier = people.filter((p) => p.from !== "here").map((p) => p.name);
     return (
       <div className="px-1 pb-4 lg:px-6">
-        <div className="mx-auto max-w-md space-y-4 lg:max-w-[1080px] lg:space-y-6" data-testid="guess-home-container">
+        <div
+          className="mx-auto flex max-w-md flex-col gap-4 lg:block lg:max-w-[1080px] lg:space-y-6"
+          data-testid="guess-home-container"
+        >
           <div>
             <FirstScreenHero
               examples={examples}

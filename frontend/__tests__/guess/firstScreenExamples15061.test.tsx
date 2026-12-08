@@ -301,5 +301,21 @@ describe("709: D and B first screen (#15061 updated)", () => {
       expect(parent.className).not.toMatch(/\boverflow-(hidden|clip|auto|scroll)\b/);
       parent = parent.parentElement;
     }
+
+    // At phone (390) and tablet (820) widths, display:contents promotes start-state blocks directly into
+    // guess-home-container, so guess-home-container uses flex-col + gap-4 (16px) below lg and switches to
+    // block + space-y-6 (24px) at desktop lg (1280) alongside lg:space-y-4 inside the 7-column panel stack.
+    const homeContainer = container!.querySelector<HTMLElement>('[data-testid="guess-home-container"]');
+    expect(homeContainer?.className).toContain("flex-col");
+    expect(homeContainer?.className).toContain("gap-4");
+    expect(homeContainer?.className).toContain("lg:block");
+    expect(homeContainer?.className).toContain("lg:space-y-6");
+    const leftCol = startButtonSticky?.parentElement;
+    expect(leftCol?.className).toContain("contents");
+    expect(leftCol?.className).toContain("lg:block");
+    expect(leftCol?.className).toContain("lg:space-y-4");
+    const gridWrapper = leftCol?.parentElement;
+    expect(gridWrapper?.className).toContain("contents");
+    expect(gridWrapper?.className).toContain("lg:grid");
   });
 });
