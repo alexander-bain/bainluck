@@ -4,10 +4,10 @@ import UIKit
 import XCTest
 @testable import Bain_Luck
 
-/// Call 216 (#15082): `SignalBarsView` owns a >= 44pt tap target that never
-/// reaches neighboring controls (including `Like`), shows no label beside the
-/// bars, and opens a compact `#10830`-style popup explaining the confidence tier
-/// without using the word "liquidity".
+/// Call 216 (#15082, amended): `SignalBarsView` owns a >= 44pt tap target that
+/// never expands compact card rows, never reaches neighboring controls (`Like`),
+/// shows no label beside the bars, and opens a compact `#10830`-style popup
+/// saying the tier once in the headline and one plain sentence underneath in main ink.
 final class SignalBarsTapAndPopup15082Tests: XCTestCase {
 
     override class func setUp() {
@@ -41,24 +41,15 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
         return dec
     }
 
-    // MARK: - Copy & zero-label guarantees
+    private let expectedSentence = "More bars mean more sources, more activity and a more recent number."
 
-    func testAllThreeTiersUseExactCall216SentenceAndNoLiquidityWord() throws {
-        XCTAssertEqual(
-            ConfidenceTier.high.explanation15082,
-            "High confidence in this number. More bars mean more sources, more activity and a more recent number."
-        )
-        XCTAssertEqual(
-            ConfidenceTier.moderate.explanation15082,
-            "Moderate confidence in this number. More bars mean more sources, more activity and a more recent number."
-        )
-        XCTAssertEqual(
-            ConfidenceTier.low.explanation15082,
-            "Low confidence in this number. More bars mean more sources, more activity and a more recent number."
-        )
+    // MARK: - Copy, ink & zero-label guarantees
 
-        XCTAssertFalse(Confidence.tooltip.localizedCaseInsensitiveContains("liquidity"))
+    func testAmendedCall216CopySaysTierOnceInMainInkAndNoLiquidity() throws {
+        XCTAssertEqual(Confidence.tooltip, expectedSentence)
         for tier in ConfidenceTier.allCases {
+            XCTAssertEqual(tier.explanation15082, expectedSentence)
+            XCTAssertFalse(tier.explanation15082.localizedCaseInsensitiveContains("confidence"))
             XCTAssertFalse(tier.label.localizedCaseInsensitiveContains("liquidity"))
             XCTAssertFalse(tier.explanation15082.localizedCaseInsensitiveContains("liquidity"))
         }
@@ -66,6 +57,12 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
         let signalBarsURL = repoRoot().appendingPathComponent("ios/Bain Luck/Bain Luck/Components/SignalBarsView.swift")
         let source = try String(contentsOf: signalBarsURL, encoding: .utf8)
         XCTAssertFalse(source.localizedCaseInsensitiveContains("liquidity"))
+
+        let popoverRange = try XCTUnwrap(source.range(of: "struct SignalBarsPopoverView15082: View"))
+        let popoverBodyEnd = try XCTUnwrap(source.range(of: "struct SignalBarsView: View"))
+        let popoverSource = String(source[popoverRange.lowerBound..<popoverBodyEnd.lowerBound])
+        XCTAssertTrue(popoverSource.contains(".foregroundStyle(DS.textPrimary)"), "Amended Call 216 popup line uses main ink (DS.textPrimary)")
+        XCTAssertFalse(popoverSource.contains("DS.textSecondary"), "Amended Call 216 popup must not use pale secondary ink")
     }
 
     func testSignalBarsButtonHasNoLabelBesideBars() throws {
@@ -90,7 +87,6 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
             XCTAssertTrue(text.contains("SignalBarsView(tier:"), "\(fileName) must keep rendering SignalBarsView(tier:)")
         }
 
-        // Audit every Swift source under Bain Luck/ to make sure no call site was missed.
         let appDir = repoRoot().appendingPathComponent("ios/Bain Luck/Bain Luck")
         let enumerator = FileManager.default.enumerator(at: appDir, includingPropertiesForKeys: nil)
         var discoveredCallers: Set<String> = []
@@ -102,6 +98,37 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
             }
         }
         XCTAssertEqual(discoveredCallers, Set(coveredCards))
+    }
+
+    // MARK: - Guard: four compact-row cards do not grow taller than on master
+
+    @MainActor
+    func testFourCompactRowCardsDoNotGrowTallerWithSignalBarsTapTarget() async throws {
+        // 1. FuturesCardView (header row)
+        let futuresWith = try decodeMarket(tier: "high")
+        let futuresWithout = try decodeMarket(tier: nil)
+        let hFuturesWith = try measureCardHeight(FuturesCardView(futures: futuresWith).padding(16))
+        let hFuturesWithout = try measureCardHeight(FuturesCardView(futures: futuresWithout).padding(16))
+        XCTAssertEqual(hFuturesWith, hFuturesWithout, accuracy: 0.5, "FuturesCardView row grew taller with SignalBarsView")
+
+        // 2. ComparisonCardView (count row)
+        let hCompWith = try measureCardHeight(ComparisonCardView(data: futuresWith, navigationPath: .constant(NavigationPath())))
+        let hCompWithout = try measureCardHeight(ComparisonCardView(data: futuresWithout, navigationPath: .constant(NavigationPath())))
+        XCTAssertEqual(hCompWith, hCompWithout, accuracy: 0.5, "ComparisonCardView row grew taller with SignalBarsView")
+
+        // 3. DistributionCardView (footer row)
+        let distWith = try decodeDistributionMarket(tier: "high")
+        let distWithout = try decodeDistributionMarket(tier: nil)
+        let hDistWith = try measureCardHeight(DistributionCardView(data: distWith, navigationPath: .constant(NavigationPath())))
+        let hDistWithout = try measureCardHeight(DistributionCardView(data: distWithout, navigationPath: .constant(NavigationPath())))
+        XCTAssertEqual(hDistWith, hDistWithout, accuracy: 0.5, "DistributionCardView row grew taller with SignalBarsView")
+
+        // 4. HeatMapCardView (footer row)
+        let heatWith = try decodeHeatMapMarket(tier: "high")
+        let heatWithout = try decodeHeatMapMarket(tier: nil)
+        let hHeatWith = try measureCardHeight(HeatMapCardView(data: heatWith, navigationPath: .constant(NavigationPath())))
+        let hHeatWithout = try measureCardHeight(HeatMapCardView(data: heatWithout, navigationPath: .constant(NavigationPath())))
+        XCTAssertEqual(hHeatWith, hHeatWithout, accuracy: 0.5, "HeatMapCardView row grew taller with SignalBarsView")
     }
 
     // MARK: - Hosted 44pt target separation & mutual isolation
@@ -130,11 +157,7 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
         XCTAssertTrue(barsControl.accessibilityActivate(), "SignalBarsView must accept tap activation")
 
         let openedPopup = await waitForCondition(on: harness.host) {
-            self.windowHierarchyContainsText(
-                ConfidenceTier.high.explanation15082,
-                from: harness.host,
-                window: harness.window
-            )
+            self.windowHierarchyContainsText(self.expectedSentence, from: harness.host, window: harness.window)
         }
         XCTAssertTrue(openedPopup, "Tapping SignalBarsView must open the Call 216 explanation popup")
         XCTAssertEqual(harness.state.likeToggleCount, 0, "Tapping SignalBarsView must never trigger Like")
@@ -156,21 +179,16 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
         }
         XCTAssertTrue(likedUpdated, "Tapping Like should toggle liked state")
 
-        // Give SwiftUI a brief turn to present any accidental popover before asserting absence.
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertNil(harness.host.presentedViewController, "Tapping Like must never open the SignalBarsView popover")
         XCTAssertFalse(
-            windowHierarchyContainsText(
-                ConfidenceTier.high.explanation15082,
-                from: harness.host,
-                window: harness.window
-            )
+            windowHierarchyContainsText(expectedSentence, from: harness.host, window: harness.window, ignoring: harness.baselineWindows)
         )
         XCTAssertEqual(harness.state.navRoutesCount, 0)
     }
 
     @MainActor
-    func testPopupOpensAcrossModerateAndLowTiersAndOtherCards() async throws {
+    func testPopupOpensAcrossCompactCardsWith44ptOverlayTarget() async throws {
         let comparisonMarket = try decodeMarket(tier: "moderate")
         var compNavCount = 0
         let compNav = Binding<NavigationPath>(
@@ -187,11 +205,7 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
         XCTAssertGreaterThanOrEqual(moderateBars.accessibilityFrame.height, 44)
         XCTAssertTrue(moderateBars.accessibilityActivate())
         let moderateOpened = await waitForCondition(on: compHarness.host) {
-            self.windowHierarchyContainsText(
-                ConfidenceTier.moderate.explanation15082,
-                from: compHarness.host,
-                window: compHarness.window
-            )
+            self.windowHierarchyContainsText(self.expectedSentence, from: compHarness.host, window: compHarness.window)
         }
         XCTAssertTrue(moderateOpened, "ComparisonCardView bars must open Moderate confidence popup")
         XCTAssertEqual(compNavCount, 0)
@@ -205,7 +219,7 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
                 self.windowHierarchyContainsText(tier.label, from: harness.host, window: harness.window)
             }
             let hasSentence = await waitForCondition(on: harness.host) {
-                self.windowHierarchyContainsText(tier.explanation15082, from: harness.host, window: harness.window)
+                self.windowHierarchyContainsText(self.expectedSentence, from: harness.host, window: harness.window)
             }
             harness.teardown()
             XCTAssertTrue(hasTitle, "Popover missing tier label for \(tier)")
@@ -226,6 +240,7 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
         let host: UIViewController
         let window: UIWindow
         let previous: UIWindow?
+        let baselineWindows: Set<ObjectIdentifier>
         let state: DiscoverHarnessState
 
         @MainActor
@@ -236,8 +251,32 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
         }
     }
 
-    private func decodeMarket(tier: String) throws -> FeedFuturesData {
-        try decoder().decode(FeedFuturesData.self, from: Data("""
+    @MainActor
+    private func measureCardHeight<V: View>(_ view: V) throws -> CGFloat {
+        let defaults = UserDefaults(suiteName: "SignalBarsHeight15082.\(UUID().uuidString)")!
+        let pins = PinManager(
+            defaults: defaults,
+            serverLoad: { PinsResponse(events: [], futures: []) },
+            serverSync: { _, _, _ in }
+        )
+        let host = hostForMeasurement(
+            view
+                .frame(width: 358)
+                .fixedSize(horizontal: false, vertical: true)
+                .environmentObject(pins)
+                .environment(\.colorScheme, .light)
+        )
+        let targetSize = CGSize(width: 358, height: UIView.layoutFittingCompressedSize.height)
+        return host.view.systemLayoutSizeFitting(
+            targetSize,
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        ).height
+    }
+
+    private func decodeMarket(tier: String?) throws -> FeedFuturesData {
+        let tierLine = tier.map { "\"confidence_tier\": \"\($0)\"," } ?? ""
+        return try decoder().decode(FeedFuturesData.self, from: Data("""
         {
           "id": 915082,
           "name": "Who wins the 2026 championship?",
@@ -247,11 +286,61 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
           "source": "both",
           "source_count": 2,
           "status": "open",
-          "confidence_tier": "\(tier)",
+          \(tierLine)
           "top_outcomes": [
             {"id": 1, "name": "Boston Celtics", "probability": 0.44, "rendered_percent": 44},
             {"id": 2, "name": "Oklahoma City Thunder", "probability": 0.31, "rendered_percent": 31}
           ]
+        }
+        """.utf8))
+    }
+
+    private func decodeDistributionMarket(tier: String?) throws -> FeedFuturesData {
+        let tierLine = tier.map { "\"confidence_tier\": \"\($0)\"," } ?? ""
+        return try decoder().decode(FeedFuturesData.self, from: Data("""
+        {
+          "id": 915083,
+          "name": "Next leader in the standings?",
+          "sport": null,
+          "sport_name": "Sports",
+          "llm_sport_category": "nba",
+          "source": "kalshi",
+          "source_count": 1,
+          "status": "open",
+          \(tierLine)
+          "discover_card": {
+            "suggested_format": "outcome_distribution",
+            "distribution_outcomes": [
+              {"label": "Boston Celtics", "probability": 0.55, "rendered_percent": 55},
+              {"label": "New York Knicks", "probability": 0.30, "rendered_percent": 30}
+            ],
+            "remaining_outcome_count": 2
+          }
+        }
+        """.utf8))
+    }
+
+    private func decodeHeatMapMarket(tier: String?) throws -> FeedFuturesData {
+        let tierLine = tier.map { "\"confidence_tier\": \"\($0)\"," } ?? ""
+        return try decoder().decode(FeedFuturesData.self, from: Data("""
+        {
+          "id": 915084,
+          "name": "How many points will they score?",
+          "sport": null,
+          "sport_name": "Sports",
+          "llm_sport_category": "nba",
+          "source": "kalshi",
+          "source_count": 1,
+          "status": "open",
+          \(tierLine)
+          "discover_card": {
+            "suggested_format": "threshold_heatmap",
+            "threshold_points": [
+              {"label": "100+", "probability": 0.72, "rendered_percent": 72},
+              {"label": "110+", "probability": 0.45, "rendered_percent": 45},
+              {"label": "120+", "probability": 0.21, "rendered_percent": 21}
+            ]
+          }
         }
         """.utf8))
     }
@@ -281,6 +370,7 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
         let scene = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first
+        let baselineWindows = Set((scene?.windows ?? []).map(ObjectIdentifier.init))
         let previous = scene?.windows.first { $0.isKeyWindow }
         let host = hostForMeasurement(
             view
@@ -293,7 +383,13 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
         window.frame = host.view.frame
         window.rootViewController = host
         window.makeKeyAndVisible()
-        return MountedHarness(host: host, window: window, previous: previous, state: state)
+        return MountedHarness(
+            host: host,
+            window: window,
+            previous: previous,
+            baselineWindows: baselineWindows,
+            state: state
+        )
     }
 
     private struct DiscoverFuturesHarnessWrapper: View {
@@ -355,13 +451,18 @@ final class SignalBarsTapAndPopup15082Tests: XCTestCase {
     }
 
     @MainActor
-    private func windowHierarchyContainsText(_ needle: String, from host: UIViewController, window: UIWindow) -> Bool {
+    private func windowHierarchyContainsText(
+        _ needle: String,
+        from host: UIViewController,
+        window: UIWindow,
+        ignoring baselineWindows: Set<ObjectIdentifier> = []
+    ) -> Bool {
         var roots: [NSObject] = [host.view, window]
         if let presented = host.presentedViewController?.view {
             roots.append(presented)
         }
         if let scene = window.windowScene {
-            for w in scene.windows {
+            for w in scene.windows where !baselineWindows.contains(ObjectIdentifier(w)) {
                 roots.append(w)
                 if let p = w.rootViewController?.presentedViewController?.view {
                     roots.append(p)

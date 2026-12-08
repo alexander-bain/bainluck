@@ -34,14 +34,14 @@ enum ConfidenceTier: String, CaseIterable {
         }
     }
 
-    /// Call 216 (#15082) — one plain sentence explaining what the bars mean.
+    /// Call 216 (#15082, amended) — popup body sentence in plain terms; tier appears once in the headline.
     var explanation15082: String {
-        "\(label) in this number. More bars mean more sources, more activity and a more recent number."
+        Confidence.tooltip
     }
 }
 
 enum Confidence {
-    // Shown to screen readers so the glyph is never unexplained chrome.
+    // Shown in the Call 216 popup and to screen readers so the glyph is never unexplained chrome.
     static let tooltip = "More bars mean more sources, more activity and a more recent number."
     /// #10830 — the event hero's tier reads only its source count and whether the
     /// line moved off open (`fromSources` at the hero's call site), so its popup
@@ -116,9 +116,10 @@ struct SignalBarsPopoverView15082: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(tier.label)
                 .font(.headline)
+                .foregroundStyle(DS.textPrimary)
             Text(tier.explanation15082)
                 .font(.callout)
-                .foregroundStyle(DS.textSecondaryReadable)
+                .foregroundStyle(DS.textPrimary)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding()
@@ -126,11 +127,16 @@ struct SignalBarsPopoverView15082: View {
 }
 
 /// Three ascending bars; filled ones take the tier color, the rest sit muted.
-/// Tapping opens a small confidence popup without affecting neighboring controls (#15082).
+/// Tapping opens a small confidence popup via a 44x44 overlay button without
+/// expanding the row height on compact card headers/footers (#15082).
 struct SignalBarsView: View {
     /// Tier string ("high"/"moderate"/"low"). Cards pass the API's
     /// `confidenceTier`; the hero passes `Confidence.fromSources(...)?.rawValue`.
     let tier: String?
+    /// Pass `true` when placed directly beside another 44pt control (`Like`) so the
+    /// horizontal slot reserves 44pt and hit targets remain disjoint. Compact rows keep
+    /// the original 13x11pt layout footprint while expanding the hit box via `.overlay`.
+    var reservesTapWidth: Bool = false
     var onPopupChange: ((Bool) -> Void)? = nil
 
     @State private var showExplanation = false
@@ -138,30 +144,35 @@ struct SignalBarsView: View {
 
     var body: some View {
         if let t = Confidence.normalize(tier) {
-            Button {
-                showExplanation.toggle()
-                onPopupChange?(showExplanation)
-            } label: {
-                HStack(alignment: .bottom, spacing: 2) {
-                    ForEach(Array(heights.enumerated()), id: \.offset) { index, height in
-                        RoundedRectangle(cornerRadius: 1, style: .continuous)
-                            .fill(index < t.bars ? fill(t) : DS.border)
-                            .frame(width: 3, height: height)
-                    }
+            HStack(alignment: .bottom, spacing: 2) {
+                ForEach(Array(heights.enumerated()), id: \.offset) { index, height in
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(index < t.bars ? fill(t) : DS.border)
+                        .frame(width: 3, height: height)
                 }
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(t.label)
-            .accessibilityHint("Explains confidence in this number")
-            .accessibilityIdentifier("signal.bars.button")
-            .popover(isPresented: $showExplanation, arrowEdge: .top) {
-                SignalBarsPopoverView15082(tier: t)
-                    .frame(idealWidth: 280, maxWidth: 300)
-                    #if os(iOS)
-                    .presentationCompactAdaptation(.popover)
-                    #endif
+            .frame(width: reservesTapWidth ? 44 : 13, height: 11)
+            .accessibilityHidden(true)
+            .overlay {
+                Button {
+                    showExplanation.toggle()
+                    onPopupChange?(showExplanation)
+                } label: {
+                    Color.clear
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(t.label)
+                .accessibilityHint("Explains confidence in this number")
+                .accessibilityIdentifier("signal.bars.button")
+                .popover(isPresented: $showExplanation, arrowEdge: .top) {
+                    SignalBarsPopoverView15082(tier: t)
+                        .frame(idealWidth: 280, maxWidth: 300)
+                        #if os(iOS)
+                        .presentationCompactAdaptation(.popover)
+                        #endif
+                }
             }
         }
     }
