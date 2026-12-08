@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -96,7 +96,7 @@ def score_log_lines(
             "writer_door_refusal": card.fixed_failure,
             "pass": card.passes(score.counted_questions),
             "answers": (
-                {key: asdict(answer) for key, answer in card.answers.items()}
+                {key: answer.as_record() for key, answer in card.answers.items()}
                 if card.answers is not None
                 else None
             ),
@@ -118,7 +118,7 @@ def score_log_lines(
             "card_count": len(score.cards),
             "percent": score.percent,
             "pass_rates": score.pass_rates,
-            "subject_variety": asdict(subject_variety) if subject_variety else None,
+            "subject_variety": subject_variety.as_record() if subject_variety else None,
             "statement_hashes": scored_statement_hashes(score),
         },
     )
@@ -349,7 +349,7 @@ def build_weekly_brief_payload(
         reasons = {
             question: answer["reason"]
             for question, answer in (row["answers"] or {}).items()
-            if answer["yes"] is False
+            if answer.get("yes") is False
         }
         if reasons:
             failures.append(

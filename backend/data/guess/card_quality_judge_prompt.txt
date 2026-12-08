@@ -12,10 +12,14 @@ missing from the writer inputs fails when those inputs are available. Use
 evidence applicable on the play day. Market chances do not establish that
 an event happened.
 
-Use Not judged when the evidence needed for an answer is missing. If the
-guess does not turn on a number, mark number_has_a_stake Not judged.
-A topic question is still answered on its merits.
+For each fan-count question, estimate how many of 100 casual fans would meet
+its description. Use the words a player sees and consider how many fans
+would recognize, care about, or understand them without extra knowledge.
+For a rule question, use Not judged when the evidence needed for that
+answer is missing. A topic question is still answered on its merits.
 
 Return a JSON object with exactly one key for each question ID. Each value
-has "yes" (true for Yes, false for No, null for Not judged) and "reason"
-(one short sentence grounded in the supplied material).
+has a "reason" (one short sentence grounded in the supplied material).
+For a question with answer_type "fan_count", the other key is "fan_count",
+a JSON integer from 0 through 100. For a rule question, the other key is
+"yes" (true for Yes, false for No, null for Not judged).
