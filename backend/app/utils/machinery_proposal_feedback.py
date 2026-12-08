@@ -149,14 +149,10 @@ def compute_keep_rate_by_day(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any
         bucket[entry["label"]] += 1
 
     by_day: list[dict[str, Any]] = []
-    total_keep = 0
-    total_kill = 0
     for day in sorted(day_buckets, reverse=True):
         k = day_buckets[day]["keep"]
         kill = day_buckets[day]["kill"]
         n = k + kill
-        total_keep += k
-        total_kill += kill
         by_day.append(
             {
                 "day": day,
@@ -167,19 +163,22 @@ def compute_keep_rate_by_day(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any
             }
         )
 
-    overall_total = total_keep + total_kill
     latest_by_grouping: dict[str, dict[str, Any]] = {}
     for entry in sorted(per_day_latest.values(), key=lambda r: (r["review_day"], r["_sort_key"])):
         clean = {k: v for k, v in entry.items() if k != "_sort_key"}
         latest_by_grouping[entry["grouping_id"]] = clean
 
+    distinct_keep = sum(1 for e in latest_by_grouping.values() if e["label"] == "keep")
+    distinct_kill = sum(1 for e in latest_by_grouping.values() if e["label"] == "kill")
+    overall_total = distinct_keep + distinct_kill
+
     return {
         "by_day": by_day,
         "overall": {
-            "keep": total_keep,
-            "kill": total_kill,
+            "keep": distinct_keep,
+            "kill": distinct_kill,
             "total": overall_total,
-            "keep_rate": round(total_keep / overall_total, 4) if overall_total else None,
+            "keep_rate": round(distinct_keep / overall_total, 4) if overall_total else None,
         },
         "latest_by_grouping": latest_by_grouping,
     }

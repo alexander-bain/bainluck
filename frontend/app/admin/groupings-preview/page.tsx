@@ -18,6 +18,7 @@ import {
   ProposedGroupingBadge,
 } from "@/components/discover/MachineryProposalControls";
 import {
+  describeProposalChangesSinceVerdict,
   extractProposedGroupingsFromFeed,
   type ExtractedProposedGrouping,
   type MachineryProposalVerdict,
@@ -47,6 +48,7 @@ interface ProposalDayRow {
 interface ProposalSummaryResponse {
   today: string;
   today_verdicts: Record<string, MachineryProposalVerdict>;
+  latest_verdicts?: Record<string, MachineryProposalVerdict>;
   by_day: ProposalDayRow[];
   overall: {
     keep: number;
@@ -129,7 +131,7 @@ function GroupingsPreviewBody() {
       const feedJson = (await feedRes.json()) as { items?: FeedItem[] };
       setProposals(extractProposedGroupingsFromFeed(feedJson.items));
       setSummary(feedbackRes);
-      setVerdicts(feedbackRes.today_verdicts ?? {});
+      setVerdicts(feedbackRes.latest_verdicts ?? feedbackRes.today_verdicts ?? {});
     } catch (err) {
       if (isAdminAuthError(err)) {
         clearSecret({ rejected: true });
@@ -200,46 +202,70 @@ function GroupingsPreviewBody() {
     }
   }, [tab, itemsBySlug, loadDiversityAll]);
 
+  const changeByGrouping = useMemo(() => {
+    const out: Record<string, ReturnType<typeof describeProposalChangesSinceVerdict>> = {};
+    for (const p of proposals) {
+      out[p.grouping_id] = describeProposalChangesSinceVerdict(p, verdicts[p.grouping_id]);
+    }
+    return out;
+  }, [proposals, verdicts]);
+
   const answeredCount = useMemo(
-    () => proposals.filter((p) => Boolean(verdicts[p.grouping_id])).length,
-    [proposals, verdicts]
+    () =>
+      proposals.filter(
+        (p) => Boolean(verdicts[p.grouping_id]) && !changeByGrouping[p.grouping_id]?.changed
+      ).length,
+    [proposals, verdicts, changeByGrouping]
   );
   const visibleProposals = useMemo(
     () =>
       filterMode === "unanswered"
-        ? proposals.filter((p) => !verdicts[p.grouping_id])
+        ? proposals.filter(
+            (p) => !verdicts[p.grouping_id] || Boolean(changeByGrouping[p.grouping_id]?.changed)
+          )
         : proposals,
-    [filterMode, proposals, verdicts]
+    [filterMode, proposals, verdicts, changeByGrouping]
   );
 
   function handleVerdictSaved(saved: MachineryProposalVerdict) {
     setVerdicts((prev) => {
-      const next = { ...prev, [saved.grouping_id]: saved };
-      const allVerdicts = Object.values(next);
-      const keepCount = allVerdicts.filter((v) => v.label === "keep").length;
-      const killCount = allVerdicts.filter((v) => v.label === "kill").length;
-      const totalToday = keepCount + killCount;
+      const reviewDay = saved.review_day ?? summary?.today;
+      const stamped: MachineryProposalVerdict = {
+        ...saved,
+        ...(reviewDay ? { review_day: reviewDay } : {}),
+      };
+      const next = { ...prev, [saved.grouping_id]: stamped };
       setSummary((cur) => {
         if (!cur) return cur;
         const today = cur.today;
+        const todayVerdicts = Object.values(next).filter((v) => v.review_day === today);
+        const todayKeep = todayVerdicts.filter((v) => v.label === "keep").length;
+        const todayKill = todayVerdicts.filter((v) => v.label === "kill").length;
+        const todayTotal = todayKeep + todayKill;
         const otherDays = cur.by_day.filter((d) => d.day !== today);
         const todayRow: ProposalDayRow = {
           day: today,
-          keep: keepCount,
-          kill: killCount,
-          total: totalToday,
-          keep_rate: totalToday > 0 ? keepCount / totalToday : null,
+          keep: todayKeep,
+          kill: todayKill,
+          total: todayTotal,
+          keep_rate: todayTotal > 0 ? todayKeep / todayTotal : null,
         };
         const mergedDays = [todayRow, ...otherDays];
-        const totalKeep = mergedDays.reduce((acc, d) => acc + d.keep, 0);
-        const totalAll = mergedDays.reduce((acc, d) => acc + d.total, 0);
+
+        const distinctVerdicts = Object.values(next);
+        const totalKeep = distinctVerdicts.filter((v) => v.label === "keep").length;
+        const totalKill = distinctVerdicts.filter((v) => v.label === "kill").length;
+        const totalAll = totalKeep + totalKill;
         return {
           ...cur,
-          today_verdicts: next,
+          today_verdicts: Object.fromEntries(
+            Object.entries(next).filter(([, v]) => v.review_day === today)
+          ),
+          latest_verdicts: next,
           by_day: mergedDays,
           overall: {
             keep: totalKeep,
-            kill: totalAll - totalKeep,
+            kill: totalKill,
             total: totalAll,
             keep_rate: totalAll > 0 ? totalKeep / totalAll : null,
           },
@@ -392,6 +418,9 @@ function GroupingsPreviewBody() {
                   const card = proposal.contract.machinery_card;
                   const paired = proposal.contract.paired_metric_set;
                   const saved = verdicts[proposal.grouping_id];
+                  const change = changeByGrouping[proposal.grouping_id];
+                  const needsReanswer = Boolean(saved && change?.changed);
+                  const activeVerdict = saved && !needsReanswer ? saved : null;
                   return (
                     <section
                       key={proposal.grouping_id}
@@ -413,12 +442,32 @@ function GroupingsPreviewBody() {
                       ) : card ? (
                         <MachineryDiscoverCard card={card} />
                       ) : null}
+                      {needsReanswer && change?.summaryText ? (
+                        <div
+                          data-testid="proposal-changed-notice"
+                          className="rounded-lg border border-accent-warning/40 bg-surface-elevated px-2.5 py-1.5 text-[11px] text-text-primary"
+                        >
+                          <span className="font-semibold">
+                            Changed since {saved.label === "keep" ? "Keep" : "Kill"}
+                            {saved.review_day ? ` on ${saved.review_day}` : ""}:
+                          </span>{" "}
+                          {change.summaryText}
+                        </div>
+                      ) : activeVerdict?.review_day ? (
+                        <div
+                          data-testid="proposal-remembered-meta"
+                          className="text-[11px] text-text-secondary"
+                        >
+                          Answered {activeVerdict.label === "keep" ? "Keep" : "Kill"} on{" "}
+                          {activeVerdict.review_day}
+                        </div>
+                      ) : null}
                       <MachineryProposalFeedbackBar
                         groupingId={proposal.grouping_id}
                         title={proposal.title}
                         memberIds={proposal.member_ids}
                         memberNames={proposal.member_names}
-                        verdict={saved ?? null}
+                        verdict={activeVerdict}
                         secret={secret}
                         onSaved={handleVerdictSaved}
                       />

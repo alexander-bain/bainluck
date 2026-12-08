@@ -9,6 +9,19 @@ export interface MachineryProposalVerdict {
   label: ProposalLabel;
   why?: string | null;
   review_day?: string;
+  title?: string | null;
+  member_ids?: number[];
+  member_names?: string[];
+  created_at?: string | null;
+}
+
+export interface ProposalChangeSummary {
+  changed: boolean;
+  titleChanged: boolean;
+  previousTitle: string | null;
+  addedMembers: string[];
+  removedMembers: string[];
+  summaryText: string | null;
 }
 
 export interface MachineryProposalSubmitPayload {
@@ -103,4 +116,91 @@ export function extractProposedGroupingsFromFeed(
     });
   }
   return out;
+}
+
+function buildMemberDisplayMap(
+  ids: readonly number[] | undefined,
+  names: readonly string[] | undefined
+): Map<number, string> {
+  const map = new Map<number, string>();
+  if (!Array.isArray(ids)) return map;
+  ids.forEach((id, idx) => {
+    const label = Array.isArray(names) ? (names[idx] ?? "").trim() : "";
+    map.set(id, label || `#${id}`);
+  });
+  return map;
+}
+
+export function describeProposalChangesSinceVerdict(
+  proposal: Pick<ExtractedProposedGrouping, "title" | "member_ids" | "member_names">,
+  verdict: MachineryProposalVerdict | null | undefined
+): ProposalChangeSummary {
+  if (!verdict) {
+    return {
+      changed: false,
+      titleChanged: false,
+      previousTitle: null,
+      addedMembers: [],
+      removedMembers: [],
+      summaryText: null,
+    };
+  }
+
+  const prevTitle = typeof verdict.title === "string" ? verdict.title.trim() : "";
+  const curTitle = proposal.title.trim();
+  const titleChanged = Boolean(prevTitle && curTitle && prevTitle !== curTitle);
+
+  const prevIds = Array.isArray(verdict.member_ids) ? verdict.member_ids : [];
+  const curIds = Array.isArray(proposal.member_ids) ? proposal.member_ids : [];
+  const addedMembers: string[] = [];
+  const removedMembers: string[] = [];
+
+  if (prevIds.length > 0 && curIds.length > 0) {
+    const prevSet = new Set(prevIds);
+    const curSet = new Set(curIds);
+    const curNameById = buildMemberDisplayMap(curIds, proposal.member_names);
+    const prevNameById = buildMemberDisplayMap(prevIds, verdict.member_names);
+    for (const id of curIds) {
+      if (!prevSet.has(id)) {
+        addedMembers.push(curNameById.get(id) ?? `#${id}`);
+      }
+    }
+    for (const id of prevIds) {
+      if (!curSet.has(id)) {
+        removedMembers.push(prevNameById.get(id) ?? `#${id}`);
+      }
+    }
+  } else if (Array.isArray(verdict.member_names) && verdict.member_names.length > 0) {
+    const prevNames = verdict.member_names.map((n) => n.trim()).filter(Boolean);
+    const curNames = proposal.member_names.map((n) => n.trim()).filter(Boolean);
+    const prevSet = new Set(prevNames.map((n) => n.toLowerCase()));
+    const curSet = new Set(curNames.map((n) => n.toLowerCase()));
+    for (const n of curNames) {
+      if (!prevSet.has(n.toLowerCase())) addedMembers.push(n);
+    }
+    for (const n of prevNames) {
+      if (!curSet.has(n.toLowerCase())) removedMembers.push(n);
+    }
+  }
+
+  const changed = titleChanged || addedMembers.length > 0 || removedMembers.length > 0;
+  const parts: string[] = [];
+  if (titleChanged) {
+    parts.push(`Title changed from "${prevTitle}" to "${curTitle}"`);
+  }
+  if (addedMembers.length > 0) {
+    parts.push(`Added: ${addedMembers.join(", ")}`);
+  }
+  if (removedMembers.length > 0) {
+    parts.push(`Removed: ${removedMembers.join(", ")}`);
+  }
+
+  return {
+    changed,
+    titleChanged,
+    previousTitle: prevTitle || null,
+    addedMembers,
+    removedMembers,
+    summaryText: parts.length > 0 ? parts.join(" · ") : null,
+  };
 }
