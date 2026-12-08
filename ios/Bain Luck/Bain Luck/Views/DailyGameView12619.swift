@@ -1362,7 +1362,8 @@ struct DailyGameView12619: View {
                let curveModel = DailyGameScoreCurveModel704A.build(
                    scoreCurve: scoreCurve,
                    playerScore: vm.totalPoints,
-                   possibleTopScore: vm.maxPossiblePoints
+                   possibleTopScore: vm.maxPossiblePoints,
+                   excludedOwnScore: board.me?.points
                ) {
                 DailyGameScoreCurveCard704A(model: curveModel)
             }

@@ -65,6 +65,71 @@ final class DailyGameScoreCurve704ATests: XCTestCase {
         XCTAssertEqual(playersModel.markerLabel, "You · 92")
     }
 
+    func testOwnScoreIsRemovedFromPlayersPercentileWhenBoardNamesMeAtThirtyPlus() throws {
+        // Best of 30 players (29 strictly below + own score at 120):
+        // without removing own entry -> floor(2900/30) = 96%; removing own entry -> 29/29 = 100%.
+        let bestOf30Counts: [Int: Int] = [70: 29, 120: 1]
+        let withoutMe = try XCTUnwrap(DailyGameScoreCurveModel704A.build(
+            source: "players",
+            counts: bestOf30Counts,
+            randomGamesCount: 10_000,
+            playerCount: 30,
+            playerScore: 120,
+            excludedOwnScore: nil
+        ))
+        XCTAssertEqual(withoutMe.beatPercent, 96)
+
+        let withMeExcluded = try XCTUnwrap(DailyGameScoreCurveModel704A.build(
+            source: "players",
+            counts: bestOf30Counts,
+            randomGamesCount: 10_000,
+            playerCount: 30,
+            playerScore: 120,
+            excludedOwnScore: 120
+        ))
+        XCTAssertEqual(withMeExcluded.beatPercent, 100)
+        XCTAssertEqual(withMeExcluded.sentence, "You beat 100% of today's players")
+
+        // Tied for best of 30 (28 strictly below + 2 at 120): subtracting own entry leaves 1 tie
+        // among 29 other players -> floor(2800 / 29) = 96% (never 100% on a tie).
+        let tiedBestOf30 = try XCTUnwrap(DailyGameScoreCurveModel704A.build(
+            source: "players",
+            counts: [70: 28, 120: 2],
+            randomGamesCount: 10_000,
+            playerCount: 30,
+            playerScore: 120,
+            excludedOwnScore: 120
+        ))
+        XCTAssertEqual(tiedBestOf30.beatPercent, 96)
+
+        // Under 30 players (`random_games`): excludedOwnScore never subtracts from random counts.
+        let randomWithOwnScore = try XCTUnwrap(DailyGameScoreCurveModel704A.build(
+            source: "random_games",
+            counts: [50: 8_300, 90: 1_700],
+            randomGamesCount: 10_000,
+            playerCount: 5,
+            playerScore: 90,
+            excludedOwnScore: 90
+        ))
+        XCTAssertEqual(randomWithOwnScore.beatPercent, 83)
+
+        // Sole player entry when excluded -> zero remaining opponents -> draws no card (`nil`).
+        let solePlayerCurve = DailyGamePublicBoardScoreCurve12619(
+            source: "players",
+            sampleCount: 1,
+            playerCount: 1,
+            playerThreshold: 30,
+            randomGamesCount: 10_000,
+            randomCounts: ["50": 10_000],
+            playerCounts: ["90": 1]
+        )
+        XCTAssertNil(DailyGameScoreCurveModel704A.build(
+            scoreCurve: solePlayerCurve,
+            playerScore: 90,
+            excludedOwnScore: 90
+        ))
+    }
+
     func testTenPointBucketsAreExactAndEmptyOrNilScoreCurveReturnsNil() throws {
         XCTAssertNil(DailyGameScoreCurveModel704A.build(scoreCurve: nil, playerScore: 80))
 

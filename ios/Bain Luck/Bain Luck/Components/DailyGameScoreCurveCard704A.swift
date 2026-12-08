@@ -40,7 +40,8 @@ nonisolated struct DailyGameScoreCurveModel704A: Equatable, Sendable {
     static func build(
         scoreCurve: DailyGamePublicBoardScoreCurve12619?,
         playerScore: Int,
-        possibleTopScore: Int? = nil
+        possibleTopScore: Int? = nil,
+        excludedOwnScore: Int? = nil
     ) -> DailyGameScoreCurveModel704A? {
         guard let scoreCurve else { return nil }
         let activeCounts = scoreCurve.source == "players"
@@ -52,7 +53,8 @@ nonisolated struct DailyGameScoreCurveModel704A: Equatable, Sendable {
             randomGamesCount: scoreCurve.randomGamesCount,
             playerCount: scoreCurve.playerCount,
             playerScore: playerScore,
-            possibleTopScore: possibleTopScore
+            possibleTopScore: possibleTopScore,
+            excludedOwnScore: excludedOwnScore
         )
     }
 
@@ -62,18 +64,35 @@ nonisolated struct DailyGameScoreCurveModel704A: Equatable, Sendable {
         randomGamesCount: Int,
         playerCount: Int,
         playerScore: Int,
-        possibleTopScore: Int? = nil
+        possibleTopScore: Int? = nil,
+        excludedOwnScore: Int? = nil
     ) -> DailyGameScoreCurveModel704A? {
         let positive = counts.filter { $0.value > 0 }
         let totalCount = positive.values.reduce(0, +)
         guard totalCount > 0 else { return nil }
 
+        // From 30 players on, subtract the player's own game when the board reply names their
+        // entry so the best of 30 reads 100% rather than 96%.
+        var percentileCounts = positive
+        if source == "players",
+           let ownScore = excludedOwnScore,
+           let ownCount = percentileCounts[ownScore],
+           ownCount > 0 {
+            if ownCount == 1 {
+                percentileCounts.removeValue(forKey: ownScore)
+            } else {
+                percentileCounts[ownScore] = ownCount - 1
+            }
+        }
+        let percentileTotal = percentileCounts.values.reduce(0, +)
+        guard percentileTotal > 0 else { return nil }
+
         // Call 224: exact share strictly below playerScore, rounded down (floor). Tie is not a beat;
         // never reads 100% unless every other score is strictly lower.
-        let strictlyBelow = positive.reduce(0) { sum, item in
+        let strictlyBelow = percentileCounts.reduce(0) { sum, item in
             sum + (item.key < playerScore ? item.value : 0)
         }
-        let beatPercent = max(0, min(100, (strictlyBelow * 100) / totalCount))
+        let beatPercent = max(0, min(100, (strictlyBelow * 100) / percentileTotal))
 
         let observedMin = positive.keys.min() ?? 0
         let observedMax = positive.keys.max() ?? 100
