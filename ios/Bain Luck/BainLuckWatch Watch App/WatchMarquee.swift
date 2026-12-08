@@ -25,6 +25,17 @@ struct WatchProbSplit {
     let rightAbbr: String
     let rightPct: Int
     let rightColor: String?
+    var leftRawProbability: Double? = nil
+    var rightRawProbability: Double? = nil
+    var showsMarketPercents: Bool = false
+
+    var leftPercentText: String? {
+        ExternalSurfaceProbabilityFormat.openWholePercent(leftPct, probability: leftRawProbability)
+    }
+
+    var rightPercentText: String? {
+        ExternalSurfaceProbabilityFormat.openWholePercent(rightPct, probability: rightRawProbability)
+    }
 }
 
 struct WatchTopStory: Identifiable {
@@ -108,7 +119,50 @@ enum WatchMarquee {
         // way it already steps over concept/tournament hubs (L2-200).
         if let f = item.futures, !f.isSettled(now: now),
            let leader = f.topOutcomes?.first, let p = leader.probability {
-            let pct = pct(p)
+            let twoOutcomes: (o0: WatchFeedOutcome, o1: WatchFeedOutcome, p0: Int, p1: Int, raw0: Double, raw1: Double)? = {
+                guard (f.outcomeCount ?? f.topOutcomes?.count) == 2,
+                      let outcomes = f.topOutcomes,
+                      outcomes.count == 2,
+                      let p0 = outcomes[0].probability,
+                      let p1 = outcomes[1].probability,
+                      p0.isFinite, p1.isFinite else {
+                    return nil
+                }
+                if let r0 = outcomes[0].renderedPercent, let r1 = outcomes[1].renderedPercent {
+                    return (outcomes[0], outcomes[1], r0, r1, p0, p1)
+                }
+                let fitted = renderedCardPercents([p0, p1])
+                let i0 = fitted.indices.contains(0) ? (fitted[0] ?? pct(p0)) : pct(p0)
+                let i1 = fitted.indices.contains(1) ? (fitted[1] ?? pct(p1)) : pct(p1)
+                return (outcomes[0], outcomes[1], i0, i1, p0, p1)
+            }()
+
+            if let pair = twoOutcomes {
+                return WatchTopStory(
+                    id: item.id,
+                    badge: .none,
+                    clock: nil,
+                    categoryLabel: f.llmSportCategory,
+                    title: f.name,
+                    bigLabel: shortName(pair.o0.name),
+                    bigNumber: pair.p0,
+                    headline: item.headline,
+                    split: WatchProbSplit(
+                        leftAbbr: shortName(pair.o0.name),
+                        leftPct: pair.p0,
+                        leftColor: "#2563eb",
+                        rightAbbr: shortName(pair.o1.name),
+                        rightPct: pair.p1,
+                        rightColor: "#94a3b8",
+                        leftRawProbability: pair.raw0,
+                        rightRawProbability: pair.raw1,
+                        showsMarketPercents: true
+                    ),
+                    rawProbability: pair.raw0
+                )
+            }
+
+            let pctVal = leader.renderedPercent ?? pct(p)
             return WatchTopStory(
                 id: item.id,
                 badge: .none,
@@ -116,7 +170,7 @@ enum WatchMarquee {
                 categoryLabel: f.llmSportCategory,
                 title: f.name,
                 bigLabel: shortName(leader.name),
-                bigNumber: pct,
+                bigNumber: pctVal,
                 headline: item.headline,
                 split: nil,
                 rawProbability: p
@@ -247,10 +301,21 @@ struct WatchMarket: Identifiable {
     let movement: Double?
     let category: String?
     var rawProbability: Double? = nil
+    var secondaryLeader: String? = nil
+    var secondaryProbability: Int? = nil
+    var secondaryRawProbability: Double? = nil
 
     var probabilityText: String {
         ExternalSurfaceProbabilityFormat.openWholePercent(probability, probability: rawProbability)
             ?? ExternalSurfaceProbabilityFormat.missingProbabilityText
+    }
+
+    var secondaryProbabilityText: String? {
+        guard let secondaryProbability else { return nil }
+        return ExternalSurfaceProbabilityFormat.openWholePercent(
+            secondaryProbability,
+            probability: secondaryRawProbability
+        )
     }
 
     var dotColor: Color {

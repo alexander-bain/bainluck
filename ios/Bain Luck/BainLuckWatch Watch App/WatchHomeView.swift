@@ -157,13 +157,27 @@ struct WatchHomeView: View {
             .frame(height: 4)
 
             HStack {
-                Text("\(split.leftAbbr) \(split.leftPct)")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(split.rightPct) \(split.rightAbbr)")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                if split.showsMarketPercents,
+                   let leftText = split.leftPercentText,
+                   let rightText = split.rightPercentText {
+                    Text("\(split.leftAbbr) \(leftText)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("\(split.rightAbbr) \(rightText)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                } else {
+                    Text("\(split.leftAbbr) \(split.leftPct)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(split.rightPct) \(split.rightAbbr)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }

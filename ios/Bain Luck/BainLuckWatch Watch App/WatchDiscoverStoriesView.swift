@@ -240,6 +240,18 @@ struct WatchDiscoverStoriesView: View {
                 if let result = display.result {
                     Text(result).font(.body.bold()).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("watch.discovery.result.\(reading.id)")
+                } else if let outcome = display.outcome,
+                          let probability = display.probability,
+                          let secondOutcome = display.secondaryOutcome,
+                          let secondProbability = display.secondaryProbability {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(outcome) · \(probability)").font(.headline.bold())
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("\(secondOutcome) · \(secondProbability)").font(.headline.bold())
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityLabel("\(outcome), \(spokenProbabilityText(probability)); \(secondOutcome), \(spokenProbabilityText(secondProbability))")
+                    .accessibilityIdentifier("watch.discovery.probability.\(reading.id)")
                 } else if let outcome = display.outcome, let probability = display.probability {
                     Text("\(outcome) · \(probability)").font(.title3.bold())
                         .fixedSize(horizontal: false, vertical: true)

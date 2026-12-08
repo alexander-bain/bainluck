@@ -192,6 +192,44 @@ actor WidgetAPIClient {
                 return nil
             }
 
+            if (futures.outcomeCount ?? futures.topOutcomes?.count) == 2,
+               let outcomes = futures.topOutcomes,
+               outcomes.count == 2,
+               let secondProb = outcomes[1].probability,
+               probability.isFinite, secondProb.isFinite,
+               (0...1).contains(probability), (0...1).contains(secondProb) {
+                let firstPct: Int
+                let secondPct: Int
+                if let p0 = outcomes[0].renderedPercent, let p1 = outcomes[1].renderedPercent {
+                    firstPct = p0
+                    secondPct = p1
+                } else {
+                    let sum = probability + secondProb
+                    if sum >= 0.99 && sum <= 1.01 {
+                        let lead = Int(((probability / sum) * 1000 / 10).rounded())
+                        firstPct = lead
+                        secondPct = 100 - lead
+                    } else {
+                        firstPct = renderedPercent(probability) ?? Int((probability * 100.0).rounded())
+                        secondPct = renderedPercent(secondProb) ?? Int((secondProb * 100.0).rounded())
+                    }
+                }
+                return WidgetDiscoverItem(
+                    id: futures.id,
+                    name: futures.name,
+                    category: futures.llmSportCategory ?? futures.sport ?? "Prediction",
+                    leader: leader.name,
+                    probability: firstPct,
+                    movement: leader.movement.map { Int(($0 * 100.0).rounded()) },
+                    hookDescription: futures.hookDescription,
+                    headline: item.headline,
+                    rawProbability: probability,
+                    secondaryLeader: outcomes[1].name,
+                    secondaryProbability: secondPct,
+                    secondaryRawProbability: secondProb
+                )
+            }
+
             let pct = renderedPercent(probability) ?? Int((probability * 100.0).rounded())
             return WidgetDiscoverItem(
                 id: futures.id,

@@ -6,6 +6,10 @@ nonisolated struct WatchDiscoveryReading: Codable, Identifiable, Sendable, Equat
     let question: String
     let outcomeName: String?
     let probability: Double?
+    var renderedPercent: Int? = nil
+    var secondaryOutcomeName: String? = nil
+    var secondaryProbability: Double? = nil
+    var secondaryRenderedPercent: Int? = nil
     let observedAt: Date?
     let isSettled: Bool
     let winner: String?
@@ -51,6 +55,7 @@ nonisolated enum WatchDiscoveryDecoder {
         let id: Int
         let name: String
         let topOutcomes: [Outcome]?
+        let outcomeCount: Int?
         let status: String?
         let resolved: Bool?
         let winner: String?
@@ -62,10 +67,20 @@ nonisolated enum WatchDiscoveryDecoder {
                 ["resolved", "closed", "settled", "finalized", "final"].contains(status?.lowercased() ?? "")
             let leader = topOutcomes?.first
             let name = leader?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isTwoOutcomeOpen = !settled
+                && (outcomeCount ?? topOutcomes?.count) == 2
+                && topOutcomes?.count == 2
+                && topOutcomes?[1].name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                && topOutcomes?[1].probability != nil
+            let second = isTwoOutcomeOpen ? topOutcomes?[1] : nil
             let reading = WatchDiscoveryReading(
                 id: id, question: self.name.trimmingCharacters(in: .whitespacesAndNewlines),
                 outcomeName: name?.isEmpty == false ? name : nil,
                 probability: settled ? nil : leader?.probability,
+                renderedPercent: settled ? nil : leader?.renderedPercent,
+                secondaryOutcomeName: second?.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                secondaryProbability: second?.probability,
+                secondaryRenderedPercent: second?.renderedPercent,
                 // A price observation is not a result observation clock.
                 observedAt: settled ? nil : leader?.priceObservedAt.flatMap(Self.date),
                 isSettled: settled, winner: winner
@@ -82,6 +97,7 @@ nonisolated enum WatchDiscoveryDecoder {
         let name: String
         let probability: Double?
         let priceObservedAt: String?
+        var renderedPercent: Int? = nil
     }
 
     static func decode(_ data: Data) throws -> [WatchDiscoveryReading] {
