@@ -55,8 +55,8 @@ async def test_candidate_load_timeout_retries_once_and_succeeds(monkeypatch, cap
     monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _fake_write)
     monkeypatch.setattr(guess_tasks, "stage_written_daily_draft", _fake_stage)
 
-    now = datetime(2026, 12, 8, 3, 7, tzinfo=timezone.utc)
-    target = date(2026, 12, 8)
+    now = datetime(2024, 6, 15, 3, 7, tzinfo=timezone.utc)
+    target = date(2024, 6, 15)
     with caplog.at_level(logging.WARNING, logger="app.tasks.guess_daily"):
         result = await guess_tasks.run_write_guess_daily_cards(
             now_utc=now,
@@ -97,8 +97,8 @@ async def test_persistent_candidate_load_timeout_logs_error_and_returns_failed(m
     monkeypatch.setattr(guess_tasks, "load_candidate_markets_for_writer", _always_timeout)
     monkeypatch.setattr(guess_tasks, "stage_written_daily_failure", _fake_stage_failure)
 
-    now = datetime(2026, 12, 8, 3, 7, tzinfo=timezone.utc)
-    target = date(2026, 12, 8)
+    now = datetime(2024, 6, 15, 3, 7, tzinfo=timezone.utc)
+    target = date(2024, 6, 15)
     with caplog.at_level(logging.ERROR, logger="app.tasks.guess_daily"):
         result = await guess_tasks.run_write_guess_daily_cards(
             now_utc=now,
@@ -135,8 +135,8 @@ async def test_load_candidate_markets_bounds_postgres_statement_timeout():
 
     cands, details = await writer.load_candidate_markets_for_writer(
         _FakeDB(),
-        reference_time=datetime(2026, 12, 8, 3, 7, tzinfo=timezone.utc),
-        target_day=date(2026, 12, 8),
+        reference_time=datetime(2024, 6, 15, 3, 7, tzinfo=timezone.utc),
+        target_day=date(2024, 6, 15),
     )
 
     assert cands == []
