@@ -22,7 +22,8 @@ class TestRoundShorthandDisplayedName:
             ("to reach Quarters", "to reach the quarterfinals"),
             ("to reach Semis", "to reach the semifinals"),
             ("to advance to semis", "to reach the semifinals"),
-            ("Teams to make the Final Four", "Teams to reach the Final Four"),
+            ("Teams to make the Final Four", "teams to reach the Final Four"),
+            ("Team to reach the 2027 quarterfinals", "teams to reach the 2027 quarterfinals"),
             (
                 "NCAA Football: CFB Playoffs team to make Quarters",
                 "College Football Playoff: teams to reach the quarterfinals",
@@ -33,15 +34,19 @@ class TestRoundShorthandDisplayedName:
             ),
             (
                 "UEFA Champions League: Team to advance to 2027 quarters",
-                "UEFA Champions League: Team to reach the 2027 quarterfinals",
+                "UEFA Champions League: teams to reach the 2027 quarterfinals",
             ),
             (
                 "UEFA Europa League: Team to advance to 2027 semis",
-                "UEFA Europa League: Team to reach the 2027 semifinals",
+                "UEFA Europa League: teams to reach the 2027 semifinals",
             ),
             (
                 "UEFA Champions League: Team to reach 2027 quarters",
+                "UEFA Champions League: teams to reach the 2027 quarterfinals",
+            ),
+            (
                 "UEFA Champions League: Team to reach the 2027 quarterfinals",
+                "UEFA Champions League: teams to reach the 2027 quarterfinals",
             ),
             (
                 "NBA: Team to Make Playoffs",

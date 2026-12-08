@@ -589,11 +589,11 @@ _TEAM_ROUND_TARGET_WORDS = (
     r"|the\s+college\s+football\s+playoffs?|college\s+football\s+playoffs?"
     r"|the\s+cfb\s+playoffs?|cfb\s+playoffs?"
     r"|the\s+\d{4}(?:-\d{2,4})?\s+(?:men['’]s|women['’]s)?\s*college\s+basketball\s+tournament"
-    r"|the\s+2\d{3}(?:-\d{2,4})?\s+(?:quarters?|semis?|finals?|final|quarterfinals?|semifinals?|playoffs?|postseason|cfb\s+playoffs?|college\s+football\s+playoffs?|ncaa\s+tournament)"
+    r"|(?:the\s+)?2\d{3}(?:-\d{2,4})?\s+(?:quarters?|semis?|finals?|final|quarterfinals?|semifinals?|playoffs?|postseason|cfb\s+playoffs?|college\s+football\s+playoffs?|ncaa\s+tournament)"
     r")"
 )
 _TEAM_TO_MAKE_ROUND_RE = re.compile(
-    rf"(?P<team>\bteams?\b)\s+to\s+make\s+(?P<target>{_TEAM_ROUND_TARGET_WORDS})(?=\s|$|[?!.,:;])",
+    rf"(?P<team>\bteams?\b)\s+to\s+(?:make|reach|advance\s+to)\s+(?P<target>{_TEAM_ROUND_TARGET_WORDS})(?=\s|$|[?!.,:;])",
     re.I,
 )
 _ADVANCE_OR_REACH_ROUND_RE = re.compile(
@@ -624,15 +624,25 @@ def _normalize_round_target(target: str) -> str:
     trimmed = _preserve_proper_round_capitals(target.strip())
     if re.match(r"^the\s+", trimmed, re.I):
         inner = trimmed[4:].lstrip()
-        first = inner.split()[0] if inner.split() else ""
+        parts = inner.split()
+        first = parts[0] if parts else ""
         if first.lower() in {"quarters", "semis"}:
             return f"the {_spell_round_word(first, force_lower=True)}{inner[len(first):]}"
+        if len(parts) >= 2 and re.match(r"^2\d{3}(?:-\d{2,4})?$", first) and parts[1].lower() in {"quarters", "semis", "quarterfinals", "semifinals"}:
+            rest = inner[len(first):].lstrip()
+            rnd = _spell_round_word(parts[1], force_lower=True)
+            return f"the {first} {rnd}{rest[len(parts[1]):]}"
         if re.match(r"^(?:playoffs?|postseason)\b", inner, re.I):
             return f"the {inner.lower()}"
         return f"the {inner}"
-    first = trimmed.split()[0] if trimmed.split() else ""
+    parts = trimmed.split()
+    first = parts[0] if parts else ""
     if first.lower() in {"quarters", "semis"}:
         return f"the {_spell_round_word(first, force_lower=True)}{trimmed[len(first):]}"
+    if len(parts) >= 2 and re.match(r"^2\d{3}(?:-\d{2,4})?$", first) and parts[1].lower() in {"quarters", "semis", "quarterfinals", "semifinals"}:
+        rest = trimmed[len(first):].lstrip()
+        rnd = _spell_round_word(parts[1], force_lower=True)
+        return f"the {first} {rnd}{rest[len(parts[1]):]}"
     if re.match(r"^(?:playoffs?|postseason)\b", trimmed, re.I):
         return f"the {trimmed.lower()}"
     return f"the {trimmed}"
@@ -661,9 +671,7 @@ def rewrite_playoff_round_shorthand(raw_name: str) -> str:
     label = _COLLEGE_FOOTBALL_PLAYOFFS_RE.sub("College Football Playoff", label)
 
     def _rep_team_to_make(match: re.Match) -> str:
-        team_word = match.group("team")
-        plural = "Teams" if (match.start() == 0 and team_word[0].isupper()) else "teams"
-        return f"{plural} to reach {_normalize_round_target(match.group('target'))}"
+        return f"teams to reach {_normalize_round_target(match.group('target'))}"
 
     label = _TEAM_TO_MAKE_ROUND_RE.sub(_rep_team_to_make, label)
 
