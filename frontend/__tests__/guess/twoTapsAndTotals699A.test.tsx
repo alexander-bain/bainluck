@@ -50,7 +50,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 
 import ChanceGame from "@/app/guess/ChanceGame";
 import GuessPageClient from "@/app/guess/GuessPageClient";
-import StartPage from "@/app/guess/start/page";
+import StartPageClient from "@/app/guess/start/StartPageClient";
 import { _resetFunnelQueueForTest, flushFunnelCounts } from "@/lib/funnelCount";
 import { emptyEntry, fullGuess, fullPoints, isTap, pointsFor, totalPoints, coinEntry } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
@@ -196,7 +196,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
 
   it("two taps from /guess/start to card 1, question alone on screen, answer line leaves after card 1, funnel steps fire", async () => {
     await act(async () => {
-      root?.render(<StartPage />);
+      root?.render(<StartPageClient examples={[]} />);
     });
     await flushUi();
 

@@ -418,10 +418,31 @@ final class DailyGame12619Tests: XCTestCase {
 
         // 4: Finished summary (Light 390pt)
         do {
+            let suiteName = "DailyGame12619Tests.Finished.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let board = DailyGameGroupBoardResponse12619(day: "2026-12-03", editionCode: "4M", groupCode: "grp12619", entries: [])
+            let pubBoard = DailyGamePublicBoardResponse12619(day: "2026-12-03", editionCode: "4M", totalCount: 0, page: 1, pageSize: 20, totalPages: 1, entries: [], me: nil)
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in board }, submitter: { _, _ in board })
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoard })
+            let store = DailyGameGroupStore12619(defaults: defaults)
+
             let vm = DailyGameViewModel12619(runClockLoop: false)
             let completeAnswers: [Int?] = [0, 1, 0, 0, 1, 1, 0, 2, 0, 1, 64, 38, 70, 77, 81]
             vm.seedForTesting(edition, startAtIndex: 14, answers: completeAnswers, phase: .finished)
-            let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) }, scheme: .light)
+            let h = mountHarness(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        groupBoardVM: groupVM,
+                        groupStore: store,
+                        publicBoardVM: pubVM
+                    )
+                },
+                scheme: .light
+            )
             let img = h.snapshot()
             let ocr = try ocrStrings(img)
             XCTAssertTrue(ocr.contains { $0.contains("Today's Result") }, "Missing finished headline: \(ocr)")
