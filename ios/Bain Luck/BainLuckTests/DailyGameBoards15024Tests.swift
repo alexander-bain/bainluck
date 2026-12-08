@@ -1,7 +1,6 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
@@ -484,6 +483,7 @@ final class DailyGameBoards15024Tests: XCTestCase {
                 let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
                     host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
                 }
+                let lines = DailyGameAXTreeCall227.strings(in: host)
                 window.isHidden = true
                 window.rootViewController = nil
 
@@ -493,14 +493,6 @@ final class DailyGameBoards15024Tests: XCTestCase {
                 }
 
                 if variant.size == .large {
-                    let cg = try XCTUnwrap(image.cgImage)
-                    var lines: [String] = []
-                    let request = VNRecognizeTextRequest { req, _ in
-                        let obs = (req.results as? [VNRecognizedTextObservation]) ?? []
-                        lines = obs.compactMap { $0.topCandidates(1).first?.string }
-                    }
-                    request.recognitionLevel = .accurate
-                    try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
                     let joined = lines.joined(separator: " | ")
                     for token in scenario.requiredText {
                         XCTAssertTrue(joined.contains(token), "Missing '\(token)' in \(scenario.slug): \(joined)")

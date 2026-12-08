@@ -5,7 +5,6 @@ import XCTest
 
 #if os(iOS)
 import UIKit
-import Vision
 #endif
 
 @MainActor
@@ -217,7 +216,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             .environment(\.colorScheme, .light)
             .environment(\.dynamicTypeSize, v.dynamicType)
 
-            let img = Self.renderPhoneFittingView(
+            let rendered = Self.renderPhoneFittingView(
                 content,
                 width: 390,
                 fallbackHeight: v.height,
@@ -225,14 +224,16 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
                 dynamicType: v.dynamicType,
                 contentSize: v.uiSize
             )
-            let ocr = try Self.recognizeText(in: XCTUnwrap(img.cgImage))
+            let img = rendered.image
+            let ocr = rendered.strings.joined(separator: " | ")
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report this name?"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report name"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported. Thank you."), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Try again"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report"), "\(v.name): \(ocr)")
-            XCTAssertFalse(flat.contains("…") || flat.contains("..."), "\(v.name) truncated: \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "\(v.name) truncated: \(ellipses)")
 
             if let outDir {
                 let url = URL(fileURLWithPath: outDir).appendingPathComponent("\(v.name).png")
@@ -248,7 +249,8 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         style: UIUserInterfaceStyle,
         dynamicType: DynamicTypeSize,
         contentSize: UIContentSizeCategory
-    ) -> UIImage {
+    ) -> (image: UIImage, strings: [String]) {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let host = hostForMeasurement(view, at: dynamicType)
         host.safeAreaRegions = []
         host.overrideUserInterfaceStyle = style
@@ -270,6 +272,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         window.overrideUserInterfaceStyle = style
         window.rootViewController = host
         window.isHidden = false
+        window.makeKeyAndVisible()
         defer {
             window.isHidden = true
             window.rootViewController = nil
@@ -285,20 +288,12 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 3.0
         fmt.opaque = true
-        return UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { ctx in
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { ctx in
             host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
             _ = ctx
         }
-    }
-
-    private static func recognizeText(in cgImage: CGImage) throws -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        try handler.perform([request])
-        let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        return strings.joined(separator: " | ")
+        let strings = DailyGameAXTreeCall227.strings(in: host)
+        return (image, strings)
     }
     #endif
 }

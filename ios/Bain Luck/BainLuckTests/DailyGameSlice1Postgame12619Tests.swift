@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
@@ -385,15 +384,6 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
         return Slice1Harness(host: host, window: window, bounds: bounds)
     }
 
-    private func ocrStrings(_ image: UIImage) throws -> [String] {
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        let cg = try XCTUnwrap(image.cgImage)
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-    }
-
     private func renderOutDir() -> URL? {
         guard let dir = ProcessInfo.processInfo.environment["BL_12619_SLICE1_RENDER_DIR"]
             ?? ProcessInfo.processInfo.environment["TEST_RUNNER_BL_12619_SLICE1_RENDER_DIR"]
@@ -446,7 +436,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             let joined = ocr.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Today's Result"), "Missing result headline: \(ocr)")
             XCTAssertTrue(joined.contains("Back tomorrow?"), "Missing 627:A Back tomorrow?: \(ocr)")
@@ -483,7 +473,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             let joined = ocr.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Follow what you picked"), "Missing follow bridge heading: \(ocr)")
             XCTAssertTrue(joined.contains("Sharks playoffs"), "Missing target 1: \(ocr)")
@@ -517,7 +507,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             let joined = ocr.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Play again tomorrow"), "Missing reminder heading: \(ocr)")
             let spaced = ocr.joined(separator: " ")
@@ -555,7 +545,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             let joined = ocr.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Chance you're back tomorrow: 68%"), "Missing server forecast text: \(ocr)")
             XCTAssertTrue(joined.contains("Save your score"), "Missing account heading: \(ocr)")

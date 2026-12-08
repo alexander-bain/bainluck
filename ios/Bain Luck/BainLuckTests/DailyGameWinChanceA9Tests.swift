@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
@@ -413,17 +412,11 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
             try png.write(to: outDir.appendingPathComponent(fileName))
         }
 
-        guard let cg = image.cgImage else {
+        guard image.cgImage != nil else {
             XCTFail("Missing CGImage for \(fileName)")
             return
         }
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        let joined = (req.results ?? [])
-            .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: " ")
+        let joined = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
 
         for needle in requiredTextSubstrings {
             XCTAssertTrue(

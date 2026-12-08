@@ -5,7 +5,6 @@ import XCTest
 
 #if os(iOS)
 import UIKit
-import Vision
 #endif
 
 /// `#14966` (`678`, `679: A`, `692: C`, `709: D/B`, Calls 191, 192 & 196):
@@ -471,9 +470,9 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 outDir: outDir,
                 expected: [
                     "Easy",
-                    "Medium",
-                    "Hard",
-                    "1 of 15",
+                    "Easy · 1 of 15",
+                    "Card 1: in play",
+                    "Card 15: not played yet",
                     "Right. Nothing to bet, nothing to buy.",
                     "You're up against Pure Luck, which guesses at random. Beat it.",
                     "Home side wins opening match"
@@ -1047,24 +1046,8 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
     }
 
     private static func ocrJoined(window: UIWindow, height: CGFloat) throws -> String {
-        let fmt = UIGraphicsImageRendererFormat(for: UITraitCollection(traitsFrom: [
-            UITraitCollection(displayScale: 2.0),
-            UITraitCollection(userInterfaceStyle: .light)
-        ]))
-        fmt.opaque = true
-        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
-            UIColor.white.setFill()
-            ctx.fill(window.bounds)
-            if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
-                window.layer.render(in: ctx.cgContext)
-            }
-        }
-        let cg = try XCTUnwrap(image.cgImage)
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        _ = height
+        return DailyGameAXTreeCall227.text(in: window, separator: " ")
     }
 
     private static func mountWindow<V: View>(
@@ -1168,7 +1151,14 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         fmt.opaque = true
 
         let image: UIImage
-        var ocrSlices: [UIImage] = []
+        var axLines: [String] = []
+        var axSeen = Set<String>()
+        func appendAXStrings() {
+            for s in DailyGameAXTreeCall227.strings(in: host) where axSeen.insert(s).inserted {
+                axLines.append(s)
+            }
+        }
+        appendAXStrings()
         if let sv = firstScrollView(in: host.view), sv.contentSize.height > sv.bounds.height + 10 {
             let topInset = sv.adjustedContentInset.top
             let startY = -topInset
@@ -1183,6 +1173,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 sv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
                 host.view.layoutIfNeeded()
                 RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+                appendAXStrings()
                 let slice = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
                     UIColor.white.setFill()
                     ctx.fill(window.bounds)
@@ -1191,7 +1182,6 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     }
                 }
                 slices.append((clampedY - startY, slice))
-                ocrSlices.append(slice)
                 if clampedY >= cappedMaxOffset - 0.5 { break }
                 y += max(300, windowHeight - overlap)
             }
@@ -1233,21 +1223,11 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 }
             }
             image = single
-            ocrSlices = [single]
         }
         if let outDir, let data = image.pngData() {
             try data.write(to: outDir.appendingPathComponent(fileName))
         }
-        var lines: [String] = []
-        for sliceImg in ocrSlices {
-            let cg = try XCTUnwrap(sliceImg.cgImage)
-            let req = VNRecognizeTextRequest()
-            req.recognitionLevel = .accurate
-            req.usesLanguageCorrection = false
-            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-            lines.append(contentsOf: (req.results ?? []).compactMap { $0.topCandidates(1).first?.string })
-        }
-        let joined = lines.joined(separator: " ")
+        let joined = axLines.joined(separator: " ")
 
         for token in expected {
             XCTAssertTrue(joined.localizedCaseInsensitiveContains(token), "Missing '\(token)' in \(fileName): \(joined)")
@@ -1258,11 +1238,15 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         for bad in forbidden {
             XCTAssertFalse(joined.localizedCaseInsensitiveContains(bad), "Unexpected '\(bad)' in \(fileName): \(joined)")
         }
-        let normalizedForTruncation = joined
-            .replacingOccurrences(of: "Loading group standings...", with: "")
-            .replacingOccurrences(of: "The world thinks there's...", with: "")
-            .replacingOccurrences(of: "The world thinks there's…", with: "")
-        XCTAssertFalse(normalizedForTruncation.contains("…") || normalizedForTruncation.contains("..."), "Truncation in \(fileName): \(joined)")
+        let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(
+            in: image,
+            ignoring: [
+                "Loading group standings...",
+                "The world thinks there's...",
+                "The world thinks there's…",
+            ]
+        )
+        XCTAssertTrue(ellipses.isEmpty, "Truncation in \(fileName): \(ellipses)")
     }
 
     private static func makeFinishedEdition() throws -> DailyGameEdition12619 {

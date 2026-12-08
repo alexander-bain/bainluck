@@ -4,7 +4,6 @@ import XCTest
 
 #if os(iOS)
 import UIKit
-import Vision
 #endif
 
 /// Decision `674: A` (#14973, #14919) — Play tab Door tests:
@@ -424,17 +423,11 @@ final class PlayDoor14973Tests: XCTestCase {
             try png.write(to: outDir.appendingPathComponent(fileName))
         }
 
-        guard let cg = image.cgImage else {
+        guard image.cgImage != nil else {
             XCTFail("Missing CGImage for \(fileName)")
             return
         }
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        let joined = (req.results ?? [])
-            .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: " ")
+        let joined = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
 
         for phrase in expectedWords {
             XCTAssertTrue(
