@@ -29,6 +29,10 @@ from app.utils.guess_daily_writer import (
     load_candidate_markets_for_writer,
     write_guess_daily_day,
 )
+from app.utils.guess_rodeo_rules import (
+    RODEO_MAX_NEW_CARDS_PER_RUN,
+    RODEO_MAX_PER_TOPIC,
+)
 
 try:
     from celery.exceptions import SoftTimeLimitExceeded
@@ -329,8 +333,8 @@ async def run_refresh_guess_rodeo_cards(
     *,
     now_utc: Optional[datetime] = None,
     client: Any = None,
-    max_per_topic: int = 50,
-    max_new_cards: int = 40,
+    max_per_topic: int = RODEO_MAX_PER_TOPIC,
+    max_new_cards: int = RODEO_MAX_NEW_CARDS_PER_RUN,
 ) -> dict[str, Any]:
     """Refresh Stage 2 Rodeo cards table from open Discover-profiled markets (#14919, 671: A)."""
     from app.services.llm_models import MODELS, resolve_model

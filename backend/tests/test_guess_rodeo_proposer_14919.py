@@ -621,3 +621,36 @@ async def test_rodeo_writer_degrades_cleanly_when_anthropic_key_missing(monkeypa
     assert res == {"terminal": "complete", "reason": "llm_client_unavailable"}
     assert captured["client"] is None
     assert "Rodeo card writer Anthropic client unavailable" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_rodeo_task_default_arguments_pass_rule_constants_to_bank(monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import patch
+
+    from app.tasks import guess_daily as tasks_guess_daily
+    from app.utils import guess_daily_writer
+    from app.utils.guess_rodeo_rules import (
+        RODEO_MAX_NEW_CARDS_PER_RUN,
+        RODEO_MAX_PER_TOPIC,
+    )
+
+    captured: dict[str, object] = {}
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield "fake-db"
+
+    async def _fake_refresh(db, *, now_utc, client, max_per_topic, max_new_cards):
+        captured["max_per_topic"] = max_per_topic
+        captured["max_new_cards"] = max_new_cards
+        return {"terminal": "complete", "reason": "ok"}
+
+    monkeypatch.setattr(guess_daily_writer, "build_writer_anthropic_client", lambda: object())
+    monkeypatch.setattr(tasks_guess_daily, "get_task_session", _fake_session)
+    with patch("app.utils.guess_rodeo_bank.refresh_guess_rodeo_cards_bank", side_effect=_fake_refresh):
+        res = await tasks_guess_daily.run_refresh_guess_rodeo_cards()
+
+    assert res == {"terminal": "complete", "reason": "ok"}
+    assert captured["max_new_cards"] == RODEO_MAX_NEW_CARDS_PER_RUN == 6
+    assert captured["max_per_topic"] == RODEO_MAX_PER_TOPIC
