@@ -79,6 +79,7 @@ import {
   loadCardVote,
   mergeGroupPlayers,
   readerSafeBoardError,
+  reportGuessBoardName,
   renameGroupEntry,
   saveCardVote,
   submitCardRating,
@@ -117,10 +118,12 @@ import {
   loadGame,
   loadLastPlayerName,
   loadOrCreateDeviceDefaultPlayerName,
+  loadReportedBoardEntryIds,
   pickAvailableDefaultBoardName,
   saveBetCheckAnswer,
   saveGame,
   saveLastPlayerName,
+  saveReportedBoardEntryId,
   type Phase,
   type SavedGame,
 } from "@/lib/guess/storage";
@@ -659,8 +662,77 @@ function AdminHideConfirmStrip({
   );
 }
 
+interface BoardReportTarget {
+  board: "group" | "public";
+  entryId: number;
+  nickname: string;
+}
+
+interface BoardReportProps {
+  reportedEntryIds: Set<number>;
+  confirmTarget: BoardReportTarget | null;
+  busy: boolean;
+  error: string | null;
+  onRequestReport: (target: BoardReportTarget) => void;
+  onConfirmReport: () => void;
+  onCancelReport: () => void;
+}
+
+function BoardReportConfirmStrip({
+  target,
+  busy,
+  error,
+  onConfirm,
+  onCancel,
+}: {
+  target: BoardReportTarget;
+  busy: boolean;
+  error: string | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div
+      className="mt-2 rounded-2xl border-2 border-surface-border bg-surface-elevated p-3"
+      data-testid="board-report-confirm"
+      role="region"
+      aria-label={`Report ${target.nickname}`}
+    >
+      <p className="text-sm font-bold text-text-primary">
+        Report {target.nickname} for review?
+      </p>
+      {error && (
+        <p className="mt-1 text-xs font-semibold text-text-primary" role="alert" data-testid="board-report-error">
+          {error}
+        </p>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="min-h-[44px] rounded-xl bg-text-primary px-4 text-xs font-black text-white disabled:opacity-50"
+          disabled={busy}
+          onClick={onConfirm}
+          data-testid="board-report-confirm-yes"
+        >
+          {busy ? "Sending…" : "Report name"}
+        </button>
+        <button
+          type="button"
+          className="min-h-[44px] rounded-xl border border-surface-border bg-surface-card px-4 text-xs font-bold text-text-primary disabled:opacity-50"
+          disabled={busy}
+          onClick={onCancel}
+          data-testid="board-report-confirm-cancel"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
 interface StepRow {
   entryId: number | null;
+  isMine: boolean;
   name: string;
   dot: string;
   /** True for someone whose game came in the link. */
@@ -682,14 +754,17 @@ function StepTable({
   rows,
   shown,
   adminModeration,
+  boardReport,
 }: {
   pack: GamePack;
   rows: StepRow[];
   shown: number;
   adminModeration?: BoardAdminModerationProps;
+  boardReport?: BoardReportProps;
 }) {
   const steps = pack.steps.slice(0, shown);
   const confirmHere = adminModeration?.confirmTarget?.board === "group" ? adminModeration.confirmTarget : null;
+  const reportConfirmHere = boardReport?.confirmTarget?.board === "group" ? boardReport.confirmTarget : null;
   return (
     <div className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 overflow-x-auto" data-testid="step-table">
       {confirmHere && adminModeration && (
@@ -700,6 +775,17 @@ function StepTable({
             error={adminModeration.error}
             onConfirm={adminModeration.onConfirmHide}
             onCancel={adminModeration.onCancelHide}
+          />
+        </div>
+      )}
+      {reportConfirmHere && boardReport && (
+        <div className="mb-2">
+          <BoardReportConfirmStrip
+            target={reportConfirmHere}
+            busy={boardReport.busy}
+            error={boardReport.error}
+            onConfirm={boardReport.onConfirmReport}
+            onCancel={boardReport.onCancelReport}
           />
         </div>
       )}
@@ -738,6 +824,33 @@ function StepTable({
                   </span>
                 )}
                 {row.chance !== null && <span className="block pl-4 text-xs tabular-nums text-text-secondary">{percent(row.chance)} to win</span>}
+                {boardReport && row.entryId !== null && !row.isMine && (
+                  boardReport.reportedEntryIds.has(row.entryId) ? (
+                    <p
+                      className="mt-1 pl-4 text-xs font-semibold text-text-secondary-strong"
+                      role="status"
+                      data-testid={`group-reported-${row.entryId}`}
+                    >
+                      Reported. Thank you.
+                    </p>
+                  ) : (
+                    <button
+                      type="button"
+                      className="mt-1 ml-2 inline-flex min-h-[44px] min-w-[44px] items-center rounded-xl px-2 text-xs font-bold text-text-secondary-strong hover:text-text-primary active:scale-95"
+                      aria-label={`Report ${row.name}`}
+                      onClick={() =>
+                        boardReport.onRequestReport({
+                          board: "group",
+                          entryId: row.entryId as number,
+                          nickname: row.name,
+                        })
+                      }
+                      data-testid={`group-report-${row.entryId}`}
+                    >
+                      Report
+                    </button>
+                  )
+                )}
                 {adminModeration && row.entryId !== null && (
                   <button
                     type="button"
@@ -913,6 +1026,7 @@ function PublicBoardPanel({
   onPageChange,
   onRetry,
   adminModeration,
+  boardReport,
 }: {
   pack: GamePack;
   isToday: boolean;
@@ -925,6 +1039,7 @@ function PublicBoardPanel({
   onPageChange: (nextPage: number) => void;
   onRetry: () => void;
   adminModeration?: BoardAdminModerationProps;
+  boardReport?: BoardReportProps;
 }) {
   const stepNames = pack.steps.map((s) => s.name);
   const dayLabel = formatDayLabel(pack.id);
@@ -933,6 +1048,7 @@ function PublicBoardPanel({
   const readyBoard =
     board && typeof board.total_count === "number" && Array.isArray(board.entries) ? board : null;
   const confirmHere = adminModeration?.confirmTarget?.board === "public" ? adminModeration.confirmTarget : null;
+  const reportConfirmHere = boardReport?.confirmTarget?.board === "public" ? boardReport.confirmTarget : null;
   const multiHere = herePlayerCount > 1 || myEntryIds.size > 1;
   const myRankedEntries = useMemo(() => {
     if (!readyBoard) return [];
@@ -1009,6 +1125,16 @@ function PublicBoardPanel({
           error={adminModeration.error}
           onConfirm={adminModeration.onConfirmHide}
           onCancel={adminModeration.onCancelHide}
+        />
+      )}
+
+      {reportConfirmHere && boardReport && (
+        <BoardReportConfirmStrip
+          target={reportConfirmHere}
+          busy={boardReport.busy}
+          error={boardReport.error}
+          onConfirm={boardReport.onConfirmReport}
+          onCancel={boardReport.onCancelReport}
         />
       )}
 
@@ -1126,6 +1252,33 @@ function PublicBoardPanel({
                           </span>
                         )}
                       </span>
+                      {boardReport && !isMine && (
+                        boardReport.reportedEntryIds.has(entry.entry_id) ? (
+                          <p
+                            className="mt-1 text-xs font-semibold text-text-secondary-strong"
+                            role="status"
+                            data-testid={`public-reported-${entry.entry_id}`}
+                          >
+                            Reported. Thank you.
+                          </p>
+                        ) : (
+                          <button
+                            type="button"
+                            className="mt-1 -ml-2 inline-flex min-h-[44px] min-w-[44px] items-center rounded-xl px-2 text-xs font-bold text-text-secondary-strong hover:text-text-primary active:scale-95"
+                            aria-label={`Report ${entry.nickname}`}
+                            onClick={() =>
+                              boardReport.onRequestReport({
+                                board: "public",
+                                entryId: entry.entry_id,
+                                nickname: entry.nickname,
+                              })
+                            }
+                            data-testid={`public-report-${entry.entry_id}`}
+                          >
+                            Report
+                          </button>
+                        )
+                      )}
                       {adminModeration && (
                         <button
                           type="button"
@@ -1385,6 +1538,12 @@ export default function ChanceGame({
   const [hideBusy, setHideBusy] = useState(false);
   const [unhideBusyId, setUnhideBusyId] = useState<number | null>(null);
   const [moderationError, setModerationError] = useState<string | null>(null);
+  const [reportedEntryIds, setReportedEntryIds] = useState<number[]>(() =>
+    isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id),
+  );
+  const [pendingReport, setPendingReport] = useState<BoardReportTarget | null>(null);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
   const [cardVotes, setCardVotes] = useState<Record<string, CardRatingVote>>({});
   const [returnConfig, setReturnConfig] = useState<ReturnForecastResponse>(() => defaultReturnForecastConfig(pack.id));
   const [localReturnState, setLocalReturnState] = useState<LocalReturnResolution>({
@@ -1776,6 +1935,11 @@ export default function ChanceGame({
           : isMeUnnamed && boardEntryId
             ? boardEntryId
             : (s.entry.entryId ?? savedEntryIds[s.entry.name.trim().toLowerCase()] ?? null);
+      const isMine =
+        s.entry.from === "here" ||
+        (resolvedId !== null &&
+          ((isMeUnnamed && boardEntryId === resolvedId) ||
+            game.here.some((p) => (savedEntryIds[p.name.trim().toLowerCase()] ?? p.entryId) === resolvedId)));
       const isEarlier = s.entry.from === "link" || s.entry.from === "server";
       const isSender = Boolean(
         isEarlier &&
@@ -1784,6 +1948,7 @@ export default function ChanceGame({
       );
       return {
         entryId: resolvedId,
+        isMine,
         name: displayName,
         dot: s.entry.from === "house" ? HOUSE_DOT : dotOf(s.entry.name),
         earlier: isEarlier,
@@ -1794,7 +1959,7 @@ export default function ChanceGame({
         chance: chanceOf.get(s.entry.name) ?? null,
       };
     });
-  }, [pack, board, done, dotOf, rows, savedEntryIds, boardNickname, boardEntryId, linkSenderName]);
+  }, [pack, board, done, dotOf, rows, savedEntryIds, game.here, boardNickname, boardEntryId, linkSenderName]);
 
   const line: RoastLine | null = useMemo(() => {
     if (game.phase !== "reveal") return null;
@@ -2336,6 +2501,35 @@ export default function ChanceGame({
     [adminToken, groupCode, loadBoard, refreshAdminHidden],
   );
 
+  useEffect(() => {
+    setReportedEntryIds(isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id));
+    setPendingReport(null);
+    setReportError(null);
+  }, [pack.id, isLegacyPack]);
+
+  const reportedEntryIdSet = useMemo(() => new Set(reportedEntryIds), [reportedEntryIds]);
+
+  const handleConfirmReport = useCallback(async () => {
+    if (!pendingReport) return;
+    setReportBusy(true);
+    setReportError(null);
+    try {
+      await reportGuessBoardName({
+        day: pack.id,
+        board: pendingReport.board,
+        entryId: pendingReport.entryId,
+        groupCode: pendingReport.board === "group" ? groupCode : null,
+      });
+      const updated = saveReportedBoardEntryId(pack.id, pendingReport.entryId);
+      setReportedEntryIds(updated);
+      setPendingReport(null);
+    } catch (err) {
+      setReportError(readerSafeBoardError(err, "Could not send that report right now. Try again."));
+    } finally {
+      setReportBusy(false);
+    }
+  }, [pendingReport, pack.id, groupCode]);
+
   // If the stored board already contains this phone's identical answers, no add button is needed.
   useEffect(() => {
     if (isLegacyPack || !pendingJoinBoard || !groupCode || storedEntries.length === 0) return;
@@ -2510,6 +2704,28 @@ export default function ChanceGame({
           }
         : undefined,
     [adminToken, pendingHide, hideBusy, moderationError, handleConfirmHide],
+  );
+
+  const boardReport = useMemo<BoardReportProps | undefined>(
+    () =>
+      !isLegacyPack
+        ? {
+            reportedEntryIds: reportedEntryIdSet,
+            confirmTarget: pendingReport,
+            busy: reportBusy,
+            error: reportError,
+            onRequestReport: (target) => {
+              setReportError(null);
+              setPendingReport(target);
+            },
+            onConfirmReport: () => void handleConfirmReport(),
+            onCancelReport: () => {
+              setPendingReport(null);
+              setReportError(null);
+            },
+          }
+        : undefined,
+    [isLegacyPack, reportedEntryIdSet, pendingReport, reportBusy, reportError, handleConfirmReport],
   );
 
   // ---- screens -------------------------------------------------------------
@@ -2755,6 +2971,7 @@ export default function ChanceGame({
                         onPageChange={(nextPage) => setPublicPage(nextPage)}
                         onRetry={() => setPublicRefreshTick((t) => t + 1)}
                         adminModeration={boardAdminModeration}
+                        boardReport={boardReport}
                       />
                       {adminToken && (
                         <AdminHiddenPanel
@@ -3423,6 +3640,7 @@ export default function ChanceGame({
           rows={stepRows}
           shown={pack.steps.length}
           adminModeration={boardAdminModeration}
+          boardReport={boardReport}
         />
 
         {!isLegacyPack && isUnnamedSolo && boardNickname && groupCode && boardEntryId && boardEntryKey && (
@@ -3486,6 +3704,7 @@ export default function ChanceGame({
             onPageChange={(nextPage) => setPublicPage(nextPage)}
             onRetry={() => setPublicRefreshTick((t) => t + 1)}
             adminModeration={boardAdminModeration}
+            boardReport={boardReport}
           />
         )}
 

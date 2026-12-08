@@ -531,3 +531,39 @@ export function evaluateGroupVisitOnResults(
   const joined = new Set([...(saved.joinedGroups ?? []), ...(saved.groupCode ? [saved.groupCode] : [])]);
   return { restoreResults: true, needsAddTap: !joined.has(initialGroupCode) };
 }
+
+export interface BoardNameReportPayload {
+  day: string;
+  board: "public" | "group";
+  entryId: number;
+  groupCode?: string | null;
+}
+
+/**
+ * Report a board entry name through the unauthenticated bug-report route (#15010, Decision 666: A).
+ * Sends only `(day, board, group_code, entry_id)` and never includes the reporter's answers.
+ */
+export async function reportGuessBoardName(payload: BoardNameReportPayload): Promise<void> {
+  const cleanGroup = payload.board === "group" && payload.groupCode && isValidGroupCode(payload.groupCode)
+    ? payload.groupCode
+    : null;
+  const res = await fetch(`${API_URL}/api/feedback/bug-report`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      description: "Reported board name",
+      app_state: {
+        kind: "guess_board_name_report",
+        surface: "web",
+        day: payload.day,
+        board: payload.board,
+        group_code: cleanGroup,
+        entry_id: payload.entryId,
+      },
+    }),
+  });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not send that report right now. Try again.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+}
