@@ -111,6 +111,15 @@ import {
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
 import { buildOutgoingShareUrl } from "@/lib/share";
 import {
+  buildDailySyncPayload,
+  carryInMyGuessGames,
+  fetchMyGuessGames,
+  hasCarriedInDay,
+  hydrateDailyFromSyncedGame,
+  markCarriedInDay,
+  saveMyGuessGame,
+} from "@/lib/guess/sync";
+import {
   clearGame,
   hasAnsweredBetCheck,
   loadGame,
@@ -1209,6 +1218,17 @@ export default function ChanceGame({
   const dailyCheckIn = useMemo(() => dailyCheckInForPack(pack.id), [pack.id]);
   const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
   const auth = useOptionalAuthContext();
+  const authUserKey = auth?.isAuthenticated ? (auth.user?.uid || "signed-in") : null;
+  const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
+  const [accountHydrateDone, setAccountHydrateDone] = useState(false);
+  const [accountStreak, setAccountStreak] = useState<number>(0);
+  const syncedDailyKeyRef = useRef<string | null>(null);
+  const gameRef = useRef(game);
+  gameRef.current = game;
+  const boardEntryIdRef = useRef(boardEntryId);
+  boardEntryIdRef.current = boardEntryId;
+  const initialGroupCodeRef = useRef(initialGroupCode);
+  initialGroupCodeRef.current = initialGroupCode;
   const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask">("hidden");
   const [betCheckAnswer, setBetCheckAnswer] = useState<"yes" | "no" | null>(null);
 
@@ -2143,10 +2163,151 @@ export default function ChanceGame({
     }
   }, [isLegacyPack, pendingJoinBoard, groupCode, storedEntries, game.here]);
 
+  useEffect(() => {
+    if (!hydrated || isLegacyPack || !auth || auth.isLoading) return;
+    if (!auth.isAuthenticated || !authUserKey) {
+      setAccountHydrateDone(false);
+      setAccountStreak(0);
+      return;
+    }
+    let cancelled = false;
+    setAccountHydrateDone(false);
+
+    const applyAccountDaily = (synced: NonNullable<Awaited<ReturnType<typeof fetchMyGuessGames>>>["daily_game"]) => {
+      if (!synced) return;
+      const hydratedDaily = hydrateDailyFromSyncedGame(pack, synced);
+      setHydratedFromAccount(true);
+      setSaved(null);
+      setPendingJoinBoard(false);
+      setSaveStatus("saved");
+      savedKeysRef.current.add("you");
+      setBoardNickname(null);
+      setBoardEntryKey(null);
+      setBoardEntryId(hydratedDaily.boardEntryId);
+      if (hydratedDaily.boardEntryId) {
+        setSavedEntryIds((prev) => ({ ...prev, you: hydratedDaily.boardEntryId as number }));
+      }
+      setGame((g) => ({
+        phase: "results",
+        index: Math.max(0, pack.cards.length - 1),
+        turn: 0,
+        here: [hydratedDaily.entry],
+        link: g.link,
+      }));
+      if (hydratedDaily.groupCode && !initialGroupCodeRef.current && !groupCodeRef.current) {
+        setGroupCode(hydratedDaily.groupCode);
+        setJoinedGroups((prev) =>
+          prev.includes(hydratedDaily.groupCode as string) ? prev : [...prev, hydratedDaily.groupCode as string],
+        );
+        replaceGroupShareAddress(hydratedDaily.groupCode, pack.id);
+        void loadBoard(hydratedDaily.groupCode);
+      }
+      setPublicRefreshTick((t) => t + 1);
+    };
+
+    (async () => {
+      try {
+        const resp = await fetchMyGuessGames(pack.id, {
+          includeAnswers: true,
+          getToken: auth.getToken,
+        });
+        if (cancelled || !resp) return;
+        setAccountStreak(resp.daily_streak ?? 0);
+        if (resp.daily_played && resp.daily_game) {
+          syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${resp.daily_game.board_entry_id ?? 0}`;
+          const localMatches =
+            gameRef.current.phase === "results" &&
+            resp.daily_game.board_entry_id !== null &&
+            boardEntryIdRef.current === resp.daily_game.board_entry_id;
+          if (!localMatches) {
+            applyAccountDaily(resp.daily_game);
+          }
+          return;
+        }
+        const currentGame = gameRef.current;
+        const primary = currentGame.here[0];
+        if (currentGame.phase === "results" && primary && !hasCarriedInDay(authUserKey, pack.id)) {
+          markCarriedInDay(authUserKey, pack.id);
+          const payload = buildDailySyncPayload(pack, primary, {
+            editionCode: pack.code,
+            boardEntryId: boardEntryIdRef.current,
+            groupCode: groupCodeRef.current,
+            source: "device",
+          });
+          const carryResp = await carryInMyGuessGames([payload], { getToken: auth.getToken });
+          if (cancelled || !carryResp) return;
+          syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${boardEntryIdRef.current ?? 0}`;
+          const item = carryResp.results?.[0];
+          if (item?.status === "kept_existing_daily") {
+            const refreshed = await fetchMyGuessGames(pack.id, {
+              includeAnswers: true,
+              getToken: auth.getToken,
+            });
+            if (!cancelled && refreshed?.daily_played && refreshed.daily_game) {
+              setAccountStreak(refreshed.daily_streak ?? 0);
+              applyAccountDaily(refreshed.daily_game);
+            }
+          } else if (item?.status === "saved") {
+            setAccountStreak((s) => Math.max(s, 1));
+          }
+        }
+      } catch {
+        // Offline or auth error: local game and board stay playable cleanly.
+      } finally {
+        if (!cancelled) setAccountHydrateDone(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, isLegacyPack, auth, authUserKey, pack, loadBoard]);
+
+  useEffect(() => {
+    if (!hydrated || isLegacyPack || !auth || auth.isLoading || !auth.isAuthenticated || !authUserKey) return;
+    if (!accountHydrateDone || hydratedFromAccount || game.phase !== "results") return;
+    const primary = game.here[0];
+    if (!primary) return;
+    if (!pendingJoinBoard && saveStatus !== "saved" && saveStatus !== "error" && saveStatus !== "conflict") {
+      return;
+    }
+    const syncKey = `${authUserKey}:${pack.id}:${boardEntryId ?? 0}`;
+    if (syncedDailyKeyRef.current === syncKey) return;
+    syncedDailyKeyRef.current = syncKey;
+    markCarriedInDay(authUserKey, pack.id);
+    const payload = buildDailySyncPayload(pack, primary, {
+      editionCode: pack.code,
+      boardEntryId,
+      groupCode,
+      source: "live",
+    });
+    void saveMyGuessGame(payload, { getToken: auth.getToken })
+      .then((res) => {
+        if (res?.status === "saved") {
+          setAccountStreak((s) => Math.max(s, 1));
+        }
+      })
+      .catch(() => {});
+  }, [
+    hydrated,
+    isLegacyPack,
+    auth,
+    authUserKey,
+    accountHydrateDone,
+    hydratedFromAccount,
+    game.phase,
+    game.here,
+    pendingJoinBoard,
+    saveStatus,
+    pack,
+    boardEntryId,
+    groupCode,
+  ]);
+
   // Wait for any initial group board read to settle before picking a default
   // `Player NNNN` nickname, so we avoid collisions with names already on that board.
   useEffect(() => {
-    if (isLegacyPack || game.phase !== "results" || pendingJoinBoard) return;
+    if (isLegacyPack || hydratedFromAccount || game.phase !== "results" || pendingJoinBoard) return;
     if (initialGroupCode && boardLoading) return;
     if (groupCode && joinedGroups.includes(groupCode) && (!isUnnamedSolo || (boardNickname && boardEntryKey))) {
       return;
@@ -2371,6 +2532,11 @@ export default function ChanceGame({
             </p>
           )}
 
+          {!isLegacyPack && game.index > 0 && (
+            <p className="mt-3 text-center text-xs text-text-secondary" data-testid="in-progress-browser-save-note">
+              Your answers are saved in this browser. Come back here to finish.
+            </p>
+          )}
           {earlier.length > 0 && (
             <div className={PANEL} data-testid="earlier-players">
               <div className="text-sm font-black text-text-primary">
@@ -2723,6 +2889,11 @@ export default function ChanceGame({
             <summary className="min-h-[28px] cursor-pointer font-bold">What is this about?</summary>
             <p className="mt-1 text-text-secondary">{card.context}</p>
           </details>
+          {!isLegacyPack && game.index > 0 && (
+            <p className="mt-3 text-center text-xs text-text-secondary" data-testid="in-progress-browser-save-note">
+              Your answers are saved in this browser. Come back here to finish.
+            </p>
+          )}
           {earlier.length > 0 && (
             <p className="mt-3 text-center text-sm text-text-secondary">
               {joinNames(earlier)} played this card earlier. You see {earlier.length === 1 ? "that guess" : "those guesses"} after you lock in.
@@ -2811,6 +2982,11 @@ export default function ChanceGame({
             <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
               {nextWord}
             </button>
+            {!isLegacyPack && (
+              <p className="text-center text-xs text-text-secondary" data-testid="in-progress-browser-save-note">
+                Your answers are saved in this browser. Come back here to finish.
+              </p>
+            )}
             <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="card-rating-bar">
               <span className="text-xs font-bold text-text-primary">Was this a good card?</span>
               <div className="flex items-center gap-1.5">
@@ -2948,6 +3124,11 @@ export default function ChanceGame({
           {!last && (
             <p className="-mt-2 text-center text-sm text-text-secondary" data-testid="next-round-instruction">
               {formatNextRoundInstruction(pack.steps[step + 1])}
+            </p>
+          )}
+          {!isLegacyPack && !last && (
+            <p className="text-center text-xs text-text-secondary" data-testid="in-progress-browser-save-note">
+              Your answers are saved in this browser. Come back here to finish.
             </p>
           )}
           {!isLegacyPack && effectiveReturnStage === "first_session" && (
@@ -3199,6 +3380,11 @@ export default function ChanceGame({
         <p className="px-1 text-sm font-black text-text-primary" data-testid="results-board-context">
           {boardContextLine}
         </p>
+        {!isLegacyPack && auth?.isAuthenticated && accountStreak > 0 && (
+          <p className="px-1 text-xs font-bold text-text-secondary" data-testid="account-daily-streak">
+            {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
+          </p>
+        )}
 
         <StepTable
           pack={pack}

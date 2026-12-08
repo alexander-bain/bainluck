@@ -15,13 +15,16 @@
 // counted (how many players, whether Pure Luck won) and the page says so.
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { oneDecimal, type RodeoCard } from "@/lib/guess/rodeo";
 import { useRodeoDeck } from "@/lib/guess/rodeoServed";
 import { loadRodeo, loadShowdownSeen, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
+import { pacificTodayPackId } from "@/lib/guess/storage";
+import { buildShowdownSyncPayload, newClientGameToken, saveMyGuessGame } from "@/lib/guess/sync";
 import {
   averageMiss,
   dealRound,
@@ -117,6 +120,7 @@ function Board({
 
 /** The game itself, on one deck for the whole visit. */
 function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
+  const auth = useOptionalAuthContext();
   // What saying 50% costs on each card of this deck, and the deck's ids.
   const pool = useMemo(() => luckPool(bank.map((c) => c.answer)), [bank]);
   const bankIds = useMemo(() => bank.map((c) => c.id), [bank]);
@@ -128,6 +132,8 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const [index, setIndex] = useState(0);
   const [guesses, setGuesses] = useState<number[]>([]);
   const [history, setHistory] = useState<number[][]>([]);
+  const roundIdRef = useRef<string>(newClientGameToken("s"));
+  const primaryGuessesRef = useRef<number[]>([]);
   // Every card this device has been dealt, in Showdown or in the Rodeo, so a
   // round deals the ones it has not seen first (#14964). What the device
   // remembers arrives after the first paint, as on the Rodeo's page, and well
@@ -152,6 +158,8 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     saveShowdownSeen(nextSeen);
     setIndex(0);
     setGuesses(names.map(() => PURE_LUCK_GUESS));
+    primaryGuessesRef.current = [];
+    roundIdRef.current = newClientGameToken("s");
     setHistory([winChances(fresh, SHOWDOWN_CARDS, pool)]);
     setPhase("guess");
     trackGuessShowdownStart({ player_count: typed.length });
@@ -159,6 +167,8 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   }, [bank, bankIds, pool, seen, typed]);
 
   const show = useCallback(() => {
+    const firstPlayerGuess = guesses[0] ?? PURE_LUCK_GUESS;
+    primaryGuessesRef.current = [...primaryGuessesRef.current.slice(0, index), firstPlayerGuess];
     const next = seats.map((seat, i) => ({
       ...seat,
       misses: [...seat.misses, Math.abs((seat.isLuck ? PURE_LUCK_GUESS : guesses[i]) - card.answer)],
@@ -180,10 +190,22 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
       const bestAvg = Math.min(...seats.map((s) => averageMiss(s.misses) ?? Infinity));
       const pureLuckWon = luckAvg !== null && Math.abs(luckAvg - bestAvg) < 1e-9;
       trackGuessShowdownFinish({ player_count: players, pure_luck_won: pureLuckWon });
+      if (auth?.isAuthenticated && !auth.isLoading) {
+        void saveMyGuessGame(
+          buildShowdownSyncPayload(
+            cards,
+            primaryGuessesRef.current,
+            seats,
+            roundIdRef.current,
+            { dayPt: pacificTodayPackId(), source: "live" },
+          ),
+          { getToken: auth.getToken },
+        ).catch(() => {});
+      }
       setPhase("final");
     }
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [guesses, index, players, seats]);
+  }, [auth, cards, guesses, index, players, seats]);
 
   const chances = history[history.length - 1] ?? [];
   const before = history.length > 1 ? history[history.length - 2] : null;

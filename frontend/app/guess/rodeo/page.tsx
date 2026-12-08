@@ -13,8 +13,9 @@
 // their device. The page says both on its face.
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import {
   trackGuessRodeoCardLock,
@@ -39,6 +40,8 @@ import {
 } from "@/lib/guess/rodeo";
 import { useRodeoDeck } from "@/lib/guess/rodeoServed";
 import { clearRodeo, loadRodeo, loadShowdownSeen, saveRodeo } from "@/lib/guess/rodeoStorage";
+import { pacificTodayPackId } from "@/lib/guess/storage";
+import { buildRodeoRunSyncPayload, newClientGameToken, saveMyGuessGame } from "@/lib/guess/sync";
 
 import SignInGate from "../SignInGate";
 
@@ -93,13 +96,16 @@ function WindowTrack({ answer, guess }: { answer: number; guess: number }) {
 
 /** The game itself, on one deck for the whole visit. */
 function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
+  const auth = useOptionalAuthContext();
   const [order, setOrder] = useState<number[]>(() => bank.map((_, i) => i));
   const [position, setPosition] = useState(0);
   const [guess, setGuess] = useState(50);
   const [phase, setPhase] = useState<Phase>("guess");
   const [plays, setPlays] = useState<RodeoPlay[]>([]);
+  const [runPlays, setRunPlays] = useState<RodeoPlay[]>([]);
   const [best, setBest] = useState(0);
   const [run, setRun] = useState(0);
+  const runIdRef = useRef<string>(newClientGameToken("r"));
 
   // What the device remembers arrives after the first paint, so the server's
   // page and the browser's first page are the same page.
@@ -131,9 +137,11 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     const miss = missOf(play);
     const cardSafe = isSafe(miss);
     const nextPlays = [...plays, play];
+    const nextRunPlays = [...runPlays, play];
     const nextRun = cardSafe ? run + 1 : run;
     const nextBest = Math.max(best, nextRun);
     setPlays(nextPlays);
+    setRunPlays(nextRunPlays);
     setRun(nextRun);
     setBest(nextBest);
     setPhase("reveal");
@@ -151,11 +159,26 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
         cards_played: nextPlays.length,
         handicap: currentHandicap !== null ? Math.round(currentHandicap * 10) / 10 : miss,
       });
+      if (auth?.isAuthenticated && !auth.isLoading) {
+        const finishedRunId = runIdRef.current;
+        void saveMyGuessGame(
+          buildRodeoRunSyncPayload(nextRunPlays, run, finishedRunId, {
+            dayPt: pacificTodayPackId(),
+            source: "live",
+          }),
+          { getToken: auth.getToken },
+        ).catch(() => {});
+      }
+      setRunPlays([]);
+      runIdRef.current = newClientGameToken("r");
     }
-  }, [best, card, guess, plays, run]);
+  }, [auth, best, card, guess, plays, run, runPlays]);
 
   const next = useCallback(() => {
-    if (!safe) setRun(0);
+    if (!safe) {
+      setRun(0);
+      setRunPlays([]);
+    }
     const nextPosition = position + 1;
     if (nextPosition % order.length === 0) setOrder(dealOrder(bank.length));
     setPosition(nextPosition);
@@ -168,6 +191,8 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     const cardsPlayed = plays.length;
     clearRodeo();
     setPlays([]);
+    setRunPlays([]);
+    runIdRef.current = newClientGameToken("r");
     setBest(0);
     setRun(0);
     // Starting over while a card's answer is showing: that card is spent and
