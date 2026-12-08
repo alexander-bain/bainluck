@@ -114,7 +114,10 @@ from app.utils.futures_price_screen import (
     _unsupported_head_outcome_ids,
     _unsupported_price_candidates,
     _unsupported_price_verdicts,
+    dated_trade_points,
     load_thin_midpoint_trades,
+    project_dated_trade_market,
+    served_outcome_probability,
 )
 from app.utils.futures_categorization import correct_rate_decision_category
 from app.utils.futures_verified_title import (
@@ -2102,13 +2105,14 @@ async def browse_futures(
         # that reaches a candidate screen at all (an upper bound — the real screens
         # are narrower than the bid/ask shape counted), so 184 pay no query. The
         # reader's own page size is 20.
-        withheld, trades = await _trade_supported_market_prices(db, market)
+        withheld = await _trade_supported_market_prices(db, market)
+        trades = dated_trade_points(withheld)
         # Sort on the SERVED value, matching `get_group`. Ordering by the raw
         # column is what put a withheld stored 1.0 at rank 1 in the first place,
         # and rank 1 is the only rank this payload's consumer renders.
         sorted_outcomes = sorted(
             real_outcomes,
-            key=lambda o: _trade_supported_probability(o, withheld, trades) or 0,
+            key=lambda o: served_outcome_probability(o.id, o.current_probability, withheld) or 0,
             reverse=True,
         )
         # #4253: same drop as detail and search, and browse needs it for the same
@@ -2184,7 +2188,8 @@ async def browse_futures(
                 for field in WITHHELD_PRICE_FIELDS:
                     if field in od:
                         od[field] = None
-                od["probability"] = _trade_supported_probability(o, withheld, trades)
+                probability = served_outcome_probability(o.id, o.current_probability, withheld)
+                od["probability"] = float(probability) if probability is not None else None
             display_outcomes.append(od)
         # Drop BEFORE the `[:3]` slice, then leader-pick: demotion alone only keeps
         # a row out of a top-N slot while the list is LONGER than N (UX-P163), and
@@ -2224,7 +2229,7 @@ async def browse_futures(
             is_graded_of=lambda o: graded_by_id.get(o["id"], False),
         )
         top3 = display_outcomes[:3]
-        mark_futures_card_rows(market, top3)
+        mark_futures_card_rows(project_dated_trade_market(market, withheld), top3)
         items.append({
             "id": market.id,
             "name": market.name,
@@ -2651,10 +2656,11 @@ async def faceted_futures_search(
         # served outcome `1597367` at `1.0` here and `null` on its own detail
         # route. Slicing `[:3]` after the sort means the sort key has to know about
         # the withhold or a refused leg takes a slot it then renders empty.
-        withheld, trades = await _trade_supported_market_prices(db, market)
+        withheld = await _trade_supported_market_prices(db, market)
+        trades = dated_trade_points(withheld)
         sorted_outcomes = sorted(
             real_outcomes,
-            key=lambda o: _trade_supported_probability(o, withheld, trades) or 0,
+            key=lambda o: served_outcome_probability(o.id, o.current_probability, withheld) or 0,
             reverse=True,
         )
         top3 = []
@@ -2686,9 +2692,10 @@ async def faceted_futures_search(
                 for field in WITHHELD_PRICE_FIELDS:
                     if field in od:
                         od[field] = None
-                od["probability"] = _trade_supported_probability(o, withheld, trades)
+                probability = served_outcome_probability(o.id, o.current_probability, withheld)
+                od["probability"] = float(probability) if probability is not None else None
             top3.append(od)
-        mark_futures_card_rows(market, top3)
+        mark_futures_card_rows(project_dated_trade_market(market, withheld), top3)
         formatted.append({
             "id": market.id,
             "name": market.name,
@@ -5407,8 +5414,6 @@ def _leg_side_label(side: str, question: str) -> str:
 async def _withheld_price_outcome_ids(
     db: AsyncSession,
     market: FuturesMarket,
-    *,
-    thin_midpoint_trades: dict[int, VenuePoint | None] | None = None,
 ) -> set[int]:
     """Every outcome of this market whose served probability is refused.
 
@@ -5438,10 +5443,12 @@ async def _withheld_price_outcome_ids(
     ids = _book_refuted_outcome_ids(market)
     ids |= _empty_book_outcome_ids(market)
     ids |= futures_price_screen.zero_bid_outcome_ids(market)
-    trades = thin_midpoint_trades or {}
+    trade_read = await load_thin_midpoint_trades(db, [market])
+    trades = trade_read.points
+    ids.difference_update(trades)
     ids.update(oid for oid, price in trades.items() if price is None)
     if _unsupported_price_outcome_ids is _CANONICAL_UNSUPPORTED_PRICE_OUTCOME_IDS:
-        ids |= await _unsupported_price_outcome_ids(db, market, exclude_ids=ids)
+        ids |= await _unsupported_price_outcome_ids(db, market, exclude_ids=ids | trades.keys())
     else:
         ids |= await _unsupported_price_outcome_ids(db, market)
     if _refuted_midpoint_outcome_ids is _CANONICAL_REFUTED_MIDPOINT_OUTCOME_IDS:
@@ -5450,38 +5457,26 @@ async def _withheld_price_outcome_ids(
         ids |= await _refuted_midpoint_outcome_ids(db, market)
     # Read the remaining outcomes rather than the stored rows: the gate is a
     # fact about the column a reader is actually shown. See the arm's docstring.
-    ids |= _unlocated_in_broken_field_outcome_ids(market, ids)
+    prices = trade_read.for_market(market, ids)
+    view = project_dated_trade_market(market, prices)
+    ids |= _unlocated_in_broken_field_outcome_ids(view, ids) - trades.keys()
     # #8265, after every other arm for the same reason: its ceiling is read from
     # the legs a reader is actually shown.
-    ids |= _unsupported_head_outcome_ids(market, ids)
+    ids |= _unsupported_head_outcome_ids(view, ids) - trades.keys()
+    if trades:
+        prices.update(ids)
+        return prices
     return ids
 
 
 async def _trade_supported_market_prices(
     db: AsyncSession, market: FuturesMarket
-) -> tuple[set[int], dict[int, VenuePoint | None]]:
-    """Screen the board and carry any replacement trades to its readers."""
-    result = await load_thin_midpoint_trades(db, [market], now=datetime.now(timezone.utc))
-    if result.unavailable_market_ids:
-        raise HTTPException(status_code=503, detail="Probabilities are temporarily unavailable.")
-    trades = result.points
-    if not trades:
-        return await _withheld_price_outcome_ids(db, market), trades
-    withheld = await _withheld_price_outcome_ids(
-        db, market, thin_midpoint_trades=trades
-    )
-    return withheld, trades
-
-
-def _trade_supported_probability(
-    outcome: FuturesOutcome, withheld: set[int], trades: dict[int, VenuePoint | None]
-) -> float | None:
-    if outcome.id in withheld:
-        return None
-    if outcome.id in trades:
-        trade = trades[outcome.id]
-        return trade.probability if trade is not None else None
-    return float(outcome.current_probability) if outcome.current_probability is not None else None
+) -> set[int]:
+    """Ask for the usual refill when a served market has dated trades."""
+    prices = await _withheld_price_outcome_ids(db, market)
+    if isinstance(prices, futures_price_screen.MarketPriceScreen) and prices.refresh:
+        request_served_trade_refreshes({int(market.id): prices.refresh})
+    return prices
 
 
 @router.get("/{market_id}")
@@ -5594,9 +5589,7 @@ async def get_futures_market(
     # #6993 lifted this union into `_withheld_price_outcome_ids` so the group
     # route serves the same refusal. The composition is unchanged; it just has a
     # name now, and a second caller.
-    unsupported_price_ids, thin_midpoint_trades = await _trade_supported_market_prices(
-        db, market
-    )
+    unsupported_price_ids = await _trade_supported_market_prices(db, market)
 
     # #8011: the one reader surface that heroes a single number, so the one that
     # has to answer "is anybody still observing this board". The fleet stamp is
@@ -5621,7 +5614,6 @@ async def get_futures_market(
         # the card showed. Cached grid only; a miss keeps every leg.
         out_division_labels=(await out_legs_by_market([market])).get(market.id),
         normalize_numbers=representation != REPRESENTATION_VERIFIED_TITLE,
-        thin_midpoint_trades=thin_midpoint_trades,
     )
     if len(bookmakers) > 1 and source_breakdown:
         detail["source_breakdown"] = source_breakdown
@@ -5885,14 +5877,13 @@ def _verified_title_candidates_stmt(spec, edition: str, exclude_id: int):
 async def _verified_title_source_rows(
     db: AsyncSession, market: FuturesMarket
 ) -> list[dict]:
-    withheld, trades = await _trade_supported_market_prices(db, market)
+    withheld = await _trade_supported_market_prices(db, market)
     return _format_market_detail(
         market,
         None,
         withheld,
         fleet_newest_observation=await _fleet_newest_observation(db, market),
         normalize_numbers=False,  # blend/gate inputs remain the source probabilities
-        thin_midpoint_trades=trades,
     )["outcomes"]
 
 
@@ -6471,9 +6462,9 @@ async def _finish_verified_timeline(
         "source": market.source,
         "market_id": market.id,
     }
-    withheld, trades = await _trade_supported_market_prices(db, market)
+    withheld = await _trade_supported_market_prices(db, market)
     board = _format_market_detail(
-        market, None, withheld, normalize_numbers=False, thin_midpoint_trades=trades,
+        market, None, withheld, normalize_numbers=False,
     )
     _apply_verified_title_to_detail(board, verdict, market)
     current = {row["id"]: row for row in board["outcomes"]}
@@ -9279,7 +9270,7 @@ async def get_probability_timeline(
     # scale ruling rejected by name. On a squeezed board the line and the table
     # are therefore on different scales; the honest fix for that is the board
     # not being squeezed (#7274), not a second fiction here.
-    withheld, thin_midpoint_trades = await _chart_db_stage(
+    withheld = await _chart_db_stage(
         db, lambda: _trade_supported_market_prices(db, market)
     )
     canonical_board = {
@@ -9291,7 +9282,6 @@ async def get_probability_timeline(
             unsupported_opening_ids=await _chart_db_stage(
                 db, lambda: load_unsupported_opening_ids(db, market.outcomes, {market.id: market})
             ),
-            thin_midpoint_trades=thin_midpoint_trades,
         )["outcomes"]
     }
     charted_outcomes = [o for o in charted_outcomes if o.id in canonical_board]
@@ -10973,27 +10963,28 @@ async def get_futures_history(
         fresh_kalshi_no_bid_outcome_ids,
     )
 
-    _withheld_ids, _ = await _chart_db_stage(
+    _withheld_ids = await _chart_db_stage(
         db, lambda: _trade_supported_market_prices(db, market)
     )
+    trades = dated_trade_points(_withheld_ids)
     _stale_outcome_ids: set[int] = set()
     if getattr(market, "status", None) == "open":
         from app.utils.market_staleness import stale_observation_keys
 
         _stale_outcome_ids = stale_observation_keys(
-            (o.id, o.last_updated) for o in charted_outcomes
+            (o.id, o.last_updated) for o in charted_outcomes if o.id not in trades
         )
-        _withheld_ids = _withheld_ids | _stale_outcome_ids
+        _withheld_ids |= _stale_outcome_ids
     _no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
         market, charted_outcomes, stale_outcome_ids=_stale_outcome_ids
     )
-    _field_complete = display_field_is_complete(
+    _field_complete = not trades and display_field_is_complete(
         market,
         charted_outcomes,
         withheld_ids=_withheld_ids,
         stale_outcome_ids=_stale_outcome_ids,
     )
-    _board_uses_scaled = board_uses_scaled_display(
+    _board_uses_scaled = not trades and board_uses_scaled_display(
         market,
         charted_outcomes,
         withheld_ids=_withheld_ids,
@@ -12489,9 +12480,13 @@ def _lone_market_page_quote(
     usable = [
         outcome.id
         for outcome in outcomes
-        if outcome.id not in withheld and outcome.current_probability is not None
+        if served_outcome_probability(outcome.id, outcome.current_probability, withheld) is not None
     ]
-    if len(usable) == 1 and not _board_has_a_verdict(outcomes):
+    if (
+        len(usable) == 1
+        and usable[0] not in dated_trade_points(withheld)
+        and not _board_has_a_verdict(outcomes)
+    ):
         return usable[0]
     return None
 
@@ -12507,7 +12502,6 @@ def _format_market_detail(
     lead_leg: "str | None" = None,
     out_division_labels: "frozenset[str] | None" = None,
     normalize_numbers: bool = True,
-    thin_midpoint_trades: "dict[int, VenuePoint | None] | None" = None,
 ) -> dict:
     """Format a market for detail view with all outcomes.
 
@@ -12992,7 +12986,9 @@ def _format_market_detail(
     # `formatProbability(null)` already prints "-" (`lib/api.ts`), and both the
     # hero pick and the default sort read `probability ?? 0`, so a withheld row
     # can never be crowned leader and sinks to the bottom of the board on its own.
-    withheld = unsupported_price_outcome_ids or set()
+    price_screen = unsupported_price_outcome_ids
+    withheld = set(price_screen) if price_screen is not None else set()
+    thin_midpoint_trades = dated_trade_points(price_screen)
 
     # 🔴 #7537 — AND ONE MORE CLASS OF ROW JOINS THAT SET, FOR A REASON THE
     # RULES ABOVE STRUCTURALLY CANNOT REACH.
@@ -13052,7 +13048,7 @@ def _format_market_detail(
     stale_outcome_ids: set[int] = set()
     if _board_status == "open":
         stale_outcome_ids = stale_observation_keys(
-            (o.id, o.last_updated) for o in sorted_outcomes
+            (o.id, o.last_updated) for o in sorted_outcomes if o.id not in thin_midpoint_trades
         )
         withheld = withheld | stale_outcome_ids
 
@@ -13177,7 +13173,7 @@ def _format_market_detail(
     # come back through this line deliberately.
     if _board_status in ("open", "resolved"):
         unobserved_outcome_ids = unobserved_board_keys(
-            ((o.id, o.last_updated) for o in sorted_outcomes),
+            ((o.id, o.last_updated) for o in sorted_outcomes if o.id not in thin_midpoint_trades),
             board_touched_at=board_touched_at(market),
             fleet_newest_observation=fleet_newest_observation,
             board_has_a_verdict=_board_verdict,
@@ -13194,7 +13190,11 @@ def _format_market_detail(
     if _board_status == WITHDRAWN_STATUS:
         withheld = withheld | {o.id for o in sorted_outcomes}
 
-    lone_market_page_quote = _lone_market_page_quote(market, sorted_outcomes, withheld)
+    lone_market_page_quote = _lone_market_page_quote(
+        market, sorted_outcomes, futures_price_screen.MarketPriceScreen(
+            withheld, trades=thin_midpoint_trades
+        )
+    )
     if lone_market_page_quote is not None:
         withheld = withheld | {lone_market_page_quote}
 
@@ -13235,7 +13235,6 @@ def _format_market_detail(
         ]
 
     prices_withheld = 0
-    thin_midpoint_trades = thin_midpoint_trades or {}
     for o in outcomes:
         oid = o["id"]
         trade = thin_midpoint_trades.get(oid)
@@ -13252,7 +13251,8 @@ def _format_market_detail(
             if oid in withheld:
                 prices_withheld += 1
             elif not o.get("is_out"):
-                o["probability"] = trade.probability
+                probability = served_outcome_probability(oid, None, unsupported_price_outcome_ids)
+                o["probability"] = float(probability) if probability is not None else None
 
     # #5539: a one-winner field whose openings cannot be a distribution never
     # had an opening, and this page is where the reader meets it. `/futures/
@@ -13374,7 +13374,7 @@ def _format_market_detail(
     mark_kalshi_ask_ceilings(
         market, outcomes, source_outcomes, stale_outcome_ids=stale_outcome_ids
     )
-    field_complete = display_field_is_complete(
+    field_complete = not thin_midpoint_trades and display_field_is_complete(
         market,
         [source_outcomes[o["id"]] for o in outcomes if o["id"] in source_outcomes],
         withheld_ids=withheld,
@@ -13960,10 +13960,11 @@ async def get_group(
         # for the reason `WITHHELD_PRICE_FIELDS` states: it is the refused number
         # in another notation, and leaving it lets any consumer reconstruct
         # exactly the price this rule just refused.
-        withheld, trades = await _trade_supported_market_prices(db, m)
+        withheld = await _trade_supported_market_prices(db, m)
+        trades = dated_trade_points(withheld)
         lone_market_page_quote = _lone_market_page_quote(m, m.outcomes, withheld)
         if lone_market_page_quote is not None:
-            withheld = withheld | {lone_market_page_quote}
+            withheld.add(lone_market_page_quote)
         outcomes = []
         # Sort on the SERVED value, not the stored one. Ordering by the raw column
         # would seat a withheld leg — `1597367` is a stored 1.0 — at the top of
@@ -13972,11 +13973,15 @@ async def get_group(
         # `probability ?? 0` on the clients.
         for o in sorted(
             m.outcomes,
-            key=lambda o: -(_trade_supported_probability(o, withheld, trades) or 0),
+            key=lambda o: -(served_outcome_probability(o.id, o.current_probability, withheld) or 0),
         ):
             trade = trades.get(o.id)
-            observed_at = trade.observed_at if trade is not None else getattr(o, "last_updated", None)
-            probability = _trade_supported_probability(o, withheld, trades)
+            observed_at = (
+                trade.observed_at if trade is not None
+                else None if o.id in trades else getattr(o, "last_updated", None)
+            )
+            selected = served_outcome_probability(o.id, o.current_probability, withheld)
+            probability = float(selected) if selected is not None else None
             od = {
                 "id": o.id,
                 "name": (

@@ -151,6 +151,10 @@ async def test_dated_executions_survive_the_quote_cache_expiry(pg_session):
 
     later = NOW + timedelta(days=9)
     assert await fill.read_durable_history(pg_session, MARKET_ID, now=later) is None
+    # A v1 writer can update its quote history between the two tape reads.
+    # Its identity must leave the committed tape alone.
+    assert (await fill.publish_durable_history(pg_session, MARKET_ID, _payload()))["status"] == "ok"
+    await pg_session.commit()
     assert await fill.read_durable_history(
         pg_session, MARKET_ID, now=later, for_trade_retention=True
     ) == payload
@@ -159,6 +163,41 @@ async def test_dated_executions_survive_the_quote_cache_expiry(pg_session):
     assert banks == {MARKET_ID: payload}
     assert unavailable == set()
     assert await _timeout_now(pg_session) == "17s"
+
+
+@pytest.mark.parametrize("damaged", ["checksum", "version", "incomplete", "ahead"])
+async def test_a_fill_replaces_an_unreadable_tape_in_its_own_slot(pg_session, damaged):
+    payload = _payload()
+    payload["outcomes"][str(OUTCOME_ID)]["executions"] = []
+    assert (await fill.publish_durable_history(pg_session, MARKET_ID, payload))["status"] == "ok"
+    clock = NOW
+    if damaged == "ahead":
+        clock -= timedelta(minutes=5)
+    else:
+        change = {
+            "checksum": "checksum = 'corrupt'",
+            "version": "schema_version = 'unreadable'",
+            "incomplete": "complete = false",
+        }[damaged]
+        await pg_session.execute(text(
+            f"UPDATE durable_state_snapshots SET {change} WHERE identity = :identity"
+        ), {"identity": gmh.durable_trade_identity(MARKET_ID)})
+    await pg_session.commit()
+
+    banks, unreadable = await _read_durable_histories(pg_session, [MARKET_ID], now=clock)
+    assert banks == {}
+    assert unreadable == {MARKET_ID}
+    assert await fill.read_durable_history(
+        pg_session, MARKET_ID, now=clock, for_trade_retention=True
+    ) is None
+
+    later = NOW + timedelta(hours=3)
+    payload["attempted_at"] = payload["built_at"] = later.isoformat()
+    assert (await fill.publish_durable_history(pg_session, MARKET_ID, payload))["status"] == "ok"
+    await pg_session.commit()
+    assert await _read_durable_histories(pg_session, [MARKET_ID], now=later) == (
+        {MARKET_ID: payload}, set()
+    )
 
 
 async def test_worker_selects_three_same_venue_swings_in_the_last_48_hours(pg_session):

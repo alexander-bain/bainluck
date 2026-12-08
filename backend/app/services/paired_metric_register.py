@@ -619,6 +619,8 @@ async def load_live_paired_metric_sets(
             out_legs_by_market,
             withheld_price_outcome_ids_for_markets,
         )
+        from app.utils.futures_dated_trades import marked_trade_outcome_ids
+        from app.utils.futures_price_screen import project_dated_trade_market
 
         stmt = _verified_title_market_stmt().where(FuturesMarket.id.in_(sorted(market_ids)))
         rows = (await db.execute(stmt)).unique().scalars().all()
@@ -639,8 +641,16 @@ async def load_live_paired_metric_sets(
             and fm.mutually_exclusive is True
         ]
         displayed_fields = {}
+        to_screen = {fm.id: fm for fm in winner_markets}
+        to_screen.update({
+            fm.id: fm for fm in rows
+            if not isinstance(fm, Mapping) and marked_trade_outcome_ids(fm)
+        })
+        withheld = (
+            await withheld_price_outcome_ids_for_markets(db, list(to_screen.values()))
+            if to_screen else {}
+        )
         if winner_markets:
-            withheld = await withheld_price_outcome_ids_for_markets(db, winner_markets)
             fleet = await _fleet_newest_observation(db, *winner_markets)
             out_divisions = await out_legs_by_market(winner_markets)
             for fm in winner_markets:
@@ -660,7 +670,9 @@ async def load_live_paired_metric_sets(
             elif getattr(fm, "id", None) is not None:
                 mid = int(fm.id)
                 if mid in market_ids:
-                    serialized = serialize_futures_market_for_pairing(fm)
+                    serialized = serialize_futures_market_for_pairing(
+                        project_dated_trade_market(fm, withheld.get(mid))
+                    )
                     if (displayed := displayed_fields.get(mid)) is not None:
                         for row in serialized["outcomes"]:
                             row["detail_display"] = displayed.get(row["id"], {})

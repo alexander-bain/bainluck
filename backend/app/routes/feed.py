@@ -55,6 +55,7 @@ from app.dependencies.auth import get_optional_user
 # inside a function body, so there is no import-time cycle to break, and a lazy
 # import here would buy nothing while hiding the dependency from the reader.
 from app.routes.futures import withheld_price_outcome_ids_for_markets
+from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_market
 from app.utils.futures_verified_title import (
     SUPER_BOWL_2027_BOARD_ID,
     SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
@@ -7234,10 +7235,6 @@ async def get_feed(
                         ),
                         timeout=_futures_budget_s(),
                     )
-                    if _primary_base_capture.get("trade_history_unavailable"):
-                        _build_quality = "degraded"
-                        _degraded_reason = "saved_trade_read_failed"
-
                     # #1090: broaden recall when the post-filter pool collapses. The
                     # Open golf week + summer break strands real, open markets behind
                     # the freshness/no-movement filters that keep the feed lively
@@ -7974,6 +7971,9 @@ async def get_feed(
         )
         if trade_refresh := _primary_base_capture.get("trade_refresh_candidates"):
             payload["_trade_refresh_candidates"] = trade_refresh
+            payload["_trade_repair_market_ids"] = _primary_base_capture.get(
+                "trade_repair_market_ids", []
+            )
         _edition = payload.get(FEED_EDITION_FIELD)
 
 
@@ -9066,9 +9066,11 @@ def _finish_trade_backed_feed(payload: dict, *, refresh: bool) -> dict:
     }
     candidates = payload.get("_trade_refresh_candidates")
     if refresh and candidates:
+        eligible = set(market_ids_in_feed_payload(public_payload))
+        eligible.update(payload.get("_trade_repair_market_ids") or ())
         served = {
             market_id: candidates[str(market_id)]
-            for market_id in market_ids_in_feed_payload(public_payload)
+            for market_id in sorted(eligible)
             if str(market_id) in candidates
         }
         if served:
@@ -15811,6 +15813,8 @@ async def _score_sports_mode_futures(
 
         scored_items: list[dict] = []
     for market in markets:
+        price_screen = withheld_by_market.get(market.id)
+        market = project_dated_trade_market(market, price_screen)
         # --- Staleness/settlement filters (same as _score_futures) ---
         if market.resolution_date:
             res_dt = _utc(market.resolution_date)
@@ -15874,6 +15878,7 @@ async def _score_sports_mode_futures(
             withheld_by_market.get(market.id),
             stale_ids=_stale_ids,
         )
+        field_complete = not _field_incomplete and not dated_trade_points(price_screen)
         _had_legs = bool(sorted_outcomes)
         sorted_outcomes = _drop_withheld_price_legs(
             market, sorted_outcomes, withheld_by_market.get(market.id)
@@ -16139,7 +16144,7 @@ async def _score_sports_mode_futures(
             card_outcomes,
             market.name,
             mutually_exclusive=_market_exclusivity(market),
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             market=market,
         )
         display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
@@ -16159,7 +16164,7 @@ async def _score_sports_mode_futures(
                 }
                 for o in card_outcomes
             ],
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             now=now,
         )
 
@@ -16306,7 +16311,7 @@ async def _score_sports_mode_futures(
             card_outcomes,
             market.name,
             mutually_exclusive=_market_exclusivity(market),
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             market=market,
         )
         mark_futures_card_rows(market, top_outcomes_data)
@@ -16546,7 +16551,7 @@ async def _score_sports_mode_futures(
         _annotate_distribution_allocations(
             discover_card, card_outcomes, market.name,
             mutually_exclusive=_market_exclusivity(market),
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             market=market,
         )
 
@@ -17507,29 +17512,19 @@ async def _score_futures(
             # shared-cache MISS, so the cost is per BUILD, never per card — the
             # per-card query on `/api/feed` that decision (b) forbids.
             #
-            # Four queries at most whatever the pool size, not two per board:
-            # both database arms are `IN`-list reads keyed on a bookmaker, so
-            # `withheld_price_outcome_ids_for_markets` batches the Kalshi arm to
-            # one call and the midpoint arm to one per venue. See its docstring.
-            from app.utils.futures_price_screen import load_thin_midpoint_trades
-
-            trade_read = await load_thin_midpoint_trades(db, loaded, now=now)
-            thin_trades = trade_read.points
-            available = [
-                market for market in loaded
-                if market.id not in trade_read.unavailable_market_ids
-            ]
-            withheld = await withheld_price_outcome_ids_for_markets(
-                db, available,
-                **({"thin_midpoint_trades": thin_trades} if thin_trades else {}),
-            )
-            plain_rows = _futures_snapshot.to_plain(
-                available, withheld_by_market=withheld, thin_midpoint_trades=thin_trades
-            )
-            if trade_read.unavailable_market_ids:
-                plain_rows["trade_history_unavailable"] = True
-            if trade_read.refresh_candidates:
-                plain_rows["trade_refresh_candidates"] = trade_read.refresh_candidates
+            withheld = await withheld_price_outcome_ids_for_markets(db, loaded)
+            plain_rows = _futures_snapshot.to_plain(loaded, withheld_by_market=withheld)
+            trade_screens = {
+                mid: screen for mid, screen in withheld.items()
+                if getattr(screen, "refresh", None)
+            }
+            if trade_screens:
+                plain_rows["trade_refresh_candidates"] = {
+                    str(mid): screen.refresh for mid, screen in trade_screens.items()
+                }
+                plain_rows["trade_repair_market_ids"] = sorted(
+                    mid for mid, screen in trade_screens.items() if screen.needs_repair
+                )
             outcome_rows = [
                 outcome
                 for market in loaded
@@ -17548,7 +17543,6 @@ async def _score_futures(
             _snapshot_key,
             _build_market_rows,
             max_age_s=_pic.shared_build_ttl_s("market_load"),
-            publish_if=lambda rows: not rows.get("trade_history_unavailable"),
         )
         # A payload this build cannot read is a MISS, never an empty feed: an
         # unreadable shape must send us back through the builder, not report
@@ -17583,8 +17577,8 @@ async def _score_futures(
         if capture_base is not None:
             capture_base["markets"] = markets
             capture_base["curator_ids"] = set(external_curator_recall_ids)
-            capture_base["trade_history_unavailable"] = _snapshot_payload.get(
-                "trade_history_unavailable", False
+            capture_base["trade_repair_market_ids"] = _snapshot_payload.get(
+                "trade_repair_market_ids", []
             )
             capture_base["trade_refresh_candidates"] = _snapshot_payload.get(
                 "trade_refresh_candidates"
@@ -17920,6 +17914,9 @@ async def _score_futures(
             _field_incomplete = _field_has_withheld_legs(
                 market, sorted_outcomes, stale_ids=_stale_ids
             )
+            field_complete = not _field_incomplete and not getattr(
+                market, "has_dated_trade_prices", False
+            )
             _had_legs = bool(sorted_outcomes)
             sorted_outcomes = _drop_withheld_price_legs(market, sorted_outcomes)
             # #7586: the page refuses every leg, so there is no card to serve.
@@ -18076,7 +18073,7 @@ async def _score_futures(
                 card_outcomes,
                 market.name,
                 mutually_exclusive=_market_exclusivity(market),
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 market=market,
             )
             display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
@@ -18096,7 +18093,7 @@ async def _score_futures(
                     }
                     for o in card_outcomes
                 ],
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 now=now,
             )
 
@@ -18349,7 +18346,7 @@ async def _score_futures(
                 card_outcomes,
                 market.name,
                 mutually_exclusive=_market_exclusivity(market),
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 market=market,
             )
             mark_futures_card_rows(market, top_outcomes_data)
@@ -18929,7 +18926,7 @@ async def _score_futures(
             _annotate_distribution_allocations(
                 discover_card, card_outcomes, market.name,
                 mutually_exclusive=_market_exclusivity(market),
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 market=market,
             )
 

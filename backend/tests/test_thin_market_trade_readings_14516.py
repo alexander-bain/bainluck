@@ -1,10 +1,15 @@
 """The reported December 2027 comb must keep real moves and drop midpoint swings."""
 
 import asyncio
+import ast
 import json
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from importlib import import_module
+from inspect import getsource
+from textwrap import dedent
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -39,7 +44,13 @@ from tests.test_futures_page_and_chart_withheld_parity_14017 import (
     _Session,
     _snap,
 )
-from tests.test_futures_verified_title_9387 import _at as freeze_time
+from tests.test_futures_verified_title_9387 import _at, patch_attr
+
+
+@contextmanager
+def freeze_time(instant):
+    with _at(instant), patch_attr(futures_price_screen, "datetime", futures.datetime):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -178,17 +189,13 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age,
     assert trade_read.unavailable_market_ids == set()
     trades = trade_read.points
     assert trades == {1: trade if shown else None, 2: None}
-    withheld = await futures_price_screen.withheld_price_outcome_ids_for_markets(
-        None, [market], thin_midpoint_trades=trades
-    )
+    with freeze_time(observed):
+        withheld = await futures_price_screen.withheld_price_outcome_ids_for_markets(None, [market])
     detail = futures._format_market_detail(
         market,
         unsupported_price_outcome_ids=withheld[market.id],
-        thin_midpoint_trades=trades,
     )
-    through_wire = futures_market_snapshot.to_plain(
-        [market], withheld, thin_midpoint_trades=trades
-    )
+    through_wire = futures_market_snapshot.to_plain([market], withheld)
     (card_market,) = futures_market_snapshot.from_plain(through_wire)
     detail_rows = {row["id"]: row for row in detail["outcomes"]}
     if shown:
@@ -220,6 +227,222 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age,
     assert native_quotes[1].probability == (0.23 if shown else None)
     assert native_quotes[1].observed_at == (executed if shown else None)
     assert native_quotes[2].probability is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recent", [True, False])
+async def test_discover_refresh_search_and_rodeo_agree_on_the_same_marked_leg(
+    monkeypatch, recent
+):
+    from app.models.models import FuturesMarket, GuessRodeoCard
+    from app.routes import events, feed_prices, guess
+    from app.utils import guess_rodeo_bank
+    from tests.test_guess_rodeo_bank_and_route_14919 import _make_session, _profile, _seed_market
+
+    now = futures.datetime.now(timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        oid = _seed_market(
+            sync_db, market_id=127, name="Will Juniper Vale release an album?",
+            probability=0.61, no_probability=0.39, metadata=_profile("entertainment"),
+            last_updated=now, source="polymarket", external_id="0x1234",
+            resolution_date=now + timedelta(days=90),
+        ).id
+        card = GuessRodeoCard(
+            id=1270, market_id=127, outcome_id=oid, topic="Screen and music",
+            prompt="Juniper Vale will release an album",
+            sub="The artist last released an album in 2023.",
+            tags={"source": guess_rodeo_bank.DAILY_STOCK_TAG_SOURCE},
+            active=True, version=1,
+        )
+        sync_db.add(card)
+        sync_db.commit()
+        market = sync_db.get(FuturesMarket, 127)
+        # Both sides are marked so an expired tape clears an already visible card.
+        for outcome in market.outcomes:
+            outcome.external_id = f"0x1234_{outcome.name.lower()}"
+        stamp = now - timedelta(hours=2 if recent else 49)
+        _stub_polymarket_bank(
+            monkeypatch, market, [VenuePoint(stamp, 0.23, tier=TRADE_EXECUTION_TIER)],
+            built_at=now, trade_ids=tuple(o.id for o in market.outcomes),
+        )
+        # The venue bank is the only I/O under test. Keep the branch's usual
+        # scorers and card formatters on all three reader paths.
+        monkeypatch.setattr(futures, "request_served_trade_refreshes", Mock())
+        monkeypatch.setattr(feed, "_query_canonical_source_counts", AsyncMock(return_value=({}, {})))
+        monkeypatch.setattr(feed, "_team_names_by_id", AsyncMock(return_value={}))
+        from tests.test_feed_price_cards_9515 import result
+
+        refresh_db = AsyncMock()
+        refresh_db.execute.return_value = result([market])
+        leaves, dispositions = await feed_prices._market_cards(refresh_db, [market.id], now)
+        retained = await events._batch_search_withheld_prices(db, [market])
+        search = events._format_futures_for_search(market, retained[market.id])
+        with patch_attr(guess_rodeo_bank, "datetime", futures.datetime):
+            rodeo = await guess.get_guess_rodeo_cards(Response(), limit=120, include_all=True, db=db)
+
+        def displayed(rows):
+            probability = next((o["probability"] for o in rows if o["id"] == oid), None)
+            return float(probability) if probability is not None else None
+
+        assert displayed(leaves[0]["data"]["top_outcomes"]) == (0.23 if recent else None)
+        assert displayed(search["top_outcomes"]) == (0.23 if recent else None)
+        if recent:
+            assert dispositions[f"futures-{market.id}"] in {"updated", "withheld"}
+            projected = next(o for o in leaves[0]["data"]["top_outcomes"] if o["id"] == oid)
+            assert projected["price_observed_at"] == stamp.isoformat()
+            assert projected["price_revision_at"] == now.isoformat()
+            assert rodeo["cards"][0]["answer"] == 23
+        else:
+            assert dispositions[f"futures-{market.id}"] == "withheld"
+            assert rodeo.status_code == 503
+    finally:
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_tape_keeps_other_markets_and_a_refill_restores_its_price(
+    monkeypatch, caplog,
+):
+    from fastapi import FastAPI
+    from app.services.database import get_db
+    from tests.test_futures_browse_faceted_withhold_6993 import _BrowseDB, _FacetedDB, _market
+    from tests.test_feed_price_cards_9515 import result
+
+    now = futures.datetime.now(timezone.utc)
+    bad, healthy = _market(), _market()
+    bad.source = "polymarket"
+    healthy.id += 1
+    healthy.source = "polymarket"
+    for market in (bad, healthy):
+        market.group_id = "test-board"
+        market.group_type = "field"
+        market.group_position = 0
+        market.canonical_market_key = f"test-{market.id}"
+        market.commence_time = None
+        for index, outcome in enumerate(market.outcomes):
+            outcome.id = market.id * 100 + index
+            outcome.external_id = f"0x{market.id:x}-{index}_yes"
+            outcome.last_updated = now
+            outcome.current_probability = Decimal("0.4")
+            outcome.current_yes_bid = Decimal("0.39")
+            outcome.current_yes_ask = Decimal("0.41")
+    marked = bad.outcomes[0]
+    bad.market_metadata = {TRADE_OUTCOMES: {str(marked.id): marked.external_id}}
+    saved = {}
+
+    async def read(_db, ids, *, now):
+        assert ids == [bad.id]
+        return saved, set() if saved else {bad.id}
+
+    monkeypatch.setattr(futures_price_screen, "_read_durable_histories", read)
+    refill = Mock()
+    monkeypatch.setattr(futures, "request_served_trade_refreshes", refill)
+    rows = [bad, healthy]
+    group_db = AsyncMock()
+    group_db.execute.return_value = result(rows)
+
+    async def get_test_db(request: Request):
+        if request.url.path.endswith("/browse"):
+            yield _BrowseDB(rows)
+        elif request.url.path.endswith("/faceted"):
+            yield _FacetedDB(rows)
+        else:
+            yield group_db
+
+    app = FastAPI()
+    app.include_router(futures.router, prefix="/futures")
+    app.dependency_overrides[get_db] = get_test_db
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+        for path, key in (("/browse", "items"), ("/faceted", "markets"), ("/groups/test-board", "markets")):
+            reply = await http.get(f"/futures{path}")
+            assert reply.status_code == 200, reply.text
+            markets = {m["id"]: m for m in reply.json()[key]}
+            assert {bad.id, healthy.id} <= markets.keys()
+            prices = markets[bad.id].get("top_outcomes", markets[bad.id].get("outcomes"))
+            assert all(o["probability"] is None for o in prices if o["id"] == marked.id)
+        assert f"unreadable history for market {bad.id}" in caplog.text
+        refill.assert_any_call({bad.id: ("polymarket", marked.external_id, None)})
+
+        good = VenuePoint(now - timedelta(minutes=1), 0.47, tier=TRADE_EXECUTION_TIER)
+        saved[bad.id] = build_payload(
+            bad, {marked.id: {
+                "contract": polymarket_contract(marked, token_id="123", resolved_via="fixture"),
+                "points": [good],
+            }}, now=now, stats={}, degraded=False
+        )
+        reply = await http.get("/futures/groups/test-board", params={"fresh": "true"})
+        assert reply.status_code == 200
+        outcomes = {
+            o["id"]: o for m in reply.json()["markets"] for o in m["outcomes"]
+        }
+        assert outcomes[marked.id]["probability"] == 0.47
+        assert outcomes[marked.id]["observed_at"] == good.observed_at.isoformat()
+
+
+@pytest.mark.parametrize(
+    "module_name, reader, price_reader",
+    [
+        ("routes.futures", "browse_futures", "served_outcome_probability"),
+        ("routes.futures", "faceted_futures_search", "served_outcome_probability"),
+        ("routes.futures", "get_group", "served_outcome_probability"),
+        ("routes.futures", "_format_market_detail", "served_outcome_probability"),
+        ("routes.futures", "_withheld_price_outcome_ids", "load_thin_midpoint_trades"),
+        ("routes.feed_prices", "_market_cards", "to_plain"),
+        ("utils.futures_market_snapshot", "to_plain", "project_dated_trade_outcome"),
+        ("routes.feed", "_score_sports_mode_futures", "project_dated_trade_market"),
+        ("routes.events", "_build_search_top_outcomes", "project_dated_trade_market"),
+        ("routes.events", "_build_related_futures", "served_outcome_probability"),
+        ("routes.user", "_team_outcome_prices", "project_dated_trade_outcome"),
+        ("routes.user", "_query_team_futures", "project_dated_trade_outcome"),
+        ("routes.containers", "_hydrate_market_cards", "_format_futures_for_search"),
+        ("routes.entertainment", "_market_row", "project_dated_trade_market"),
+        ("routes.league_futures", "_serialize_outcomes", "project_dated_trade_outcome"),
+        ("routes.prop_families", "_withhold_refused_prices", "served_outcome_probability"),
+        ("utils.discover_bundles", "produce_nfl_division_roundup", "project_dated_trade_market"),
+        ("utils.container_machinery", "_load_snapshot_from_db", "_format_market_detail"),
+        ("utils.same_deadline_board", "_load_markets_from_db", "project_dated_trade_market"),
+        ("utils.sibling_family", "_load_markets_from_db", "project_dated_trade_market"),
+        ("utils.field_band", "_load_markets_from_db", "project_dated_trade_market"),
+        ("utils.field_leaders", "_load_field_leaders_from_db", "project_dated_trade_market"),
+        ("utils.register_closest", "produce_register_closest", "project_dated_trade_market"),
+        ("utils.yardstick_pair", "_load_markets_from_db", "project_dated_trade_market"),
+        ("services.midterms_collection", "load_midterms_cards", "project_dated_trade_market"),
+        ("services.paired_metric_register", "load_live_paired_metric_sets", "project_dated_trade_market"),
+        ("utils.event_awards", "AwardsEventAdapter.build_event", "project_dated_trade_market"),
+        ("utils.guess_rodeo_bank", "_market_route_outcome_percents", "_format_market_detail"),
+        ("utils.guess_rodeo_history", "_build_market_outcome_series", "dated_trade_points"),
+        ("utils.futures_price_screen", "project_dated_trade_outcome", "served_outcome_probability"),
+        ("utils.futures_price_screen", "withheld_price_outcome_ids_for_markets", "load_thin_midpoint_trades"),
+    ],
+)
+def test_readers_take_trade_prices_through_the_shared_screen(module_name, reader, price_reader):
+    target = import_module(f"app.{module_name}")
+    for name in reader.split("."):
+        target = getattr(target, name)
+    calls = [
+        node.func for node in ast.walk(ast.parse(dedent(getsource(target))))
+        if isinstance(node, ast.Call)
+    ]
+    assert any(isinstance(fn, ast.Name) and fn.id == price_reader for fn in calls)
+
+
+def test_rodeo_history_uses_execution_times_and_ignores_the_marked_quote():
+    from app.utils.guess_rodeo_history import _build_market_outcome_series
+
+    now = futures.datetime.now(timezone.utc)
+    stamp = now - timedelta(hours=4)
+    execution = VenuePoint(stamp, 0.23, tier=TRADE_EXECUTION_TIER)
+    screened = futures_price_screen.MarketPriceScreen(
+        trades={1: execution}, history={1: (execution,)}
+    )
+    market = _market([_outcome(1, "Yes", 0.64)], source="polymarket")
+    quote = _snap(1, stamp + timedelta(hours=2), 0.64, bookmaker="polymarket")
+    series = _build_market_outcome_series(
+        market, [quote], [1], market_withheld_ids=screened, now=now,
+        window_start=now - timedelta(days=2), bucket_seconds=3600,
+    )
+    assert series == {1: [(stamp, 0.23, 23)]}
 
 
 @pytest.mark.asyncio
@@ -317,10 +540,10 @@ async def test_exact_polymarket_condition_uses_one_tape_and_inverts_only_its_par
     }
     at = datetime(2026, 12, 4, 4, 18, 25, tzinfo=timezone.utc)
     fill = {
-        "conditionId": condition,
-        "asset": no_token,
+        "condition_id": condition,
+        "token_id": no_token,
         "timestamp": int(at.timestamp()),
-        "transactionHash": "observed-fill",
+        "transaction_hash": "observed-fill",
         "price": 0.41,
         "size": 2.85,
     }
@@ -329,8 +552,8 @@ async def test_exact_polymarket_condition_uses_one_tape_and_inverts_only_its_par
             return_value=[
                 fill,
                 dict(fill),
-                dict(fill, conditionId="some-other-condition"),
-                dict(fill, asset="unproved-token"),
+                dict(fill, condition_id="some-other-condition"),
+                dict(fill, token_id="unproved-token"),
                 dict(fill, timestamp=None),
             ]
         )
@@ -409,20 +632,21 @@ async def test_failed_tape_refresh_carries_saved_executions_without_a_quote_fall
     }
     monkeypatch.setattr("app.tasks.futures_chart_series_fill.REQUEST_PAUSE_SECONDS", 0)
     trade = {
-        "conditionId": condition,
-        "asset": "222",
+        "condition_id": condition,
+        "token_id": "222",
         "timestamp": int(now.timestamp()) - 35,
-        "transactionHash": "observed-fill",
+        "transaction_hash": "observed-fill",
         "price": 0.41,
         "size": 2.85,
     }
-    url = httpx.Request("GET", "https://data-api.polymarket.com/trades")
+    url = httpx.Request("GET", "https://data-api.polymarket.com/v2/trades")
     gone = httpx.HTTPStatusError(
         "gone", request=url, response=httpx.Response(410, request=url)
     )
+    unparseable = [dict(trade, token_id=None)]
     service = SimpleNamespace(
         get_prices_history=AsyncMock(return_value=[]),
-        get_market_trades=AsyncMock(side_effect=[[trade], gone, gone]),
+        get_market_trades=AsyncMock(side_effect=[[trade], gone, unparseable, []]),
     )
     first = await generic_market_history_fill.build_generic_history(
         None, market, polymarket_service=service, now=now, trade_outcome_ids={1}
@@ -439,10 +663,21 @@ async def test_failed_tape_refresh_carries_saved_executions_without_a_quote_fall
     assert restored["stats"]["trade_errors"] == 1
     assert restored["outcomes"]["1"][EXECUTIONS] == first["outcomes"]["1"][EXECUTIONS]
     assert restored["outcomes"]["1"]["points"] == first["outcomes"]["1"]["points"]
+    confirmed: set[int] = set()
     cold = await generic_market_history_fill.build_generic_history(
-        None, market, polymarket_service=service, now=later, trade_outcome_ids={1}
+        None, market, polymarket_service=service, now=later, trade_outcome_ids={1},
+        confirmed_trade_outcomes=confirmed,
     )
     assert cold["outcomes"] == {}
+    assert cold["stats"]["trade_errors"] == 1
+    assert confirmed == set()
+
+    empty = await generic_market_history_fill.build_generic_history(
+        None, market, polymarket_service=service, now=later, trade_outcome_ids={1},
+        confirmed_trade_outcomes=confirmed,
+    )
+    assert empty["outcomes"]["1"][EXECUTIONS] == []
+    assert confirmed == {1}
 
 
 def test_chart_discards_snapshot_prices_without_an_execution_time():

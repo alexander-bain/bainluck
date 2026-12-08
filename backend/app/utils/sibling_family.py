@@ -1977,6 +1977,7 @@ async def _load_markets_from_db(
 
     from app.models import FuturesMarket
     from app.routes.futures import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import project_dated_trade_market
 
     clean_group_id = str(group_id).strip() if group_id else None
     clean_title_ilike = str(title_ilike).strip() if title_ilike else None
@@ -2074,6 +2075,7 @@ async def _load_markets_from_db(
         ):
             continue
 
+        m = project_dated_trade_market(m, withheld.get(mid))
         outcomes_list = []
         for o in getattr(m, "outcomes", None) or ():
             outcome = {

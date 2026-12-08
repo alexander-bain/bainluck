@@ -695,14 +695,15 @@ class PolymarketAPIService:
     async def get_market_trades(self, condition_id: str) -> list[dict]:
         """One bounded page of dated fills for an exact condition."""
         response = await self.gamma_client.get(
-            f"{self.DATA_BASE_URL}/trades",
-            params={"market": condition_id, "limit": 100, "takerOnly": "true"},
+            f"{self.DATA_BASE_URL}/v2/trades",
+            params={"condition": condition_id, "limit": 100},
             timeout=8.0,
         )
         response.raise_for_status()
-        trades = response.json()
+        payload = response.json()
+        trades = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(trades, list):
-            raise ValueError("Polymarket trade response was not a list")
+            raise ValueError("Polymarket v2 trade response is missing its data list")
         return trades
 
     async def get_prices_history(

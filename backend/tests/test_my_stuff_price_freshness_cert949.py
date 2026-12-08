@@ -411,7 +411,7 @@ class TestTheSnapshotCarriesIt:
             len(fms.OUTCOME_ROW_COLUMNS),
             len(fms.SPORT_COLUMNS),
         )
-        assert shape == (10, 34, 13, 2), (
+        assert shape == (11, 35, 13, 2), (
             "the snapshot wire shape changed. Bump `SNAPSHOT_SCHEMA_VERSION` "
             "(it is part of the shared cache key, so the bump is what stops this "
             "build reading a predecessor's rows) and update this tuple."
@@ -729,10 +729,7 @@ class TestTheCallSiteReadsTheDerivedStamp:
         """
         source = self._source()
         assert "loaded = result.scalars().unique().all()" in source
-        # Failed trade-bank reads remove affected markets from the hydrated
-        # list. The freshness fold still uses the rows already in memory.
-        assert "market for market in loaded\n" in source
-        assert "_futures_snapshot.to_plain(\n                available," in source
+        assert "_futures_snapshot.to_plain(loaded, withheld_by_market=withheld)" in source
         # Code lines only — the call site's own comment names the statement it
         # rejected, and a scan that counted the comment could never pass.
         code = "\n".join(

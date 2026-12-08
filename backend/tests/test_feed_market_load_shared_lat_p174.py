@@ -62,20 +62,25 @@ from app.utils import futures_market_snapshot as fms
 
 
 @pytest.mark.asyncio
-async def test_a_failed_saved_trade_read_is_retried_instead_of_shared(
+async def test_a_persistently_unreadable_trade_bank_keeps_the_shared_feed_warm(
     two_principal_client, market_load_counter, monkeypatch
 ):
     from app.routes import futures
-    from app.utils import futures_price_screen
+    from app.services import generic_market_history_cache
+    from app.utils.durable_state import EnvelopeRead
     from app.utils.futures_dated_trades import TRADE_OUTCOMES
+    from app.utils.generic_market_history import durable_trade_identity
 
     counts, markets = market_load_counter
     market = markets[0]
     outcome = market.outcomes[0]
     market.market_metadata[TRADE_OUTCOMES] = {str(outcome.id): outcome.external_id}
-    reads = AsyncMock(side_effect=[TimeoutError("saved trade read"), {}])
-    monkeypatch.setattr(futures_price_screen, "read_snapshots", reads)
-    monkeypatch.setattr(futures, "request_served_trade_refreshes", MagicMock())
+    reads = AsyncMock(return_value={
+        durable_trade_identity(market.id): EnvelopeRead("checksum_mismatch", "durable")
+    })
+    monkeypatch.setattr(generic_market_history_cache, "read_snapshots", reads)
+    refill = MagicMock()
+    monkeypatch.setattr(futures, "request_served_trade_refreshes", refill)
 
     async def get_feed(principal):
         result = await two_principal_client.get(
@@ -87,19 +92,17 @@ async def test_a_failed_saved_trade_read_is_retried_instead_of_shared(
         return body
 
     partial = await get_feed("trade-read-principal-a")
-    assert partial["build_quality"] == "degraded"
-    assert partial["degraded_reason"] == "saved_trade_read_failed"
+    assert partial.get("build_quality", "complete") == "complete"
     assert counts["selects"] == 1
+    assert reads.await_count == 1
+    refill.assert_called_with({
+        market.id: (market.source, outcome.external_id, None)
+    })
 
-    recovered = await get_feed("trade-read-principal-b")
-    assert recovered.get("build_quality", "complete") == "complete"
-    assert reads.await_count == 2
-    assert counts["selects"] == 2
-
-    shared = await get_feed("trade-read-principal-c")
+    shared = await get_feed("trade-read-principal-b")
     assert shared.get("build_quality", "complete") == "complete"
-    assert reads.await_count == 2
-    assert counts["selects"] == 2
+    assert reads.await_count == 1
+    assert counts["selects"] == 1
 
 
 # --------------------------------------------------------------------------

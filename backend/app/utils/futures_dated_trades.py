@@ -88,15 +88,16 @@ def polymarket_trades(
     """Only the exact condition and tokens proved by the venue are admitted."""
     trades = []
     for row in rows:
-        if not isinstance(row, Mapping) or row.get("conditionId") != condition:
+        if not isinstance(row, Mapping) or row.get("condition_id") != condition:
             continue
-        asset = str(row.get("asset") or "")
+        asset = str(row.get("token_id") or "")
         if not asset or asset not in (token, peer):
             continue
-        transaction = row.get("transactionHash")
+        transaction = row.get("transaction_hash")
         if not isinstance(transaction, str) or not transaction:
             continue
-        at = _epoch_time(row.get("timestamp"))
+        stamp = row.get("timestamp")
+        at = _epoch_time(stamp) or _time(stamp)
         price, size = row.get("price"), row.get("size")
         key = f"pm:{transaction}:{asset}:{at}:{price}:{size}"
         trade = _trade(key, at, price, size, invert=asset == peer)

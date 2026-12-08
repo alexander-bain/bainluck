@@ -124,6 +124,19 @@ def durable_identity(market_id: int) -> str:
     return f"generic-history:{int(market_id)}"
 
 
+def durable_trade_identity(market_id: int) -> str:
+    """A tape lives under a stable identity the quote-only worker cannot write."""
+    return f"{durable_identity(market_id)}:executions"
+
+
+def payload_has_trade_tape(payload: dict | None) -> bool:
+    outcomes = payload.get("outcomes") if isinstance(payload, dict) else None
+    return isinstance(outcomes, dict) and any(
+        isinstance(entry, dict) and isinstance(entry.get("executions"), list)
+        for entry in outcomes.values()
+    )
+
+
 def claim_key(market_id: int) -> str:
     return f"futures:generic-history-claim:{CACHE_VERSION}:{int(market_id)}"
 
@@ -330,8 +343,8 @@ def build_payload(
     outcomes: dict[str, dict] = {}
     for outcome_id, entry in entries.items():
         points: Sequence[VenuePoint] = entry.get("points") or []
-        executions = entry.get("executions") or []
-        if not points and not executions:
+        executions = entry.get("executions")
+        if not points and executions is None:
             continue
         item = {
             "outcome_id": int(outcome_id),
@@ -339,7 +352,7 @@ def build_payload(
             "points": [p.as_row() for p in points],
             "observed_through": points[-1].observed_at.isoformat() if points else None,
         }
-        if executions:
+        if executions is not None:
             item["executions"] = [trade.as_row() for trade in executions]
         outcomes[str(int(outcome_id))] = item
     status = "degraded" if degraded else ("ok" if any(e["points"] for e in outcomes.values()) else "empty")

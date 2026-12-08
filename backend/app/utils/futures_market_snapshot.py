@@ -66,10 +66,9 @@ that needs a live row fails a test instead of a request.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import Decimal
 from typing import Any, Iterable, Sequence
 
-from app.utils.generic_market_history import VenuePoint
+from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_outcome
 
 #: Columns loaded for `FuturesMarket` on the Discover futures candidate query.
 #:
@@ -402,6 +401,7 @@ DERIVED_MARKET_COLUMNS: tuple[str, ...] = (
     # stored price last moved. `None` = no leg has a stamp, "we do not know",
     # which the not-trading rule reads as trading (it never refuses on unknown).
     "price_changed_at",
+    "has_dated_trade_prices",
 )
 
 #: The full positional market row on the wire: loaded columns, then derived ones.
@@ -482,7 +482,8 @@ SPORT_COLUMNS: tuple[str, ...] = ("key", "name")
 # Older cache entries cannot prove that complete normalized comparison.
 # v10 (ruling 188, #11937): `price_changed_at` joins `DERIVED_MARKET_COLUMNS`,
 # so a v9 row is one value short and must never be decoded as a v10 one.
-SNAPSHOT_SCHEMA_VERSION = 10
+# v11 carries the pricing basis so the feed does not rescale a dated fill.
+SNAPSHOT_SCHEMA_VERSION = 11
 
 
 class _Snapshot:
@@ -1917,8 +1918,6 @@ def _withheld_ids_row(
 def to_plain(
     markets: Iterable[Any],
     withheld_by_market: dict[int, set[int]] | None = None,
-    *,
-    thin_midpoint_trades: dict[int, VenuePoint | None] | None = None,
 ) -> dict[str, Any]:
     """Convert hydrated ORM markets into the shareable plain-data artifact.
 
@@ -1953,7 +1952,6 @@ def to_plain(
     # `KeyError` guard keeps covering every name — #7632's column is folded from
     # the market's id rather than from its outcome rows, and a second producer
     # mapping for that one case would be a second place to forget a column.
-    thin_midpoint_trades = thin_midpoint_trades or {}
     producers = {
         "price_polled_at": lambda market, outcomes: _price_polled_at(outcomes),
         "opening_baseline_at": lambda market, outcomes: _opening_baseline_at(
@@ -1963,6 +1961,9 @@ def to_plain(
             market, withheld_by_market
         ),
         "price_changed_at": lambda market, outcomes: latest_price_change(outcomes),
+        "has_dated_trade_prices": lambda market, outcomes: bool(
+            dated_trade_points((withheld_by_market or {}).get(market.__dict__.get("id")))
+        ),
     }
     # Same rule, one level down (#5809): keyed by NAME so a derived outcome
     # column added to the tuple without a producer here is a `KeyError` on the
@@ -2012,24 +2013,10 @@ def to_plain(
             market_row[_MARKET_METADATA_COLUMN_INDEX] = folded_meta
         outcome_rows = []
         withheld = (withheld_by_market or {}).get(market.__dict__.get("id"), ())
-        for outcome in outcomes:
+        for raw_outcome in outcomes:
+            outcome = project_dated_trade_outcome(raw_outcome, withheld)
             values = _row(outcome, OUTCOME_COLUMNS)
             derived = [outcome_producers[name](outcome) for name in DERIVED_OUTCOME_COLUMNS]
-            if thin_midpoint_trades and outcome.id in thin_midpoint_trades:
-                trade = thin_midpoint_trades[outcome.id] if outcome.id not in withheld else None
-                values[OUTCOME_COLUMNS.index("current_probability")] = (
-                    Decimal(str(trade.probability)) if trade is not None else None
-                )
-                values[OUTCOME_COLUMNS.index("probability_change_24h")] = None
-                values[OUTCOME_COLUMNS.index("opening_probability")] = None
-                derived[DERIVED_OUTCOME_COLUMNS.index("price_observed_epoch")] = (
-                    int(trade.observed_at.timestamp()) if trade is not None else None
-                )
-                if trade is not None:
-                    # These book bounds judge the discarded midpoint. The
-                    # trade already passed the book's own refutation test.
-                    values[OUTCOME_COLUMNS.index("current_yes_bid")] = None
-                    values[OUTCOME_COLUMNS.index("current_yes_ask")] = None
             outcome_rows.append(values + derived)
         rows.append(
             [
