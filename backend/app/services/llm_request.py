@@ -507,8 +507,8 @@ def _merge_stream_delta_usage(response: Any, last_delta_usage: Any) -> None:
     if final_usage is None:
         try:
             setattr(response, "usage", last_delta_usage)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("llm_stream_usage_carry_failed key=usage err=%s", type(exc).__name__)
         return
     extra_items: dict[str, Any] = {}
     if isinstance(last_delta_usage, dict):
@@ -529,8 +529,8 @@ def _merge_stream_delta_usage(response: Any, last_delta_usage: Any) -> None:
         elif key == "iterations" or getattr(final_usage, key, None) is None:
             try:
                 setattr(final_usage, key, val)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("llm_stream_usage_carry_failed key=%s err=%s", key, type(exc).__name__)
 
 
 def complete_chat_detailed(

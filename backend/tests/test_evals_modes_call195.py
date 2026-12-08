@@ -947,7 +947,7 @@ def test_call205_default_writer_high_to_medium_and_levels_keeps_five():
     assert (STRONGEST_MODEL, "high") in levels_efforts_seen
 
 
-def test_call209_stream_preserves_message_delta_advisor_usage_and_settle(monkeypatch):
+def test_call209_stream_preserves_message_delta_advisor_usage_and_settle(monkeypatch, caplog):
     import anthropic
     from app.services.llm_models import MODELS, extract_advisor_iteration_tokens
     from app.utils.guess_daily_writer import _anthropic_http_lib
@@ -1082,3 +1082,27 @@ def test_call209_stream_preserves_message_delta_advisor_usage_and_settle(monkeyp
     assert adv_rows[0]["advisor_input_tokens"] == 220
     assert adv_rows[0]["advisor_output_tokens"] == 90
     assert "advisor_in=220 advisor_out=90" in out
+
+    # 3) If setting usage or an extra key fails, emit explicit warning instead of silently dropping it.
+    from app.services.llm_request import _merge_stream_delta_usage
+
+    class _FrozenUsage:
+        iterations = None
+
+        def __setattr__(self, name: str, value: object) -> None:
+            raise AttributeError("immutable usage")
+
+    class _FrozenResponse:
+        usage = None
+
+        def __setattr__(self, name: str, value: object) -> None:
+            raise AttributeError("immutable response")
+
+    delta_usage = {"iterations": [{"type": "advisor_message", "input_tokens": 220, "output_tokens": 90}]}
+    with caplog.at_level("WARNING", logger="app.services.llm_request"):
+        _merge_stream_delta_usage(SimpleNamespace(usage=_FrozenUsage()), delta_usage)
+        _merge_stream_delta_usage(_FrozenResponse(), delta_usage)
+
+    warnings = [r.getMessage() for r in caplog.records if "llm_stream_usage_carry_failed" in r.getMessage()]
+    assert any("key=iterations err=AttributeError" in w for w in warnings)
+    assert any("key=usage err=AttributeError" in w for w in warnings)
