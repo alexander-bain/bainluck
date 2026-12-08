@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from app.routes.futures import _format_market_detail
 from app.utils.ladder_monotonicity import DEC, cumulative_outcome_ladder
 
@@ -203,7 +205,7 @@ def test_58835740_ordered_by_threshold_and_flags_inversion():
     assert detail["ladder_treatment_refused"] is True
 
 
-def test_58834102_decided_rung_has_no_live_number_and_old_unpriced_rung_dropped():
+def test_58834102_decided_rung_keeps_price_and_old_unpriced_rung_dropped():
     now = datetime.now(timezone.utc)
     outcomes = [
         _make_outcome(
@@ -250,13 +252,11 @@ def test_58834102_decided_rung_has_no_live_number_and_old_unpriced_rung_dropped(
     won_rung = detail["outcomes"][0]
     assert won_rung["is_winner"] is True
     assert won_rung["resolution_source"] == "api_settlement"
-    assert won_rung["probability"] is None
-    assert won_rung["american_odds"] is None
-    assert won_rung["probability_change_24h"] is None
+    assert won_rung["probability"] == 1.0
     assert detail["prices_withheld"] == 0
 
 
-def test_threshold_board_keeps_recent_unpriced_rung_and_clears_decided_loss_number():
+def test_threshold_board_keeps_recent_unpriced_rung_and_settled_zero_price():
     now = datetime.now(timezone.utc)
     outcomes = [
         _make_outcome(
@@ -299,8 +299,7 @@ def test_threshold_board_keeps_recent_unpriced_rung_and_clears_decided_loss_numb
     lost_rung = detail["outcomes"][0]
     assert lost_rung["is_winner"] is False
     assert lost_rung["resolution_source"] == "api_settlement"
-    assert lost_rung["probability"] is None
-    assert lost_rung["american_odds"] is None
+    assert lost_rung["probability"] == 0.0
 
 
 def test_non_threshold_winner_field_stays_sorted_by_probability_descending():
@@ -367,3 +366,97 @@ def test_date_ladder_uses_dates_false_boundary_and_keeps_probability_order():
     # dates=False excludes date ladders from threshold-board normalization and ascending reorder.
     assert [o["name"] for o in detail["outcomes"]] == [later, soon]
     assert [o["is_winner"] for o in detail["outcomes"]] == [False, False]
+
+
+@pytest.mark.asyncio
+async def test_detail_and_group_share_open_threshold_board_normalization(monkeypatch):
+    from unittest.mock import AsyncMock
+    import app.routes.futures as fr
+
+    now = datetime.now(timezone.utc)
+    outcomes = [
+        _make_outcome(
+            101,
+            "1.5+ rushing TDs",
+            0.0,
+            is_winner=False,
+            resolution_source="api_settlement",
+            last_updated=now - timedelta(hours=1),
+        ),
+        _make_outcome(
+            102,
+            "3.5+ rushing TDs",
+            None,
+            is_winner=False,
+            resolution_source=None,
+            last_updated=now - timedelta(days=5),
+        ),
+        _make_outcome(
+            103,
+            "5.5+ rushing TDs",
+            0.25,
+            is_winner=False,
+            resolution_source=None,
+            last_updated=now - timedelta(minutes=10),
+        ),
+    ]
+    market = _make_market(
+        990005,
+        "Pro Football: Parity Test Rushing Touchdowns",
+        outcomes,
+    )
+    market.external_id = "TEST-GROUP-15189"
+    market.group_type = "ladder"
+    market.group_position = 0
+    market.canonical_market_key = None
+    market.market_type = "quantity"
+    market.market_tier = 3
+    market.llm_sport_category = "football"
+    market.market_metadata = None
+    market.commence_time = None
+    market.resolution_date = None
+    market.updated_at = now
+    market.mutually_exclusive = False
+    for idx, o in enumerate(market.outcomes):
+        o.external_id = f"TEST-LEG-{idx}"
+
+    class _Scalars:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def scalars(self):
+            return _Scalars(self._rows)
+
+    class _FakeDB:
+        async def execute(self, _stmt):
+            return _Result([market])
+
+    monkeypatch.setattr(fr, "_withheld_price_outcome_ids", AsyncMock(return_value=set()))
+
+    detail = _format_market_detail(market, normalize_numbers=False)
+    group = await fr.get_group("kalshi:TEST-GROUP-15189", _FakeDB())
+    group_outcomes = group["markets"][0]["outcomes"]
+
+    assert [o["name"] for o in detail["outcomes"]] == [
+        "1.5+ rushing TDs",
+        "5.5+ rushing TDs",
+    ]
+    assert [o["name"] for o in group_outcomes] == [
+        "1.5+ rushing TDs",
+        "5.5+ rushing TDs",
+    ]
+    assert [(o["is_winner"], o["probability"]) for o in detail["outcomes"]] == [
+        (False, 0.0),
+        (None, 0.25),
+    ]
+    assert [(o["is_winner"], o["probability"]) for o in group_outcomes] == [
+        (False, 0.0),
+        (None, 0.25),
+    ]
