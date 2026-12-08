@@ -98,11 +98,12 @@ describe("the live specimen, rendered — ruling 047's acceptance", () => {
     expect(rows).toHaveLength(21 + cardCount);
   });
 
-  test("no binary's complement is printed beside it", () => {
-    // The clinching markets are the sharpest case: 94.9% is the chance the
-    // Athletics MISS the postseason, and it was the first line of the old card.
+  test("each binary prints both sides per Decision 659 (#15205)", () => {
+    // Supersedes ruling 047's single-side suppression: Decision 659 requires
+    // printing both Yes and No percentages beside each outcome on one row.
     expect(html).toContain("Will the Athletics clinch a spot in the 2026 MLB Postseason?");
-    expect(html).not.toContain("95%");
+    expect(html).toContain("5%");
+    expect(html).toContain("95%");
   });
 
   test("all six ladders render, and the biggest renders all eight rungs", () => {

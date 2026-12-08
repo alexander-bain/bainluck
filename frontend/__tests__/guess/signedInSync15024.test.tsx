@@ -507,7 +507,7 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
       guesses: DAY_TEST.cards.map((c) => fullGuess(c)),
     });
     expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toContain(
-      `You ${expectedAccountTotal},`,
+      `You ${expectedAccountTotal} of 225,`,
     );
     expect(fetchCalls.filter((c) => c.method === "DELETE")).toHaveLength(0);
     expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("/entries"))).toHaveLength(0);

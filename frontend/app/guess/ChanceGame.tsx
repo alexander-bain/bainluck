@@ -46,6 +46,7 @@ import {
   joinNames,
   kindLabel,
   MAX_CARD_SECONDS,
+  packMax,
   pointsByCard,
   pointsFor,
   standings,
@@ -2927,6 +2928,7 @@ export default function ChanceGame({
       contentType: "game",
       itemId: pack.id,
       params: {
+        c: "invite",
         group: !isLegacyPack && groupCode ? groupCode : undefined,
         day: !isLegacyPack && groupCode ? pack.id : undefined,
         n: shareSenderName,
@@ -3905,6 +3907,7 @@ export default function ChanceGame({
               )}
               {solo && me && (() => {
                 const myTotal = totalPoints(pack, me);
+                const dayMax = packMax(pack);
                 const marginCopy =
                   myTotal > coinPoints
                     ? `You beat Pure Luck by ${myTotal - coinPoints}.`
@@ -3921,7 +3924,7 @@ export default function ChanceGame({
                   <div className={totalsLuckPose ? "mt-1 flex items-center justify-center gap-2" : "mt-1"}>
                     {totalsLuckPose && <PureLuckFace pose={totalsLuckPose} size={24} />}
                     <p className="text-base text-text-primary" data-testid="results-totals-line">
-                      You {myTotal}, Pure Luck {coinPoints}. {marginCopy}
+                      You {myTotal} of {dayMax}, Pure Luck {coinPoints}. {marginCopy}
                     </p>
                   </div>
                 );

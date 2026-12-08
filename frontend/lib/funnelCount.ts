@@ -5,8 +5,11 @@
  * - Sends ONLY closed `{ step, door, day_pt, app_version, campaign, count }` increments.
  * - Never sends account IDs, device IDs, session IDs, IP headers, cookies,
  *   card IDs, or guesses (`credentials: "omit"`).
- * - Parses `?c=<name>` against the closed campaign set (`family`, `friends`,
- *   `post1`, `post2`, else `"none"`).
+ * - Parses `?c=<name>` (falling back to `utm_campaign`) against the closed
+ *   campaign set (`family`, `friends`, `post1`, `post2`, `test`, `invite`,
+ *   `m01`..`m40`, else `"none"`).
+ * - Persists the first valid campaign beside the first-open day so later
+ *   return visits without a query campaign stay attributed (#15210).
  * - Coalesces in-session increments and flushes at step boundaries and unload.
  * - Computes `opened_next_day` / `opened_within_week` locally from the
  *   first-open Pacific calendar date stored on device (`569: A`).
@@ -20,6 +23,12 @@ export const FUNNEL_CAMPAIGNS = [
   "friends",
   "post1",
   "post2",
+  "test",
+  "invite",
+  "m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08", "m09", "m10",
+  "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19", "m20",
+  "m21", "m22", "m23", "m24", "m25", "m26", "m27", "m28", "m29", "m30",
+  "m31", "m32", "m33", "m34", "m35", "m36", "m37", "m38", "m39", "m40",
   "none",
 ] as const;
 
@@ -106,6 +115,7 @@ const RETURN_BUCKETS_PREFIX = "bl_608a_sent_return_buckets";
 const FIRST_FOLLOW_FLAG = "bl_608a_first_follow_sent";
 const STEP_SENT_PREFIX = "bl_608a_step_sent";
 const SESSION_CAMPAIGN_KEY = "bl_617a_campaign";
+const FIRST_CAMPAIGN_KEY = "bl_617a_first_campaign";
 
 const pendingCounts = new Map<string, FunnelCountPayloadItem>();
 const recordedStepsInMemory = new Set<string>();
@@ -132,7 +142,9 @@ export function resolveWebFunnelCampaign(override?: string | null): FunnelCampai
   if (typeof window === "undefined") return "none";
   const params = new URLSearchParams(window.location.search || "");
   const explicitCampaign = params.get("c");
-  const campaign = parseFunnelCampaign(explicitCampaign ?? params.get("utm_campaign"));
+  const campaign = parseFunnelCampaign(
+    explicitCampaign !== null ? explicitCampaign : params.get("utm_campaign"),
+  );
   if (explicitCampaign !== null || campaign !== "none") {
     try {
       if (campaign === "none") {
@@ -143,11 +155,29 @@ export function resolveWebFunnelCampaign(override?: string | null): FunnelCampai
     } catch {
       // A URL campaign still counts when the browser restricts session storage.
     }
+    if (campaign !== "none") {
+      try {
+        const existingFirst = parseFunnelCampaign(window.localStorage?.getItem(FIRST_CAMPAIGN_KEY));
+        if (existingFirst === "none") {
+          window.localStorage?.setItem(FIRST_CAMPAIGN_KEY, campaign);
+        }
+      } catch {
+        // Ignore restricted localStorage environments.
+      }
+    }
     return campaign;
   }
-  // Unknown utm_campaign values, such as game, fall back to the stored campaign.
+  // Unknown utm_campaign values, such as game, fall back to session or first campaign.
   try {
-    return parseFunnelCampaign(window.sessionStorage?.getItem(SESSION_CAMPAIGN_KEY));
+    const sessionCampaign = parseFunnelCampaign(window.sessionStorage?.getItem(SESSION_CAMPAIGN_KEY));
+    if (sessionCampaign !== "none") {
+      return sessionCampaign;
+    }
+  } catch {
+    // Fall through to localStorage first campaign when sessionStorage is restricted.
+  }
+  try {
+    return parseFunnelCampaign(window.localStorage?.getItem(FIRST_CAMPAIGN_KEY));
   } catch {
     return "none";
   }

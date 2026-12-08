@@ -78,11 +78,17 @@ async def rig():
             "owed_chart_points",
         )
     ]
+    refreshers: list[LiveBlendRefresher] = []
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all, tables=wanted)
-        yield SimpleNamespace(engine=engine, maker=maker)
+        yield SimpleNamespace(engine=engine, maker=maker, refreshers=refreshers)
     finally:
+        for ref in reversed(refreshers):
+            try:
+                await ref.drain_history()
+            except Exception:
+                pass
         await engine.dispose()
         async with admin.begin() as conn:
             await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
@@ -183,6 +189,8 @@ def refresher(
     r = LiveBlendRefresher(
         "polymarket", session_factory=factory, min_refresh_interval_s=0
     )
+    if hasattr(rig, "refreshers"):
+        rig.refreshers.append(r)
     r.slot_at_cancel = []
     r.controls = []
     real_batch = r._refresh_batch
@@ -651,6 +659,8 @@ async def test_real_cold_orientation_later_event_view_warm_price_and_named_overr
     await r.refresh([1])
     assert r._last_written_value[1] == 0.75 and 1 not in r._inversion
     assert [f["source_value"] for f in frames if f["event_id"] == 1] == [0.3, 0.2, 0.75]
+    await small.drain_history()
+    await r.drain_history()
 
 
 def _reowe_on_cancel(r, event_ids):

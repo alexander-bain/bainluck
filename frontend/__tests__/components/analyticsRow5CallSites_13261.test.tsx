@@ -29,6 +29,7 @@ const mockAuthState = {
 jest.mock("@/components/AuthProvider", () => ({
   __esModule: true,
   useAuthContext: () => mockAuthState,
+  useOptionalAuthContext: () => mockAuthState,
 }));
 
 const mockSearchTeamsByLocation = jest.fn();
@@ -48,6 +49,8 @@ jest.mock("@/lib/api", () => ({
   fetchUserPins: (...args: unknown[]) => mockFetchUserPins(...args),
   addPin: (...args: unknown[]) => mockAddPin(...args),
   removePin: (...args: unknown[]) => mockRemovePin(...args),
+  addFavorite: jest.fn().mockResolvedValue(undefined),
+  removeFavorite: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock("@/hooks/usePageTracking", () => ({

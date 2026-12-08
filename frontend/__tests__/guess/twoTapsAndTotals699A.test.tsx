@@ -379,7 +379,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     if (!resultLine) {
       throw new Error(`Missing results-totals-line; html: ${host.innerHTML.slice(450, 1400)}`);
     }
-    expect(resultLine).toMatch(new RegExp(`^You \\d+, Pure Luck ${coinPts}\\.`));
+    expect(resultLine).toMatch(new RegExp(`^You \\d+ of 225, Pure Luck ${coinPts}\\.`));
 
     // 702: A: liked-cards picker appears once on results for all 15 cards
     const goodCardsSections = host.querySelectorAll('[data-testid="good-cards"]');

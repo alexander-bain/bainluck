@@ -3,11 +3,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthContext } from "@/components/AuthProvider";
-import { searchTeamsByLocation, searchTeams, submitOnboarding, fetchUserPreferences } from "@/lib/api";
+import { searchTeamsByLocation, searchTeams, submitOnboarding, fetchUserPreferences, addFavorite, removeFavorite } from "@/lib/api";
 import { SPORT_CATEGORIES, getLeagueDisplay, getEmojiForLeague } from "@/lib/sportCategories";
 import type { TeamSearchResult, OnboardingSubmission, UserFavoriteItem } from "@/lib/types";
 import { usePageTracking, useScrollDepth, useEngagementTime, useAnalytics } from "@/hooks";
 import { trackFollowTeam } from "@/lib/analytics/followPin";
+import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 
 const STEP_NAMES = ['location', 'follow', 'alma_maters', 'interests', 'rivals'] as const;
 
@@ -109,11 +110,13 @@ export default function OnboardingPage() {
   const [locationSearchError, setLocationSearchError] = useState(false);
 
   // Step 2: Follow (favorite teams, any location)
+  const followNote = useFirstTapNote("follow");
   const [followQuery, setFollowQuery] = useState("");
   const [followResults, setFollowResults] = useState<TeamSearchResult[]>([]);
   const [followTeams, setFollowTeams] = useState<SelectedTeam[]>([]);
   const [followSearching, setFollowSearching] = useState(false);
   const [followSearchError, setFollowSearchError] = useState(false);
+  const [followSaveError, setFollowSaveError] = useState<string | null>(null);
 
   // Step 3: Alma maters
   const [schoolQuery, setSchoolQuery] = useState("");
@@ -352,6 +355,7 @@ export default function OnboardingPage() {
   const addFollowTeam = (team: TeamSearchResult) => {
     if (followTeams.some((t) => t.id === team.id)) return;
 
+    setFollowSaveError(null);
     setFollowTeams((prev) => [
       ...prev,
       {
@@ -364,10 +368,28 @@ export default function OnboardingPage() {
     ]);
     setFollowQuery("");
     setFollowResults([]);
+
+    void addFavorite(team.id, "follow")
+      .then(() => {
+        followNote.trigger();
+      })
+      .catch(() => {
+        setFollowTeams((prev) => prev.filter((t) => t.id !== team.id));
+        setFollowSaveError("Could not save that team. Try again.");
+      });
   };
 
   const removeFollowTeam = (teamId: number) => {
+    const removed = followTeams.find((t) => t.id === teamId);
+    setFollowSaveError(null);
     setFollowTeams((prev) => prev.filter((t) => t.id !== teamId));
+    void removeFavorite(teamId, "follow").catch(() => {
+      if (removed) {
+        setFollowTeams((prev) =>
+          prev.some((t) => t.id === removed.id) ? prev : [...prev, removed],
+        );
+      }
+    });
   };
 
   // =========================================================================
@@ -701,6 +723,9 @@ export default function OnboardingPage() {
             onRemove={removeFollowTeam}
             searching={followSearching}
             searchError={followSearchError}
+            followSaveError={followSaveError}
+            followNoteVisible={followNote.visible}
+            followNoteFading={followNote.fading}
           />
         )}
 
@@ -914,6 +939,9 @@ function StepFollow({
   onRemove,
   searching,
   searchError,
+  followSaveError,
+  followNoteVisible,
+  followNoteFading,
 }: {
   query: string;
   onSearch: (q: string) => void;
@@ -923,6 +951,9 @@ function StepFollow({
   onRemove: (teamId: number) => void;
   searching: boolean;
   searchError: boolean;
+  followSaveError: string | null;
+  followNoteVisible: boolean;
+  followNoteFading: boolean;
 }) {
   return (
     <div>
@@ -968,17 +999,27 @@ function StepFollow({
         )}
       </div>
 
-      {searching && <p className="text-xs text-text-secondary mt-3">Searching...</p>}
+      {/* Room already held below the search control so the first-tap note never shifts chips */}
+      <div className="mt-1.5 min-h-[20px] flex items-center">
+        <FirstTapActionNote
+          kind="follow"
+          visible={followNoteVisible}
+          fading={followNoteFading}
+          inline
+        />
+      </div>
+
+      {searching && <p className="text-xs text-text-secondary mt-1">Searching...</p>}
 
       {!searching && searchError && (
-        <p className="text-sm text-text-primary mt-3" data-testid="follow-search-error">
+        <p className="text-sm text-text-primary mt-1" data-testid="follow-search-error">
           Couldn&apos;t load suggestions.
         </p>
       )}
 
       {/* Selected teams */}
       {selected.length > 0 && (
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="mt-1.5 flex flex-wrap gap-2">
           {selected.map((team) => (
             <span
               key={team.id}
@@ -1006,6 +1047,12 @@ function StepFollow({
             </span>
           ))}
         </div>
+      )}
+
+      {followSaveError && (
+        <p className="text-sm text-text-primary mt-2" role="alert" data-testid="follow-save-error">
+          {followSaveError}
+        </p>
       )}
 
       {selected.length === 0 && (
