@@ -424,10 +424,19 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
                 viewModel: linkedVM,
                 scheme: scheme
             )
-            let (_, unlinkedAX) = await captureGamePage390(
+            let (unlinkedImage, unlinkedAX) = await captureGamePage390(
                 eventId: unlinkedEvent.id,
                 viewModel: unlinkedVM,
                 scheme: scheme
+            )
+
+            // Guard pixel identity below y=224px alongside the layout-frame checks.
+            // Transient toolbar pill noise is ~10px whereas any link tint/restyle
+            // alters thousands of pixels, so a 500px ceiling ignores noise while catching restyles.
+            let diffCount = try differingPixelCount(linkedImage, unlinkedImage, startingAtY: 224)
+            XCTAssertLessThanOrEqual(
+                diffCount, 500,
+                "\(schemeName): linking team names & crests altered \(diffCount) pixels compared to unlinked baseline (limit 500)"
             )
 
             // Guard that linking team names & crests shifts zero layout frames across
@@ -821,6 +830,52 @@ final class EventPageTeamLinks14201Tests: XCTestCase {
             }
         }
         return out
+    }
+
+    private func differingPixelCount(_ lhs: UIImage, _ rhs: UIImage, startingAtY: Int = 200) throws -> Int {
+        let cg1 = try XCTUnwrap(lhs.cgImage)
+        let cg2 = try XCTUnwrap(rhs.cgImage)
+        XCTAssertEqual(cg1.width, cg2.width)
+        XCTAssertEqual(cg1.height, cg2.height)
+        let width = cg1.width
+        let height = cg1.height
+        let yStart = max(0, min(startingAtY, height))
+        let byteCount = width * height * 4
+        var buf1 = [UInt8](repeating: 0, count: byteCount)
+        var buf2 = [UInt8](repeating: 0, count: byteCount)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+
+        guard let ctx1 = CGContext(
+            data: &buf1, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4, space: cs, bitmapInfo: bitmapInfo
+        ), let ctx2 = CGContext(
+            data: &buf2, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4, space: cs, bitmapInfo: bitmapInfo
+        ) else {
+            XCTFail("Failed to allocate RGBA8 bitmap contexts")
+            return Int.max
+        }
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        ctx1.draw(cg1, in: rect)
+        ctx2.draw(cg2, in: rect)
+
+        var diffs = 0
+        var minX = width, maxX = -1, minY = height, maxY = -1
+        for y in yStart..<height {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                if buf1[i] != buf2[i] || buf1[i + 1] != buf2[i + 1] || buf1[i + 2] != buf2[i + 2] || buf1[i + 3] != buf2[i + 3] {
+                    diffs += 1
+                    minX = min(minX, x); maxX = max(maxX, x)
+                    minY = min(minY, y); maxY = max(maxY, y)
+                }
+            }
+        }
+        if diffs > 0 {
+            print("differingPixelCount=\(diffs) bounds=(\(minX)..\(maxX), \(minY)..\(maxY))")
+        }
+        return diffs
     }
 }
 #endif
