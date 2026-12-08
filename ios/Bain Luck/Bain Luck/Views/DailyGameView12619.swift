@@ -28,6 +28,8 @@ struct DailyGameView12619: View {
     @Environment(\.followManager295A) private var followManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var finishedScoreFontSize: CGFloat = 32
+    @ScaledMetric(relativeTo: .title2) private var revealVerdictMarkSize: CGFloat = 24
+    @ScaledMetric(relativeTo: .subheadline) private var revealRowMarkSize: CGFloat = 18
     @Environment(\.scenePhase) private var scenePhase
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
@@ -1062,6 +1064,9 @@ struct DailyGameView12619: View {
     ) -> some View {
         let full = DailyGameScoring12619.fullPoints(card)
         let isExact = reveal.points == full
+        let isRight = DailyGameScoring12619.isCardMarkRight(card, guess: reveal.guess)
+        let hasRows = !card.tapOptions.isEmpty
+        let rightOptionIndex: Int? = hasRows ? DailyGameScoring12619.fullGuess(card) : nil
         let isLastCard = reveal.cardIndex + 1 >= pack.cards.count
         let isStepEnd = (reveal.cardIndex + 1) % vm.perStepCount == 0
         let currentStepName = pack.steps.indices.contains(vm.currentStepIndex) ? pack.steps[vm.currentStepIndex].name : ""
@@ -1070,6 +1075,8 @@ struct DailyGameView12619: View {
             if isStepEnd { return DailyGameCopy12619.seeStepSummaryButton(stepName: currentStepName) }
             return DailyGameCopy12619.nextCardButton
         }()
+        let verdictHeading = isExact ? DailyGameCopy12619.correctHeading : DailyGameCopy12619.lockedHeading
+        let pointsString = DailyGameCopy12619.pointsEarnedBadge(reveal.points)
 
         return VStack(alignment: .leading, spacing: 12) {
             if reveal.timedOut {
@@ -1082,72 +1089,180 @@ struct DailyGameView12619: View {
                     .clipShape(Capsule())
             }
 
-            let revealTitle = Text(isExact ? DailyGameCopy12619.correctHeading : DailyGameCopy12619.lockedHeading)
-                .font(.headline)
+            let verdictCircle = ZStack {
+                Circle()
+                    .fill(isRight ? DS.greenReadable : DS.danger)
+                Image(systemName: isRight ? "checkmark" : "xmark")
+                    .font(.system(size: revealVerdictMarkSize * 0.52, weight: .heavy))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: revealVerdictMarkSize, height: revealVerdictMarkSize)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(isRight ? "Right" : "Not right")
+            .accessibilityIdentifier(
+                isRight
+                    ? "dailyGame12619.revealVerdictMark.right"
+                    : "dailyGame12619.revealVerdictMark.wrong"
+            )
+
+            let verdictWordText = Text(verdictHeading)
+                .font(.title2.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            let pointsBadge = Text(DailyGameCopy12619.pointsEarnedBadge(reveal.points))
-                .font(.subheadline.weight(.heavy).monospacedDigit())
-                .foregroundStyle(reveal.points > 0 ? DS.greenReadable : DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background((reveal.points > 0 ? DS.greenReadable : DS.textMuted).opacity(0.14))
-                .clipShape(RoundedRectangle(cornerRadius: dynamicTypeSize.isAccessibilitySize ? 12 : 999, style: .continuous))
 
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    revealTitle
-                    pointsBadge
+            let verdictPointsText = Text(pointsString)
+                .font(.title2.weight(.heavy).monospacedDigit())
+                .foregroundStyle(isRight ? DS.greenReadable : DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 8) {
+                    verdictCircle
+                    Text(verdictHeading)
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(pointsString)
+                        .font(.title2.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(isRight ? DS.greenReadable : DS.textPrimary)
+                        .lineLimit(1)
                 }
-            } else {
-                HStack {
-                    revealTitle
-                    Spacer()
-                    pointsBadge
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 8) {
+                        verdictCircle
+                        verdictWordText
+                    }
+                    verdictPointsText
                 }
             }
 
-            Text(DailyGameCopy12619.worldAnswerSummary(DailyGameScoring12619.answerSummaryText(for: card)))
-                .font(.title3.weight(.bold))
-                .foregroundStyle(DS.textPrimary)
+            if !hasRows {
+                Text(DailyGameCopy12619.worldAnswerSummary(DailyGameScoring12619.answerSummaryText(for: card)))
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            Text(DailyGameCopy12619.yourPickSummary(DailyGameScoring12619.guessSummaryText(for: card, guess: reveal.guess)))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(DS.textSecondaryReadable)
+                Text(DailyGameCopy12619.yourPickSummary(DailyGameScoring12619.guessSummaryText(for: card, guess: reveal.guess)))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             let luckPose = pureLuckRevealPose(pack: pack, cardIndex: reveal.cardIndex)
 
-            if !card.tapOptions.isEmpty {
+            if hasRows {
                 VStack(spacing: 6) {
                     ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
-                        HStack(spacing: 6) {
-                            Text("\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(DS.textPrimary)
-                            Spacer()
-                            if reveal.coinTapIndex == idx {
-                                HStack(spacing: 4) {
-                                    PureLuckFaceView716A(pose: luckPose, size: 22)
-                                    Text(DailyGameCopy12619.inPlayPureLuckLabel)
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(DS.textSecondaryReadable)
+                        let isRightRow = rightOptionIndex == idx
+                        let isPlayerRow = reveal.guess == idx
+                        let isPureLuckRow = reveal.coinTapIndex == idx
+                        let rowLabel = "\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces)
+
+                        let rightMarkView = ZStack {
+                            Circle()
+                                .fill(DS.greenReadable)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: revealRowMarkSize * 0.52, weight: .heavy))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: revealRowMarkSize, height: revealRowMarkSize)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Right answer")
+                        .accessibilityIdentifier("dailyGame12619.revealRowRight")
+
+                        let youChipView = Text("You")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(DS.cardBg)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(DS.textPrimary, lineWidth: 1))
+                            .accessibilityIdentifier("dailyGame12619.revealOptionYouChip")
+
+                        let pureLuckChipView = HStack(spacing: 4) {
+                            PureLuckFaceView716A(pose: luckPose, size: 22)
+                            Text(DailyGameCopy12619.inPlayPureLuckLabel)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(DS.cardBg)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("dailyGame12619.revealOptionPureLuckChip")
+
+                        let percentText = Text("\(opt.percent)%")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        let trailingBadges = ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                if isPlayerRow {
+                                    youChipView
                                 }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(DS.cardBg)
-                                .clipShape(Capsule())
-                                .overlay(Capsule().stroke(DS.border, lineWidth: 1))
-                                .accessibilityElement(children: .combine)
-                                .accessibilityIdentifier("dailyGame12619.revealOptionPureLuckChip")
+                                if isPureLuckRow {
+                                    pureLuckChipView
+                                }
+                                percentText
                             }
-                            Text("\(opt.percent)%")
-                                .font(.caption.weight(.bold).monospacedDigit())
-                                .foregroundStyle(DS.textPrimary)
+
+                            VStack(alignment: .trailing, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    if isPlayerRow {
+                                        youChipView
+                                    }
+                                    percentText
+                                }
+                                if isPureLuckRow {
+                                    pureLuckChipView
+                                }
+                            }
+                        }
+
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                if isRightRow {
+                                    rightMarkView
+                                }
+                                Text(rowLabel)
+                                    .font(.caption.weight(isRightRow ? .bold : .medium))
+                                    .foregroundStyle(DS.textPrimary)
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
+                                trailingBadges
+                            }
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .top, spacing: 6) {
+                                    if isRightRow {
+                                        rightMarkView
+                                    }
+                                    Text(rowLabel)
+                                        .font(.caption.weight(isRightRow ? .bold : .medium))
+                                        .foregroundStyle(DS.textPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                HStack(spacing: 6) {
+                                    Spacer(minLength: 0)
+                                    trailingBadges
+                                }
+                            }
                         }
                         .padding(8)
                         .background(DS.trackBg)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(isRightRow ? DS.textPrimary : DS.border, lineWidth: isRightRow ? 2 : 1)
+                        )
                     }
                 }
             }
