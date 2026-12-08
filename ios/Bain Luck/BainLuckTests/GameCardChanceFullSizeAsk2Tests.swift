@@ -155,10 +155,11 @@ final class GameCardChanceFullSizeAsk2Tests: XCTestCase {
             let awayNowH = try XCTUnwrap(liveObs.first(where: { $0.text.contains("30%") })?.pixelHeight, "Missing 30% in \(joinedLive)")
             let homeNowH = try XCTUnwrap(liveObs.first(where: { $0.text.contains("70%") })?.pixelHeight, "Missing 70% in \(joinedLive)")
 
-            // At 3x scale, unshrunken 20pt rounded heavy digits have OCR glyph height >= 40 px
-            // (whereas the 0.45 minimumScaleFactor bug shrank them to ~22-28 px).
-            XCTAssertGreaterThanOrEqual(awayNowH, 40.0, "Now (30%) shrank at width \(cardWidth): \(awayNowH) px")
-            XCTAssertGreaterThanOrEqual(homeNowH, 40.0, "Now (70%) shrank at width \(cardWidth): \(homeNowH) px")
+            // At 3x scale, unshrunken 20pt rounded heavy digits have OCR glyph height >= 39.5 px
+            // (0.5 px Vision bounding-box margin under 40.0; the 0.45 minimumScaleFactor bug
+            // shrank them to ~22-28 px — Call 202).
+            XCTAssertGreaterThanOrEqual(awayNowH, 39.5, "Now (30%) shrank at width \(cardWidth): \(awayNowH) px")
+            XCTAssertGreaterThanOrEqual(homeNowH, 39.5, "Now (70%) shrank at width \(cardWidth): \(homeNowH) px")
 
             let upImg = renderPNG(
                 EventCardView(event: upcomingNBA, reason: nil)
@@ -174,8 +175,8 @@ final class GameCardChanceFullSizeAsk2Tests: XCTestCase {
             let awayChanceH = try XCTUnwrap(upObs.first(where: { $0.text.contains("47%") })?.pixelHeight, "Missing 47% in \(joinedUp)")
             let homeChanceH = try XCTUnwrap(upObs.first(where: { $0.text.contains("53%") })?.pixelHeight, "Missing 53% in \(joinedUp)")
 
-            XCTAssertGreaterThanOrEqual(awayChanceH, 40.0, "Chance (47%) shrank at width \(cardWidth): \(awayChanceH) px")
-            XCTAssertGreaterThanOrEqual(homeChanceH, 40.0, "Chance (53%) shrank at width \(cardWidth): \(homeChanceH) px")
+            XCTAssertGreaterThanOrEqual(awayChanceH, 39.5, "Chance (47%) shrank at width \(cardWidth): \(awayChanceH) px")
+            XCTAssertGreaterThanOrEqual(homeChanceH, 39.5, "Chance (53%) shrank at width \(cardWidth): \(homeChanceH) px")
         }
 
         // Discover compact upcoming game card (`NativeEventDiscoverCard` -> `DiscoverCompactSingleGameCard190CView`)
@@ -194,7 +195,7 @@ final class GameCardChanceFullSizeAsk2Tests: XCTestCase {
         let joinedDisc = discObs.map { $0.text }.joined(separator: " | ")
         let discAwayH = try XCTUnwrap(discObs.first(where: { $0.text.contains("47%") })?.pixelHeight, "Missing 47% in \(joinedDisc)")
         let discHomeH = try XCTUnwrap(discObs.first(where: { $0.text.contains("53%") })?.pixelHeight, "Missing 53% in \(joinedDisc)")
-        XCTAssertGreaterThanOrEqual(discAwayH, 40.0, "Discover Chance (47%) shrank: \(discAwayH) px")
-        XCTAssertGreaterThanOrEqual(discHomeH, 40.0, "Discover Chance (53%) shrank: \(discHomeH) px")
+        XCTAssertGreaterThanOrEqual(discAwayH, 39.5, "Discover Chance (47%) shrank: \(discAwayH) px")
+        XCTAssertGreaterThanOrEqual(discHomeH, 39.5, "Discover Chance (53%) shrank: \(discHomeH) px")
     }
 }

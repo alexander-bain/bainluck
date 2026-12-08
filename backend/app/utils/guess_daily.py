@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
 import logging
 import math
+import os
+import random
 import re
+from collections import Counter
 import statistics
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
@@ -56,6 +60,8 @@ MAX_GROUP_ENTRIES = 30
 # 10,000 finished games per PT day is >100x a busy family week yet bounds each
 # day's storage if a script floods across new group codes.
 MAX_DAILY_ENTRIES = 10_000
+RANDOM_GAMES_CURVE_SAMPLE_COUNT = 10_000
+REAL_PLAYERS_CURVE_THRESHOLD = 30
 GROUP_CODE_RE = re.compile(r"^[a-z0-9]{8,24}$")
 
 _TAP_KINDS = frozenset({"side", "versus", "four", "leader"})
@@ -1299,6 +1305,183 @@ def _draw_coin_taps(cards: Sequence[Mapping[str, Any]], seed_str: str) -> list[O
     return [*easy, *med, None, None, None, None, None]
 
 
+def _draw_coin_sliders(cards: Sequence[Mapping[str, Any]], seed_str: str) -> list[Optional[int]]:
+    """Draw deterministic ordinary 0..100 guesses for slider cards (None on tap cards)."""
+    rng = _seeded_rng(f"coin_sliders:{seed_str}")
+    slider_cards = [(idx, card) for idx, card in enumerate(cards) if not is_tap(card)]
+    if not slider_cards:
+        return [None] * len(cards)
+
+    expected_pts = 0.0
+    for _, card in slider_cards:
+        upper = max_guess(card)
+        expected_pts += sum(points_for(card, g) for g in range(upper + 1)) / (upper + 1)
+    target = round(expected_pts)
+
+    best_vals: Optional[list[int]] = None
+    best_dist: Optional[float] = None
+    min_distinct = min(3, len(slider_cards))
+    for _ in range(256):
+        vals = [min(max_guess(card), int(rng() * (max_guess(card) + 1))) for _, card in slider_cards]
+        if len(set(vals)) < min_distinct or all(v == 50 for v in vals):
+            continue
+        pts = sum(points_for(card, val) for (_, card), val in zip(slider_cards, vals, strict=True))
+        dist = abs(pts - expected_pts)
+        if best_dist is None or dist < best_dist:
+            best_vals = vals
+            best_dist = dist
+        if abs(pts - target) <= 12:
+            best_vals = vals
+            break
+
+    if best_vals is None:
+        best_vals = [min(max_guess(card), int(rng() * (max_guess(card) + 1))) for _, card in slider_cards]
+
+    out: list[Optional[int]] = [None] * len(cards)
+    for (idx, _), val in zip(slider_cards, best_vals, strict=True):
+        out[idx] = val
+    return out
+
+
+def _slider_middle_guess(card: Mapping[str, Any]) -> int:
+    """Return the middle slider guess used by sets built before Call 212."""
+    kind = card.get("kind")
+    if kind == "count":
+        return max(0, max_guess(card) // 2)
+    if kind == "duo":
+        return 50 * DUO_BASE + 50
+    return 50
+
+
+def pure_luck_answers_for_pack(pack: Mapping[str, Any]) -> list[int]:
+    """Resolve Pure Luck's 15 guesses from ``coinTaps`` and ``coinSliders`` (50 fallback)."""
+    cards = pack.get("cards") or ()
+    coin_taps = pack.get("coinTaps") or ()
+    coin_sliders = pack.get("coinSliders") or ()
+    seed_base = str(pack.get("code") or pack.get("id") or "")
+    answers: list[int] = []
+    for idx, card in enumerate(cards):
+        if is_tap(card):
+            drawn = coin_taps[idx] if idx < len(coin_taps) else None
+            if is_valid_guess(card, drawn):
+                answers.append(int(drawn))
+            else:
+                rng = _seeded_rng(f"{seed_base}:coin:{card.get('id') or idx}")
+                count = max(1, option_count(card))
+                answers.append(int(rng() * count) % count)
+        else:
+            drawn = coin_sliders[idx] if idx < len(coin_sliders) else None
+            if is_valid_guess(card, drawn):
+                answers.append(int(drawn))
+            else:
+                answers.append(_slider_middle_guess(card))
+    return answers
+
+
+def build_pure_luck_board_row(
+    pack: Mapping[str, Any],
+    human_entries: Sequence[Mapping[str, Any]],
+) -> Optional[dict[str, Any]]:
+    """Build Pure Luck's marked public-board row and whole-game total without storing answers."""
+    cards = pack.get("cards") or ()
+    if not cards:
+        return None
+    answers = pure_luck_answers_for_pack(pack)
+    steps = pack.get("steps") or ()
+    scored = score_answers(pack, answers, [0] * len(steps))
+    rank = 1 + sum(1 for item in human_entries if int(item.get("points") or 0) > scored["points"])
+    return {
+        "nickname": "Pure Luck",
+        "is_pure_luck": True,
+        "rank": rank,
+        "points": scored["points"],
+        "step_points": scored["step_points"],
+        "step_labels": scored["step_labels"],
+        "total_time_seconds": 0,
+    }
+
+
+def _build_card_point_sampler(card: Mapping[str, Any]):
+    """Build a fast per-card uniform-random-guess point sampler for curve simulation."""
+    if is_tap(card):
+        count = max(1, option_count(card))
+        table = [points_for(card, g) for g in range(count)]
+        return lambda rng: table[rng.randrange(count)]
+    if card.get("kind") == "duo":
+        ans_a = int(card["parts"][0]["answer"])
+        ans_b = int(card["parts"][1]["answer"])
+        first = [_slider_points(abs(a - ans_a), 1) for a in range(101)]
+        second = [_slider_points(abs(b - ans_b), 1) for b in range(101)]
+        return lambda rng: (first[rng.randrange(101)] + second[rng.randrange(101)] + 1) // 2
+    upper = max_guess(card)
+    table = [points_for(card, g) for g in range(upper + 1)]
+    size = len(table)
+    return lambda rng: table[rng.randrange(size)]
+
+
+def _draw_random_games_curve(
+    cards: Sequence[Mapping[str, Any]],
+    seed_str: str,
+    *,
+    sample_count: int = RANDOM_GAMES_CURVE_SAMPLE_COUNT,
+) -> dict[str, int]:
+    """Simulate ``sample_count`` random games on ``cards`` and return counts by integer score."""
+    if not cards or sample_count <= 0:
+        return {}
+    seed_bytes = hashlib.sha256(f"random_curve:{seed_str}".encode("utf-8")).digest()
+    rng = random.Random(int.from_bytes(seed_bytes[:8], "big"))
+    samplers = [_build_card_point_sampler(card) for card in cards]
+    counts: Counter[int] = Counter()
+    for _ in range(sample_count):
+        total = 0
+        for sampler in samplers:
+            total += sampler(rng)
+        counts[total] += 1
+    return {str(score): count for score, count in sorted(counts.items())}
+
+
+def random_score_counts_for_pack(pack: Mapping[str, Any]) -> dict[str, int]:
+    """Return the stored 10,000 random-games score counts, or compute deterministically for older packs."""
+    raw = pack.get("randomScoreCounts")
+    if isinstance(raw, Mapping):
+        clean: dict[int, int] = {}
+        for k, v in raw.items():
+            try:
+                score = int(k)
+                count = int(v)
+            except (TypeError, ValueError):
+                continue
+            if count > 0:
+                clean[score] = count
+        if clean:
+            return {str(score): count for score, count in sorted(clean.items())}
+    cards = pack.get("cards") or ()
+    seed_str = str(pack.get("id") or pack.get("code") or "")
+    return _draw_random_games_curve(cards, seed_str)
+
+
+def build_score_curve(
+    pack: Mapping[str, Any],
+    human_entries: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Build the 704: A score curve metadata and counts for GET /api/guess/board."""
+    random_counts = random_score_counts_for_pack(pack)
+    random_games_count = sum(random_counts.values())
+    player_counter = Counter(int(item.get("points") or 0) for item in human_entries)
+    player_counts = {str(score): count for score, count in sorted(player_counter.items())}
+    player_count = len(human_entries)
+    source = "players" if player_count >= REAL_PLAYERS_CURVE_THRESHOLD else "random_games"
+    return {
+        "source": source,
+        "sample_count": player_count if source == "players" else random_games_count,
+        "player_count": player_count,
+        "player_threshold": REAL_PLAYERS_CURVE_THRESHOLD,
+        "random_games_count": random_games_count,
+        "random_counts": random_counts,
+        "player_counts": player_counts,
+    }
+
+
 def _resolve_with_step_fit(
     template: Mapping[str, Any],
     market_details: Mapping[int, Mapping[str, Any]],
@@ -1461,6 +1644,8 @@ def build_daily_pack(
             "perRound": 5,
             "steps": [{"name": str(s["name"]), "how": str(s["how"])} for s in steps],
             "coinTaps": _draw_coin_taps(list(resolved_cards), day_str),
+            "coinSliders": _draw_coin_sliders(list(resolved_cards), day_str),
+            "randomScoreCounts": _draw_random_games_curve(list(resolved_cards), day_str),
             "topics": list(schedule_day["topics"]),
             "cards": list(resolved_cards),
         }
@@ -2552,11 +2737,20 @@ async def build_public_board_snapshot(
     ).all()
     pack = edition.pack_json
     entries_out: list[dict[str, Any]] = []
+    seen_games: dict[tuple[str, tuple[int, ...]], int] = {}
+    aliases: dict[str, int] = {}
     for row in rows:
         scored = score_answers(pack, row.answers, row.step_times)
+        nick_norm = (getattr(row, "nickname_lower", None) or (row.nickname or "").strip()).lower()
+        dedup_key = (nick_norm, tuple(scored["answers"]))
+        row_id = int(row.id)
+        if dedup_key in seen_games:
+            aliases[str(row_id)] = seen_games[dedup_key]
+            continue
+        seen_games[dedup_key] = row_id
         entries_out.append(
             {
-                "entry_id": int(row.id),
+                "entry_id": row_id,
                 "nickname": row.nickname,
                 "points": scored["points"],
                 "step_points": scored["step_points"],
@@ -2578,11 +2772,16 @@ async def build_public_board_snapshot(
         {"name": str(step.get("name") or "")}
         for step in (pack.get("steps") or ())
     ]
+    pure_luck_row = build_pure_luck_board_row(pack, entries_out)
+    score_curve = build_score_curve(pack, entries_out)
     return {
         "day": edition.day_pt.isoformat(),
         "edition_code": edition.edition_code,
         "steps": steps_meta,
         "entries": entries_out,
+        "pure_luck": pure_luck_row,
+        "score_curve": score_curve,
+        "_entry_id_aliases": aliases,
     }
 
 
@@ -2604,7 +2803,8 @@ def slice_public_board_page(
 
     me_entry = None
     if entry_id is not None:
-        target_id = int(entry_id)
+        aliases = snapshot.get("_entry_id_aliases") or {}
+        target_id = int(aliases.get(str(int(entry_id)), int(entry_id)))
         for item in entries:
             if int(item.get("entry_id") or -1) == target_id:
                 me_entry = item
@@ -2615,11 +2815,14 @@ def slice_public_board_page(
         "edition_code": snapshot["edition_code"],
         "steps": list(snapshot.get("steps") or ()),
         "total_count": total_count,
+        "player_count": total_count,
         "page": safe_page,
         "page_size": safe_size,
         "total_pages": total_pages,
         "entries": page_entries,
         "me": me_entry,
+        "pure_luck": snapshot.get("pure_luck"),
+        "score_curve": snapshot.get("score_curve"),
     }
 
 
@@ -2933,3 +3136,36 @@ def summarize_guess_eval_window(
             "solo finishes, share opens and post-result taps live in consent-gated analytics."
         ),
     }
+
+
+def _get_entry_rename_secret() -> Optional[str]:
+    """Return HMAC secret derived from an existing server secret, or None to fail closed."""
+    for env_key in ("ADMIN_SECRET", "ADMIN_TOKEN", "EMAIL_HMAC_SECRET"):
+        raw = (os.getenv(env_key) or "").strip()
+        if raw:
+            return hashlib.sha256(f"guess-entry-rename:{raw}".encode("utf-8")).hexdigest()
+    return None
+
+
+def make_entry_rename_key(entry_id: int) -> Optional[str]:
+    """Derive a deterministic per-entry rename key, or None when unconfigured."""
+    if int(entry_id) <= 0:
+        return None
+    secret = _get_entry_rename_secret()
+    if not secret:
+        return None
+    payload = f"guess-entry-rename:v1:{int(entry_id)}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def verify_entry_rename_key(entry_id: int, key: Any) -> bool:
+    """Constant-time check that `key` was issued by this server for `entry_id`."""
+    if not isinstance(key, str) or int(entry_id) <= 0:
+        return False
+    candidate = key.strip()
+    if not candidate:
+        return False
+    expected = make_entry_rename_key(int(entry_id))
+    if not expected:
+        return False
+    return hmac.compare_digest(expected.encode("utf-8"), candidate.encode("utf-8"))

@@ -119,6 +119,7 @@ async def test_down_vote_reason_validation_same_request_and_two_step_no_double_c
                         {"id": "c1", "kind": "side", "topic": "Sports", "prompt": "Card 1", "answer": 70},
                         {"id": "c2", "kind": "chance", "topic": "Tech", "prompt": "Card 2", "answer": 42},
                         {"id": "c3", "kind": "side", "topic": "Culture", "prompt": "Card 3", "answer": 55},
+                        {"id": "c4", "kind": "chance", "topic": "Economics", "prompt": "Card 4", "answer": 63},
                     ],
                 },
                 source_snapshot=[],
@@ -295,7 +296,17 @@ async def test_down_vote_reason_validation_same_request_and_two_step_no_double_c
                 assert agg_c2.down_too_obvious == 1
                 assert agg_c2.down_not_interesting == 1
 
-                # Verify /api/guess/admin/quality exposes the 4 down-reason columns per card, per day, and summary
+                # Signed-in user can still submit new reason 'too_hard' (691: A) on c4, while legacy 'too_obvious' stays accepted
+                r_c4_down = await client.post(
+                    "/api/guess/rate",
+                    headers={"Authorization": "Bearer tok-u1"},
+                    json={"day": day.isoformat(), "card_id": "c4", "target": "card", "vote": "down", "reason": "too_hard"},
+                )
+                assert r_c4_down.status_code == 200
+                assert r_c4_down.json()["status"] == "recorded"
+                assert r_c4_down.json()["reason"] == "too_hard"
+
+                # Verify /api/guess/admin/quality exposes the down-reason columns per card, per day, and summary
                 qual_res = await client.get(
                     "/api/guess/admin/quality?days=1",
                     headers={"Authorization": "Bearer owner-secret-tok"},
@@ -303,17 +314,20 @@ async def test_down_vote_reason_validation_same_request_and_two_step_no_double_c
                 assert qual_res.status_code == 200
                 qual = qual_res.json()
                 assert qual["summary"]["down_unknown_subject"] == 1
+                assert qual["summary"]["down_too_hard"] == 1
                 assert qual["summary"]["down_too_obvious"] == 1
                 assert qual["summary"]["down_confusing"] == 1
                 assert qual["summary"]["down_not_interesting"] == 1
                 l3 = qual["rows"][0]["layer3"]
                 assert l3["down_unknown_subject"] == 1
+                assert l3["down_too_hard"] == 1
                 assert l3["down_confusing"] == 1
                 per_card = {c["card_id"]: c for c in l3["per_card"]}
                 assert per_card["c1"]["down_unknown_subject"] == 1
                 assert per_card["c1"]["down_confusing"] == 1
                 assert per_card["c2"]["down_too_obvious"] == 1
                 assert per_card["c2"]["down_not_interesting"] == 1
+                assert per_card["c4"]["down_too_hard"] == 1
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
@@ -395,11 +409,11 @@ async def test_rodeo_srv_card_rating_and_reason_support(monkeypatch):
                 r_reason = await client.post(
                     "/api/guess/rate",
                     headers={"Authorization": "Bearer tok-u1"},
-                    json={"day": day.isoformat(), "card_id": "srv-42", "target": "card", "vote": "down", "reason": "unknown_subject"},
+                    json={"day": day.isoformat(), "card_id": "srv-42", "target": "card", "vote": "down", "reason": "too_hard"},
                 )
                 assert r_reason.status_code == 200
                 assert r_reason.json()["status"] == "recorded"
-                assert r_reason.json()["reason"] == "unknown_subject"
+                assert r_reason.json()["reason"] == "too_hard"
 
                 # 5. Guest up vote works on srv-42
                 r_guest_up = await client.post(
@@ -418,7 +432,7 @@ async def test_rodeo_srv_card_rating_and_reason_support(monkeypatch):
                 assert agg is not None
                 assert agg.card_up == 1
                 assert agg.card_down == 1
-                assert agg.down_unknown_subject == 1
+                assert agg.down_too_hard == 1
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

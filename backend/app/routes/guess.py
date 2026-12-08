@@ -72,6 +72,7 @@ from app.utils.guess_daily import (
     build_public_board_snapshot,
     get_or_freeze_daily_edition,
     group_lock_key,
+    make_entry_rename_key,
     score_answers,
     score_solo_answers,
     slice_public_board_page,
@@ -79,12 +80,14 @@ from app.utils.guess_daily import (
     today_pt,
     validate_group_code,
     validate_nickname,
+    verify_entry_rename_key,
     GuessEditionNotFoundError,
     GuessEditionUnavailableError,
     GuessEditionUnscheduledError,
     GuessInvalidGroupCodeError,
     GuessInvalidSubmissionError,
 )
+from app.utils.guess_examples import resolve_first_screen_examples
 from app.utils.guess_rodeo_bank import (
     RodeoBankUnavailableError,
     load_served_rodeo_cards,
@@ -96,6 +99,8 @@ router = APIRouter(prefix="/api/guess", tags=["guess"])
 
 _CLIENT_WINDOW_S = 300
 _CLIENT_LIMIT = 8
+_RENAME_CLIENT_WINDOW_S = 300
+_RENAME_CLIENT_LIMIT = 12
 _GROUP_WINDOW_S = 60
 _GROUP_LIMIT = 20
 _RATE_WINDOW_S = 3600
@@ -103,7 +108,10 @@ _RATE_LIMIT = 60
 _RATE_DEDUP_WINDOW_S = 86400
 _SALT_TTL_S = 172800
 _PUBLIC_BOARD_CACHE_TTL_S = 60
-_PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v1:"
+_PUBLIC_BOARD_CACHE_TTL_S = 60
+_PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v2:"
+_EXAMPLES_CACHE_TTL_S = 600
+_EXAMPLES_CACHE_PREFIX = "guess_pub:examples:v1:"
 
 # Process-local cache of `(day_key, salt, from_redis)` plus bounded in-memory
 # fallbacks when Redis is unavailable (never logged or returned to clients).
@@ -112,6 +120,7 @@ _FALLBACK_SALTS: dict[str, str] = {}
 _MEM_BUCKETS: dict[str, tuple[int, int]] = {}
 _DAILY_CEILING_LOGGED_DAYS: set[date] = set()
 _PUBLIC_BOARD_MEM_CACHE: dict[str, tuple[float, dict]] = {}
+_EXAMPLES_MEM_CACHE: dict[str, tuple[float, dict]] = {}
 
 
 def _reset_rate_limits_for_tests() -> None:
@@ -122,6 +131,7 @@ def _reset_rate_limits_for_tests() -> None:
     _MEM_BUCKETS.clear()
     _DAILY_CEILING_LOGGED_DAYS.clear()
     _PUBLIC_BOARD_MEM_CACHE.clear()
+    _EXAMPLES_MEM_CACHE.clear()
 
 
 async def _get_cached_public_board(day_key: str) -> Optional[dict]:
@@ -297,6 +307,27 @@ async def _enforce_guess_burst_limits(request: Request, group_code: str) -> None
         )
 
 
+async def _enforce_guess_rename_burst_limits(request: Request, group_code: str) -> None:
+    now_s = int(time.time())
+    salt = await _get_daily_rate_limit_salt(now_s)
+    rename_count = await _hit_window(
+        f"rn:{_ephemeral_client_bucket(request, salt)}",
+        _RENAME_CLIENT_WINDOW_S,
+        now_s,
+    )
+    if rename_count > _RENAME_CLIENT_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many name changes from here right now. Please try again in a few minutes.",
+        )
+    group_count = await _hit_window(f"g:{group_code}", _GROUP_WINDOW_S, now_s)
+    if group_count > _GROUP_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail="This group board is busy right now. Please try again in a minute.",
+        )
+
+
 async def _log_daily_ceiling_once(day_pt_val: date) -> None:
     day_str = day_pt_val.isoformat()
     redis_cli = _get_async_rl_redis()
@@ -346,14 +377,25 @@ class GuessEntrySubmission(BaseModel):
     step_times: list[int] = Field(..., min_length=3, max_length=3)
 
 
+class GuessEntryRenameRequest(BaseModel):
+    """Stateless rename request authenticated by the server-derived entry key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry_key: str = Field(..., min_length=16, max_length=128)
+    nickname: str = Field(..., min_length=1, max_length=32)
+
+
 VALID_CARD_DOWN_REASONS: tuple[str, ...] = (
     "unknown_subject",
+    "too_hard",
     "too_obvious",
     "confusing",
     "not_interesting",
 )
 _DOWN_REASON_COL_BY_NAME: dict[str, str] = {
     "unknown_subject": "down_unknown_subject",
+    "too_hard": "down_too_hard",
     "too_obvious": "down_too_obvious",
     "confusing": "down_confusing",
     "not_interesting": "down_not_interesting",
@@ -367,6 +409,7 @@ _ALL_AGGREGATE_COUNT_COLS: tuple[str, ...] = (
     "roast_funny",
     "roast_too_good",
     "down_unknown_subject",
+    "down_too_hard",
     "down_too_obvious",
     "down_confusing",
     "down_not_interesting",
@@ -384,7 +427,7 @@ class GuessCardRatingRequest(BaseModel):
     target: Literal["card", "roast"]
     vote: Literal["up", "down", "no", "okay", "good", "funny", "too_good"]
     reason: Optional[
-        Literal["unknown_subject", "too_obvious", "confusing", "not_interesting"]
+        Literal["unknown_subject", "too_hard", "too_obvious", "confusing", "not_interesting"]
     ] = None
 
     @model_validator(mode="after")
@@ -1018,7 +1061,11 @@ async def submit_guess_group_entry(
             and list(existing.step_times) == scored["step_times"]
         ):
             response.status_code = 200
-            return await build_group_board_payload(db, edition, clean_code)
+            board_payload = await build_group_board_payload(db, edition, clean_code)
+            return {
+                **board_payload,
+                "entry_id": int(existing.id),
+            }
         raise HTTPException(
             status_code=409,
             detail="That nickname already finished in this group today.",
@@ -1048,20 +1095,107 @@ async def submit_guess_group_entry(
             detail="Today's shared boards are full right now. Please try again tomorrow.",
         )
 
-    db.add(
-        GuessGroupEntry(
-            day_pt=edition.day_pt,
-            group_code=clean_code,
-            nickname=nickname,
-            nickname_lower=nickname.lower(),
-            answers=scored["answers"],
-            step_times=scored["step_times"],
-        )
+    entry = GuessGroupEntry(
+        day_pt=edition.day_pt,
+        group_code=clean_code,
+        nickname=nickname,
+        nickname_lower=nickname.lower(),
+        answers=scored["answers"],
+        step_times=scored["step_times"],
     )
+    db.add(entry)
     await db.flush()
+    entry_id = int(entry.id)
     await db.commit()
     await _invalidate_public_board_cache(edition.day_pt.isoformat())
-    return await build_group_board_payload(db, edition, clean_code)
+    board_payload = await build_group_board_payload(db, edition, clean_code)
+    entry_key = make_entry_rename_key(entry_id)
+    out = {
+        **board_payload,
+        "entry_id": entry_id,
+    }
+    if entry_key:
+        out["entry_key"] = entry_key
+    return out
+
+
+@router.patch("/groups/{group_code}/entries/{entry_id}")
+async def rename_guess_group_entry(
+    group_code: str,
+    entry_id: int,
+    payload: GuessEntryRenameRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Rename one stored group-board entry using its stateless HMAC entry key."""
+    try:
+        clean_code = validate_group_code(group_code)
+    except GuessInvalidGroupCodeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if entry_id <= 0:
+        raise HTTPException(status_code=404, detail="Board entry not found.")
+
+    await _enforce_guess_rename_burst_limits(request, clean_code)
+
+    nickname, refusal_msg = validate_nickname(payload.nickname)
+    if refusal_msg or not nickname:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": refusal_msg or "Please pick another nickname.",
+                "reason": "nickname_refused",
+            },
+        )
+
+    if not verify_entry_rename_key(entry_id, payload.entry_key):
+        raise HTTPException(status_code=403, detail="Invalid key for this board entry.")
+
+    entry = await db.scalar(
+        select(GuessGroupEntry).where(
+            GuessGroupEntry.id == entry_id,
+            GuessGroupEntry.group_code == clean_code,
+            GuessGroupEntry.hidden_at.is_(None),
+        )
+    )
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Board entry not found.")
+
+    await _acquire_advisory_lock(
+        db, GROUP_LOCK_NS, group_lock_key(entry.day_pt, clean_code)
+    )
+
+    collision = await db.scalar(
+        select(GuessGroupEntry.id).where(
+            GuessGroupEntry.day_pt == entry.day_pt,
+            GuessGroupEntry.group_code == clean_code,
+            GuessGroupEntry.nickname_lower == nickname.lower(),
+            GuessGroupEntry.id != entry.id,
+        )
+    )
+    if collision is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="That nickname already finished in this group today.",
+        )
+
+    try:
+        edition = await get_or_freeze_daily_edition(db, entry.day_pt)
+    except GuessEditionNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except GuessEditionUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    entry.nickname = nickname
+    entry.nickname_lower = nickname.lower()
+    await db.flush()
+    await db.commit()
+    await _invalidate_public_board_cache(entry.day_pt.isoformat())
+    board_payload = await build_group_board_payload(db, edition, clean_code)
+    return {
+        **board_payload,
+        "entry_id": int(entry.id),
+    }
 
 
 @router.post(
@@ -1988,4 +2122,76 @@ async def get_guess_rodeo_cards(
         )
 
     response.headers["Cache-Control"] = "public, max-age=60"
+    return payload
+
+
+async def _get_cached_first_screen_examples(day_key: str) -> Optional[dict]:
+    redis_cli = _get_async_rl_redis()
+    if redis_cli is not None:
+        try:
+            raw = await asyncio.wait_for(
+                redis_cli.get(f"{_EXAMPLES_CACHE_PREFIX}{day_key}"),
+                timeout=1.0,
+            )
+            decoded = _decode_redis_str(raw)
+            if decoded:
+                parsed = json.loads(decoded)
+                if isinstance(parsed, dict) and isinstance(parsed.get("examples"), list):
+                    return parsed
+        except Exception as exc:
+            logger.warning("guess_first_screen_examples_cache_read_failed day=%s: %s", day_key, exc)
+    cached = _EXAMPLES_MEM_CACHE.get(day_key)
+    if cached is not None:
+        exp_mono, payload = cached
+        if time.monotonic() < exp_mono:
+            return payload
+        _EXAMPLES_MEM_CACHE.pop(day_key, None)
+    return None
+
+
+async def _store_cached_first_screen_examples(day_key: str, payload: dict) -> None:
+    redis_cli = _get_async_rl_redis()
+    if redis_cli is not None:
+        try:
+            await asyncio.wait_for(
+                redis_cli.set(
+                    f"{_EXAMPLES_CACHE_PREFIX}{day_key}",
+                    json.dumps(payload, separators=(",", ":")),
+                    ex=_EXAMPLES_CACHE_TTL_S,
+                ),
+                timeout=1.0,
+            )
+            return
+        except Exception as exc:
+            logger.warning("guess_first_screen_examples_cache_write_failed day=%s: %s", day_key, exc)
+    _EXAMPLES_MEM_CACHE[day_key] = (time.monotonic() + _EXAMPLES_CACHE_TTL_S, payload)
+
+
+@router.get("/examples")
+async def get_guess_first_screen_examples(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve three live market probability examples for the Play first screen (#15061, 695: A)."""
+    day_val = today_pt()
+    day_key = day_val.isoformat()
+    cached = await _get_cached_first_screen_examples(day_key)
+    if cached is not None:
+        response.headers["Cache-Control"] = f"public, max-age={_EXAMPLES_CACHE_TTL_S}"
+        return cached
+
+    read_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        examples = await resolve_first_screen_examples(db, today_pt=day_val)
+    except (OperationalError, ProgrammingError) as exc:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        logger.warning("GET /api/guess/examples database failure: %s", exc)
+        response.headers["Cache-Control"] = "no-store"
+        return {"examples": [], "read_at": read_at}
+
+    payload = {"examples": examples, "read_at": read_at}
+    await _store_cached_first_screen_examples(day_key, payload)
+    response.headers["Cache-Control"] = f"public, max-age={_EXAMPLES_CACHE_TTL_S}"
     return payload

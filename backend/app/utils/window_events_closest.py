@@ -262,6 +262,79 @@ class _CandidateGame:
     card: dict[str, Any]
 
 
+_LEAGUE_LABELS: dict[str, str] = {
+    "basketball_nba": "NBA",
+    "icehockey_nhl": "NHL",
+    "americanfootball_nfl": "NFL",
+    "baseball_mlb": "MLB",
+    "basketball_ncaab": "NCAAB",
+    "basketball_wncaab": "WNCAAB",
+    "basketball_wnba": "WNBA",
+    "americanfootball_ncaaf": "NCAAF",
+    "soccer_epl": "Premier League",
+    "soccer_uefa_champs_league": "Champions League",
+    "soccer_usa_mls": "MLS",
+    "soccer_spain_la_liga": "La Liga",
+    "soccer_germany_bundesliga": "Bundesliga",
+    "soccer_italy_serie_a": "Serie A",
+    "soccer_france_ligue_one": "Ligue 1",
+    "mma_mixed_martial_arts": "MMA",
+}
+
+
+def _candidate_sport_key(candidate: _CandidateGame) -> str:
+    return str(candidate.card.get("sport") or candidate.card.get("sport_key") or "").strip().lower()
+
+
+def _league_display_label(sport_key: Optional[str]) -> Optional[str]:
+    clean = str(sport_key or "").strip().lower()
+    return _LEAGUE_LABELS.get(clean) if clean else None
+
+
+def _repair_lopsided_league_group(
+    candidates: list[_CandidateGame],
+    *,
+    fallback_pool: list[_CandidateGame] | tuple[_CandidateGame, ...] = (),
+    target_count: Optional[int] = None,
+) -> tuple[list[_CandidateGame], Optional[str]]:
+    """Call 217: when more than half (not all) share one league, keep that league and refill."""
+    if len(candidates) < 3:
+        return list(candidates), None
+    from collections import Counter
+
+    counts = Counter(_candidate_sport_key(c) for c in candidates)
+    top_sport, top_count = counts.most_common(1)[0]
+    if not top_sport or not (top_count * 2 > len(candidates) and top_count < len(candidates)):
+        return list(candidates), None
+
+    kept = [c for c in candidates if _candidate_sport_key(c) == top_sport]
+    if target_count is not None and len(kept) < target_count:
+        seen_ids = {c.event_id for c in kept}
+        for c in fallback_pool:
+            if c.event_id in seen_ids:
+                continue
+            if _candidate_sport_key(c) == top_sport:
+                kept.append(c)
+                seen_ids.add(c.event_id)
+                if len(kept) >= target_count:
+                    break
+    return kept, top_sport
+
+
+def _drop_singleton_league_outlier(
+    candidates: list[_CandidateGame],
+    *,
+    fallback_pool: list[_CandidateGame] | tuple[_CandidateGame, ...] = (),
+    target_count: Optional[int] = None,
+) -> list[_CandidateGame]:
+    kept, _ = _repair_lopsided_league_group(
+        candidates,
+        fallback_pool=fallback_pool,
+        target_count=target_count,
+    )
+    return kept
+
+
 def select_closest_window_events(
     event_cards: Sequence[Mapping[str, Any]],
     *,
@@ -336,10 +409,27 @@ def select_closest_window_events(
             (("window", f"eligible_{total_eligible}_below_minimum_{required}"),)
         )
 
-    closest = sorted(
+    ranked = sorted(
         eligible,
         key=lambda g: (g.leader_prob, g.commence_iso, g.event_id),
-    )[: int(count)]
+    )
+    closest, repaired_league = _repair_lopsided_league_group(
+        ranked[: int(count)],
+        fallback_pool=ranked[int(count) :],
+        target_count=int(count),
+    )
+    if len(closest) < 2:
+        return _rc().RoundupRefusal(
+            (("window", f"eligible_{len(closest)}_below_minimum_2"),)
+        )
+    if repaired_league is not None and not (league and str(league).strip()):
+        repaired_label = _league_display_label(repaired_league)
+        if repaired_label is None:
+            return _rc().RoundupRefusal(
+                (("window", f"lopsided_unlabeled_league_{repaired_league}"),)
+            )
+    else:
+        repaired_label = None
     shown = sorted(
         closest,
         key=lambda g: (-g.leader_prob, g.commence_iso, g.event_id),
@@ -365,11 +455,38 @@ def select_closest_window_events(
         }
         for g in shown
     ]
+    if repaired_label is not None and repaired_league is not None:
+        league_eligible = sum(
+            1 for g in eligible if _candidate_sport_key(g) == repaired_league
+        )
+        title = f"The closest {repaired_label} games tonight"
+        section_title = f"The {len(shown)} closest {repaired_label} games"
+        if league_eligible > len(shown):
+            footer = f"The {len(shown)} closest of {league_eligible} {repaired_label} games tonight"
+        else:
+            footer = f"The {len(shown)} closest {repaired_label} games tonight"
+        return _rc().RoundupMembers(
+            members=members,
+            rows=rows,
+            footer=footer,
+            title=title,
+            sections=(
+                {
+                    "class": "title",
+                    "title": section_title,
+                    "layout": "field",
+                    "members": members,
+                },
+            ),
+        )
+
     footer = (
         footer_template.replace("{n}", str(total_eligible))
         if footer_template
         else ""
     )
+    if len(shown) != int(count) and footer.startswith(f"The {int(count)} "):
+        footer = f"The {len(shown)} " + footer[len(f"The {int(count)} ") :]
     return _rc().RoundupMembers(members=members, rows=rows, footer=footer)
 
 

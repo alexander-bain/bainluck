@@ -89,6 +89,24 @@ nonisolated enum AppIconListOption640A: Hashable, Identifiable, Sendable {
     }
 }
 
+enum AppIconSwitchResolution15054 {
+    @MainActor
+    static func apply(
+        requestedName: String?,
+        currentIconName: () -> String?,
+        setIconName: @MainActor (String?) async throws -> Void
+    ) async -> (actualName: String?, succeeded: Bool, thrownError: Error?) {
+        var thrownError: Error?
+        do {
+            try await setIconName(requestedName)
+        } catch {
+            thrownError = error
+        }
+        let actualName = currentIconName()
+        return (actualName, actualName == requestedName, thrownError)
+    }
+}
+
 /// Manages persistent crown unlock state and user-tapped application of `"AppIconCrownWinner"`.
 @MainActor
 final class DailyGameWinnerCrownSwitch640A {
@@ -219,8 +237,22 @@ final class DailyGameWinnerCrownSwitch640A {
             return .alreadyWearingCrown
         }
 
-        try await setIconName(DailyGameWinnerCrownIcon640A.alternateIconName)
-        defaults.set(true, forKey: StorageKey.crownEarned)
-        return .appliedCrown
+        let outcome = await AppIconSwitchResolution15054.apply(
+            requestedName: DailyGameWinnerCrownIcon640A.alternateIconName,
+            currentIconName: currentIconName,
+            setIconName: setIconName
+        )
+        if outcome.succeeded {
+            defaults.set(true, forKey: StorageKey.crownEarned)
+            return .appliedCrown
+        }
+        if let thrownError = outcome.thrownError {
+            throw thrownError
+        }
+        throw NSError(
+            domain: "DailyGameWinnerCrownSwitch640A",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "Couldn't switch the app icon right now."]
+        )
     }
 }

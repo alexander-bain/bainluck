@@ -1,26 +1,45 @@
 """Stand-in judge and fixed writer door for the Oddly Fun eval (#14971)."""
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
+from app.utils import guess_daily
+from app.utils.guess_card_quality import (
+    Answer,
+    judge_written_card,
+    load_judge_rubric,
+)
+from app.utils.guess_card_quality_reports import (
+    build_weekly_brief_payload,
+    load_weekly_brief_prompt,
+    read_set_reports,
+    score_log_lines,
+    should_promote_candidate,
+)
 from app.utils.guess_daily_writer import card_claim_fingerprint
 from scripts.evals.guess_card_quality import (
+    LabelAgreement,
     QuestionAgreement,
     agreement_by_question,
+    agreement_from_gold,
+    gold_partition,
     hand_written_bar,
     judge_card,
     load_gold,
     load_hand_written_days,
+    render_agreement,
     render_score,
     score_day,
 )
+from scripts.evals.guess_cards_report import main as report_main
 
 DAY = date(2024, 7, 4)
 AS_OF = datetime(2024, 7, 4, 12, tzinfo=timezone.utc)
-TRUSTED = QuestionAgreement(gold_yes=10, agreed_yes=9, gold_no=10, agreed_no=9)
+TRUSTED = QuestionAgreement(consensus_cards=20, judge_matches=18)
 
 
 @pytest.fixture
@@ -173,7 +192,7 @@ def test_writer_door_refusal_stays_in_report_without_costing_a_pass(example_day)
     assert result.percent == pytest.approx(100 * 14 / 15)
     assert (
         "Nightly writer checks  14/15 (93.3%) · Refused 1 context_gives_away_lean"
-        in (render_score(result).splitlines())
+        in (render_score(result, owner_ratings={}).splitlines())
     )
     assert result.pass_rates["facts_true_that_day"]["percent"] == pytest.approx(
         100 * 14 / 15
@@ -184,7 +203,7 @@ def test_untrusted_judge_answers_are_reported_without_counting(example_day):
     judge = StandIn(no={0: "facts_true_that_day", 1: "keeps_the_guess"})
     calibrated = {
         "facts_true_that_day": TRUSTED,
-        "keeps_the_guess": replace(TRUSTED, gold_no=9),
+        "keeps_the_guess": replace(TRUSTED, consensus_cards=19),
     }
     result = score(example_day, judge, calibration=calibrated)
 
@@ -197,14 +216,13 @@ def test_untrusted_judge_answers_are_reported_without_counting(example_day):
 @pytest.mark.parametrize(
     "agreement",
     [
-        replace(TRUSTED, gold_yes=9),
-        replace(TRUSTED, gold_no=9),
-        replace(TRUSTED, agreed_yes=8),
-        replace(TRUSTED, agreed_no=8),
-        replace(TRUSTED, gold_yes=20, agreed_yes=17, agreed_no=10),
+        QuestionAgreement(consensus_cards=19, judge_matches=19),
+        QuestionAgreement(consensus_cards=20, judge_matches=17),
+        QuestionAgreement(consensus_cards=21, judge_matches=18),
+        QuestionAgreement(consensus_cards=20, judge_matches=21),
     ],
 )
-def test_trust_requires_ten_examples_and_ninety_percent_in_each_direction(agreement):
+def test_trust_requires_twenty_consensus_cards_and_ninety_percent(agreement):
     assert not agreement.trusted
     assert TRUSTED.trusted
 
@@ -232,7 +250,7 @@ def test_statement_slider_and_subject_rules_report_their_own_answers(example_day
     assert result.pass_rates["slider_in_range"]["yes"] == 4
     assert result.counted_questions == ()
     assert result.percent == 80
-    rendered = render_score(result).splitlines()
+    rendered = render_score(result, owner_ratings={}).splitlines()
     assert rendered[0] == "Set score 80.0%"
     assert "Is the slider's answer between 5 and 95?  4/5 (80.0%)" in rendered
     assert (
@@ -342,38 +360,68 @@ def test_gold_loads_only_seven_past_hand_written_sets_and_their_bar(example_day)
 def test_changed_schedule_text_does_not_move_the_gold_baseline(tmp_path):
     days = {day.isoformat(): entry for day, entry in load_hand_written_days().items()}
     first = next(iter(days.values()))
+    actual = first["step_cards"]["easy"][0]["context"]
     first["step_cards"]["easy"][0]["context"] = "Changed for this fixture."
     path = tmp_path / "schedule.json"
     path.write_text(json.dumps({"days": days}), encoding="utf-8")
 
     with pytest.raises(ValueError, match="use the pinned schedule"):
         load_hand_written_days(schedule_path=path)
+    first_pinned = next(iter(load_hand_written_days().values()))
+    assert first_pinned["step_cards"]["easy"][0]["context"] == actual
 
 
-def test_agreement_exposes_both_errors_and_missing_results(example_day):
-    result = score(example_day, StandIn(no={1: "keeps_the_guess"}))
+def test_agreement_exposes_disagreement_abstentions_and_missing_judgments(example_day):
+    key = "keeps_the_guess"
+    result = score(example_day, StandIn(no={1: key}))
+    fable = {
+        "made-up-1": {key: False},
+        "made-up-2": {key: True},
+        "made-up-3": {key: False},
+        "made-up-4": {key: True},
+        "not-scored": {key: False},
+        "unknown": {key: "Cannot tell"},
+    }
+    checker = {**fable, "made-up-3": {key: "Cannot tell"}}
     report = agreement_by_question(
-        {
-            "made-up-1": {"keeps_the_guess": False},
-            "made-up-2": {"keeps_the_guess": True, "useful_context": True},
-            "made-up-3": {"keeps_the_guess": True},
-            "not-scored": {"keeps_the_guess": False},
-        },
+        fable,
+        checker,
         {card.card_id: card.answers for card in result.cards},
+        held_out={"made-up-1", "made-up-2", "made-up-3", "not-scored", "unknown"},
     )
 
-    assert asdict(report["keeps_the_guess"]) == {
-        "gold_yes": 2,
-        "agreed_yes": 1,
-        "gold_no": 2,
-        "agreed_no": 0,
-        "missed_faults": 1,
-        "incorrect_flags": 1,
-        "missing": 1,
-    }
-    assert report["keeps_the_guess"].agreement == 0.25
-    assert report["useful_context"].agreement == 1
-    assert report["familiar_subject"].agreement is None
+    comparison = report[key]
+    assert comparison.fable_checker == LabelAgreement(6, 5, cannot_tell=2)
+    assert comparison.judge_fable == LabelAgreement(
+        4, 1, cannot_tell=1, missing_judge=1
+    )
+    assert comparison.judge_checker == LabelAgreement(
+        3, 1, cannot_tell=2, missing_judge=1
+    )
+    assert comparison.held_out_consensus == QuestionAgreement(3, 0)
+    assert comparison.odd_one_out == ("made-up-1", "made-up-2")
+    assert report["familiar_subject"].held_out_consensus.agreement is None
+    rendered = render_agreement(report)
+    assert "5/6 (83.3%), 2 Cannot tell" in rendered
+    assert "Questions still untrusted" in rendered
+    assert "- keeps_the_guess · made-up-1, made-up-2" in rendered
+
+
+def test_tune_answers_do_not_make_the_judge_trusted():
+    key = "familiar_subject"
+    label = {f"case-{i}": {key: True} for i in range(23)}
+    verdict = {card: {key: Answer(True, "Fixture answer")} for card in label}
+    held_out = {f"case-{i}" for i in range(19)}
+    report = agreement_by_question(label, label, verdict, held_out=held_out)[key]
+
+    assert report.judge_checker.agreed == 23
+    assert report.held_out_consensus == QuestionAgreement(19, 19)
+    assert not report.held_out_consensus.trusted
+    held_out.add("case-19")
+    verdict.pop("case-19")
+    report = agreement_by_question(label, label, verdict, held_out=held_out)[key]
+    assert report.held_out_consensus == QuestionAgreement(20, 19)
+    assert report.held_out_consensus.trusted
 
 
 def test_archived_labels_and_copy_pairs_are_available_for_blind_grading():
@@ -407,3 +455,378 @@ def test_archived_labels_and_copy_pairs_are_available_for_blind_grading():
         assert "expected" not in payload
         assert "review_reason" not in payload
         assert "id" not in payload["card"]
+
+
+def test_offline_and_nightly_read_one_shared_rubric_per_set(example_day, monkeypatch):
+    original = Path.read_text
+    reads = []
+
+    def read_file(path, *args, **kwargs):
+        if path.name in {"card_quality_rubric.json", "card_quality_judge_prompt.txt"}:
+            reads.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_file)
+    judge = StandIn()
+    result = score(example_day, judge)
+    assert result.percent == 100
+    assert len(judge.calls) == 15
+    assert [path.name for path in reads] == [
+        "card_quality_rubric.json",
+        "card_quality_judge_prompt.txt",
+    ]
+    assert all(path.parent.parts[-2:] == ("data", "guess") for path in reads)
+
+
+def test_nightly_reuses_the_answer_for_a_candidate_card(example_day):
+    entry, markets = example_day
+    markets[1]["description"] = "This is the cup final."
+    markets[1]["end_date"] = "2024-07-05T12:00:00Z"
+    first = entry["step_cards"]["easy"][0]
+    rubric = load_judge_rubric()
+    judge = StandIn(no={0: "facts_true_that_day"})
+    answers = judge_written_card(
+        first,
+        judge,
+        step="easy",
+        day=DAY,
+        reference_time=AS_OF,
+        market_details=markets,
+        rubric=rubric,
+    )
+    evidence = judge.calls[0][1]["markets"]["1"]
+    assert evidence["description"] == "This is the cup final."
+    assert evidence["end_date"] == "2024-07-05T12:00:00Z"
+
+    result = score(
+        example_day,
+        judge,
+        rubric=rubric,
+        prejudged={first["id"]: answers},
+        calibration={"facts_true_that_day": TRUSTED},
+    )
+    assert len(judge.calls) == 15
+    assert result.cards[0].answers == answers
+    assert result.percent == pytest.approx(100 * 14 / 15)
+    assert all(card.answers for card in result.cards)
+
+
+def test_card_judge_refuses_a_candidate_without_market_evidence(example_day):
+    judge = StandIn()
+    first = example_day[0]["step_cards"]["easy"][0]
+
+    with pytest.raises(ValueError, match="current market evidence"):
+        judge_written_card(
+            first,
+            judge,
+            step="easy",
+            day=DAY,
+            reference_time=AS_OF,
+            market_details={},
+            rubric=load_judge_rubric(),
+        )
+    assert judge.calls == []
+
+
+def test_reports_keep_answers_reasons_and_incomplete_sets(
+    example_day, tmp_path, capsys
+):
+    trusted = {"keeps_the_guess": TRUSTED}
+    scored = score(example_day, StandIn(), calibration=trusted)
+    incomplete = score(
+        example_day,
+        StandIn(no={0: "keeps_the_guess"}, fail={1: "exception"}),
+        calibration=trusted,
+    )
+    failed = incomplete.cards[0]
+    reason = 'A clue gives it away.\nA quoted "line".'
+    failed = replace(
+        failed, answers={**failed.answers, "keeps_the_guess": Answer(False, reason)}
+    )
+    incomplete = replace(incomplete, cards=(failed, *incomplete.cards[1:]))
+    student = list(score_log_lines("student", incomplete, brief_revision="base"))
+    teacher = list(score_log_lines("teacher", scored, brief_revision="base"))
+    tomorrow = list(
+        score_log_lines(
+            "teacher",
+            replace(scored, day=DAY + timedelta(days=1)),
+            brief_revision="base",
+        )
+    )
+    assert len(student) == 16 and all(len(line.splitlines()) == 1 for line in student)
+    assert all(line.startswith("guess_card_eval_card ") for line in student[:-1])
+    assert student[-1].startswith("guess_card_eval_set ")
+    card_row = json.loads(student[0].split(" ", 1)[1])
+    assert card_row["answers"]["keeps_the_guess"] == {"yes": False, "reason": reason}
+    assert (card_row["set_name"], card_row["day"], card_row["card_id"]) == (
+        "student",
+        DAY.isoformat(),
+        failed.card_id,
+    )
+    assert json.loads(student[1].split(" ", 1)[1])["judge_error"] == "client_error"
+    parsed = read_set_reports([*teacher, *student, *tomorrow, student[-1]])
+    assert len(parsed) == 3
+    assert parsed[0].percent is None
+    assert parsed[0].pass_rates["keeps_the_guess"]["answered"] == 14
+
+    logs = tmp_path / "saved.log"
+    lines = [*teacher, *student, *tomorrow]
+    logs.write_text(
+        "unrelated log\n" + "\n".join(f"worker INFO {line}" for line in lines),
+        encoding="utf-8",
+    )
+    report_main(["--nightly-summary", str(logs)])
+    table = capsys.readouterr().out
+    assert "| Measure | Teacher | Student | Student with the candidate brief |" in table
+    assert "| Nights reported | 2/2 | 1/2 | 0/2 |" in table
+    assert "| Set number (mean) | 100.0% (2/2 scored) | No score | No score |" in table
+    assert "| keeps_the_guess | 30/30 (100.0%) | 13/14 (92.9%) | No answers |" in table
+
+
+def test_reader_refuses_conflicting_reruns_and_bad_counts(example_day):
+    scored = score(example_day, StandIn())
+    last = list(score_log_lines("student", scored, brief_revision="base"))[-1]
+    rerun = list(
+        score_log_lines("student", replace(scored, percent=0), brief_revision="base")
+    )[-1]
+    with pytest.raises(ValueError, match="Conflicting card eval reports"):
+        read_set_reports([last, rerun])
+    marker, raw = last.split(" ", 1)
+    invalid = json.loads(raw)
+    invalid["pass_rates"]["keeps_the_guess"]["answered"] = 0
+    with pytest.raises(ValueError, match="Invalid card eval set record"):
+        read_set_reports([f"{marker} {json.dumps(invalid)}"])
+
+
+@pytest.fixture
+def paired_nights(example_day):
+    calibration = {"facts_true_that_day": TRUSTED}
+    lines = []
+    for offset in range(3):
+        student_no = {0: "facts_true_that_day", 1: "facts_true_that_day"}
+        candidate_no = {0: "facts_true_that_day"}
+        if offset == 2:
+            student_no.update({2: "keeps_the_guess", 3: "keeps_the_guess"})
+        else:
+            candidate_no[1] = "keeps_the_guess"
+        for name, refusals, revision in (
+            ("student", student_no, "base"),
+            ("student_candidate", candidate_no, "candidate"),
+        ):
+            scored = score(example_day, StandIn(no=refusals), calibration=calibration)
+            night = replace(scored, day=DAY + timedelta(days=offset))
+            lines.extend(score_log_lines(name, night, brief_revision=revision))
+    return read_set_reports(lines)
+
+
+def test_promotion_compares_the_fluctuating_question_over_all_three_nights(
+    paired_nights,
+):
+    student, candidate = paired_nights[:2]
+    key = "keeps_the_guess"
+    assert student.pass_rates[key]["yes"] > candidate.pass_rates[key]["yes"]
+    assert should_promote_candidate(reversed(paired_nights))
+
+    last = paired_nights[-1]
+    # One more giveaway would leave the counted score higher each night,
+    # but the question's pooled rate would now be below the baseline.
+    rates = last.pass_rates | {
+        key: {"yes": 14, "answered": 15, "percent": 100 * 14 / 15}
+    }
+    assert not should_promote_candidate(
+        [*paired_nights[:-1], replace(last, pass_rates=rates)]
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "tie",
+        "no score",
+        "missing set",
+        "gap",
+        "new brief",
+        "new rubric",
+        "missing answer",
+    ),
+)
+def test_promotion_requires_three_comparable_complete_nights(paired_nights, fault):
+    last = paired_nights[-1]
+    if fault == "tie":
+        paired_nights[-1] = replace(last, percent=paired_nights[-2].percent)
+    elif fault == "no score":
+        paired_nights[-1] = replace(last, percent=None)
+    elif fault == "missing set":
+        paired_nights.pop()
+    elif fault == "gap":
+        paired_nights[-2:] = [
+            replace(r, day=r.day + timedelta(days=1)) for r in paired_nights[-2:]
+        ]
+    elif fault == "new brief":
+        paired_nights[-1] = replace(last, brief_revision="edited")
+    elif fault == "new rubric":
+        paired_nights[-1] = replace(last, rubric_version="another version")
+    elif fault == "missing answer":
+        rates = last.pass_rates | {
+            "worth_guessing": {"yes": 14, "answered": 14, "percent": 100}
+        }
+        paired_nights[-1] = replace(last, pass_rates=rates)
+
+    assert not should_promote_candidate(paired_nights)
+
+
+def test_weekly_prompt_has_only_the_weeks_student_failures(example_day, tmp_path):
+    failed = score(example_day, StandIn(no={0: "worth_guessing"}))
+    passed = score(example_day, StandIn())
+    entry, markets = example_day
+    without_first = {key: value for key, value in markets.items() if key != 1}
+    missing_evidence = score(
+        (entry, without_first), StandIn(no={0: "facts_true_that_day"})
+    )
+    starts = DAY - timedelta(days=6)
+    lines = []
+    for name, result, day in (
+        ("student", failed, starts - timedelta(days=1)),
+        ("student", passed, starts),
+        ("student", missing_evidence, starts + timedelta(days=1)),
+        ("student_candidate", failed, DAY),
+        ("teacher", failed, DAY),
+        ("student", failed, DAY),
+        ("student", failed, DAY + timedelta(days=1)),
+    ):
+        lines.extend(
+            score_log_lines(name, replace(result, day=day), brief_revision="brief")
+        )
+    path = tmp_path / "writer_brief.md"
+    path.write_text("Use subjects a casual fan knows.", encoding="utf-8")
+
+    prompt = load_weekly_brief_prompt()
+    assert "at most three edits" in prompt and '"fault"' in prompt
+    payload = build_weekly_brief_payload(
+        [*lines, *lines], week_ending=DAY, brief_path=path
+    )
+    assert payload["week_start"] == starts.isoformat()
+    assert payload["week_end"] == DAY.isoformat()
+    assert payload["current_brief"] == "Use subjects a casual fan knows."
+    assert len(payload["failed_cards"]) == 1
+    (card,) = payload["failed_cards"]
+    assert card["card"]["prompt"] == "Juniper wins the cup"
+    assert card["card_id"] == "made-up-1"
+    assert card["judge_reasons"] == {"worth_guessing": "A fixture judgment."}
+
+
+@pytest.fixture
+def archive_clock(monkeypatch):
+    archive_time = datetime(2026, 12, 7, 20, tzinfo=timezone.utc)
+
+    class ArchivedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (
+                archive_time.astimezone(tz) if tz else archive_time.replace(tzinfo=None)
+            )
+
+    monkeypatch.setattr(guess_daily, "datetime", ArchivedClock)
+
+
+def test_checker_labels_match_the_archived_card_ids_and_the_fixed_split(archive_clock):
+    gold = load_gold()
+    checker = gold["checker_review"]["labels"]
+    assert len(checker) == 56
+    assert set(gold["checker_review"]["sources"]) == {
+        "machine_written",
+        "2026-12-03",
+        "2026-12-04",
+    }
+    assert sum(card.startswith("2026-12-03/") for card in checker) == 15
+    assert sum(card.startswith("2026-12-04/") for card in checker) == 15
+    assert sum("/w_" in card for card in checker) == 26
+    assert (
+        sum(
+            label == "Cannot tell" for row in checker.values() for label in row.values()
+        )
+        == 85
+    )
+    question_ids = load_judge_rubric().questions.keys()
+    assert all(row.keys() == question_ids for row in checker.values())
+    assert checker["2026-12-03/h5"]["matches_the_outcome"] == "Cannot tell"
+    assert checker["2026-12-04/e2"]["facts_true_that_day"] is False
+
+    split = gold["split"]["cards"]
+    covered = {
+        f"{day}/{card['id']}"
+        for day, entry in load_hand_written_days().items()
+        for cards in entry["step_cards"].values()
+        for card in cards
+    }
+    for group in ("writer_review", "retired_writer_review", "owner_ratings"):
+        covered.update(f"{card['day']}/{card['id']}" for card in gold[group]["cases"])
+    covered.update(
+        f"{pair['day']}/{pair['before']['card']['id']}"
+        for pair in gold["hand_written_edits"]["pairs"]
+    )
+    assert set(split) == covered
+    assert set(split.values()) == {"tune", "held_out"}
+    assert not any("w_m_bcf51bab5f51" in card for card in split)
+    assert all(gold_partition(card) == part for card, part in split.items())
+
+
+def test_gold_report_joins_machine_and_revised_hand_written_labels(archive_clock):
+    machine = "2026-12-05/w_e_07de51575cb4"
+    revised = "2026-12-03/h5"
+    report = agreement_from_gold(
+        {
+            machine: {"keeps_the_guess": Answer(True, "Fixture answer")},
+            revised: {"facts_true_that_day": Answer(False, "Fixture answer")},
+        }
+    )
+    assert machine in report["keeps_the_guess"].odd_one_out
+    assert revised in report["facts_true_that_day"].odd_one_out
+    assert f"{revised}/before" not in report["facts_true_that_day"].odd_one_out
+
+
+def test_scoreboard_compares_each_level_and_each_hand_written_day(
+    example_day, tmp_path, capsys
+):
+    scored = score(example_day, StandIn())
+    lower = score(example_day, StandIn(no={0: "keeps_the_guess"}))
+    lines = []
+    for index, set_name in enumerate(
+        (
+            "hand_written",
+            "hand_written",
+            "claude-fable-5-2:max",
+            "claude-fable-5-2:high",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+        )
+    ):
+        day = DAY + timedelta(days=min(index, 2))
+        night = replace(lower if index == 5 else scored, day=day)
+        variety = (
+            Answer(False, "Two cards cover the same fictional club.")
+            if index == 2
+            else None
+        )
+        lines.extend(
+            score_log_lines(
+                set_name, night, brief_revision="sample", subject_variety=variety
+            )
+        )
+    logs = tmp_path / "scoreboard.log"
+    logs.write_text("\n".join(lines), encoding="utf-8")
+    report_main([str(logs)], owner_ratings={})
+    table = capsys.readouterr().out
+    assert "| Dimension |" in table
+    assert "2024-07-04 Hand-written | 2024-07-05 Hand-written |" in table
+    assert table.splitlines()[2].count("2024-07-06 claude-") == 4
+    assert "| keeps_the_guess |" in table and "14/15 (93.3%)" in table
+    assert "| slider_in_range | 5/5 (100.0%)" in table
+
+    report_main(["--dimensions", str(logs)], owner_ratings={})
+    breakdown = capsys.readouterr().out
+    assert breakdown.count("- slider_in_range · 100.0% · 5 cards") == 6
+    assert "- keeps_the_guess · 93.3% · 15 cards" in breakdown
+    assert (
+        "- Subject variety · No · Two cards cover the same fictional club." in breakdown
+    )

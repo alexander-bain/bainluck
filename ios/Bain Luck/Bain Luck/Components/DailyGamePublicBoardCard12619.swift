@@ -7,8 +7,23 @@ struct DailyGamePublicBoardCard12619: View {
     let currentPlayerEntryId: Int?
     let onPageChange: (Int) -> Void
     let onRetry: () -> Void
+    @ObservedObject var reportController: DailyGameBoardReportController15010
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        vm: DailyGamePublicBoardViewModel12619,
+        currentPlayerEntryId: Int?,
+        onPageChange: @escaping (Int) -> Void,
+        onRetry: @escaping () -> Void,
+        reportController: DailyGameBoardReportController15010 = .shared
+    ) {
+        self.vm = vm
+        self.currentPlayerEntryId = currentPlayerEntryId
+        self.onPageChange = onPageChange
+        self.onRetry = onRetry
+        self.reportController = reportController
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -128,16 +143,27 @@ struct DailyGamePublicBoardCard12619: View {
                     .accessibilityIdentifier("dailyGame.publicBoardPlace")
             }
 
-            if board.entries.isEmpty {
+            let rows = DailyGamePublicBoardLogic12619.mergedDisplayRows(
+                entries: board.entries,
+                pureLuck: board.pureLuck,
+                page: board.page,
+                totalPages: board.totalPages
+            )
+            if rows.isEmpty {
                 Text(DailyGameCopy12619.publicBoardEmpty)
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(board.entries) { entry in
-                        let isMine = isCurrentPlayer(entry: entry, me: board.me)
-                        entryRow(entry, isMine: isMine)
+                    ForEach(rows) { row in
+                        switch row {
+                        case .human(let entry):
+                            let isMine = isCurrentPlayer(entry: entry, me: board.me)
+                            entryRow(entry, day: board.day, isMine: isMine)
+                        case .pureLuck(let pureLuck):
+                            pureLuckRow(pureLuck)
+                        }
                     }
                 }
             }
@@ -162,9 +188,16 @@ struct DailyGamePublicBoardCard12619: View {
     }
 
     @ViewBuilder
-    private func entryRow(_ entry: DailyGamePublicBoardEntry12619, isMine: Bool) -> some View {
+    private func entryRow(_ entry: DailyGamePublicBoardEntry12619, day: String, isMine: Bool) -> some View {
         let pointsText = "\(entry.points) points"
-        Group {
+        let canReport = DailyGameBoardReportPayload15010.isReportableRow(
+            isCurrentPlayer: isMine,
+            entryId: entry.entryId,
+            nickname: entry.nickname
+        )
+        let reportState = canReport ? reportController.state(for: entry.entryId, day: day) : .idle
+
+        VStack(alignment: .leading, spacing: 4) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -185,8 +218,17 @@ struct DailyGamePublicBoardCard12619: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if canReport {
+                    DailyGameBoardReportControl15010(
+                        controller: reportController,
+                        day: day,
+                        board: .publicBoard,
+                        groupCode: nil,
+                        entryId: entry.entryId
+                    )
+                }
             } else {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
                     Text("\(entry.rank).")
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
@@ -201,6 +243,24 @@ struct DailyGamePublicBoardCard12619: View {
                     Text(pointsText)
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(isMine ? DS.greenReadable : DS.textPrimary)
+                    if canReport && reportState == .idle {
+                        DailyGameBoardReportControl15010(
+                            controller: reportController,
+                            day: day,
+                            board: .publicBoard,
+                            groupCode: nil,
+                            entryId: entry.entryId
+                        )
+                    }
+                }
+                if canReport && reportState != .idle {
+                    DailyGameBoardReportControl15010(
+                        controller: reportController,
+                        day: day,
+                        board: .publicBoard,
+                        groupCode: nil,
+                        entryId: entry.entryId
+                    )
                 }
             }
         }
@@ -209,6 +269,58 @@ struct DailyGamePublicBoardCard12619: View {
         .background(isMine ? DS.surface : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityIdentifier(isMine ? "dailyGame.publicBoardRow.me" : "dailyGame.publicBoardRow.\(entry.entryId)")
+    }
+
+    @ViewBuilder
+    private func pureLuckRow(_ pureLuck: DailyGamePublicBoardPureLuck12619) -> some View {
+        let pointsText = "\(pureLuck.points) points"
+        VStack(alignment: .leading, spacing: 4) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(pureLuck.nickname)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        randomPillBadge
+                    }
+                    Text(pointsText)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(pureLuck.nickname)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    randomPillBadge
+                    Spacer(minLength: 8)
+                    Text(pointsText)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .padding(.horizontal, 8)
+        .background(DS.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("dailyGame.publicBoardPureLuckRow")
+    }
+
+    private var randomPillBadge: some View {
+        Text("Random")
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(DS.textSecondaryReadable)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(DS.cardBg)
+            .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+            .clipShape(Capsule())
     }
 
     private var youBadge: some View {

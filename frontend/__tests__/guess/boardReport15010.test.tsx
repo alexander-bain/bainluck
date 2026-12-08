@@ -176,6 +176,15 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
             step_labels: ["28", "30", "30"],
             total_time_seconds: 37.5,
           },
+          pure_luck: {
+            nickname: "Pure Luck",
+            is_pure_luck: true,
+            rank: 3,
+            points: 82,
+            step_points: [26, 28, 28],
+            step_labels: ["26", "28", "28"],
+            total_time_seconds: 0,
+          },
         });
       }
       if (url.includes("/api/guess/return-forecast")) {
@@ -207,6 +216,10 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
     expect(grpReport202).not.toBeNull();
     expect(host.querySelector('[data-testid="public-report-101"]')).toBeNull();
     expect(host.querySelector('[data-testid="group-report-101"]')).toBeNull();
+    const pureLuckRow = host.querySelector('[data-testid="public-board-pure-luck-row"]');
+    expect(pureLuckRow).not.toBeNull();
+    expect(pureLuckRow?.textContent).toContain("Random");
+    expect(pureLuckRow?.querySelector("button")).toBeNull();
 
     // Tap size (>=44px) and light-mode contrast token checks, plus banned-copy check.
     expect(pubReport303.className).toContain("min-h-[44px]");

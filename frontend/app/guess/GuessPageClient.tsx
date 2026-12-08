@@ -7,12 +7,18 @@
 // were made on (`packs.ts`), and an unreachable daily edition degrades to the
 // latest built-in set instead of dead-ending.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from "@/lib/guess/api";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
-import { loadPendingGroup, savePendingGroup } from "@/lib/guess/storage";
+import {
+  hasSavedTodayGame,
+  loadPendingGroup,
+  pacificTodayPackId,
+  savePendingGroup,
+} from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
 import ChanceGame from "./ChanceGame";
@@ -25,6 +31,7 @@ interface ResolvedEdition {
   initialGroupCode: string | null;
   isLegacyPack: boolean;
   isToday: boolean;
+  autoStartFromDoor: boolean;
   initialGroupError: string | null;
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
@@ -36,11 +43,29 @@ export default function GuessPage() {
   useScrollDepth({ pageType: "guess" });
   useEngagementTime({ pageType: "guess" });
 
+  const router = useContext(AppRouterContext);
   const [edition, setEdition] = useState<ResolvedEdition | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
 
   const loadEdition = useCallback(async () => {
     activeRequest.current?.abort();
+    if (
+      !window.location.search &&
+      !window.location.hash &&
+      !hasSavedTodayGame() &&
+      !loadPendingGroup(pacificTodayPackId())
+    ) {
+      if (router) {
+        router.replace("/guess/start");
+      } else if (typeof window !== "undefined" && typeof window.location?.replace === "function") {
+        try {
+          window.location.replace("/guess/start");
+        } catch {
+          // Non-browser test environments without router context ignore navigation.
+        }
+      }
+      return;
+    }
     const request = new AbortController();
     activeRequest.current = request;
     setEdition(null);
@@ -49,6 +74,7 @@ export default function GuessPage() {
     const rawGroup = params.get("group");
     const rawDay = params.get("day");
     const legacyPack = !rawGroup && !rawDay ? packForHash(window.location.hash) : null;
+    const fromStartDoor = params.get("from") === "start" && !rawGroup && !rawDay && !legacyPack;
 
     if (legacyPack) {
       setEdition({
@@ -56,6 +82,7 @@ export default function GuessPage() {
         initialGroupCode: null,
         isLegacyPack: true,
         isToday: true,
+        autoStartFromDoor: false,
         initialGroupError: null,
         earlierDayNotice: null,
         expiredDayNotice: null,
@@ -95,6 +122,7 @@ export default function GuessPage() {
         initialGroupCode: effectiveGroup,
         isLegacyPack: false,
         isToday,
+        autoStartFromDoor: fromStartDoor && !effectiveGroup && isToday,
         initialGroupError: groupErr,
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
@@ -111,6 +139,7 @@ export default function GuessPage() {
             initialGroupCode: null,
             isLegacyPack: false,
             isToday: todayResp.is_today !== false,
+            autoStartFromDoor: false,
             initialGroupError: null,
             earlierDayNotice: null,
             expiredDayNotice: "That day's cards and board are not available. Here are today's cards.",
@@ -124,6 +153,7 @@ export default function GuessPage() {
             initialGroupCode: null,
             isLegacyPack: true,
             isToday: true,
+            autoStartFromDoor: false,
             initialGroupError: null,
             earlierDayNotice: null,
             expiredDayNotice: null,
@@ -138,6 +168,7 @@ export default function GuessPage() {
         initialGroupCode: null,
         isLegacyPack: true,
         isToday: true,
+        autoStartFromDoor: fromStartDoor,
         initialGroupError: null,
         earlierDayNotice: null,
         expiredDayNotice: null,
@@ -189,6 +220,7 @@ export default function GuessPage() {
           initialGroupCode={edition.initialGroupCode}
           isLegacyPack={edition.isLegacyPack}
           isToday={edition.isToday}
+          autoStartFromDoor={edition.autoStartFromDoor}
           initialGroupError={edition.initialGroupError}
           earlierDayNotice={edition.earlierDayNotice}
           expiredDayNotice={edition.expiredDayNotice}

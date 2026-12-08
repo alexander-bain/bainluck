@@ -160,7 +160,10 @@ describe("/guess — the page", () => {
     const html = renderToStaticMarkup(<ChanceGame pack={GUESS_PACK} />);
     const text = visibleTextFromHtml(html);
     expect(text).toContain("Oddly Fun");
-    expect(text).toContain("Who is playing on this phone?");
+    expect(text).toContain("Your name on the board (optional)");
+    expect(text.replace(/\s+:/g, ":")).toContain(
+      "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+    );
     expect(text).toContain(`Numbers as of ${GUESS_PACK.asOf}`);
     expect(html).toContain('data-testid="start-button"');
     expect(findBannedCopy(text, ALL_COPY_BANS).map((h) => h.ban.id)).toEqual([]);

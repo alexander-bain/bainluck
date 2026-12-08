@@ -628,14 +628,14 @@ struct NativeFuturesDiscoverCard: View {
     private var footerActionControls: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 4) {
-                SignalBarsView(tier: data.confidenceTier)
+                SignalBarsView(tier: data.confidenceTier, reservesTapWidth: true)
                 likeButtonControl
                 pinShareControls
             }
 
             VStack(alignment: .trailing, spacing: 6) {
                 HStack(spacing: 4) {
-                    SignalBarsView(tier: data.confidenceTier)
+                    SignalBarsView(tier: data.confidenceTier, reservesTapWidth: true)
                     likeButtonControl
                 }
                 pinShareControls

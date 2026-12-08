@@ -166,9 +166,11 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
     await flushUi();
 
     const text = container.textContent;
-    expect(text).toContain("Who is playing on this phone?");
+    expect(text).toContain("Start");
+    expect(text).toContain("Your name on the board (optional)");
     expect(text).toContain("pass one phone around");
-    expect(text).toContain("Nothing to bet, nothing to buy. Just a fun quiz.");
+    expect(text).toContain("Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
+    expect(text).toContain("Nothing to bet, nothing to buy.");
     expect(text).toContain("Pure Luck plays too.");
 
     const homeBox = findByTestId(container, "guess-home-container");
@@ -184,9 +186,9 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
     await flushUi();
 
     const text = container.textContent;
-    expect(text).toContain("Who is playing?");
+    expect(text).toContain("Your name on the board (optional)");
     expect(text).toContain("take turns");
-    expect(text).toContain("Nothing to bet, nothing to buy. Just a fun quiz.");
+    expect(text).toContain("Nothing to bet, nothing to buy.");
     expect(text).toContain("Pure Luck plays too.");
     expect(text).not.toMatch(/phone/i);
     expect(text).not.toMatch(/computer/i);
@@ -281,13 +283,13 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
       root!.render(<ChanceGame pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
     });
     await flushUi();
-    expect(container.textContent).toContain("Who is playing on this phone?");
+    expect(container.textContent).toContain("pass one phone around");
 
     await act(async () => {
       fireResize(true);
     });
     await flushUi();
-    expect(container.textContent).toContain("Who is playing?");
+    expect(container.textContent).toContain("take turns");
     expect(container.textContent).not.toMatch(/phone/i);
   });
 
@@ -322,7 +324,7 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
     await flushUi();
 
     expect(effectRanAtCommit).toBe(false);
-    expect(capturedTextBeforeEffects).toContain("Who is playing?");
+    expect(capturedTextBeforeEffects).toContain("Your name on the board (optional)");
     expect(capturedTextBeforeEffects).toContain("take turns");
     expect(capturedTextBeforeEffects).not.toMatch(/phone/i);
   });

@@ -19,7 +19,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
-import StartPage from "@/app/guess/start/page";
+import StartPage from "@/app/guess/start/StartPageClient";
 import { ALL_COPY_BANS, findBannedCopy, visibleTextFromHtml } from "@/lib/copyBans";
 import {
   byRange,
@@ -84,7 +84,7 @@ const NEW_PAGE_FILES = [
   "app/guess/rodeo/layout.tsx",
   "app/guess/rodeo/page.tsx",
   "app/guess/start/layout.tsx",
-  "app/guess/start/page.tsx",
+  "app/guess/start/StartPageClient.tsx",
   "app/guess/showdown/layout.tsx",
   "app/guess/showdown/page.tsx",
 ];
@@ -221,12 +221,15 @@ describe("the Rodeo's rules", () => {
 });
 
 describe("the starter bank", () => {
-  it("holds enough cards, each once, across every topic", () => {
-    expect(RODEO_BANK.length).toBeGreaterThanOrEqual(60);
+  it("holds enough cards for three Showdown rounds with no card twice, each once, on the game's topics", () => {
+    // The bank is what the page deals only when the served cards cannot be had.
+    // After the owner's rating (#14971, Call 189) it keeps the cards rated good,
+    // so it no longer holds ten of every topic: three rounds of ten is the floor.
+    expect(RODEO_BANK.length).toBeGreaterThanOrEqual(30);
     expect(new Set(RODEO_BANK.map((c) => c.id)).size).toBe(RODEO_BANK.length);
     expect(new Set(RODEO_BANK.map((c) => c.prompt)).size).toBe(RODEO_BANK.length);
-    for (const topic of RODEO_TOPICS) {
-      expect({ topic, cards: RODEO_BANK.filter((c) => c.topic === topic).length >= 10 }).toEqual({ topic, cards: true });
+    for (const card of RODEO_BANK) {
+      expect({ id: card.id, knownTopic: RODEO_TOPICS.includes(card.topic) }).toEqual({ id: card.id, knownTopic: true });
     }
   });
 
@@ -300,7 +303,7 @@ describe("the two new pages keep /guess's promises", () => {
   });
 
   it("call the three GA4 hooks above their first return, in page.tsx itself (`ga4HookCompliance` reads that file)", () => {
-    for (const file of ["app/guess/rodeo/page.tsx", "app/guess/start/page.tsx", "app/guess/showdown/page.tsx"]) {
+    for (const file of ["app/guess/rodeo/page.tsx", "app/guess/start/StartPageClient.tsx", "app/guess/showdown/page.tsx"]) {
       const code = stripComments(read(file));
       const body = code.slice(code.indexOf("export default function"));
       const firstReturn = body.indexOf("return");
@@ -344,8 +347,12 @@ describe("what a first visit prints", () => {
     const html = renderToStaticMarkup(<StartPage />);
     const text = visibleTextFromHtml(html);
     expect(text).toContain("Play today's game");
-    expect(text).toContain(NOT_BETTING);
-    expect(html).toContain('href="/guess"');
+    expect(text.replace(/\s+:/g, ":")).toContain(
+      "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+    );
+    expect(text).toContain("Nothing to bet, nothing to buy.");
+    expect(text).not.toContain("Just a fun quiz.");
+    expect(html).toContain('href="/guess?from=start"');
     // 674: A: nothing else is offered to a new visitor, and nothing is tucked behind a control.
     expect(html).not.toContain('data-testid="start-open-more"');
     expect(text).not.toContain("Other ways to play");
@@ -354,7 +361,7 @@ describe("what a first visit prints", () => {
     expect(text).not.toMatch(/Rodeo|Showdown/);
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
     // The sentence is read before the button: it comes first in the page.
-    expect(html.indexOf(NOT_BETTING)).toBeLessThan(html.indexOf('data-testid="start-today"'));
+    expect(html.indexOf("Nothing to bet, nothing to buy.")).toBeLessThan(html.indexOf('data-testid="start-today"'));
   });
 
   // The card, the slider at 50% and the line about the numbers are held in

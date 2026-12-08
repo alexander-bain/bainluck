@@ -1,4 +1,5 @@
 #if os(iOS)
+import Combine
 import SwiftUI
 
 /// Rounded preview thumbnail of an icon choice (`AppIconPreview*`).
@@ -38,17 +39,17 @@ struct AppIconPreviewBadge423A: View {
     }
 }
 
-/// Settings -> App icon picker list (#13767, ruling 423: A; crown option unlocked by 640: A).
-struct AppIconPickerView423A: View {
+/// Owns selection state and icon-switch execution for `AppIconPickerView423A` (#15054).
+@MainActor
+final class AppIconPickerController15054: ObservableObject {
     private let switcher: AppIconSwitcher423A
     private let crownStore: DailyGameWinnerCrownSwitch640A
     private let onSelectChoice: ((AppIconChoice423A) -> Void)?
     private let onSelectOption: ((AppIconListOption640A) -> Void)?
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var selectedOption: AppIconListOption640A
-    @State private var applyingOption: AppIconListOption640A?
-    @State private var errorMessage: String?
+    @Published private(set) var selectedOption: AppIconListOption640A
+    @Published private(set) var applyingOption: AppIconListOption640A?
+    @Published private(set) var errorMessage: String?
 
     init(
         switcher: AppIconSwitcher423A = .live,
@@ -60,26 +61,78 @@ struct AppIconPickerView423A: View {
         self.crownStore = crownStore
         self.onSelectChoice = onSelectChoice
         self.onSelectOption = onSelectOption
-        _selectedOption = State(
-            initialValue: AppIconListOption640A.from(alternateIconName: switcher.currentIconName())
-        )
+        self.selectedOption = AppIconListOption640A.from(alternateIconName: switcher.currentIconName())
     }
 
-    private var availableOptions: [AppIconListOption640A] {
+    var availableOptions: [AppIconListOption640A] {
         AppIconListOption640A.availableOptions(
             crownUnlocked: crownStore.isCrownEarned && crownStore.canApplyCrown,
             activeAlternateIconName: switcher.currentIconName()
         )
     }
 
+    func refreshSelected() {
+        selectedOption = AppIconListOption640A.from(alternateIconName: switcher.currentIconName())
+    }
+
+    func performSelect(_ option: AppIconListOption640A) async {
+        guard applyingOption == nil else { return }
+        let currentName = switcher.currentIconName()
+        guard currentName != option.alternateIconName, switcher.supportsAlternateIcons() else {
+            selectedOption = AppIconListOption640A.from(alternateIconName: currentName)
+            return
+        }
+        applyingOption = option
+        errorMessage = nil
+        let outcome = await AppIconSwitchResolution15054.apply(
+            requestedName: option.alternateIconName,
+            currentIconName: switcher.currentIconName,
+            setIconName: switcher.setIconName
+        )
+        let confirmed = AppIconListOption640A.from(alternateIconName: outcome.actualName)
+        selectedOption = confirmed
+        if outcome.succeeded {
+            errorMessage = nil
+            onSelectOption?(confirmed)
+            if case .standard(let choice) = confirmed {
+                onSelectChoice?(choice)
+            }
+        } else {
+            errorMessage = "Couldn't switch the app icon right now."
+        }
+        applyingOption = nil
+    }
+}
+
+/// Settings -> App icon picker list (#13767, ruling 423: A; crown option unlocked by 640: A).
+struct AppIconPickerView423A: View {
+    @StateObject private var controller: AppIconPickerController15054
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        switcher: AppIconSwitcher423A = .live,
+        crownStore: DailyGameWinnerCrownSwitch640A = .shared,
+        onSelectChoice: ((AppIconChoice423A) -> Void)? = nil,
+        onSelectOption: ((AppIconListOption640A) -> Void)? = nil
+    ) {
+        _controller = StateObject(
+            wrappedValue: AppIconPickerController15054(
+                switcher: switcher,
+                crownStore: crownStore,
+                onSelectChoice: onSelectChoice,
+                onSelectOption: onSelectOption
+            )
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
-                ForEach(availableOptions) { option in
+                ForEach(controller.availableOptions) { option in
                     optionRow(option)
                 }
 
-                if let errorMessage {
+                if let errorMessage = controller.errorMessage {
                     Text(errorMessage)
                         .font(.footnote)
                         .foregroundStyle(.red)
@@ -99,16 +152,18 @@ struct AppIconPickerView423A: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .onAppear {
-            selectedOption = AppIconListOption640A.from(alternateIconName: switcher.currentIconName())
+            controller.refreshSelected()
         }
     }
 
     private func optionRow(_ option: AppIconListOption640A) -> some View {
-        let isSelected = selectedOption == option
-        let isApplying = applyingOption == option
+        let isSelected = controller.selectedOption == option
+        let isApplying = controller.applyingOption == option
 
         return Button {
-            select(option)
+            Task { @MainActor in
+                await controller.performSelect(option)
+            }
         } label: {
             Group {
                 if dynamicTypeSize.isAccessibilitySize {
@@ -156,7 +211,7 @@ struct AppIconPickerView423A: View {
             .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
         }
         .buttonStyle(.plain)
-        .disabled(applyingOption != nil)
+        .disabled(controller.applyingOption != nil)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(option.displayName)
         .accessibilityValue(isApplying ? "Updating app icon" : "")
@@ -174,32 +229,6 @@ struct AppIconPickerView423A: View {
                 .font(.title3)
                 .foregroundStyle(Color.accentColor)
                 .accessibilityHidden(true)
-        }
-    }
-
-    private func select(_ option: AppIconListOption640A) {
-        guard applyingOption == nil else { return }
-        let currentName = switcher.currentIconName()
-        guard currentName != option.alternateIconName, switcher.supportsAlternateIcons() else {
-            selectedOption = AppIconListOption640A.from(alternateIconName: currentName)
-            return
-        }
-        applyingOption = option
-        errorMessage = nil
-        Task { @MainActor in
-            do {
-                try await switcher.setIconName(option.alternateIconName)
-                let confirmed = AppIconListOption640A.from(alternateIconName: switcher.currentIconName())
-                selectedOption = confirmed
-                onSelectOption?(confirmed)
-                if case .standard(let choice) = confirmed {
-                    onSelectChoice?(choice)
-                }
-            } catch {
-                selectedOption = AppIconListOption640A.from(alternateIconName: switcher.currentIconName())
-                errorMessage = "Couldn't switch the app icon right now."
-            }
-            applyingOption = nil
         }
     }
 }

@@ -52,6 +52,7 @@ _CARD_RATINGS_SQL = text(
         roast_funny,
         roast_too_good,
         down_unknown_subject,
+        down_too_hard,
         down_too_obvious,
         down_confusing,
         down_not_interesting
@@ -148,6 +149,7 @@ async def get_guess_admin_quality(
                     "roast_funny": m.get("roast_funny"),
                     "roast_too_good": m.get("roast_too_good"),
                     "down_unknown_subject": m.get("down_unknown_subject"),
+                    "down_too_hard": m.get("down_too_hard"),
                     "down_too_obvious": m.get("down_too_obvious"),
                     "down_confusing": m.get("down_confusing"),
                     "down_not_interesting": m.get("down_not_interesting"),
