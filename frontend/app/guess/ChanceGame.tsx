@@ -1543,6 +1543,26 @@ function replaceGroupShareAddress(group: string, day: string): void {
   window.history.replaceState(null, "", `${pathname}${search}${hash}`);
 }
 
+export function formatBetCheckReply(
+  answer: "yes" | "no",
+  betCheckYesPct?: number | null,
+): string {
+  if (answer === "yes") {
+    const yesPct =
+      typeof betCheckYesPct === "number" &&
+      Number.isInteger(betCheckYesPct) &&
+      betCheckYesPct >= 10 &&
+      betCheckYesPct <= 100
+        ? betCheckYesPct
+        : null;
+    if (yesPct !== null) {
+      return `Many people say yes (${yesPct}% so far). Nope: nothing to bet, nothing to buy. You just guess.`;
+    }
+    return "Nope: nothing to bet, nothing to buy. You just guess.";
+  }
+  return "Right: nothing to bet, nothing to buy. You just guess.";
+}
+
 export default function ChanceGame({
   pack,
   initialGroupCode = null,
@@ -1552,6 +1572,7 @@ export default function ChanceGame({
   initialGroupError = null,
   earlierDayNotice = null,
   expiredDayNotice = null,
+  betCheckYesPct = null,
   examples,
 }: {
   pack: GamePack;
@@ -1562,6 +1583,7 @@ export default function ChanceGame({
   initialGroupError?: string | null;
   earlierDayNotice?: string | null;
   expiredDayNotice?: string | null;
+  betCheckYesPct?: number | null;
   examples?: readonly GuessFirstScreenExample[] | null;
 }) {
   const isDesktop = useIsDesktopGuess();
@@ -3386,9 +3408,7 @@ export default function ChanceGame({
                   className="text-base font-bold text-text-primary"
                   data-testid="bet-check-reply"
                 >
-                  {betCheckAnswer === "yes"
-                    ? "Nope. Nothing to bet, nothing to buy."
-                    : "Right. Nothing to bet, nothing to buy."}
+                  {formatBetCheckReply(betCheckAnswer, betCheckYesPct)}
                 </p>
               )}
               <p
