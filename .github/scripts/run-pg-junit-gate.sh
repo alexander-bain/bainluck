@@ -119,37 +119,44 @@ except Exception as exc:
 
 s = root if root.tag == "testsuite" else root.find("testsuite")
 t, f, e, k = (int(s.get(a, 0)) for a in ("tests", "failures", "errors", "skipped"))
-print(f"tests={t} passed={t - f - e - k} failed={f} errors={e} skipped={k}")
+cases = list(s.iter("testcase"))
+distinct_keys = {
+    (case.get("file", ""), case.get("classname", ""), case.get("name", ""))
+    for case in cases
+}
+distinct = len(distinct_keys) if cases else t
+print(f"tests={distinct} (raw={t}) passed={t - f - e - k} failed={f} errors={e} skipped={k}")
 
-if t == 0:
+if distinct == 0:
     sys.exit(f"::error::{label} collected ZERO tests — NOT a pass")
 if k:
     sys.exit(f"::error::{label} SKIPPED {k} test(s) — a skip is never green evidence")
 if expected_raw:
     expected = int(expected_raw)
-    if t != expected:
+    if distinct != expected:
+        direction = "more" if distinct > expected else "fewer"
         sys.exit(
-            f"::error::{label} ran {t} tests, expected {expected} — tests were deselected or removed"
+            f"::error::{label} ran {distinct} distinct tests ({direction} than expected {expected})"
         )
 if require_files:
     counts = {
-        name: sum(name in case.get("classname", "").split(".") for case in s.iter("testcase"))
+        name: sum(name in classname.split(".") for _file, classname, _name in distinct_keys)
         for name in require_files
     }
     print(f"{label} cases by file: {counts}")
     min_tests = int(min_tests_raw) if min_tests_raw else 1
-    if t < min_tests or not all(counts.values()):
+    if distinct < min_tests or not all(counts.values()):
         sys.exit(
             f"::error::{label} requires at least {min_tests} cases and nonzero cases "
-            f"from all required files; got {t}, {counts}"
+            f"from all required files; got {distinct}, {counts}"
         )
 elif min_tests_raw:
     min_tests = int(min_tests_raw)
-    if t < min_tests:
-        sys.exit(f"::error::{label} ran {t} tests, expected at least {min_tests}")
+    if distinct < min_tests:
+        sys.exit(f"::error::{label} ran {distinct} distinct tests (fewer than minimum {min_tests})")
 if rc not in (0, 1):
     sys.exit(f"::error::pytest exit {rc} is a harness story, not a result")
 if f or e or rc:
     sys.exit(f"::error::{label} RED: {f} failed, {e} errors")
-print(f"{pass_label} GREEN on all {t} tests")
+print(f"{pass_label} GREEN on all {distinct} tests")
 PY

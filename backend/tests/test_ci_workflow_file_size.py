@@ -13,7 +13,9 @@ locally before push.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -33,7 +35,13 @@ def test_ci_workflow_stays_under_githubs_file_size_limit():
     )
 
 
-def _run_pg_junit_gate(tmp_path: Path, tag: str, *gate_args: str, pytest_args: list[str]) -> subprocess.CompletedProcess[str]:
+def _run_pg_junit_gate(
+    tmp_path: Path,
+    tag: str,
+    *gate_args: str,
+    pytest_args: list[str],
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             "bash",
@@ -50,6 +58,7 @@ def _run_pg_junit_gate(tmp_path: Path, tag: str, *gate_args: str, pytest_args: l
         ],
         capture_output=True,
         text=True,
+        env=env,
     )
 
 
@@ -181,3 +190,85 @@ def test_run_pg_junit_gate_script_enforces_count_skip_and_grep(tmp_path):
     assert missing_file.returncode != 0
     assert "test_absent_file" in (missing_file.stdout + missing_file.stderr)
     assert "requires at least 2 cases" in (missing_file.stdout + missing_file.stderr)
+
+
+def test_run_pg_junit_gate_counts_distinct_tests_across_reruns_13864(tmp_path):
+    """Distinct (file, classname, name) cases govern --expected even when a rerun adds a duplicate testcase."""
+    fake_python = tmp_path / "fake_python.py"
+    fake_python.write_text(
+        f"#!{sys.executable}\n"
+        "import os, shutil, sys\n"
+        "if len(sys.argv) >= 3 and sys.argv[1] == '-m' and sys.argv[2] == 'pytest':\n"
+        "    junit_arg = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--junitxml='))\n"
+        "    shutil.copyfile(os.environ['FAKE_JUNIT_XML'], junit_arg)\n"
+        "    sys.exit(0)\n"
+        f"os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
+    fake_python.chmod(0o755)
+
+    def _write_junit(name: str, cases: list[tuple[str, str, str]]) -> Path:
+        xml_path = tmp_path / f"{name}.xml"
+        lines = [
+            '<?xml version="1.0" encoding="utf-8"?>',
+            f'<testsuites><testsuite name="pytest" tests="{len(cases)}" failures="0" errors="0" skipped="0">',
+        ]
+        for file_path, classname, test_name in cases:
+            lines.append(
+                f'  <testcase file="{file_path}" classname="{classname}" name="{test_name}" time="0.01"/>'
+            )
+        lines.append("</testsuite></testsuites>")
+        xml_path.write_text("\n".join(lines), encoding="utf-8")
+        return xml_path
+
+    def _run_fixture(tag: str, xml_path: Path, expected: int = 17) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env["PYTHON_BIN"] = str(fake_python)
+        env["FAKE_JUNIT_XML"] = str(xml_path)
+        return _run_pg_junit_gate(
+            tmp_path,
+            tag,
+            "--expected",
+            str(expected),
+            pytest_args=["tests/integration/test_sample_pg.py"],
+            env=env,
+        )
+
+    base_17 = [
+        ("tests/integration/test_sample_pg.py", "tests.integration.test_sample_pg", f"test_case_{i:02d}")
+        for i in range(1, 18)
+    ]
+
+    # 1. One rerun entry -> raw tests=18, distinct=17 -> passes --expected 17
+    rerun_xml = _write_junit("fixture_rerun", [base_17[0], *base_17])
+    rerun_res = _run_fixture("rerun_ok", rerun_xml, expected=17)
+    assert rerun_res.returncode == 0, rerun_res.stdout + rerun_res.stderr
+    assert "GREEN on all 17 tests" in rerun_res.stdout
+
+    # 2. Truly a test short -> raw=16, distinct=16 -> fails with "fewer"
+    short_xml = _write_junit("fixture_short", base_17[:16])
+    short_res = _run_fixture("short_fail", short_xml, expected=17)
+    short_out = (short_res.stdout + short_res.stderr).lower()
+    assert short_res.returncode != 0
+    assert "fewer" in short_out
+    assert "expected 17" in short_out
+
+    # 3. Extra distinct test -> raw=18, distinct=18 -> fails with "more"
+    extra_xml = _write_junit(
+        "fixture_extra",
+        [*base_17, ("tests/integration/test_sample_pg.py", "tests.integration.test_sample_pg", "test_case_18")],
+    )
+    extra_res = _run_fixture("extra_fail", extra_xml, expected=17)
+    extra_out = (extra_res.stdout + extra_res.stderr).lower()
+    assert extra_res.returncode != 0
+    assert "more" in extra_out
+    assert "expected 17" in extra_out
+
+    # 4. Rerun cannot mask a missing test -> raw=17, distinct=16 -> fails with 16 / "fewer"
+    masked_xml = _write_junit("fixture_masked", [base_17[0], *base_17[:16]])
+    masked_res = _run_fixture("masked_fail", masked_xml, expected=17)
+    masked_out = (masked_res.stdout + masked_res.stderr).lower()
+    assert masked_res.returncode != 0
+    assert "16" in masked_out
+    assert "fewer" in masked_out
+    assert "expected 17" in masked_out
