@@ -154,6 +154,7 @@ struct PreferencesView: View {
     @State private var groupingMachineryEnabled = false
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
     @State private var labelerReminderEnabled = false
+    @State private var labelerReminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
     @State private var notificationAuthStatus: UNAuthorizationStatus = NotificationManager.shared.cachedAuthorizationStatus
     @State private var wasBackgroundedForNotificationRefresh = false
     #if DEBUG
@@ -202,7 +203,13 @@ struct PreferencesView: View {
                 }
             }
             AnalyticsService.trackScreen(name: "preferences", type: "preferences")
-            labelerReminderEnabled = LabelerDailyReminder14562.shared.isEnabled(for: authManager.user?.id)
+            refreshLabelerReminderState()
+        }
+        .onAppear {
+            refreshLabelerReminderState()
+        }
+        .onChange(of: authManager.user?.id) { _, _ in
+            refreshLabelerReminderState()
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -950,42 +957,19 @@ struct PreferencesView: View {
                 }
                 .buttonStyle(.plain)
 
-                Toggle(isOn: Binding(
-                    get: { labelerReminderEnabled },
-                    set: { desired in
-                        guard let userId = authManager.user?.id else { return }
-                        Task {
-                            if desired {
-                                let status = await NotificationManager.shared.requestStandardPermissionForGameAlerts()
-                                let granted = GameAlertsPreference13083.isNotificationAuthorized(status)
-                                LabelerDailyReminder14562.shared.setEnabled(granted, for: userId)
-                                labelerReminderEnabled = granted
-                            } else {
-                                LabelerDailyReminder14562.shared.setEnabled(false, for: userId)
-                                labelerReminderEnabled = false
-                            }
-                            await LabelerDailyReminder14562.shared.sync(
-                                userId: userId,
-                                isListedLabeler: true,
-                                remainingCount: dailyLabelingStore14562.remainingDailyCount
-                            )
-                        }
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Daily labeling reminder")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                        Text(LabelerDailyReminder14562.toggleSubtitle)
-                            .font(.caption2)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(14)
-                .background(Color.cardBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+                LabelerDailyReminderCard14562(
+                    userId: authManager.user?.id,
+                    isListedLabeler: true,
+                    remainingCount: dailyLabelingStore14562.remainingDailyCount,
+                    reminderEnabled: $labelerReminderEnabled,
+                    reminderTime: $labelerReminderTime,
+                    cardPadding: 14,
+                    cornerRadius: 14,
+                    borderOpacity: 0.4,
+                    borderWidth: 0.5,
+                    titleWeight: .medium,
+                    subtitleFont: .caption2
+                )
             }
 
             if authManager.isAdmin {
@@ -1645,6 +1629,12 @@ struct PreferencesView: View {
             }
         }
         .padding(.horizontal)
+    }
+
+    private func refreshLabelerReminderState() {
+        let userId = authManager.user?.id
+        labelerReminderEnabled = LabelerDailyReminder14562.shared.isEnabled(for: userId)
+        labelerReminderTime = LabelerDailyReminder14562.shared.reminderTime(for: userId)
     }
 
     static func signedOutInterestsHeaderForTesting() -> some View {
