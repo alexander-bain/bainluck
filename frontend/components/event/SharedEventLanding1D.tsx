@@ -5,6 +5,7 @@ import Link from "next/link";
 import useSWR from "swr";
 import EventCard183A, { buildUnifiedCardFromFeed } from "@/components/EventCard183A";
 import { PinIcon, pinTitle } from "@/components/PinButton";
+import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 import { fetchFeed } from "@/lib/api";
 import { formatProbabilityPercent, movementPoints } from "@/lib/probabilityDisplay";
 import type { FeedEventData, FeedFuturesData, FeedItem } from "@/lib/types";
@@ -241,6 +242,7 @@ export function SharedLinkPinBanner({
   inline = false,
   enabled = isSharedLinkPinBannerEnabled(),
 }: SharedLinkPinBannerProps) {
+  const pinNote = useFirstTapNote("pin");
   if (!enabled) {
     return null;
   }
@@ -266,19 +268,30 @@ export function SharedLinkPinBanner({
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={pinDisabled}
-          onClick={onPinToggle}
-          title={pinTitle(isPinned, pinDisabled)}
-          aria-label={isPinned ? "Unpin game" : "Pin game"}
-          aria-pressed={isPinned}
-          data-testid="shared-link-pin-button"
-          className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-surface-card/20 bg-surface-card/10 px-3 py-1.5 text-[12px] font-semibold text-surface-card transition-colors hover:bg-surface-card/20 disabled:opacity-40"
-        >
-          <PinIcon filled={isPinned} className="h-3.5 w-3.5" />
-          <span>{isPinned ? "Pinned" : "Pin"}</span>
-        </button>
+        <span className="relative inline-flex shrink-0">
+          <button
+            type="button"
+            disabled={pinDisabled}
+            onClick={() => {
+              if (!pinDisabled && !isPinned) pinNote.trigger();
+              onPinToggle();
+            }}
+            title={pinTitle(isPinned, pinDisabled)}
+            aria-label={isPinned ? "Unpin game" : "Pin game"}
+            aria-pressed={isPinned}
+            data-testid="shared-link-pin-button"
+            className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-surface-card/20 bg-surface-card/10 px-3 py-1.5 text-[12px] font-semibold text-surface-card transition-colors hover:bg-surface-card/20 disabled:opacity-40"
+          >
+            <PinIcon filled={isPinned} className="h-3.5 w-3.5" />
+            <span>{isPinned ? "Pinned" : "Pin"}</span>
+          </button>
+          <FirstTapActionNote
+            kind="pin"
+            visible={pinNote.visible}
+            fading={pinNote.fading}
+            placement={inline ? "below-right" : "above-right"}
+          />
+        </span>
       </div>
     </div>
   );

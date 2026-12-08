@@ -34,6 +34,7 @@
  */
 
 import { cn } from "@/lib/utils";
+import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 
 /**
  * THE PIN, AS ONE BOOKMARK SHAPE (#12616). Both states draw this path; only the treatment differs.
@@ -129,41 +130,53 @@ export function PinButton({
   stopPropagation = false,
 }: PinButtonProps) {
   const disabled = atMax && !pinned;
+  const pinNote = useFirstTapNote("pin");
 
   return (
-    <button
-      type="button"
-      data-testid="pin-button"
-      data-pinned={pinned ? "true" : "false"}
-      onClick={(e) => {
-        // A Discover card is wrapped in `useSwipe` and, in some variants, in a
-        // <Link>. Without this a pin click also navigates to the detail page —
-        // the pin appears to do nothing because the surface it changed is gone.
-        const action = pinClickAction({ disabled, swallow: stopPropagation });
-        if (action.preventDefault) e.preventDefault();
-        if (action.stopPropagation) e.stopPropagation();
-        if (action.toggles) onToggle();
-      }}
-      disabled={disabled}
-      aria-pressed={pinned}
-      title={pinTitle(pinned, disabled)}
-      aria-label={pinAriaLabel(pinned, noun)}
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-lg transition-colors",
-        variant === "labelled" ? "px-3 py-1.5 text-sm font-medium" : "p-1",
-        pinned
-          ? variant === "labelled"
-            ? "bg-amber-500/10 text-amber-600"
-            : "text-accent-warning"
-          : variant === "labelled"
-            ? "bg-surface-elevated text-text-secondary hover:text-text-primary"
-            : "text-text-muted hover:text-text-secondary hover:bg-surface-elevated",
-        disabled && "cursor-not-allowed opacity-30",
-        className,
-      )}
-    >
-      <PinIcon filled={pinned} className={PIN_ICON_SIZE[variant]} />
-      {variant === "labelled" && <span>{pinned ? "Pinned" : "Pin"}</span>}
-    </button>
+    <span className="relative inline-flex shrink-0">
+      <button
+        type="button"
+        data-testid="pin-button"
+        data-pinned={pinned ? "true" : "false"}
+        onClick={(e) => {
+          // A Discover card is wrapped in `useSwipe` and, in some variants, in a
+          // <Link>. Without this a pin click also navigates to the detail page —
+          // the pin appears to do nothing because the surface it changed is gone.
+          const action = pinClickAction({ disabled, swallow: stopPropagation });
+          if (action.preventDefault) e.preventDefault();
+          if (action.stopPropagation) e.stopPropagation();
+          if (action.toggles) {
+            if (!pinned) pinNote.trigger();
+            onToggle();
+          }
+        }}
+        disabled={disabled}
+        aria-pressed={pinned}
+        title={pinTitle(pinned, disabled)}
+        aria-label={pinAriaLabel(pinned, noun)}
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded-lg transition-colors",
+          variant === "labelled" ? "px-3 py-1.5 text-sm font-medium" : "p-1",
+          pinned
+            ? variant === "labelled"
+              ? "bg-amber-500/10 text-amber-600"
+              : "text-accent-warning"
+            : variant === "labelled"
+              ? "bg-surface-elevated text-text-secondary hover:text-text-primary"
+              : "text-text-muted hover:text-text-secondary hover:bg-surface-elevated",
+          disabled && "cursor-not-allowed opacity-30",
+          className,
+        )}
+      >
+        <PinIcon filled={pinned} className={PIN_ICON_SIZE[variant]} />
+        {variant === "labelled" && <span>{pinned ? "Pinned" : "Pin"}</span>}
+      </button>
+      <FirstTapActionNote
+        kind="pin"
+        visible={pinNote.visible}
+        fading={pinNote.fading}
+        placement="below-right"
+      />
+    </span>
   );
 }
