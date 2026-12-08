@@ -209,6 +209,10 @@ final class FullFieldSheetTitle13127Tests: XCTestCase {
         )
         let ax5Joined = try recognizeLines(in: ax5).joined(separator: " | ")
         XCTAssertTrue(ax5Joined.contains("Search"), "[ax5] Expected whole 'Search' placeholder; OCR: \(ax5Joined)")
+        XCTAssertFalse(
+            ax5Joined.localizedCaseInsensitiveContains("Search outcomes") || ax5Joined.localizedCaseInsensitiveContains("Search outco"),
+            "[ax5] Expected shortened placeholder ('Search') without 'Search outcomes'/'Search outco'; OCR: \(ax5Joined)"
+        )
         XCTAssertFalse(ax5Joined.contains("…") || ax5Joined.contains("..."), "[ax5] Unexpected ellipsis at AX5: \(ax5Joined)")
         if let outDir = ProcessInfo.processInfo.environment["RENDER_13127_DIR"], !outDir.isEmpty {
             try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
