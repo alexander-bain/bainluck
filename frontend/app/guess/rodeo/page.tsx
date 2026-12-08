@@ -37,9 +37,12 @@ import {
   type RodeoPlay,
   yardstickLine,
 } from "@/lib/guess/rodeo";
+import { isServedRodeoCardId } from "@/lib/guess/api";
 import { useRodeoDeck } from "@/lib/guess/rodeoServed";
 import { clearRodeo, loadRodeo, loadShowdownSeen, saveRodeo } from "@/lib/guess/rodeoStorage";
+import { pacificTodayPackId } from "@/lib/guess/storage";
 
+import CardRatingBar from "../CardRatingBar";
 import SignInGate from "../SignInGate";
 
 const PRIMARY =
@@ -100,6 +103,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
   const [plays, setPlays] = useState<RodeoPlay[]>([]);
   const [best, setBest] = useState(0);
   const [run, setRun] = useState(0);
+  const ratingDay = useMemo(() => pacificTodayPackId(), []);
 
   // What the device remembers arrives after the first paint, so the server's
   // page and the browser's first page are the same page.
@@ -244,6 +248,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
               <button type="button" className={PRIMARY} onClick={next} data-testid="rodeo-next">
                 {safe ? "Next card" : "Ride again"}
               </button>
+              {isServedRodeoCardId(card.id) && <CardRatingBar day={ratingDay} cardId={card.id} />}
             </>
           )}
         </div>

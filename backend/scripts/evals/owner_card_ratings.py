@@ -35,6 +35,18 @@ class OwnerGood:
     by_topic: Mapping[str, PassRate]
 
 
+@dataclass(frozen=True)
+class OwnerQuestionAgreement(QuestionAgreement):
+    owner_no: int
+    agreed_no: int
+    owner_yes: int
+    agreed_yes: int
+
+
+def owner_holdout_hashes(joined: Collection[str]) -> set[str]:
+    return {digest for digest in joined if digest[0] in "abcdef"}
+
+
 def load_owner_ratings(path: Path = OWNER_CARD_RATINGS_PATH) -> dict[str, OwnerRating]:
     source = json.loads(path.read_text(encoding="utf-8"))
     if source["version"] != "owner-card-ratings/v1":
@@ -98,7 +110,7 @@ def agreement_with_owner(
     *,
     ratings: Mapping[str, OwnerRating],
     joined: Collection[str],
-) -> dict[str, QuestionAgreement]:
+) -> dict[str, OwnerQuestionAgreement]:
     """Compare only explicit owner labels on joined cards with judge answers."""
     pairs = [
         (ratings[digest], answers)
@@ -110,23 +122,43 @@ def agreement_with_owner(
         compared = [
             (rating.verdict == "good", answers[key].yes)
             for rating, answers in pairs
-            if key in answers and (rating.verdict == "good" or reason in rating.reasons)
+            if key in answers
+            and answers[key].yes is not None
+            and (rating.verdict == "good" or reason in rating.reasons)
         ]
-        report[key] = QuestionAgreement(
+        owner_yes = [actual for expected, actual in compared if expected]
+        owner_no = [actual for expected, actual in compared if not expected]
+        agreed_yes = owner_yes.count(True)
+        agreed_no = owner_no.count(False)
+        report[key] = OwnerQuestionAgreement(
             consensus_cards=len(compared),
-            judge_matches=sum(expected == answer for expected, answer in compared),
+            judge_matches=agreed_no + agreed_yes,
+            owner_no=len(owner_no),
+            agreed_no=agreed_no,
+            owner_yes=len(owner_yes),
+            agreed_yes=agreed_yes,
         )
     return report
 
 
-def render_owner_agreement(report: Mapping[str, QuestionAgreement]) -> str:
+def agreement_fraction(matched: int, compared: int) -> str:
+    return (
+        f"{matched}/{compared} ({100 * matched / compared:.1f}%)"
+        if compared
+        else "0/0 (no comparison)"
+    )
+
+
+def render_owner_agreement(report: Mapping[str, OwnerQuestionAgreement]) -> str:
     lines = [
-        "| Question | Cards compared | Agreements with the judge | Trusted |",
-        "| --- | ---: | ---: | --- |",
+        "| Question | Cards compared | Judge also fails | Judge also passes | Trusted |",
+        "| --- | ---: | ---: | ---: | --- |",
     ]
     for key, reading in report.items():
-        count, matches = reading.consensus_cards, reading.judge_matches
-        percent = f" ({100 * matches / count:.1f}%)" if count else ""
+        no = agreement_fraction(reading.agreed_no, reading.owner_no)
+        yes = agreement_fraction(reading.agreed_yes, reading.owner_yes)
         trusted = "Yes" if reading.trusted else "No"
-        lines.append(f"| {key} | {count} | {matches}{percent} | {trusted} |")
+        lines.append(
+            f"| {key} | {reading.consensus_cards} | {no} | {yes} | {trusted} |"
+        )
     return "\n".join(lines)

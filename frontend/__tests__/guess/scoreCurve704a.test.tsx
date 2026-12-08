@@ -139,4 +139,49 @@ describe("704: A / Call 224 score curve card", () => {
       expect(x + width).toBeLessThanOrEqual(316);
     }
   });
+
+  it("excludes the player's own game from 30+ player counts when me is named, leaves counts unchanged when absent, and never touches random_games", async () => {
+    const thirtyPlayerCurve: ScoreCurve = {
+      source: "players",
+      sample_count: 30,
+      player_count: 30,
+      player_threshold: 30,
+      random_games_count: 10000,
+      random_counts: RANDOM_CURVE.random_counts,
+      player_counts: {
+        "40": 10,
+        "60": 10,
+        "80": 9,
+        "104": 1,
+      },
+    };
+
+    // Board reply names me (104): subtracting own game leaves 29 strictly lower -> 100%.
+    const withMe = summarizeScoreCurve(thirtyPlayerCurve, 104, 104);
+    expect(withMe?.beatPercent).toBe(100);
+    expect(withMe?.headline).toBe("You beat 100% of today's players");
+
+    // Board reply does NOT name me: counts stay as-is -> 29 / 30 = 96%.
+    const withoutMe = summarizeScoreCurve(thirtyPlayerCurve, 104, null);
+    expect(withoutMe?.beatPercent).toBe(96);
+    expect(withoutMe?.headline).toBe("You beat 96% of today's players");
+
+    // Mounted DOM renders the exclusion headline when excludedOwnScore is passed.
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(<ScoreCurveCard scoreCurve={thirtyPlayerCurve} playerScore={104} excludedOwnScore={104} />);
+    });
+    expect(host.querySelector('[data-testid="score-curve-headline"]')?.textContent).toBe(
+      "You beat 100% of today's players",
+    );
+
+    // 10,000 random games are never altered even if excludedOwnScore matches a bucket.
+    const randomSummary = summarizeScoreCurve(RANDOM_CURVE, 89, 89);
+    expect(randomSummary?.beatPercent).toBe(83);
+    expect(randomSummary?.headline).toBe("You beat 83% of 10,000 random games");
+
+    // Sole player whose own game was the only score hides cleanly.
+    const soleCurve: ScoreCurve = { ...thirtyPlayerCurve, sample_count: 1, player_count: 1, player_counts: { "72": 1 } };
+    expect(summarizeScoreCurve(soleCurve, 72, 72)).toBeNull();
+  });
 });

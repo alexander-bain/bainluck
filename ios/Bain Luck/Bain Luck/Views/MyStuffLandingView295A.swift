@@ -298,7 +298,8 @@ private struct MyStuffLandingBody295A: View {
                         tint: .red,
                         count: landingVM.liveEvents.count,
                         identifier: "myStuff295A.section.liveNow",
-                        items: landingVM.liveEvents.map(\.self)
+                        items: landingVM.liveEvents.map(\.self),
+                        id: \.event.id
                     ) { pair in
                         eventCardButton(pair.event, awayVerified: pair.awayVerified)
                     }
@@ -316,7 +317,8 @@ private struct MyStuffLandingBody295A: View {
                         tint: .blue,
                         count: nextEntries.count,
                         identifier: "myStuff295A.section.nextForYou",
-                        items: nextEntries
+                        items: nextEntries,
+                        id: \.id
                     ) { entry in
                         switch entry {
                         case .event(let event, let awayVerified):
@@ -336,7 +338,8 @@ private struct MyStuffLandingBody295A: View {
                         tint: colorScheme == .dark ? DS.emerald : DS.greenReadable,
                         count: landingVM.movedEntries.count,
                         identifier: "myStuff295A.section.moved",
-                        items: landingVM.movedEntries
+                        items: landingVM.movedEntries,
+                        id: \.id
                     ) { entry in
                         movedEntryCard(entry)
                     }
@@ -352,7 +355,7 @@ private struct MyStuffLandingBody295A: View {
                         count: nil,
                         identifier: "myStuff295A.section.fromDiscover"
                     ) {
-                        masonryCards(items: landingVM.discoverItems) { item in
+                        masonryCards(items: landingVM.discoverItems, id: \.id) { item in
                             discoverPreviewCard(item)
                         }
 
@@ -757,9 +760,37 @@ private struct MyStuffLandingBody295A: View {
 
     // MARK: - Section Wrapper
 
-    private enum NextSectionEntry13770 {
+    private enum NextSectionEntry13770: Identifiable {
         case event(FeedEventData, awayVerified: Bool)
         case market(MyStuffMarketItem295A)
+
+        var id: String {
+            switch self {
+            case .event(let event, _): return "event:\(event.id)"
+            case .market(let market): return "market:\(market.id)"
+            }
+        }
+    }
+
+    private func sectionMasonryBlock<Item, ID: Hashable, RowContent: View>(
+        title: String,
+        systemImage: String,
+        tint: Color,
+        count: Int?,
+        identifier: String,
+        items: [Item],
+        id: KeyPath<Item, ID>,
+        @ViewBuilder rowContent: @escaping (Item) -> RowContent
+    ) -> some View {
+        sectionBlock(
+            title: title,
+            systemImage: systemImage,
+            tint: tint,
+            count: count,
+            identifier: identifier
+        ) {
+            masonryCards(items: items, id: id, rowContent: rowContent)
+        }
     }
 
     private func sectionMasonryBlock<Item, RowContent: View>(
@@ -920,7 +951,7 @@ private struct MyStuffLandingBody295A: View {
 
                 if dynamicTypeSize >= .xxxLarge {
                     HStack(alignment: .top, spacing: 10) {
-                        if market.logoUrl != nil || market.subjectName != nil {
+                        if market.showsTeamLogo {
                             TeamLogoView(
                                 url: market.logoUrl,
                                 teamName: market.subjectName ?? market.outcomeLabel,
@@ -970,7 +1001,7 @@ private struct MyStuffLandingBody295A: View {
                     }
                 } else {
                     HStack(alignment: .center, spacing: 10) {
-                        if market.logoUrl != nil || market.subjectName != nil {
+                        if market.showsTeamLogo {
                             TeamLogoView(
                                 url: market.logoUrl,
                                 teamName: market.subjectName ?? market.outcomeLabel,

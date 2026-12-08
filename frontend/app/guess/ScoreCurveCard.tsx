@@ -41,11 +41,24 @@ function parseCounts(raw: Record<string, number> | null | undefined): Array<[num
 export function summarizeScoreCurve(
   scoreCurve: ScoreCurve | null | undefined,
   playerScore: number,
+  excludedOwnScore?: number | null,
 ): ScoreCurveSummary | null {
   if (!scoreCurve) return null;
   const source: "random_games" | "players" = scoreCurve.source === "players" ? "players" : "random_games";
   const rawCounts = source === "players" ? scoreCurve.player_counts : scoreCurve.random_counts;
-  const entries = parseCounts(rawCounts);
+  let entries = parseCounts(rawCounts);
+  if (source === "players" && excludedOwnScore != null && Number.isFinite(excludedOwnScore)) {
+    let removed = false;
+    entries = entries
+      .map(([score, count]): [number, number] => {
+        if (!removed && score === excludedOwnScore && count > 0) {
+          removed = true;
+          return [score, count - 1];
+        }
+        return [score, count];
+      })
+      .filter(([, count]) => count > 0);
+  }
   if (entries.length === 0) return null;
 
   let total = 0;
@@ -107,12 +120,14 @@ export function summarizeScoreCurve(
 export default function ScoreCurveCard({
   scoreCurve,
   playerScore,
+  excludedOwnScore = null,
 }: {
   scoreCurve: ScoreCurve | null | undefined;
   playerScore: number;
+  excludedOwnScore?: number | null;
 }) {
   const gradId = useId();
-  const summary = summarizeScoreCurve(scoreCurve, playerScore);
+  const summary = summarizeScoreCurve(scoreCurve, playerScore, excludedOwnScore);
   if (!summary) return null;
 
   const plotW = SVG_WIDTH - PAD_X * 2;

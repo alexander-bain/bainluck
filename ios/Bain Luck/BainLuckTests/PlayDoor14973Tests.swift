@@ -18,11 +18,17 @@ import Vision
 final class PlayDoor14973Tests: XCTestCase {
 
     func testCopyMatchesDecision674A678AndCall191() {
-        XCTAssertEqual(PlayDoorCopy14973.subtitleLead, "Just for fun")
+        XCTAssertEqual(PlayDoorCopy14973.notGamblingVisible, "Gambling")
+        XCTAssertEqual(PlayDoorCopy14973.notGamblingAccessibility, "Not gambling")
+        XCTAssertEqual(PlayDoorCopy14973.notPredictionMarketVisible, "A prediction market")
+        XCTAssertEqual(PlayDoorCopy14973.notPredictionMarketAccessibility, "Not a prediction market")
+        XCTAssertEqual(PlayDoorCopy14973.freeDailyGuessingGame, "A free daily guessing game")
         XCTAssertEqual(
             PlayDoorCopy14973.subtitle,
-            "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
+            "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
         )
+        XCTAssertEqual(PlayDoorCopy14973.examplesCardTitle, "The world thinks there's…")
+        XCTAssertEqual(PlayDoorCopy14973.exampleChanceBridge, "chance that")
         XCTAssertEqual(PlayDoorCopy14973.quizNote, "Nothing to bet, nothing to buy.")
         XCTAssertEqual(RodeoCopy14973.quizNote, "Nothing to bet, nothing to buy. Just a fun quiz.")
         XCTAssertEqual(ShowdownCopy14973.quizNote, "Nothing to bet, nothing to buy. Just a fun quiz.")
@@ -50,17 +56,17 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "play-door-signin-first-time-390-light.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Oddly Fun", "Just for fun", "Nothing to bet, nothing to buy.", "Play today's game"],
-            forbiddenWords: ["Already have an account", "Sign in.", "Keep going: the Rodeo", "Just a fun quiz"],
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Nothing to bet, nothing to buy.", "Play today's game"],
+            forbiddenWords: ["Just for fun", "Already have an account", "Sign in.", "Keep going: the Rodeo", "Just a fun quiz"],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
         try renderAndVerify(
             view: firstTimeSignedOutView,
             fileName: "play-door-signin-first-time-390-ax5-light.png",
             dynamicType: .accessibility5,
-            height: 1550,
-            expectedWords: ["Oddly Fun", "Just for fun", "Play today's game"],
-            forbiddenWords: ["Already have an account", "Sign in.", "Keep going: the Rodeo", "Just a fun quiz"],
+            height: 1750,
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Play today's game"],
+            forbiddenWords: ["Just for fun", "Already have an account", "Sign in.", "Keep going: the Rodeo", "Just a fun quiz"],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
 
@@ -78,8 +84,8 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "play-door-signin-returning-signed-out-390-light.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Oddly Fun", "Just for fun", "Nothing to bet, nothing to buy.", "Play today's game", "Already have an account? Sign in."],
-            forbiddenWords: ["Keep going: the Rodeo", "Just a fun quiz"],
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Nothing to bet, nothing to buy.", "Play today's game", "Already have an account? Sign in."],
+            forbiddenWords: ["Just for fun", "Keep going: the Rodeo", "Just a fun quiz"],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
 
@@ -109,7 +115,7 @@ final class PlayDoor14973Tests: XCTestCase {
             view: signedInView,
             fileName: "play-door-signin-signed-in-390-ax5-light.png",
             dynamicType: .accessibility5,
-            height: 2800,
+            height: 3250,
             expectedWords: ["Oddly Fun", "Play today's game", "Keep going: the Rodeo", "Showdown"],
             forbiddenWords: ["Already have an account", "Sign in."],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
@@ -129,16 +135,37 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "door-before-daily-default-390.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Oddly Fun", "Just for fun", "Beat Pure Luck", "Nothing to bet, nothing to buy.", "Play today's game", "A new set every day"],
-            forbiddenWords: ["Keep going: the Rodeo", "Play it with someone: Showdown", "Sign in to play", "Just a fun quiz"]
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Beat Pure Luck", "Nothing to bet, nothing to buy.", "Play today's game", "A new set every day"],
+            forbiddenWords: ["Just for fun", "Keep going: the Rodeo", "Play it with someone: Showdown", "Sign in to play", "Just a fun quiz"]
         )
         try renderAndVerify(
             view: beforeView,
             fileName: "door-before-daily-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 1400,
-            expectedWords: ["Oddly Fun", "Just for fun", "Play today's game", "new set every day"],
-            forbiddenWords: ["Keep going: the Rodeo", "Sign in to play", "Just a fun quiz"]
+            height: 1750,
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Play today's game", "new set every day"],
+            forbiddenWords: ["Just for fun", "Keep going: the Rodeo", "Sign in to play", "Just a fun quiz"]
+        )
+
+        let beforeWithoutAllEmojis = PlayDoorView14973(
+            isPlayedToday: false,
+            isSignedIn: false,
+            preloadedExamples: [
+                GuessFirstScreenExample14966(percent: 18, clause: "the Harbor City Comets win the North Cup", emoji: "🏒"),
+                GuessFirstScreenExample14966(percent: 27, clause: "a mild winter hits the valley"),
+                GuessFirstScreenExample14966(percent: 44, clause: "Cedar Valley wins Best Picture", emoji: "🎬")
+            ],
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        try renderAndVerify(
+            view: beforeWithoutAllEmojis,
+            fileName: "door-before-daily-no-emoji-390.png",
+            dynamicType: .large,
+            height: 920,
+            expectedWords: ["The world thinks there's", "18%", "27%", "44%", "Harbor City Comets", "Cedar Valley wins Best Picture"],
+            forbiddenWords: ["Just for fun"]
         )
 
         // 2) After Daily (signed out — asks for sign-in)

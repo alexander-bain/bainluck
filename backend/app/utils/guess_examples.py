@@ -22,6 +22,142 @@ MIN_EXAMPLE_PERCENT = 3
 MAX_EXAMPLE_PERCENT = 97
 REQUIRED_EXAMPLE_COUNT = 3
 
+_SPORT_EMOJI_EXACT: dict[str, str] = {
+    "hockey": "🏒",
+    "ice_hockey": "🏒",
+    "nhl": "🏒",
+    "basketball": "🏀",
+    "nba": "🏀",
+    "ncaab": "🏀",
+    "wncaab": "🏀",
+    "wnba": "🏀",
+    "football": "🏈",
+    "american_football": "🏈",
+    "nfl": "🏈",
+    "ncaaf": "🏈",
+    "baseball": "⚾",
+    "mlb": "⚾",
+    "soccer": "⚽",
+    "epl": "⚽",
+    "mls": "⚽",
+    "champions_league": "⚽",
+    "la_liga": "⚽",
+    "bundesliga": "⚽",
+    "serie_a": "⚽",
+    "ligue_1": "⚽",
+    "golf": "⛳",
+    "pga": "⛳",
+    "tennis": "🎾",
+    "atp": "🎾",
+    "wta": "🎾",
+}
+
+_SPORT_EMOJI_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("icehockey", "🏒"),
+    ("basketball", "🏀"),
+    ("americanfootball", "🏈"),
+    ("baseball", "⚾"),
+    ("soccer", "⚽"),
+    ("golf", "⛳"),
+    ("tennis", "🎾"),
+)
+
+_SPECIFIC_CATEGORY_EMOJI: dict[str, str] = {
+    "music": "🎵",
+    "grammy": "🎵",
+    "grammys": "🎵",
+    "space": "🚀",
+    "aerospace": "🚀",
+    "nasa": "🚀",
+    "weather": "⛅",
+    "climate": "⛅",
+    "meteorology": "⛅",
+    "science": "🔬",
+}
+
+_GENERAL_CATEGORY_EMOJI: dict[str, str] = {
+    "film": "🎬",
+    "films": "🎬",
+    "movie": "🎬",
+    "movies": "🎬",
+    "awards": "🎬",
+    "oscar": "🎬",
+    "oscars": "🎬",
+    "emmys": "🎬",
+    "entertainment": "🎬",
+    "economy": "📊",
+    "economics": "📊",
+    "finance": "📊",
+    "macro": "📊",
+    "macroeconomics": "📊",
+    "markets": "📊",
+    "business": "📊",
+    "election": "🗳️",
+    "elections": "🗳️",
+    "politics": "🗳️",
+    "government": "🗳️",
+    "us_politics": "🗳️",
+    "tech": "💻",
+    "technology": "💻",
+    "ai": "💻",
+    "artificial_intelligence": "💻",
+}
+
+
+def _match_sport_emoji(token: str) -> Optional[str]:
+    if token in _SPORT_EMOJI_EXACT:
+        return _SPORT_EMOJI_EXACT[token]
+    for prefix, emoji in _SPORT_EMOJI_PREFIXES:
+        if token.startswith(prefix):
+            return emoji
+    return None
+
+
+def example_emoji_for_market(detail: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Return one category/sport emoji character for a market detail, or None if none fits."""
+    if not isinstance(detail, Mapping):
+        return None
+
+    tokens: list[str] = []
+    for key in ("sport", "llm_sport_category", "category"):
+        raw = detail.get(key)
+        if isinstance(raw, str):
+            norm = raw.strip().lower().replace("-", "_").replace(" ", "_")
+            if norm and norm not in tokens:
+                tokens.append(norm)
+    raw_tags = detail.get("category_tags")
+    if isinstance(raw_tags, Sequence) and not isinstance(raw_tags, (str, bytes)):
+        for tag in raw_tags:
+            if not isinstance(tag, str):
+                continue
+            cleaned = tag.strip().lower()
+            if cleaned.startswith(("sport:", "category:")):
+                cleaned = cleaned.split(":", 1)[1].strip()
+            else:
+                continue
+            norm = cleaned.replace("-", "_").replace(" ", "_")
+            if norm and norm not in tokens:
+                tokens.append(norm)
+
+    for tok in tokens:
+        sport_hit = _match_sport_emoji(tok)
+        if sport_hit is not None:
+            return sport_hit
+
+    # Check niche categories (music, space, weather) before broader buckets (entertainment, tech).
+    niche_order = [
+        tok for tok in tokens[1:] if tok
+    ] + ([tokens[0]] if tokens else [])
+    for tok in niche_order:
+        if tok in _SPECIFIC_CATEGORY_EMOJI:
+            return _SPECIFIC_CATEGORY_EMOJI[tok]
+
+    for tok in niche_order:
+        if tok in _GENERAL_CATEGORY_EMOJI:
+            return _GENERAL_CATEGORY_EMOJI[tok]
+
+    return None
+
 
 def load_first_screen_examples_config(path: Optional[Path] = None) -> dict[str, Any]:
     """Load the static group-ordered first-screen example candidates JSON."""
@@ -271,6 +407,9 @@ async def resolve_first_screen_examples(
                 "percent": pct,
                 "clause": clause.strip(),
             }
+            emoji = example_emoji_for_market(details.get(raw_mid))
+            if emoji is not None:
+                picked_for_group["emoji"] = emoji
             break
 
         if picked_for_group is None:
