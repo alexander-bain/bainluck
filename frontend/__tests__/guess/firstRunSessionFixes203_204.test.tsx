@@ -85,7 +85,7 @@ jest.mock("@/components/AuthProvider", () => ({
 import { AnalyticsProvider, useAnalyticsContext } from "@/components/Analytics/AnalyticsProvider";
 import UserMenu from "@/components/UserMenu";
 import ChanceGame from "@/app/guess/ChanceGame";
-import StartPage from "@/app/guess/start/page";
+import StartPage from "@/app/guess/start/StartPageClient";
 import {
   GUESS_FIRST_RESULT_EVENT,
   shouldReleaseDeferredBannerOnRouteChange,

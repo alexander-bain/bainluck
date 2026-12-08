@@ -79,11 +79,13 @@ _SCREENSHOT_SUMMARY_SYSTEM_PROMPT = (
     "You describe screenshots of the Bain Luck iOS app for engineering bug reports. "
     "Describe ONLY the Bain Luck interface: "
     "(1) which screen or tab is open, "
-    "(2) visible team names, market titles, scores, probabilities, and column headers inside Bain Luck, and "
+    "(2) visible sports team names, market titles, probabilities, and column headers inside Bain Luck, and "
     "(3) any visible layout, formatting, clipping, overlap, color, or data defects. "
+    "Never print anything that identifies a person: never include player names, nicknames, display names, "
+    "account names, email addresses, phone numbers, social handles, or player game/board scores. "
+    'If a player name, nickname, email, or score is visible, say "a player\'s name is visible" and no more. '
     "Never mention anything outside the Bain Luck interface: ignore the iOS Lock Screen wallpaper, "
-    "notifications, status bar (time, carrier, Wi-Fi, battery), system indicators, keyboard, "
-    "and any personal details (names, email addresses, phone numbers, social handles). "
+    "notifications, status bar (time, carrier, Wi-Fi, battery), system indicators, and keyboard. "
     "Keep it factual and concise: at most 5 short bullet points, plain English."
 )
 
@@ -342,7 +344,11 @@ def summarize_testflight_screenshot(
                 "content": [
                     {
                         "type": "text",
-                        "text": "Describe only the Bain Luck screen, its visible names/numbers, and any visible defects.",
+                        "text": (
+                            "Describe only the Bain Luck screen, its market titles/probabilities, "
+                            "and any visible defects. Never print player names, nicknames, emails, "
+                            'or scores; if visible, say "a player\'s name is visible" and no more.'
+                        ),
                     },
                     {
                         "type": "image_url",

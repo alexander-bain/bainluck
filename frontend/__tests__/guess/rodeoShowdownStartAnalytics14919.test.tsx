@@ -34,7 +34,7 @@ jest.mock("next/link", () => ({
 
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
-import StartPage from "@/app/guess/start/page";
+import StartPage from "@/app/guess/start/StartPageClient";
 import { KNOWN_EVENT_NAMES, sanitizeEvent } from "@/lib/analytics/sanitize";
 import type { AnalyticsEventName } from "@/lib/analytics/types";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";

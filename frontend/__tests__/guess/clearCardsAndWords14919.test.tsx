@@ -24,7 +24,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
-import StartPage from "@/app/guess/start/page";
+import StartPage from "@/app/guess/start/StartPageClient";
 import { ALL_COPY_BANS, findBannedCopy } from "@/lib/copyBans";
 import { insightLines, MIN_CARDS_FOR_A_LEAN, type RodeoPlay, type RodeoTopic } from "@/lib/guess/rodeo";
 import { pacificTodayPackId } from "@/lib/guess/storage";
@@ -213,7 +213,7 @@ describe("a page that counts plays says so", () => {
   // "Your runs and your handicap stay on this device" after counting went in.
   // Names and guesses do stay; a count of plays, a run's length and a handicap
   // are sent with no name on them.
-  const pagesThatCount = ["app/guess/rodeo/page.tsx", "app/guess/showdown/page.tsx", "app/guess/start/page.tsx"].filter((file) =>
+  const pagesThatCount = ["app/guess/rodeo/page.tsx", "app/guess/showdown/page.tsx", "app/guess/start/StartPageClient.tsx"].filter((file) =>
     /from "@\/lib\/guess\/analytics"/.test(read(file)),
   );
 

@@ -377,6 +377,7 @@ function CardProgressMarks({
 }) {
   const stepCount = pack.steps.length;
   const perRound = pack.perRound;
+  const activeStepIdx = Math.min(Math.floor(currentIndex / perRound), stepCount - 1);
   const markBase = "flex h-2.5 w-2.5 min-[380px]:h-3 min-[380px]:w-3 shrink-0 items-center justify-center";
   return (
     <div
@@ -384,39 +385,68 @@ function CardProgressMarks({
       data-testid="card-progress-marks"
     >
       <div
-        className="flex items-center gap-1 min-[380px]:gap-1.5"
+        className="flex items-start gap-1 min-[380px]:gap-1.5"
         role="list"
         aria-label={`Progress across all ${pack.cards.length} cards`}
       >
         {Array.from({ length: stepCount }, (_, groupIdx) => {
           const start = groupIdx * perRound;
           const groupCards = pack.cards.slice(start, start + perRound);
+          const isActiveStep = groupIdx === activeStepIdx;
           return (
             <div
               key={pack.steps[groupIdx]?.name ?? groupIdx}
-              className="flex items-center gap-0.5"
+              className="flex flex-col items-center gap-1"
               data-testid={`card-progress-group-${groupIdx + 1}`}
             >
-              {groupCards.map((c, offset) => {
-                const idx = start + offset;
-                const played = currentPlayed ? idx <= currentIndex : idx < currentIndex;
-                const isCurrent = !currentPlayed && idx === currentIndex;
-                if (played) {
-                  const outcome = cardMarkOutcome(c, guesses[idx] ?? null);
-                  if (outcome === "right") {
+              <div className="flex items-center gap-0.5">
+                {groupCards.map((c, offset) => {
+                  const idx = start + offset;
+                  const played = currentPlayed ? idx <= currentIndex : idx < currentIndex;
+                  const isCurrent = !currentPlayed && idx === currentIndex;
+                  if (played) {
+                    const outcome = cardMarkOutcome(c, guesses[idx] ?? null);
+                    if (outcome === "right") {
+                      return (
+                        <span
+                          key={c.id}
+                          role="listitem"
+                          data-testid={`card-progress-mark-${idx + 1}`}
+                          data-state="right"
+                          aria-label={`Card ${idx + 1}: right`}
+                          className={`${markBase} rounded-full border border-accent-live bg-accent-live text-white`}
+                        >
+                          <svg className="h-2 w-2 min-[380px]:h-2.5 min-[380px]:w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M2.5 6.5L5 9l4.5-6" />
+                          </svg>
+                        </span>
+                      );
+                    }
                     return (
                       <span
                         key={c.id}
                         role="listitem"
                         data-testid={`card-progress-mark-${idx + 1}`}
-                        data-state="right"
-                        aria-label={`Card ${idx + 1}: right`}
-                        className={`${markBase} rounded-full border border-accent-live bg-accent-live text-white`}
+                        data-state="missed"
+                        aria-label={`Card ${idx + 1}: missed`}
+                        className={`${markBase} rounded-sm border border-accent-danger bg-accent-danger text-white`}
                       >
-                        <svg className="h-2 w-2 min-[380px]:h-2.5 min-[380px]:w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M2.5 6.5L5 9l4.5-6" />
+                        <svg className="h-2 w-2 min-[380px]:h-2.5 min-[380px]:w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" aria-hidden="true">
+                          <path d="M3 3l6 6M9 3L3 9" />
                         </svg>
                       </span>
+                    );
+                  }
+                  if (isCurrent) {
+                    return (
+                      <span
+                        key={c.id}
+                        role="listitem"
+                        data-testid={`card-progress-mark-${idx + 1}`}
+                        data-state="current"
+                        aria-label={`Card ${idx + 1}: in play`}
+                        className="h-2.5 w-2.5 min-[380px]:h-3 min-[380px]:w-3 shrink-0 rounded-full border-2 border-text-primary bg-surface-card"
+                      />
                     );
                   }
                   return (
@@ -424,39 +454,20 @@ function CardProgressMarks({
                       key={c.id}
                       role="listitem"
                       data-testid={`card-progress-mark-${idx + 1}`}
-                      data-state="missed"
-                      aria-label={`Card ${idx + 1}: missed`}
-                      className={`${markBase} rounded-sm border border-accent-danger bg-accent-danger text-white`}
-                    >
-                      <svg className="h-2 w-2 min-[380px]:h-2.5 min-[380px]:w-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" aria-hidden="true">
-                        <path d="M3 3l6 6M9 3L3 9" />
-                      </svg>
-                    </span>
-                  );
-                }
-                if (isCurrent) {
-                  return (
-                    <span
-                      key={c.id}
-                      role="listitem"
-                      data-testid={`card-progress-mark-${idx + 1}`}
-                      data-state="current"
-                      aria-label={`Card ${idx + 1}: in play`}
-                      className="h-2.5 w-2.5 min-[380px]:h-3 min-[380px]:w-3 shrink-0 rounded-full border-2 border-text-primary bg-surface-card"
+                      data-state="upcoming"
+                      aria-label={`Card ${idx + 1}: not played yet`}
+                      className="h-2.5 w-2.5 min-[380px]:h-3 min-[380px]:w-3 shrink-0 rounded-full border border-surface-border bg-surface-card"
                     />
                   );
-                }
-                return (
-                  <span
-                    key={c.id}
-                    role="listitem"
-                    data-testid={`card-progress-mark-${idx + 1}`}
-                    data-state="upcoming"
-                    aria-label={`Card ${idx + 1}: not played yet`}
-                    className="h-2.5 w-2.5 min-[380px]:h-3 min-[380px]:w-3 shrink-0 rounded-full border border-surface-border bg-surface-card"
-                  />
-                );
-              })}
+                })}
+              </div>
+              <span
+                data-testid={`card-progress-step-label-${groupIdx + 1}`}
+                data-active={isActiveStep ? "true" : "false"}
+                className={`text-xs leading-none ${isActiveStep ? "font-black text-text-primary" : "font-semibold text-text-secondary"}`}
+              >
+                {pack.steps[groupIdx]?.name}
+              </span>
             </div>
           );
         })}
@@ -2804,11 +2815,11 @@ export default function ChanceGame({
   if (game.phase === "play") {
     if (game.index === 0 && betCheckStage === "ask") {
       return (
-        <div className="px-1 pb-4">
+        <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="bet-check-screen">
           <div className="mx-auto max-w-md pt-6">
             <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-5 space-y-4 shadow-sm" data-testid="bet-check-gate">
-              <h2 className="text-xl font-black leading-snug text-text-primary">
-                Quick one before you start: can you bet on anything here?
+              <h2 className="text-xl font-semibold leading-snug text-text-primary">
+                Quick one before you start: can you <strong className="font-black">bet</strong> on anything here?
               </h2>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <button
@@ -3093,7 +3104,7 @@ export default function ChanceGame({
         ? `Your total ${myRunningTotal}, Pure Luck ${coinRunningTotal}.`
         : null;
     return (
-      <div className="px-1 pb-4">
+      <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
         <div className="mx-auto max-w-md space-y-4" data-testid="step-end" data-step={step + 1}>
           <Header pack={pack} right={`Step ${step + 1} of ${steps}`} />
           {boardError && (
@@ -3114,7 +3125,6 @@ export default function ChanceGame({
             progressTestId="marks-progress"
           />
           <div>
-            <div className="text-sm font-black uppercase tracking-wide text-text-secondary">{info.name}</div>
             <h2 className="text-2xl font-black text-text-primary" data-testid="step-headline">
               {headline}
             </h2>
@@ -3325,7 +3335,7 @@ export default function ChanceGame({
                     ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
                     : "You tied Pure Luck.";
               return (
-                <p className="mt-1 text-base text-text-secondary" data-testid="results-totals-line">
+                <p className="mt-1 text-base text-text-primary" data-testid="results-totals-line">
                   You {myTotal}, Pure Luck {coinPoints}. {marginCopy}
                 </p>
               );
