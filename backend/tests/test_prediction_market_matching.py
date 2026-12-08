@@ -11,7 +11,7 @@ Tests cover:
 - Kalshi market name construction (_build_game_market_name)
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -1006,12 +1006,11 @@ class TestScoreCandidatesSportGuardrails:
         market = SimpleNamespace(
             source="kalshi",
             name="Viking vs Feyenoord",
-            external_id="KXUCLGAME-26DEC08VIKFEY",
+            external_id="KXUCLGAME-26FEB21VIKFEY",
             llm_sport_category="soccer",
         )
         event = self._event(15354416, sport_key, "Viking FK", "Feyenoord")
-        event.commence_time = datetime(2026, 12, 8, 17, 45, tzinfo=timezone.utc)
-        now = datetime(2026, 12, 8, 14, 30, tzinfo=timezone.utc)
+        now = event.commence_time - timedelta(hours=3)
         matchup = extract_matchup_with_ticker_fallback(market.name, market.external_id)
         assert matchup is not None
 
