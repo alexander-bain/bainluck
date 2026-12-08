@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Iterable, Iterator, Mapping
@@ -24,6 +25,7 @@ CARD_LINE = "guess_card_eval_card"
 SET_LINE = "guess_card_eval_set"
 _LOG_START = re.compile(r"(?:^|\s)(guess_card_eval_card|guess_card_eval_set) ")
 WRITER_BRIEF = GUESS_DATA / "writer_brief.md"
+STATEMENT_DIGEST = re.compile(r"[0-9a-f]{16}")
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,21 @@ class SetReport:
     percent: float | None
     pass_rates: Mapping[str, PassRate]
     subject_variety: Answer | None = None
+    statement_hashes: tuple[str, ...] = ()
+
+
+def statement_hash(statement: str) -> str:
+    normalized = re.sub(r"[^a-z0-9]+", " ", statement.lower()).strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def scored_statement_hashes(score: SetScore) -> tuple[str, ...]:
+    hashes = []
+    for scored in score.cards:
+        prompt = (scored.card or {}).get("prompt")
+        if isinstance(prompt, str) and prompt.strip():
+            hashes.append(statement_hash(prompt))
+    return tuple(hashes)
 
 
 def _log_line(prefix: str, record: dict[str, Any]) -> str:
@@ -101,6 +118,7 @@ def score_log_lines(
             "percent": score.percent,
             "pass_rates": score.pass_rates,
             "subject_variety": asdict(subject_variety) if subject_variety else None,
+            "statement_hashes": scored_statement_hashes(score),
         },
     )
 
@@ -163,6 +181,16 @@ def _read_set(row: dict[str, Any]) -> SetReport:
         or not isinstance(variety["reason"], str)
     ):
         raise ValueError("Invalid subject variety judgment")
+    hashes = row.get("statement_hashes", [])
+    if (
+        not isinstance(hashes, list)
+        or len(hashes) > count
+        or any(
+            not isinstance(digest, str) or not STATEMENT_DIGEST.fullmatch(digest)
+            for digest in hashes
+        )
+    ):
+        raise ValueError("Invalid statement hashes")
     return SetReport(
         set_name=row["set_name"],
         day=date.fromisoformat(row["day"]),
@@ -173,6 +201,7 @@ def _read_set(row: dict[str, Any]) -> SetReport:
         percent=percent,
         pass_rates=rates,
         subject_variety=Answer(**variety) if variety is not None else None,
+        statement_hashes=tuple(hashes),
     )
 
 

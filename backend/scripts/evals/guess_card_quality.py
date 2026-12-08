@@ -25,6 +25,14 @@ from app.utils.guess_card_quality import (
     load_judge_rubric,
     score_day,
 )
+from app.utils.guess_card_quality_reports import scored_statement_hashes
+from scripts.evals.owner_card_ratings import (
+    OwnerRating,
+    agreement_with_owner,
+    load_owner_ratings,
+    owner_good,
+    owner_rate_text,
+)
 
 __all__ = [
     "Answer",
@@ -40,6 +48,7 @@ __all__ = [
     "judge_card",
     "load_gold",
     "load_hand_written_days",
+    "owner_agreement_from_gold",
     "render_agreement",
     "render_score",
     "score_day",
@@ -73,7 +82,9 @@ def gold_partition(card_id: str) -> Literal["tune", "held_out"]:
     return "tune" if hashlib.sha256(card_id.encode()).digest()[0] < 64 else "held_out"
 
 
-def render_score(score: SetScore) -> str:
+def render_score(
+    score: SetScore, *, owner_ratings: Mapping[str, OwnerRating] | None = None
+) -> str:
     """Show the set number and the results that tell the writer what to improve."""
     rubric = load_judge_rubric()
     labels = {"writer_door": "Nightly writer checks"}
@@ -82,7 +93,16 @@ def render_score(score: SetScore) -> str:
         for row in (*rubric.fixed_checks.values(), *rubric.questions.values())
     )
     percent = f"{score.percent:.1f}%" if score.percent is not None else "incomplete"
-    lines = [f"Set score {percent}"]
+    lines = []
+    ratings = load_owner_ratings() if owner_ratings is None else owner_ratings
+    owner = owner_good(scored_statement_hashes(score), ratings)
+    if owner:
+        lines.append(f"owner good {owner_rate_text(owner.overall)}")
+        lines.extend(
+            f"  {topic}  {owner_rate_text(rate)}"
+            for topic, rate in owner.by_topic.items()
+        )
+    lines.append(f"Set score {percent}")
     refusals = Counter(
         card.fixed_failure for card in score.cards if card.fixed_failure is not None
     )
@@ -265,6 +285,17 @@ def agreement_from_gold(
             fable[card] = after["expected"]
     return agreement_by_question(
         fable, gold["checker_review"]["labels"], judged, held_out=held_out
+    )
+
+
+def owner_agreement_from_gold(
+    judged: Mapping[str, Mapping[str, Answer] | None],
+) -> dict[str, QuestionAgreement]:
+    """Compare supplied judge answers keyed by an archived statement hash."""
+    return agreement_with_owner(
+        judged,
+        ratings=load_owner_ratings(),
+        joined=load_gold()["owner_ratings"]["joined"].keys(),
     )
 
 
