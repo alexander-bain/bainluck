@@ -145,10 +145,11 @@ _RECURRING_MARKET_EVENT_END_RULES: tuple[
 
 PROBABILITY_EXTREME_LOW = 0.02
 PROBABILITY_EXTREME_HIGH = 0.98
+_TITLE_YEAR_RE = re.compile(r"\b20\d{2}\b")
 
 
 def _implied_year_from_market_name(market_name: str, now: datetime) -> int:
-    years = [int(year) for year in re.findall(r"\b(20\d{2})\b", market_name)]
+    years = [int(year) for year in _TITLE_YEAR_RE.findall(market_name)]
     return max(years) if years else now.year
 
 
@@ -207,7 +208,7 @@ def infer_market_real_world_end(
     if end_of_month_matches:
         match = end_of_month_matches[-1]
         month = _MONTH_NAME_TO_NUMBER[match.group(1).lower().rstrip(".")]
-        has_year = bool(re.search(r"\b20\d{2}\b", name))
+        has_year = bool(_TITLE_YEAR_RE.search(name))
         year = _implied_year_from_market_name(name, now)
         implied_end = _month_period_end(year, month, exclusive=False)
         if implied_end is None:
@@ -244,15 +245,23 @@ def is_title_implied_stale(
     market_name: str | None,
     sport_category: str | None,
     now: datetime,
+    *,
+    resolution_date: datetime | None = None,
 ) -> str | None:
     """Return a stale reason string if the market's title implies it's over, else None."""
     inferred = infer_market_real_world_end(market_name, sport_category, now)
     if not inferred:
         return None
     implied_end, reason, grace_days = inferred
-    if now > implied_end + timedelta(days=grace_days):
-        return f"stale_{reason}"
-    return None
+    if now <= implied_end + timedelta(days=grace_days):
+        return None
+    if reason == "recurring_event_calendar" and not _TITLE_YEAR_RE.search(market_name or ""):
+        # A future deadline is stronger evidence than the default calendar
+        # year when the title gives no edition of its own.
+        deadline = _as_utc(resolution_date)
+        if deadline is not None and deadline > now:
+            return None
+    return f"stale_{reason}"
 
 
 # A bare "July 31" rung parsed in January would look ~7 months stale under a

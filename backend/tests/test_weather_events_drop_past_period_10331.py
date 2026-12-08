@@ -97,7 +97,7 @@ async def test_events_read_the_shared_title_helper(monkeypatch):
     end_of_sep = "Where will a 6.0+ magnitude earthquake occur by end of September?"
     seen = []
 
-    def fake_helper(name, category, now):
+    def fake_helper(name, category, now, *, resolution_date=None):
         seen.append(now)
         return "stale_test" if name == end_of_sep else None
 
