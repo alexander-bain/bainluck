@@ -385,8 +385,8 @@ describe("Decision 659 (#15205) — every two-outcome card prints both percentag
     expect(
       twoOutcomePair(
         [
-          { name: "October 31", probability: 0.635 },
-          { name: "September 30", probability: 0.285 },
+          { name: "Milestone B", probability: 0.635 },
+          { name: "Milestone A", probability: 0.285 },
         ],
         null,
         { outcomeCount: 5 },
@@ -417,15 +417,15 @@ describe("Decision 659 (#15205) — every two-outcome card prints both percentag
 
     expect(
       twoOutcomePair([
-        { name: "December 31", probability: 0.935 },
-        { name: "October 31", probability: 0.63 },
+        { name: "Rung B", probability: 0.935 },
+        { name: "Rung A", probability: 0.63 },
       ]),
     ).toBeNull();
 
     expect(
       twoOutcomePair([
-        { name: "October 31", probability: 0.67 },
-        { name: "September 30", probability: 0.27 },
+        { name: "Rung B", probability: 0.67 },
+        { name: "Rung A", probability: 0.27 },
       ]),
     ).toBeNull();
   });
