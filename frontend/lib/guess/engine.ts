@@ -167,7 +167,11 @@ export function seeded(seed: string): () => number {
  */
 export function coinGuess(pack: GamePack, index: number): number {
   const card = pack.cards[index];
-  if (!isTap(card)) return startGuess(card) as number;
+  if (!isTap(card)) {
+    const drawn = pack.coinSliders?.[index] ?? null;
+    if (isValidGuess(card, drawn)) return drawn;
+    return startGuess(card) as number;
+  }
   const drawn = pack.coinTaps?.[index] ?? null;
   if (isValidGuess(card, drawn)) return drawn;
   return Math.floor(seeded(`${pack.code}:coin:${card.id}`)() * optionCount(card));

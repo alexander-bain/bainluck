@@ -147,7 +147,10 @@ struct DailyGamePublicBoardCard12619: View {
                 entries: board.entries,
                 pureLuck: board.pureLuck,
                 page: board.page,
-                totalPages: board.totalPages
+                totalPages: board.totalPages,
+                pageSize: board.pageSize,
+                previousPageLastPoints: vm.previousPageLastPoints(for: board.page),
+                playerScoreCounts: board.scoreCurve?.parsedPlayerCounts
             )
             if rows.isEmpty {
                 Text(DailyGameCopy12619.publicBoardEmpty)

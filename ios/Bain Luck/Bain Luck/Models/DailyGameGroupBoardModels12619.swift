@@ -502,7 +502,10 @@ nonisolated enum DailyGamePublicBoardLogic12619 {
         entries: [DailyGamePublicBoardEntry12619],
         pureLuck: DailyGamePublicBoardPureLuck12619?,
         page: Int,
-        totalPages: Int
+        totalPages: Int,
+        pageSize: Int = DailyGamePublicBoardViewModel12619.defaultPageSize,
+        previousPageLastPoints: Int? = nil,
+        playerScoreCounts: [Int: Int]? = nil
     ) -> [DailyGamePublicBoardDisplayRow12619] {
         var rows = entries.map(DailyGamePublicBoardDisplayRow12619.human)
         guard let pureLuck else { return rows }
@@ -510,6 +513,22 @@ nonisolated enum DailyGamePublicBoardLogic12619 {
             return page <= 1 ? [.pureLuck(pureLuck)] : rows
         }
         if page > 1, let firstPoints = entries.first?.points, pureLuck.points > firstPoints {
+            let safePageSize = max(1, pageSize)
+            let precedingCount = (page - 1) * safePageSize
+            let shouldInsertAtTop: Bool
+            if let counts = playerScoreCounts, !counts.isEmpty {
+                let humansAtOrAbove = counts.reduce(0) { sum, item in
+                    sum + (item.key >= pureLuck.points ? item.value : 0)
+                }
+                shouldInsertAtTop = (humansAtOrAbove == precedingCount)
+            } else if let prevLast = previousPageLastPoints {
+                shouldInsertAtTop = (prevLast >= pureLuck.points)
+            } else {
+                shouldInsertAtTop = (pureLuck.rank == precedingCount + 1)
+            }
+            if shouldInsertAtTop {
+                rows.insert(.pureLuck(pureLuck), at: 0)
+            }
             return rows
         }
         if let insertIdx = entries.firstIndex(where: { $0.points < pureLuck.points }) {

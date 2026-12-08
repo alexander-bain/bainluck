@@ -515,27 +515,12 @@ nonisolated enum FirstRunSubjectArt364A {
         if let logo = cleanHTTPS(suggestion.logoUrl) {
             return logo
         }
-        let nameLower = suggestion.name.lowercased()
-        if let teamLogo = subjectArt["team:\(nameLower)"] {
-            return teamLogo
+        // Only team rows may borrow a matched team logo from the feed snapshot;
+        // non-team topics use their own logoUrl or fall back to their SF Symbol (#14350).
+        guard suggestion.sportKey != nil || suggestion.teamId != nil else {
+            return nil
         }
-        let kindLower = suggestion.sportOrCategoryLabel.lowercased()
-        if nameLower.contains("oscar") || kindLower == "awards" {
-            return subjectArt["awards"] ?? subjectArt["entertainment"]
-        }
-        if nameLower.contains("inflation") || nameLower.contains("fed") || kindLower == "economy" {
-            return subjectArt["economy"] ?? subjectArt["economics"]
-        }
-        if nameLower == "ai" || kindLower == "tech" {
-            return subjectArt["ai"] ?? subjectArt["tech"]
-        }
-        if kindLower == "weather" || nameLower.contains("weather") {
-            return subjectArt["weather"]
-        }
-        if let aff = suggestion.affinityCategory?.lowercased(), let url = subjectArt[aff] {
-            return url
-        }
-        return nil
+        return subjectArt["team:\(suggestion.name.lowercased())"]
     }
 
     static func attachingPictures(
@@ -1151,7 +1136,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
                 title: conciseChipTitle(for: chosenAward.fut.name, outcomeName: chosenAward.outcomeName, kind: .award),
                 query: lower.contains("oscar") ? "Oscars" : (chosenAward.outcomeName ?? chosenAward.fut.name),
                 percent: chosenAward.pct,
-                imageUrl: FirstRunSubjectArt364A.cleanHTTPS(chosenAward.img) ?? subjectArt["awards"] ?? subjectArt["entertainment"],
+                imageUrl: FirstRunSubjectArt364A.cleanHTTPS(chosenAward.img),
                 sfSymbol: "trophy.fill",
                 route: .futuresDetail(id: chosenAward.fut.id)
             ))

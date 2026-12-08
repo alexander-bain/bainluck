@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import argparse
 import fileinput
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from statistics import fmean
 
 from app.utils.guess_card_quality_reports import (
     SET_NAMES,
     SetReport,
-    pooled_counts,
+    judged_coverage_text,
+    pass_rate_text,
+    pooled_pass_rate,
     read_set_reports,
+)
+from scripts.evals.owner_card_ratings import (
+    OwnerRating,
+    load_owner_ratings,
+    owner_good,
+    owner_rate_text,
 )
 
 SET_LABELS = dict(
@@ -28,12 +36,6 @@ def _set_label(report: SetReport) -> str:
     return f"{report.day} {SET_LABELS.get(report.set_name, report.set_name)}"
 
 
-def _rate_cell(yes: int, answered: int) -> str:
-    return (
-        f"{yes}/{answered} ({100 * yes / answered:.1f}%)" if answered else "No answers"
-    )
-
-
 def _markdown(rows: Sequence[Sequence[str]]) -> str:
     return "\n".join(
         "| "
@@ -48,22 +50,36 @@ def _dimension_rows(columns: Sequence[Sequence[SetReport]]) -> list[list[str]]:
         {key for group in columns for report in group for key in report.pass_rates}
     )
     return [
-        [key, *(_rate_cell(*pooled_counts(group, key)) for group in columns)]
+        [key, *(pass_rate_text(pooled_pass_rate(group, key)) for group in columns)]
         for key in questions
     ]
 
 
-def render_dimensions(reports: Sequence[SetReport]) -> str:
+def render_dimensions(
+    reports: Sequence[SetReport],
+    *,
+    owner_ratings: Mapping[str, OwnerRating] | None = None,
+) -> str:
     """Show a rate and its sample size on a separate line for each set dimension."""
     if not reports:
         raise ValueError("No card eval set records found")
+    ratings = load_owner_ratings() if owner_ratings is None else owner_ratings
     blocks = []
     for report in reports:
         lines = [_set_label(report)]
+        owner = owner_good(report.statement_hashes, ratings)
+        if owner:
+            lines.append(f"- owner good · {owner_rate_text(owner.overall)}")
+            lines.extend(
+                f"- owner good · {topic} · {owner_rate_text(rate)}"
+                for topic, rate in owner.by_topic.items()
+            )
         for key, reading in report.pass_rates.items():
             percent, count = reading["percent"], reading["answered"]
             rate = f"{percent:.1f}%" if percent is not None else "No score"
-            lines.append(f"- {key} · {rate} · {count} cards")
+            coverage = judged_coverage_text(reading)
+            note = f" · {coverage}" if coverage else ""
+            lines.append(f"- {key} · {rate} · {count} cards{note}")
         if report.subject_variety is not None:
             verdict = "Yes" if report.subject_variety.yes else "No"
             lines.append(
@@ -73,17 +89,45 @@ def render_dimensions(reports: Sequence[SetReport]) -> str:
     return "\n\n".join(blocks)
 
 
-def render_table(reports: Sequence[SetReport]) -> str:
+def render_table(
+    reports: Sequence[SetReport],
+    *,
+    owner_ratings: Mapping[str, OwnerRating] | None = None,
+) -> str:
     """Compare individual writer levels and hand-written days by dimension."""
     if not reports:
         raise ValueError("No card eval set records found")
     if len({r.rubric_version for r in reports}) != 1:
         raise ValueError("Choose logs with the same rubric")
+    ratings = load_owner_ratings() if owner_ratings is None else owner_ratings
     rows = [
         ["Dimension", *(_set_label(report) for report in reports)],
         ["---"] * (len(reports) + 1),
-        *_dimension_rows([[report] for report in reports]),
     ]
+    owner = [owner_good(report.statement_hashes, ratings) for report in reports]
+    if any(owner):
+        rows.append(
+            [
+                "owner good",
+                *(owner_rate_text(row.overall) if row else "—" for row in owner),
+            ]
+        )
+        topics = sorted({topic for row in owner if row for topic in row.by_topic})
+        for topic in topics:
+            rows.append(
+                [
+                    f"owner good · {topic}",
+                    *(
+                        (
+                            owner_rate_text(row.by_topic[topic])
+                            if row and topic in row.by_topic
+                            else "—"
+                        )
+                        for row in owner
+                    ),
+                ]
+            )
+    rows.extend(_dimension_rows([[report] for report in reports]))
     return f"{reports[0].rubric_version} · PT days\n\n{_markdown(rows)}"
 
 
@@ -119,7 +163,11 @@ def render_nightly_summary(reports: Sequence[SetReport]) -> str:
     return f"{first_day} through {last_day} PT · {reports[0].rubric_version}\n\n{_markdown(rows)}"
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    owner_ratings: Mapping[str, OwnerRating] | None = None,
+) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "logs", nargs="*", help="Saved log files or - for standard input"
@@ -137,12 +185,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         with fileinput.FileInput(args.logs or ("-",), encoding="utf-8") as lines:
             reports = read_set_reports(lines)
-        if args.dimensions:
-            report = render_dimensions(reports)
-        elif args.nightly_summary:
+        if args.nightly_summary:
             report = render_nightly_summary(reports)
         else:
-            report = render_table(reports)
+            renderer = render_dimensions if args.dimensions else render_table
+            report = renderer(reports, owner_ratings=owner_ratings)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(report)

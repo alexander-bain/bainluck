@@ -64,7 +64,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
 
   beforeEach(() => {
     window.localStorage.clear();
-    window.history.replaceState(null, "", "/guess");
+    window.history.replaceState(null, "", "/guess?mode=together");
     window.scrollTo = jest.fn();
     host = document.createElement("div");
     document.body.appendChild(host);

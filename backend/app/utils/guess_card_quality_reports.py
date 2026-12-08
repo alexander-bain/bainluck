@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -17,6 +18,7 @@ from app.utils.guess_card_quality import (
     PassRate,
     SetScore,
     load_judge_rubric,
+    pass_rate,
 )
 
 SET_NAMES = ("teacher", "student", "student_candidate")
@@ -24,6 +26,7 @@ CARD_LINE = "guess_card_eval_card"
 SET_LINE = "guess_card_eval_set"
 _LOG_START = re.compile(r"(?:^|\s)(guess_card_eval_card|guess_card_eval_set) ")
 WRITER_BRIEF = GUESS_DATA / "writer_brief.md"
+STATEMENT_DIGEST = re.compile(r"[0-9a-f]{16}")
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,21 @@ class SetReport:
     percent: float | None
     pass_rates: Mapping[str, PassRate]
     subject_variety: Answer | None = None
+    statement_hashes: tuple[str, ...] = ()
+
+
+def statement_hash(statement: str) -> str:
+    normalized = re.sub(r"[^a-z0-9]+", " ", statement.lower()).strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def scored_statement_hashes(score: SetScore) -> tuple[str, ...]:
+    hashes = []
+    for scored in score.cards:
+        prompt = (scored.card or {}).get("prompt")
+        if isinstance(prompt, str) and prompt.strip():
+            hashes.append(statement_hash(prompt))
+    return tuple(hashes)
 
 
 def _log_line(prefix: str, record: dict[str, Any]) -> str:
@@ -88,7 +106,7 @@ def score_log_lines(
         if (
             set_name == "student"
             and card.card
-            and any(not answer.yes for answer in (card.answers or {}).values())
+            and any(answer.yes is False for answer in (card.answers or {}).values())
         ):
             row["card"] = card.card
         yield _log_line(CARD_LINE, row)
@@ -101,6 +119,7 @@ def score_log_lines(
             "percent": score.percent,
             "pass_rates": score.pass_rates,
             "subject_variety": asdict(subject_variety) if subject_variety else None,
+            "statement_hashes": scored_statement_hashes(score),
         },
     )
 
@@ -142,17 +161,18 @@ def _read_set(row: dict[str, Any]) -> SetReport:
     rates: dict[str, PassRate] = {}
     for key, rate in row["pass_rates"].items():
         yes, answered = rate["yes"], rate["answered"]
+        total = rate.get("total")
         if (
             type(yes) is not int
             or type(answered) is not int
             or not 0 <= yes <= answered <= count
+            or (
+                total is not None
+                and (type(total) is not int or not answered <= total <= count)
+            )
         ):
             raise ValueError("Invalid pass counts")
-        rates[key] = {
-            "yes": yes,
-            "answered": answered,
-            "percent": 100 * yes / answered if answered else None,
-        }
+        rates[key] = pass_rate(yes, answered, total=total)
     if not rates or any(key not in rates for key in counted):
         raise ValueError("Missing pass counts")
     variety = row.get("subject_variety")
@@ -163,6 +183,16 @@ def _read_set(row: dict[str, Any]) -> SetReport:
         or not isinstance(variety["reason"], str)
     ):
         raise ValueError("Invalid subject variety judgment")
+    hashes = row.get("statement_hashes", [])
+    if (
+        not isinstance(hashes, list)
+        or len(hashes) > count
+        or any(
+            not isinstance(digest, str) or not STATEMENT_DIGEST.fullmatch(digest)
+            for digest in hashes
+        )
+    ):
+        raise ValueError("Invalid statement hashes")
     return SetReport(
         set_name=row["set_name"],
         day=date.fromisoformat(row["day"]),
@@ -173,6 +203,7 @@ def _read_set(row: dict[str, Any]) -> SetReport:
         percent=percent,
         pass_rates=rates,
         subject_variety=Answer(**variety) if variety is not None else None,
+        statement_hashes=tuple(hashes),
     )
 
 
@@ -196,6 +227,34 @@ def read_set_reports(lines: Iterable[str]) -> list[SetReport]:
 def pooled_counts(reports: Iterable[SetReport], key: str) -> tuple[int, int]:
     rates = [report.pass_rates[key] for report in reports if key in report.pass_rates]
     return sum(rate["yes"] for rate in rates), sum(rate["answered"] for rate in rates)
+
+
+def pooled_pass_rate(reports: Sequence[SetReport], key: str) -> PassRate:
+    yes, answered = pooled_counts(reports, key)
+    totals = [
+        r.pass_rates[key]["total"]
+        for r in reports
+        if "total" in r.pass_rates.get(key, {})
+    ]
+    return pass_rate(yes, answered, total=sum(totals) if totals else None)
+
+
+def judged_coverage_text(rate: PassRate) -> str | None:
+    total = rate.get("total")
+    if total is None:
+        return None
+    answered = rate["answered"]
+    percent = 100 * answered / total if total else 0
+    return f"{answered}/{total} judged ({percent:.1f}%)"
+
+
+def pass_rate_text(rate: PassRate) -> str:
+    percent = rate["percent"]
+    coverage = judged_coverage_text(rate)
+    if percent is None:
+        return f"No rate · {coverage}" if coverage else "No answers"
+    result = f'{rate["yes"]}/{rate["answered"]} ({percent:.1f}%)'
+    return f"{result} · {coverage}" if coverage else result
 
 
 def should_promote_candidate(
@@ -239,16 +298,22 @@ def should_promote_candidate(
     for report in relevant:
         if report.rubric_version != rubric.version:
             return False
+        complete_field = "total" if rubric.allow_not_judged else "answered"
         if any(
-            report.pass_rates.get(key, {}).get("answered") != report.card_count
+            report.pass_rates.get(key, {}).get(complete_field) != report.card_count
             for key in rubric.questions
         ):
             return False
 
     for key in rubric.questions:
-        old_yes, old_n = pooled_counts(current, key)
-        new_yes, new_n = pooled_counts(candidate, key)
-        if new_yes * old_n < old_yes * new_n:
+        old_rate = pooled_pass_rate(current, key)
+        new_rate = pooled_pass_rate(candidate, key)
+        if old_rate["percent"] is None or new_rate["percent"] is None:
+            return False
+        if (
+            new_rate["yes"] * old_rate["answered"]
+            < old_rate["yes"] * new_rate["answered"]
+        ):
             return False
     return True
 
