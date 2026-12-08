@@ -76,7 +76,7 @@ def _clone_day_with_market_base(
 ) -> tuple[dict, dict[int, list[str]]]:
     """Clone the first checked-in schedule day step structure with remapped synthetic IDs."""
     days_map = load_daily_schedule()["days"]
-    template = copy.deepcopy(days_map[sorted(days_map)[-1]])
+    template = copy.deepcopy(days_map[sorted(days_map)[0]])
     day_entry = {
         "steps": template["steps"],
         "topics": template["topics"],

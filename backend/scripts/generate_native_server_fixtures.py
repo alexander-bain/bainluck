@@ -185,7 +185,6 @@ def _build_synthetic_daily_pack_and_snapshot() -> tuple[dict[str, Any], list[dic
             "emoji": "📚",
             "prompt": "Which synthetic fiction imprint is most likely to lead autumn?",
             "short": "Fiction imprint",
-            "short": "Fiction imprint",
             "context": "Made-up catalog order totals.",
             "market_id": base + 12,
             "options": [
