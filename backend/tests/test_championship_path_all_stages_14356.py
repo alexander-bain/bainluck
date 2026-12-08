@@ -62,9 +62,9 @@ async def test_conference_and_championship_return_two_rows_in_order():
         _row(1, "MLS: 2026 Eastern Conference Champion", 0.2375, mid=102, ext="MLS-EAST"),
     ]
     path = await _path(rows)
-    assert [step["label"] for step in path] == ["Conference", "Championship"]
-    assert path[0]["probability"] == pytest.approx(0.2375)
-    assert path[1]["probability"] == pytest.approx(0.04)
+    assert [step["label"] for step in path] == ["Championship", "Conference"]
+    assert path[0]["probability"] == pytest.approx(0.04)
+    assert path[1]["probability"] == pytest.approx(0.2375)
 
 
 @pytest.mark.asyncio
@@ -108,5 +108,24 @@ async def test_playoffs_conference_and_championship_order():
         _row(5, "MLS: Team to Make the Playoffs", 0.68, mid=303),
     ]
     path = await _path(rows)
-    assert [step["label"] for step in path] == ["Playoffs", "Conference", "Championship"]
-    assert [round(step["probability"], 2) for step in path] == [0.68, 0.22, 0.08]
+    assert [step["label"] for step in path] == ["Championship", "Conference", "Playoffs"]
+    assert [round(step["probability"], 2) for step in path] == [0.08, 0.22, 0.68]
+
+
+@pytest.mark.asyncio
+async def test_four_stages_put_championship_first_ahead_of_conference_division_and_playoffs():
+    rows = [
+        _row(5, "MLS: Team to Make the Playoffs", 0.72, mid=401),
+        _row(4, "Eastern Division Winner", 0.35, mid=402),
+        _row(2, "MLS: 2026 Eastern Conference Champion", 0.21, mid=403),
+        _row(1, "Harbor League Cup 2026 Winner", 0.09, mid=404),
+    ]
+    path = await _path(rows)
+    assert [step["label"] for step in path] == [
+        "Championship",
+        "Conference",
+        "Division",
+        "Playoffs",
+    ]
+    assert path[0]["label"] == "Championship"
+    assert [round(step["probability"], 2) for step in path] == [0.09, 0.21, 0.35, 0.72]

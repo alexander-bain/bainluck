@@ -1597,7 +1597,7 @@ def _championship_path_stmt(team_id: int, market_ids: Sequence[int] | None = Non
 
 
 _TIER_LABELS = {1: "Championship", 2: "Conference", 4: "Division", 5: "Playoffs"}
-_PATH_STAGE_ORDER: tuple[int, ...] = (5, 4, 2, 1)
+_PATH_STAGE_ORDER: tuple[int, ...] = (1, 2, 4, 5)
 
 _MAKE_PLAYOFFS_STAGE_RE = re.compile(
     r"\b(?:make|reach)(?:\s+the)?\s+(?:playoffs|postseason)\b",
@@ -1620,9 +1620,10 @@ def _championship_path_stage(
 ) -> int | None:
     """Map an open futures market to its Championship Path stage tier (#14356).
 
-    Returns stages ordered by progression (``5`` Playoffs -> ``4`` Division ->
-    ``2`` Conference/Pennant -> ``1`` Championship), excluding runner-up, award,
-    qualifier, seed, matchup, Cup, and college-conference-as-tier-1 markets.
+    Emitted title-first (`1` Championship -> `2` Conference/Pennant -> `4` Division ->
+    `5` Playoffs) so first-N consumers (My Stuff prefix(3), headline fallback) keep
+    seeing Championship first, excluding runner-up, award, qualifier, seed, matchup,
+    Cup, and college-conference-as-tier-1 markets.
     """
     name = market_name or ""
     lowered = name.lower()
