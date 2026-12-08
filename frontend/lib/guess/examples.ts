@@ -42,13 +42,23 @@ export function normalizeFirstScreenExamples(raw: unknown): GuessFirstScreenExam
   return out;
 }
 
+/**
+ * "a 7% chance" but "an 8% chance": the article follows how the number is said aloud.
+ * Between 1 and 99 the numbers that start with a vowel sound are 8, 11, 18 and 80 to 89.
+ */
+export function articleForPercent(percent: number): "a" | "an" {
+  return percent === 8 || percent === 11 || percent === 18 || (percent >= 80 && percent <= 89) ? "an" : "a";
+}
+
 export function formatFirstScreenExamplesSentence(
   examples: readonly GuessFirstScreenExample[] | null | undefined,
 ): string | null {
   const valid = normalizeFirstScreenExamples(examples);
   if (valid.length !== 3) return null;
   const [first, second, third] = valid;
-  return `The world thinks there's a ${first.percent}% chance that ${first.clause}, a ${second.percent}% chance that ${second.clause}, and a ${third.percent}% chance that ${third.clause}.`;
+  const chance = (example: GuessFirstScreenExample) =>
+    `${articleForPercent(example.percent)} ${example.percent}% chance that ${example.clause}`;
+  return `The world thinks there's ${chance(first)}, ${chance(second)}, and ${chance(third)}.`;
 }
 
 export async function fetchFirstScreenExamples(): Promise<GuessFirstScreenExample[]> {

@@ -16,6 +16,7 @@ import StartPageClient from "@/app/guess/start/StartPageClient";
 import StartPage, { revalidate as startPageRevalidate } from "@/app/guess/start/page";
 import {
   FIRST_SCREEN_EXAMPLES_REVALIDATE_S,
+  articleForPercent,
   formatFirstScreenExamplesSentence,
   normalizeFirstScreenExamples,
   type GuessFirstScreenExample,
@@ -72,6 +73,23 @@ describe("#15061 first-screen live examples (695: A)", () => {
     expect(examplesEl.className).not.toContain("font-black");
     expect((tagline.compareDocumentPosition(examplesEl) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
     expect((examplesEl.compareDocumentPosition(noBet) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+  });
+
+  it("says 'an' before a number that starts with a vowel sound (8, 11, 18, the eighties) and 'a' before every other", () => {
+    const an = [8, 11, 18, 80, 81, 85, 89];
+    for (let percent = 1; percent <= 99; percent += 1) {
+      expect(articleForPercent(percent)).toBe(an.includes(percent) || (percent >= 80 && percent <= 89) ? "an" : "a");
+    }
+    expect(
+      formatFirstScreenExamplesSentence([
+        { percent: 18, clause: "the Harbor Gulls win the 2027 cup" },
+        { percent: 27, clause: "a crewed ship lands on the Moon before 2028" },
+        { percent: 84, clause: "Maya Okafor wins best director at the 2027 awards" },
+      ]),
+    ).toBe(
+      "The world thinks there's an 18% chance that the Harbor Gulls win the 2027 cup, a 27% chance that a crewed ship lands on the Moon before 2028, and an 84% chance that Maya Okafor wins best director at the 2027 awards.",
+    );
+    expect(formatFirstScreenExamplesSentence(THREE_LIVE)).not.toMatch(/\ba (8|11|18|8\d)%/);
   });
 
   it("renders no sentence and no gap when examples are empty, partial (1-2), or carry 0/100/2/98 percents", async () => {
