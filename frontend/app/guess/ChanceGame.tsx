@@ -96,6 +96,7 @@ import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
 import CardRatingBar from "./CardRatingBar";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
+import ScoreCurveCard from "./ScoreCurveCard";
 import {
   trackGuessBoardOpen,
   trackGuessDailyPrompt,
@@ -3692,20 +3693,27 @@ export default function ChanceGame({
         )}
 
         {!isLegacyPack && (
-          <PublicBoardPanel
-            pack={pack}
-            isToday={isToday}
-            board={publicBoard}
-            loading={publicBoardLoading}
-            error={publicBoardError}
-            myEntryIds={myEntryIds}
-            primaryEntryId={primaryEntryId}
-            herePlayerCount={game.here.length}
-            onPageChange={(nextPage) => setPublicPage(nextPage)}
-            onRetry={() => setPublicRefreshTick((t) => t + 1)}
-            adminModeration={boardAdminModeration}
-            boardReport={boardReport}
-          />
+          <>
+            <ScoreCurveCard
+              scoreCurve={publicBoard?.score_curve}
+              playerScore={challengeScore}
+              excludedOwnScore={publicBoard?.me?.points ?? null}
+            />
+            <PublicBoardPanel
+              pack={pack}
+              isToday={isToday}
+              board={publicBoard}
+              loading={publicBoardLoading}
+              error={publicBoardError}
+              myEntryIds={myEntryIds}
+              primaryEntryId={primaryEntryId}
+              herePlayerCount={game.here.length}
+              onPageChange={(nextPage) => setPublicPage(nextPage)}
+              onRetry={() => setPublicRefreshTick((t) => t + 1)}
+              adminModeration={boardAdminModeration}
+              boardReport={boardReport}
+            />
+          </>
         )}
 
         {!isLegacyPack && adminToken && (

@@ -48,6 +48,16 @@ export interface PublicBoardPureLuckRow {
   total_time_seconds: number;
 }
 
+export interface ScoreCurve {
+  source: "random_games" | "players";
+  sample_count: number;
+  player_count: number;
+  player_threshold: number;
+  random_games_count: number;
+  random_counts: Record<string, number>;
+  player_counts: Record<string, number>;
+}
+
 export interface PublicBoardResponse {
   day: string;
   edition_code: string;
@@ -59,6 +69,7 @@ export interface PublicBoardResponse {
   entries: PublicBoardEntry[];
   me: PublicBoardEntry | null;
   pure_luck?: PublicBoardPureLuckRow | null;
+  score_curve?: ScoreCurve | null;
 }
 
 export interface GroupBoardResponse {
