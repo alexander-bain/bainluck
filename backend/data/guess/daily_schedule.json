@@ -4597,10 +4597,46 @@
               "market_id": 67792270,
               "outcome_name": "1+ major championship wins"
             },
-            "answer_slot": 1
+            "answer_slot": 0
           },
           {
             "id": "m2",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🐕",
+            "extras": [
+              "🌕",
+              "🛰️"
+            ],
+            "prompt": "DOGE-1, a moon mission paid for in Dogecoin, launches before 2028",
+            "short": "The Dogecoin moon mission launches",
+            "context": "DOGE-1 is a small satellite meant to orbit the moon. It was first set to launch in 2022.",
+            "source": {
+              "market_id": 114304,
+              "outcome_name": "December 31, 2027"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "📱",
+            "extras": [
+              "🍎",
+              "📅"
+            ],
+            "prompt": "Apple releases the iPhone 18 before April 2027",
+            "short": "The iPhone 18 is out before April",
+            "context": "Apple launched the iPhone 18 Pro in September 2026 and held the regular iPhone 18 back.",
+            "source": {
+              "market_id": 109349,
+              "outcome_name": "Before April 2027"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m4",
             "kind": "four",
             "topic": "Stars",
             "emoji": "🦸",
@@ -4618,25 +4654,7 @@
             "answer_slot": 3
           },
           {
-            "id": "m3",
-            "kind": "four",
-            "topic": "Odd stuff",
-            "emoji": "🐕",
-            "extras": [
-              "🌕",
-              "🛰️"
-            ],
-            "prompt": "DOGE-1, a moon mission paid for in Dogecoin, launches before 2028",
-            "short": "The Dogecoin moon mission launches",
-            "context": "DOGE-1 is a small satellite meant to orbit the moon. It was first set to launch in 2022.",
-            "source": {
-              "market_id": 114304,
-              "outcome_name": "December 31, 2027"
-            },
-            "answer_slot": 2
-          },
-          {
-            "id": "m4",
+            "id": "m5",
             "kind": "leader",
             "topic": "Sports",
             "emoji": "🏈",
@@ -4671,24 +4689,6 @@
                 "emoji": "🏹"
               }
             ]
-          },
-          {
-            "id": "m5",
-            "kind": "four",
-            "topic": "Odd stuff",
-            "emoji": "🧠",
-            "extras": [
-              "💬",
-              "🤖"
-            ],
-            "prompt": "ChatGPT is the top-ranked AI model at the end of 2026",
-            "short": "ChatGPT is the top-ranked AI at year’s end",
-            "context": "ChatGPT is made by OpenAI. Its main rivals are Gemini, from Google, and Claude, from Anthropic.",
-            "source": {
-              "market_id": 109596,
-              "outcome_name": "ChatGPT"
-            },
-            "answer_slot": 0
           }
         ],
         "hard": [
@@ -4696,19 +4696,19 @@
             "id": "h1",
             "kind": "chance",
             "topic": "Stars",
-            "emoji": "🙃",
+            "emoji": "💿",
             "extras": [
-              "📺",
-              "🚲"
+              "🎤",
+              "🏆"
             ],
-            "prompt": "A new Stranger Things episode is released by March 31, 2027",
-            "short": "A new Stranger Things episode by March",
-            "context": "The show ended on New Year’s Eve 2025 after five seasons. Some fans are sure one more episode is coming.",
-            "roastHigh": "{n} said {g}%. {n} {is} still stuck in the Upside Down.",
-            "roastLow": "{n} said {g}%. The lights are flickering, {n}.",
+            "prompt": "Olivia Rodrigo wins Album of the Year at the 2027 Grammys",
+            "short": "Rodrigo wins Album of the Year",
+            "context": "Her album is one of eight nominees. She was up for Album of the Year twice before and did not win.",
+            "roastHigh": "{n} said {g}%. {n} {has} the acceptance speech memorized.",
+            "roastLow": "{n} said {g}%. Careful, her fans can drive now.",
             "source": {
-              "market_id": 114237,
-              "outcome_name": "March 31, 2027"
+              "market_id": 52755801,
+              "outcome_name": "you seem pretty sad for a girl so in love"
             }
           },
           {
@@ -4739,14 +4739,14 @@
               "🚗",
               "🤝"
             ],
-            "prompt": "Tesla and SpaceX officially announce a merger before 2028",
-            "short": "Tesla and SpaceX announce a merger",
+            "prompt": "Tesla and SpaceX officially announce a merger by June 30, 2027",
+            "short": "Tesla and SpaceX announce a merger by June",
             "context": "Elon Musk runs both companies. On Monday they called off merger talks, unable to agree on terms.",
             "roastHigh": "{n} said {g}%. {n} {has} the new logo sketched.",
             "roastLow": "{n} said {g}%. Musk has changed his mind before.",
             "source": {
               "market_id": 115374,
-              "outcome_name": "December 31, 2027"
+              "outcome_name": "June 30, 2027"
             }
           },
           {
@@ -4794,34 +4794,34 @@
           {
             "id": "se1",
             "kind": "side",
-            "topic": "Stars",
-            "emoji": "🎮",
+            "topic": "Sports",
+            "emoji": "🏒",
             "extras": [
-              "🏆",
-              "🚗"
+              "🥅",
+              "🏆"
             ],
-            "prompt": "Grand Theft Auto VI wins Game of the Year at the 2026 Game Awards",
-            "short": "GTA VI wins Game of the Year",
-            "context": "The awards are Thursday night. GTA VI came out last month and sold more in a day than any game before it.",
+            "prompt": "Connor McDavid wins the Hart Trophy as the NHL’s most valuable player this season",
+            "short": "McDavid is the NHL’s MVP",
+            "context": "Hockey writers vote for the Hart Trophy when the regular season ends in April 2027.",
             "source": {
-              "market_id": 109614,
-              "outcome_name": "Grand Theft Auto VI"
+              "market_id": 62878237,
+              "outcome_name": "Connor McDavid"
             }
           },
           {
             "id": "se2",
             "kind": "side",
             "topic": "Odd stuff",
-            "emoji": "🕹️",
+            "emoji": "📉",
             "extras": [
-              "📦",
-              "🎮"
+              "🏦",
+              "📊"
             ],
-            "prompt": "Sony announces the PlayStation 6 in 2026",
-            "short": "A PlayStation 6 announcement this year",
-            "context": "The PlayStation 5 came out in 2020. Sony’s chief said in August that no date is set for the next one.",
+            "prompt": "The U.S. economy falls into a recession in 2027",
+            "short": "A U.S. recession in 2027",
+            "context": "The last U.S. recession was in 2020. It lasted two months, the shortest on record.",
             "source": {
-              "market_id": 109540,
+              "market_id": 12924898,
               "outcome_name": "Yes"
             }
           },
@@ -4856,54 +4856,53 @@
             "id": "sm1",
             "kind": "four",
             "topic": "Stars",
-            "emoji": "🎬",
+            "emoji": "🤠",
             "extras": [
-              "🏆",
-              "🎶"
+              "🎸",
+              "🏆"
             ],
-            "prompt": "Amanda Seyfried wins best supporting actress at the 2027 Oscars",
-            "short": "Seyfried wins best supporting actress",
-            "context": "Seyfried has one Oscar nomination, for Mank, and no wins. The ceremony is in March.",
+            "prompt": "Ella Langley’s Choosin’ Texas wins Song of the Year at the 2027 Grammys",
+            "short": "Choosin’ Texas wins Song of the Year",
+            "context": "Song of the Year goes to the songwriters. Eight songs are nominated, and the Grammys are on February 7, 2027.",
             "source": {
-              "market_id": 58492240,
-              "outcome_name": "Amanda Seyfried"
-            },
-            "answer_slot": 1
+              "market_id": 71652319,
+              "outcome_name": "Choosin' Texas"
+            }
           },
           {
             "id": "sm2",
             "kind": "leader",
             "topic": "Sports",
-            "emoji": "🎾",
-            "independent": true,
-            "market_id": 61097148,
-            "prompt": "Which of these players is most likely to win a Grand Slam title in 2027?",
-            "short": "Most likely Grand Slam winner",
-            "context": "Tennis has four Grand Slams a year, so more than one of these players can win one.",
+            "emoji": "🏀",
+            "independent": false,
+            "market_id": 66031970,
+            "prompt": "Which of these players is most likely to win the NBA’s Most Valuable Player award this season?",
+            "short": "Most likely NBA MVP",
+            "context": "A panel of reporters votes when the regular season ends in April 2027. Only the regular season counts.",
             "options": [
               {
-                "outcome_name": "Carlos Alcaraz",
-                "label": "Carlos Alcaraz",
-                "short": "Alcaraz",
-                "emoji": "🇪🇸"
+                "outcome_name": "Victor Wembanyama",
+                "label": "Victor Wembanyama",
+                "short": "Wembanyama",
+                "emoji": "🇫🇷"
               },
               {
-                "outcome_name": "Jannik Sinner",
-                "label": "Jannik Sinner",
-                "short": "Sinner",
-                "emoji": "🇮🇹"
+                "outcome_name": "Luka Doncic",
+                "label": "Luka Dončić",
+                "short": "Dončić",
+                "emoji": "🇸🇮"
               },
               {
-                "outcome_name": "Alexander Zverev",
-                "label": "Alexander Zverev",
-                "short": "Zverev",
-                "emoji": "🇩🇪"
-              },
-              {
-                "outcome_name": "Novak Djokovic",
-                "label": "Novak Djokovic",
-                "short": "Djokovic",
+                "outcome_name": "Nikola Jokic",
+                "label": "Nikola Jokić",
+                "short": "Jokić",
                 "emoji": "🇷🇸"
+              },
+              {
+                "outcome_name": "Giannis Antetokounmpo",
+                "label": "Giannis Antetokounmpo",
+                "short": "Giannis",
+                "emoji": "🇬🇷"
               }
             ]
           }
@@ -4912,20 +4911,20 @@
           {
             "id": "sh1",
             "kind": "chance",
-            "topic": "Stars",
-            "emoji": "🍎",
+            "topic": "Sports",
+            "emoji": "🏎️",
             "extras": [
-              "🏆",
-              "📺"
+              "🏁",
+              "🇳🇱"
             ],
-            "prompt": "Florence Pugh wins best actress in a limited series at the 2027 Golden Globes",
-            "short": "Pugh wins the Golden Globe",
-            "context": "Pugh is nominated for East of Eden, from John Steinbeck’s novel. The Golden Globes are on January 10.",
-            "roastHigh": "{n} said {g}%. {n} {has} the red carpet rolled out.",
-            "roastLow": "{n} said {g}%. Steinbeck would call that bleak.",
+            "prompt": "Max Verstappen retires from Formula 1 before the 2030 season",
+            "short": "Verstappen retires before 2030",
+            "context": "Verstappen won four straight world titles from 2021 to 2024. He will be 32 when the 2030 season starts.",
+            "roastHigh": "{n} said {g}%. {n} {has} the farewell lap planned.",
+            "roastLow": "{n} said {g}%. He does keep bringing it up, {n}.",
             "source": {
-              "market_id": 70160296,
-              "outcome_name": "Florence Pugh"
+              "market_id": 8061950,
+              "outcome_name": "Before the 2030 season"
             }
           },
           {
