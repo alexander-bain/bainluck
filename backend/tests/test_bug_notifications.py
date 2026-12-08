@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -325,21 +325,23 @@ async def test_sync_resolved_bug_reports_marks_completed_post_cutoff_and_emails(
     session = _SyncSession([[r_completed, r_not_planned, r_old_closed], []])
     emailed_ids = []
 
+    after_cutoff = (BUG_FIXED_EMAIL_CUTOFF_UTC + timedelta(minutes=90)).isoformat()
+    before_cutoff = (BUG_FIXED_EMAIL_CUTOFF_UTC - timedelta(minutes=1)).isoformat()
     issues = {
         15080: {
             "state": "closed",
             "state_reason": "completed",
-            "closed_at": "2026-12-08T01:30:00Z",
+            "closed_at": after_cutoff,
         },
         15081: {
             "state": "closed",
             "state_reason": "not_planned",
-            "closed_at": "2026-12-08T01:30:00Z",
+            "closed_at": after_cutoff,
         },
         14000: {
             "state": "closed",
             "state_reason": "completed",
-            "closed_at": "2026-12-07T23:59:00Z",
+            "closed_at": before_cutoff,
         },
     }
 
