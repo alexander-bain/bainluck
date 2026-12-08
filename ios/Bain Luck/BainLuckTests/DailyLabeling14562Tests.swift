@@ -721,6 +721,47 @@ final class DailyLabeling14562Tests: XCTestCase {
         XCTAssertFalse(hiddenText.contains(LabelerDailyReminder14562.openSettingsButtonTitle))
     }
 
+    func testDailyReminderCardWithTimePickerRendersCleanlyAt390LightDefaultAndAX5() throws {
+        let exportDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_15110_DIR"]
+        if let exportDir, !exportDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+        }
+
+        let card = LabelerDailyReminderCard14562(
+            userId: 904,
+            isListedLabeler: true,
+            remainingCount: 2,
+            reminderEnabled: .constant(true),
+            reminderTime: .constant(LabelerDailyReminder14562.ReminderTimeOfDay(hour: 9, minute: 15)),
+            permissionNotGranted: .constant(false),
+            awaitingSettingsReturn: .constant(false)
+        )
+        .padding(16)
+        .frame(width: 390)
+        .background(Color.pageBackground)
+
+        for (slug, dynSize, height) in [
+            ("default", DynamicTypeSize.large, CGFloat(240)),
+            ("ax5", DynamicTypeSize.accessibility5, CGFloat(640)),
+        ] {
+            let image = renderAt390(root: card, style: .light, dynamicTypeSize: dynSize, height: height)
+            let cg = try XCTUnwrap(image.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            let joined = lines.joined(separator: " ")
+            XCTAssertFalse(lines.contains { $0.contains("…") || $0.contains("...") }, "[\(slug)] truncated: \(joined)")
+            XCTAssertTrue(joined.localizedCaseInsensitiveContains("Reminder time"), "[\(slug)] missing Reminder time: \(joined)")
+            XCTAssertTrue(joined.contains("9:15"), "[\(slug)] missing 9:15 time: \(joined)")
+
+            if let exportDir, !exportDir.isEmpty, let png = image.pngData() {
+                try png.write(to: URL(fileURLWithPath: "\(exportDir)/15110-reminder-card-on-390-light-\(slug).png"))
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private func renderAt390<V: View>(
