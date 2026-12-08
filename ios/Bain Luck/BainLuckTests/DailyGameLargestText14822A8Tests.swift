@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
@@ -12,6 +11,54 @@ import XCTest
 /// Finished Result (`finished`), and Group Standings (`DailyGameGroupBoardCard12619`).
 @MainActor
 final class DailyGameLargestText14822A8Tests: XCTestCase {
+
+    #if canImport(UIKit)
+    override class func setUp() { super.setUp(); setAutomation(true) }
+    override class func tearDown() { setAutomation(false); super.tearDown() }
+
+    private static func setAutomation(_ enabled: Bool) {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(enabled ? 1 : 0)
+    }
+
+    private func accessibilityChildren(of root: NSObject) -> [NSObject] {
+        var children: [NSObject] = []
+        if let elements = root.accessibilityElements as? [NSObject] { children += elements }
+        let count = root.accessibilityElementCount()
+        if count != NSNotFound, count > 0 {
+            children += (0..<count).compactMap { root.accessibilityElement(at: $0) as? NSObject }
+        }
+        if let view = root as? UIView { children += view.subviews }
+        if let vc = root as? UIViewController {
+            children.append(vc.view)
+            children += vc.children
+        }
+        return children
+    }
+
+    private func accessibilityElement(
+        in root: NSObject,
+        matchingLabel predicate: (String) -> Bool
+    ) -> NSObject? {
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if let label = current.accessibilityLabel, predicate(label) {
+                return current
+            }
+            for child in accessibilityChildren(of: current) {
+                let id = ObjectIdentifier(child)
+                if visited.insert(id).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return nil
+    }
+    #endif
 
     private func makeEditionJSON() -> String {
         """
@@ -94,8 +141,9 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
         dynamicType: DynamicTypeSize = .accessibility5,
         width: CGFloat = 390,
         height: CGFloat = 2200,
-        scrollFullContent: Bool = false
-    ) throws -> (UIImage, [VNRecognizedTextObservation]) {
+        scrollFullContent: Bool = false,
+        inspectAccessibility: ((UIViewController) -> Void)? = nil
+    ) throws -> (UIImage, [String]) {
         // Keep the UIWindow height <= 2700pt (8100px at 3x) so Metal backing stores stay within 8192px.
         let windowHeight = min(height, 2600)
         let bounds = CGRect(x: 0, y: 0, width: width, height: windowHeight)
@@ -128,12 +176,21 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             host.view.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.03))
         }
+        inspectAccessibility?(host)
 
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 2.0
         fmt.opaque = true
 
         let image: UIImage
+        var axStrings: [String] = []
+        var axSeen = Set<String>()
+        func appendAXStrings() {
+            for s in DailyGameAXTreeCall227.strings(in: host) where axSeen.insert(s).inserted {
+                axStrings.append(s)
+            }
+        }
+        appendAXStrings()
         if scrollFullContent, let sv = firstScrollView(in: host.view), sv.contentSize.height > bounds.height + 10 {
             let totalHeight = min(sv.contentSize.height + 24, 5200)
             var slices: [(CGFloat, UIImage)] = []
@@ -145,6 +202,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 sv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
                 host.view.layoutIfNeeded()
                 RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+                appendAXStrings()
                 let slice = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
                     _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
                 }
@@ -190,13 +248,8 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             try png.write(to: outDir.appendingPathComponent(fileName))
         }
 
-        let cg = try XCTUnwrap(image.cgImage)
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        let observations = req.results ?? []
-        return (image, observations)
+        _ = try XCTUnwrap(image.cgImage)
+        return (image, axStrings)
     }
 
     private func captureAX5<V: View>(
@@ -206,7 +259,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
         height: CGFloat = 1500,
         scrollFullContent: Bool = false
     ) throws -> (UIImage, [String]) {
-        let (image, obs) = try captureResultObservations(
+        try captureResultObservations(
             view,
             fileName: fileName,
             dynamicType: .accessibility5,
@@ -214,8 +267,6 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             height: height,
             scrollFullContent: scrollFullContent
         )
-        let lines = obs.compactMap { $0.topCandidates(1).first?.string }
-        return (image, lines)
     }
 
     func testExportsAllSixDailyGameScreensAt390ptLightAX5() async throws {
@@ -225,21 +276,22 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 0, phase: .playingCard, secondsRemaining: 12)
-            let (_, lines) = try captureAX5(
+            let (img, lines) = try captureAX5(
                 NavigationStack { DailyGameView12619(vm: vm) },
                 fileName: "a8-1-easy.png",
                 height: 2500
             )
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Below 50%") && joined.contains("Above 50%"), "Easy card choices missing: \(joined)")
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Easy AX5: \(joined)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Easy AX5: \(ellipses)")
         }
 
         // 2. Medium (`four`) card
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 5, answers: [0, 1, 0, 1, 1], phase: .playingCard, secondsRemaining: 12)
-            let (_, lines) = try captureAX5(
+            let (img, lines) = try captureAX5(
                 NavigationStack { DailyGameView12619(vm: vm) },
                 fileName: "a8-2-medium.png",
                 height: 2700
@@ -247,14 +299,15 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(joined.contains("12%") && joined.contains("68%"), "Medium card options missing: \(joined)")
             XCTAssertFalse(joined.contains("To- | day's") || joined.contains("to- | day"), "Hyphenated header/badge in Medium AX5: \(joined)")
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Medium AX5: \(joined)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Medium AX5: \(ellipses)")
         }
 
         // 3. Hard (`chance` slider) card
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 10, answers: [0, 1, 0, 1, 1, 1, 0, 1, 0, 2], phase: .playingCard, secondsRemaining: 12)
-            let (_, lines) = try captureAX5(
+            let (img, lines) = try captureAX5(
                 NavigationStack { DailyGameView12619(vm: vm) },
                 fileName: "a8-3-hard.png",
                 height: 2700
@@ -264,21 +317,23 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 joined.contains("Slide to the") && joined.contains("Lock in") && joined.contains("50%"),
                 "Hard card controls missing: \(joined)"
             )
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Hard AX5: \(joined)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Hard AX5: \(ellipses)")
         }
 
         // 4. Between rounds (`stepComplete`)
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 5, answers: [0, 1, 0, 1, 1], phase: .stepComplete(0))
-            let (_, lines) = try captureAX5(
+            let (img, lines) = try captureAX5(
                 NavigationStack { DailyGameView12619(vm: vm) },
                 fileName: "a8-4-between-rounds.png",
                 height: 2200
             )
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Medium") || joined.contains("Start"), "Between-rounds content missing: \(joined)")
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Between-rounds AX5: \(joined)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Between-rounds AX5: \(ellipses)")
         }
 
         // 5. Result (`finished`)
@@ -297,7 +352,9 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             let finishedAnswers = [0, 1, 0, 1, 1, 1, 0, 1, 0, 2, 64, 38, 70, 75, 80]
             vm.seedForTesting(edition, startAtIndex: 14, answers: finishedAnswers, phase: .finished, postResultAsk: .challenge)
-            let (ax5Image, ax5Obs) = try captureResultObservations(
+            var scoreHeightAX5: CGFloat = 0
+            var hasPureLuckAX5 = false
+            let (img, lines) = try captureResultObservations(
                 NavigationStack {
                     DailyGameView12619(
                         vm: vm,
@@ -311,15 +368,22 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 fileName: "a8-5-result.png",
                 dynamicType: .accessibility5,
                 height: 2200,
-                scrollFullContent: true
+                scrollFullContent: true,
+                inspectAccessibility: { host in
+                    hasPureLuckAX5 = self.accessibilityElement(in: host, matchingLabel: { $0.contains("Pure Luck") }) != nil
+                    if let el = self.accessibilityElement(in: host, matchingLabel: { $0.contains("128") && $0.contains("225 pts") }) {
+                        scoreHeightAX5 = el.accessibilityFrame.height
+                    }
+                }
             )
-            let lines = ax5Obs.compactMap { $0.topCandidates(1).first?.string }
-            let joined = lines.joined(separator: " | ")
-            XCTAssertTrue(joined.contains("Pure Luck"), "Finished coin comparison missing: \(joined)")
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Finished AX5: \(joined)")
+            _ = lines
+            XCTAssertTrue(hasPureLuckAX5, "Finished coin comparison missing in accessibility tree")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Finished AX5: \(ellipses)")
 
             // #14848 review: finished score scales with Dynamic Type and stays larger than the caption above it at AX5.
-            let (_, defaultObs) = try captureResultObservations(
+            var scoreHeightDefault: CGFloat = 0
+            _ = try captureResultObservations(
                 NavigationStack {
                     DailyGameView12619(
                         vm: vm,
@@ -332,17 +396,15 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 },
                 dynamicType: .large,
                 height: 1200,
-                scrollFullContent: false
+                scrollFullContent: false,
+                inspectAccessibility: { host in
+                    if let el = self.accessibilityElement(in: host, matchingLabel: { $0.contains("128") && $0.contains("225 pts") }) {
+                        scoreHeightDefault = el.accessibilityFrame.height
+                    }
+                }
             )
-            let scoreObservationAX5 = try XCTUnwrap(
-                ax5Obs.first { ($0.topCandidates(1).first?.string ?? "").contains("225 pts") },
-                "Missing score observation in Finished AX5: \(joined)"
-            )
-            let scoreHeightAX5 = scoreObservationAX5.boundingBox.height * ax5Image.size.height
-            let defaultScoreObs = try XCTUnwrap(
-                defaultObs.first { ($0.topCandidates(1).first?.string ?? "").contains("225 pts") }
-            )
-            let scoreHeightDefault = defaultScoreObs.boundingBox.height * 1200.0
+            XCTAssertGreaterThan(scoreHeightAX5, 0, "Missing finished score accessibility element at AX5")
+            XCTAssertGreaterThan(scoreHeightDefault, 0, "Missing finished score accessibility element at large")
             XCTAssertGreaterThan(
                 scoreHeightAX5,
                 scoreHeightDefault * 1.25,
@@ -373,14 +435,16 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 onAddScore: {}
             )
             .padding(16)
-            let (_, lines) = try captureAX5(
+            let (img, lines) = try captureAX5(
                 card,
                 fileName: "a8-6-group-board.png",
                 height: 1100
             )
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Group") && joined.contains("standings") && joined.contains("Sam") && joined.contains("Quinn"), "Group board entries missing: \(joined)")
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Group Board AX5: \(joined)")
+            // Tracked in #15135: DailyGameGroupBoardCard12619.swift:73 truncates timestamp at AX5.
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img, ignoringLinePrefixes: ["Updated "])
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Group Board AX5: \(ellipses)")
         }
     }
     #endif

@@ -6,6 +6,46 @@ enum PlayDoorRoute14973: Hashable {
     case showdown
 }
 
+/// Prefetches and caches up to three validated landing examples (`695: A`, #15061)
+/// ahead of `PlayDoorView14973`'s first frame so an appearance never shifts after drawing.
+@MainActor
+final class PlayDoorExamplesStore14966 {
+    static let shared = PlayDoorExamplesStore14966()
+
+    private(set) var examples: [GuessFirstScreenExample14966] = []
+    private var inFlightTask: Task<[GuessFirstScreenExample14966], Never>?
+    private let defaultLoader: @Sendable () async throws -> [GuessFirstScreenExample14966]
+
+    init(loader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil) {
+        self.defaultLoader = loader ?? { try await APIClient.shared.fetchGuessFirstScreenExamples() }
+    }
+
+    func seedForTesting(_ items: [GuessFirstScreenExample14966]) {
+        examples = GuessFirstScreenExample14966.validatedThree(items)
+    }
+
+    func prefetch(loader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil) async {
+        if !examples.isEmpty {
+            return
+        }
+        if let inFlightTask {
+            _ = await inFlightTask.value
+            return
+        }
+        let chosenLoader = loader ?? defaultLoader
+        let task = Task { @MainActor in
+            let fetched = (try? await chosenLoader()) ?? []
+            return GuessFirstScreenExample14966.validatedThree(fetched)
+        }
+        inFlightTask = task
+        let validated = await task.value
+        inFlightTask = nil
+        if examples.isEmpty && !validated.isEmpty {
+            examples = validated
+        }
+    }
+}
+
 /// Decision `674: A` (#14973, #14919) — One Play tab door:
 /// - Before the first Daily finishes: Today's game only.
 /// - After Daily finishes when signed out: Rodeo and Showdown appear and ask for sign-in
@@ -13,69 +53,115 @@ enum PlayDoorRoute14973: Hashable {
 /// - After Daily finishes when signed in: Today's game + Rodeo + Showdown unlocked.
 struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent: View>: View {
     let isPlayedToday: Bool
+    let hasFinishedAnyGame: Bool
     let isSignedIn: Bool
     let isSigningIn: Bool
     let authErrorMessage: String?
     let onClearAuthError: () -> Void
     let onAppleSignIn: () -> Void
     let onGoogleSignIn: () -> Void
+    let preloadedExamples: [GuessFirstScreenExample14966]?
     @ViewBuilder let dailyDestination: () -> DailyContent
     @ViewBuilder let rodeoDestination: () -> RodeoContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var badgeHorizontalPadding: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var badgeVerticalPadding: CGFloat = 4
     @State private var showQuietSignInSheet = false
+    /// Locked once before the appearance's first frame so a late fetch never shifts this screen.
+    @State private var lockedExamplesForAppearance: [GuessFirstScreenExample14966]
+    @State private var inlinePlayButtonMaxY: CGFloat? = nil
+    @State private var viewportHeight: CGFloat? = nil
 
     init(
         isPlayedToday: Bool,
+        hasFinishedAnyGame: Bool = false,
         isSignedIn: Bool,
         isSigningIn: Bool = false,
         authErrorMessage: String? = nil,
         onClearAuthError: @escaping () -> Void = {},
         onAppleSignIn: @escaping () -> Void = {},
         onGoogleSignIn: @escaping () -> Void = {},
+        preloadedExamples: [GuessFirstScreenExample14966]? = nil,
+        examplesStore: PlayDoorExamplesStore14966 = .shared,
         @ViewBuilder dailyDestination: @escaping () -> DailyContent,
         @ViewBuilder rodeoDestination: @escaping () -> RodeoContent,
         @ViewBuilder showdownDestination: @escaping () -> ShowdownContent
     ) {
         self.isPlayedToday = isPlayedToday
+        self.hasFinishedAnyGame = hasFinishedAnyGame
         self.isSignedIn = isSignedIn
         self.isSigningIn = isSigningIn
         self.authErrorMessage = authErrorMessage
         self.onClearAuthError = onClearAuthError
         self.onAppleSignIn = onAppleSignIn
         self.onGoogleSignIn = onGoogleSignIn
+        self.preloadedExamples = preloadedExamples
+        let initial = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
+        self._lockedExamplesForAppearance = State(initialValue: initial)
         self.dailyDestination = dailyDestination
         self.rodeoDestination = rodeoDestination
         self.showdownDestination = showdownDestination
     }
 
+    @ScaledMetric(relativeTo: .title3) private var exampleEmojiColumnWidth: CGFloat = 28
+    @ScaledMetric(relativeTo: .title3) private var examplePercentColumnWidth: CGFloat = 58
+
+    private var validatedExamples: [GuessFirstScreenExample14966] {
+        GuessFirstScreenExample14966.validatedThree(lockedExamplesForAppearance)
+    }
+
+    private var isPlayButtonPinned: Bool {
+        guard !isPlayedToday else { return false }
+        if let maxY = inlinePlayButtonMaxY, let vh = viewportHeight, vh > 0 {
+            return maxY > vh - 1
+        }
+        if let vh = viewportHeight, vh > 0 {
+            return (validatedExamples.count == 3 && vh < 650)
+                || (dynamicTypeSize.isAccessibilitySize && vh < 1000)
+        }
+        return false
+    }
+
     var body: some View {
+        let isPinned = isPlayButtonPinned
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     heroHeader
-                    todayCard
+                    todayCard(isButtonPinned: isPinned)
 
-                    if !isPlayedToday && !isSignedIn {
+                    if !isPlayedToday && !isSignedIn && hasFinishedAnyGame {
                         quietSignInButton
                     }
 
-                    if isPlayedToday {
+                    if isPlayedToday || isSignedIn {
                         moreWaysSection(scrollProxy: proxy)
-                        if !isSignedIn {
-                            signInCard
-                                .id("playDoorSignIn14973")
-                        }
+                    }
+                    if isPlayedToday && !isSignedIn {
+                        signInCard
+                            .id("playDoorSignIn14973")
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 16)
                 .frame(maxWidth: 520, alignment: .leading)
                 .frame(maxWidth: .infinity)
+            }
+        }
+        .coordinateSpace(name: "playDoorScroll14973")
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+            viewportHeight = newHeight
+        }
+        .onPreferenceChange(PlayDoorInlineButtonMaxYKey14973.self) { val in
+            inlinePlayButtonMaxY = val
+        }
+        .overlay(alignment: .bottom) {
+            if isPinned {
+                pinnedPlayTodayBar
             }
         }
         .background(DS.surface.ignoresSafeArea())
@@ -138,7 +224,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     // MARK: - Sections
 
     private var heroHeader: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 14) {
             Text(PlayDoorCopy14973.title)
                 .font(.largeTitle.weight(.black))
                 .foregroundStyle(DS.textPrimary)
@@ -146,11 +232,36 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .fixedSize(horizontal: false, vertical: true)
 
             if !isPlayedToday {
+                VStack(alignment: .leading, spacing: 6) {
+                    crossedOutIntroRow(
+                        visibleText: PlayDoorCopy14973.notGamblingVisible,
+                        accessibilityText: PlayDoorCopy14973.notGamblingAccessibility,
+                        identifier: "playDoor14973.notGambling"
+                    )
+                    crossedOutIntroRow(
+                        visibleText: PlayDoorCopy14973.notPredictionMarketVisible,
+                        accessibilityText: PlayDoorCopy14973.notPredictionMarketAccessibility,
+                        identifier: "playDoor14973.notPredictionMarket"
+                    )
+                    checkedIntroRow(
+                        text: PlayDoorCopy14973.freeDailyGuessingGame,
+                        identifier: "playDoor14973.freeDailyGuessingGame"
+                    )
+                }
+                .padding(.horizontal, 8)
+
                 Text(PlayDoorCopy14973.subtitle)
                     .font(.body)
-                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fontWeight(.regular)
+                    .foregroundStyle(DS.textPrimary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 272)
+                    .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 14 : 0)
+
+                if validatedExamples.count == 3 {
+                    examplesCard(validatedExamples)
+                }
             }
 
             Text(PlayDoorCopy14973.quizNote)
@@ -163,7 +274,121 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         .padding(.top, isPlayedToday ? 2 : 12)
     }
 
-    private var todayCard: some View {
+    private func crossedOutIntroRow(
+        visibleText: String,
+        accessibilityText: String,
+        identifier: String
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "xmark")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.danger)
+                .frame(width: 18, alignment: .center)
+                .accessibilityHidden(true)
+
+            Text(visibleText)
+                .font(.subheadline)
+                .foregroundStyle(DS.textPrimary)
+                .strikethrough(true, color: DS.danger)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func checkedIntroRow(text: String, identifier: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "checkmark")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.greenReadable)
+                .frame(width: 18, alignment: .center)
+                .accessibilityHidden(true)
+
+            Text(text)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func examplesCard(_ items: [GuessFirstScreenExample14966]) -> some View {
+        let showEmoji = GuessFirstScreenExample14966.showsEmojiColumn(for: items)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(PlayDoorCopy14973.examplesCardTitle)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    if showEmoji, let emoji = item.emoji {
+                                        Text(emoji)
+                                            .font(.title2)
+                                            .accessibilityHidden(true)
+                                    }
+                                    Text("\(item.percent)%")
+                                        .font(.title3.weight(.heavy))
+                                        .monospacedDigit()
+                                        .foregroundStyle(DS.textPrimary)
+                                }
+                                Text("\(PlayDoorCopy14973.exampleChanceBridge) \(item.clause)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DS.textPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.leading)
+                            }
+                        } else {
+                            HStack(alignment: .center, spacing: 10) {
+                                if showEmoji, let emoji = item.emoji {
+                                    Text(emoji)
+                                        .font(.title2)
+                                        .frame(width: exampleEmojiColumnWidth, alignment: .center)
+                                        .accessibilityHidden(true)
+                                }
+
+                                Text("\(item.percent)%")
+                                    .font(.title3.weight(.heavy))
+                                    .monospacedDigit()
+                                    .foregroundStyle(DS.textPrimary)
+                                    .frame(minWidth: examplePercentColumnWidth, alignment: .leading)
+                                    .fixedSize(horizontal: true, vertical: false)
+
+                                Text("\(PlayDoorCopy14973.exampleChanceBridge) \(item.clause)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DS.textPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("playDoor14973.exampleRow.\(idx)")
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
+        .accessibilityIdentifier("playDoor14973.examplesCard")
+    }
+
+    private func todayCard(isButtonPinned: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(isPlayedToday ? PlayDoorCopy14973.todayDonePill : PlayDoorCopy14973.todayPill)
                 .font(.caption.weight(.bold))
@@ -195,19 +420,18 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("playDoor14973.seeToday")
             } else {
-                NavigationLink(value: PlayDoorRoute14973.daily) {
-                    Text(PlayDoorCopy14973.playTodayButton)
-                        .font(.headline.weight(.black))
-                        .foregroundStyle(Color.white)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 14)
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("playDoor14973.playToday")
+                playTodayButtonView(isAccessibilityActive: !isButtonPinned)
+                    .opacity(isButtonPinned ? 0 : 1)
+                    .allowsHitTesting(!isButtonPinned)
+                    .accessibilityHidden(isButtonPinned)
+                    .background(
+                        GeometryReader { buttonGeo in
+                            Color.clear.preference(
+                                key: PlayDoorInlineButtonMaxYKey14973.self,
+                                value: buttonGeo.frame(in: .named("playDoorScroll14973")).maxY
+                            )
+                        }
+                    )
 
                 Text(PlayDoorCopy14973.freeNoAccountNote)
                     .font(.subheadline)
@@ -224,6 +448,43 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(DS.border, lineWidth: 1.5)
         )
+    }
+
+    @ViewBuilder
+    private func playTodayButtonView(isAccessibilityActive: Bool) -> some View {
+        let link = NavigationLink(value: PlayDoorRoute14973.daily) {
+            Text(PlayDoorCopy14973.playTodayButton)
+                .font(.headline.weight(.black))
+                .foregroundStyle(Color.white)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, minHeight: 54)
+                .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+
+        if isAccessibilityActive {
+            link.accessibilityIdentifier("playDoor14973.playToday")
+        } else {
+            link
+        }
+    }
+
+    private var pinnedPlayTodayBar: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(DS.border)
+                .frame(height: 1)
+
+            playTodayButtonView(isAccessibilityActive: true)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+        }
+        .background(DS.surface)
     }
 
     private func moreWaysSection(scrollProxy: ScrollViewProxy) -> some View {
@@ -416,5 +677,15 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .stroke(DS.blueReadable, lineWidth: 1.5)
         )
         .accessibilityIdentifier("playDoor14973.signInCard")
+    }
+}
+
+private struct PlayDoorInlineButtonMaxYKey14973: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() {
+            value = next
+        }
     }
 }

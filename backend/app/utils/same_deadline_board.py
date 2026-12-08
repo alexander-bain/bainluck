@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
 from app.utils.field_band import _iso_utc, _validate_narrative_copy, parse_market_ref
 from app.utils.futures_liveness import leg_is_graded
+from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
 from app.utils.tonights_games import _parse_dt
 
 
@@ -1000,7 +1001,42 @@ def select_same_deadline_board(
     # Order highest probability first (ruling: rows run highest first).
     selected.sort(key=lambda item: (-item.probability, item.market_id))
 
-    shown_rows = selected[: max(1, int(card_rows))]
+    row_cap = max(1, int(card_rows))
+    initial_rows = selected[:row_cap]
+    selected_ids = {item.market_id for item in selected}
+    fallback_items = list(selected[row_cap:])
+    for q in qualified:
+        if q.market_id not in selected_ids:
+            fallback_items.append(q)
+
+    # Cross-topic board must hold >= min_categories distinct worlds; never narrow to one entity.
+    repaired_rows, lopsided_hit = repair_lopsided_group(
+        initial_rows,
+        fallback_pool=fallback_items,
+        traits=ALL_CALL_217_TRAITS,
+        min_members=min(req_members, row_cap),
+        target_count=row_cap,
+        allow_narrow=False,
+        allow_diversify=True,
+        id_fn=lambda item: item.market_id,
+    )
+    if repaired_rows is None:
+        assert lopsided_hit is not None
+        return RoundupRefusal(
+            [("board", f"lopsided_group_unrepairable_{lopsided_hit.trait}_{lopsided_hit.key}")]
+        )
+    shown_rows = sorted(repaired_rows, key=lambda item: (-item.probability, item.market_id))
+    if [item.market_id for item in shown_rows] != [item.market_id for item in initial_rows]:
+        shown_ids = {item.market_id for item in shown_rows}
+        selected = list(shown_rows) + [
+            item for item in selected[row_cap:] if item.market_id not in shown_ids
+        ]
+        selected.sort(key=lambda item: (-item.probability, item.market_id))
+        distinct_categories = {item.category for item in selected}
+        if len(distinct_categories) < req_categories:
+            return RoundupRefusal(
+                [("board", f"too_few_categories_{len(distinct_categories)}_below_{req_categories}")]
+            )
     rows = [
         {
             "market_id": item.market_id,

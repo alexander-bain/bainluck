@@ -1,11 +1,75 @@
 import Foundation
 
-/// Centralized copy for the Play tab Door (`674: A`, #14973).
+/// One first-screen live example returned by `GET /api/guess/examples` (`695: A`, `709: D/B`, #15061, #14966).
+nonisolated struct GuessFirstScreenExample14966: Decodable, Sendable, Equatable {
+    let percent: Int
+    let clause: String
+    let emoji: String?
+
+    init(percent: Int, clause: String, emoji: String? = nil) {
+        self.percent = percent
+        self.clause = clause
+        self.emoji = emoji
+    }
+
+    private struct Envelope: Decodable {
+        let examples: [GuessFirstScreenExample14966]
+    }
+
+    static func validatedThree(_ items: [GuessFirstScreenExample14966]) -> [GuessFirstScreenExample14966] {
+        guard items.count == 3 else { return [] }
+        var normalized: [GuessFirstScreenExample14966] = []
+        normalized.reserveCapacity(3)
+        for item in items {
+            let trimmedClause = item.clause.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (1...99).contains(item.percent), !trimmedClause.isEmpty else {
+                return []
+            }
+            let trimmedEmoji = item.emoji?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedEmoji = (trimmedEmoji?.isEmpty == false) ? trimmedEmoji : nil
+            normalized.append(
+                GuessFirstScreenExample14966(
+                    percent: item.percent,
+                    clause: trimmedClause,
+                    emoji: normalizedEmoji
+                )
+            )
+        }
+        return normalized
+    }
+
+    /// Decision `709: D/B`: draw the symbol column only when all three examples carry `emoji`.
+    static func showsEmojiColumn(for examples: [GuessFirstScreenExample14966]) -> Bool {
+        let valid = validatedThree(examples)
+        guard valid.count == 3 else { return false }
+        return valid.allSatisfy { $0.emoji != nil }
+    }
+
+    static func decodeExamples(from data: Data) -> [GuessFirstScreenExample14966] {
+        let decoder = JSONDecoder()
+        if let wrapped = try? decoder.decode(Envelope.self, from: data) {
+            return validatedThree(wrapped.examples)
+        }
+        if let bare = try? decoder.decode([GuessFirstScreenExample14966].self, from: data) {
+            return validatedThree(bare)
+        }
+        return []
+    }
+}
+
+/// Centralized copy for the Play tab Door (`674: A`, `709: D/B`, #14973).
 nonisolated enum PlayDoorCopy14973 {
     static let navigationTitle = "Play"
     static let title = "Oddly Fun"
-    static let subtitle = "Guess what the world thinks will happen."
-    static let quizNote = "Nothing to bet, nothing to buy. Just a fun quiz."
+    static let notGamblingVisible = "Gambling"
+    static let notGamblingAccessibility = "Not gambling"
+    static let notPredictionMarketVisible = "A prediction market"
+    static let notPredictionMarketAccessibility = "Not a prediction market"
+    static let freeDailyGuessingGame = "A free daily guessing game"
+    static let subtitle = "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
+    static let examplesCardTitle = "The world thinks there's…"
+    static let exampleChanceBridge = "chance that"
+    static let quizNote = "Nothing to bet, nothing to buy."
 
     static let todayPill = "Today's game"
     static let todayDonePill = "Today's game · Done"

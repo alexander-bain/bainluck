@@ -1307,6 +1307,7 @@ nonisolated struct FeedDiscoverDistributionOutcome: Decodable, Sendable {
     var date: String? = nil
     var sortKey: Double? = nil
     var sourceMark: SourceMark? = nil
+    var art: MachinerySubjectArt? = nil
 }
 
 // MARK: - Feed Tournament Data

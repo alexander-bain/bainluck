@@ -30,7 +30,10 @@ function formatChanceLabel(value: number): string {
 
 function computeScenarios(pack: GamePack): WinChanceParityCase[] {
   const total = pack.cards.length;
-  const packWithoutCoinTaps: GamePack = { ...pack, coinTaps: undefined };
+  // Mirror DailyGameWinChanceA9Tests.swift:81 — legacy parity fixture scenarios
+  // hold `useCoinSliders` absent/false (`coinSliders` tested separately below).
+  const packWithoutCoinSliders: GamePack = { ...pack, coinSliders: undefined };
+  const packWithoutCoinTaps: GamePack = { ...packWithoutCoinSliders, coinTaps: undefined };
 
   const strongGuesses = pack.cards.map((c) => fullGuess(c));
   const weakGuesses = pack.cards.map((c) => {
@@ -53,7 +56,7 @@ function computeScenarios(pack: GamePack): WinChanceParityCase[] {
 
   const out: WinChanceParityCase[] = [];
   for (const def of defs) {
-    const activePack = def.useCoinTaps ? pack : packWithoutCoinTaps;
+    const activePack = def.useCoinTaps ? packWithoutCoinSliders : packWithoutCoinTaps;
     const coin = coinEntry(activePack);
     for (const upTo of def.checkpoints) {
       const player: PlayerEntry = {
@@ -117,5 +120,22 @@ describe("Row A9 Daily Game win chance parity against ServerBuilt/guess_today.js
         expect(row.expectedLabel).not.toBe("100% chance");
       }
     }
+  });
+
+  it("scores Pure Luck from server-built coinSliders when present (matching DailyGameWinChanceA9Tests)", () => {
+    const edition = JSON.parse(fs.readFileSync(serverFixturePath, "utf8")) as { pack: GamePack };
+    if (!edition.pack.coinSliders || edition.pack.coinSliders.length === 0) return;
+
+    const withSliders = coinEntry(edition.pack);
+    const baseline = coinEntry({ ...edition.pack, coinSliders: undefined });
+    edition.pack.cards.forEach((c, idx) => {
+      const drawn = edition.pack.coinSliders?.[idx];
+      if (!isTap(c) && typeof drawn === "number") {
+        expect(withSliders.guesses[idx]).toBe(drawn);
+      }
+    });
+    expect(totalPoints(edition.pack, withSliders)).not.toBe(
+      totalPoints(edition.pack, baseline),
+    );
   });
 });

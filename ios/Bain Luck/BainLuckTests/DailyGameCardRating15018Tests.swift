@@ -5,7 +5,6 @@ import XCTest
 
 #if os(iOS)
 import UIKit
-import Vision
 #endif
 
 @MainActor
@@ -151,7 +150,7 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         }
 
         // Reason cannot fire before thumb down is recorded.
-        await controller.submitReason(day: "2026-12-07", cardId: "c04", reason: .tooObvious)
+        await controller.submitReason(day: "2026-12-07", cardId: "c04", reason: .tooHard)
         XCTAssertTrue(mock.requests.isEmpty)
 
         await controller.submitVote(day: "2026-12-07", cardId: "c04", vote: .down)
@@ -180,13 +179,13 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         XCTAssertEqual(reloaded.reason(forDay: "2026-12-07", cardId: "c04"), .unknownSubject)
     }
 
-    func testCopyMatchesDecision686AAndContainsNoLongDash() {
+    func testCopyMatchesDecision691AAndContainsNoLongDash() {
         let strings = [
             DailyGameCopy12619.cardRatingPrompt,
             DailyGameCopy12619.cardRatingUpAccessibilityLabel,
             DailyGameCopy12619.cardRatingDownAccessibilityLabel,
             DailyGameCopy12619.cardRatingReasonUnknownSubject,
-            DailyGameCopy12619.cardRatingReasonTooObvious,
+            DailyGameCopy12619.cardRatingReasonTooHard,
             DailyGameCopy12619.cardRatingReasonConfusing,
             DailyGameCopy12619.cardRatingReasonNotInteresting,
             DailyGameCopy12619.cardRatingReasonThanks,
@@ -198,7 +197,7 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         XCTAssertEqual(DailyGameCopy12619.cardRatingUpAccessibilityLabel, "Good card")
         XCTAssertEqual(DailyGameCopy12619.cardRatingDownAccessibilityLabel, "Not a good card")
         XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.unknownSubject), "Didn't know the subject")
-        XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.tooObvious), "Too obvious")
+        XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.tooHard), "Too hard to guess")
         XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.confusing), "Confusing")
         XCTAssertEqual(DailyGameCopy12619.cardRatingReasonTitle(.notInteresting), "Not interesting")
     }
@@ -266,7 +265,7 @@ final class DailyGameCardRating15018Tests: XCTestCase {
             .environment(\.colorScheme, .light)
             .environment(\.dynamicTypeSize, v.dynamicType)
 
-            let img = Self.renderPhoneFittingView(
+            let rendered = Self.renderPhoneFittingView(
                 content,
                 width: 390,
                 fallbackHeight: v.height,
@@ -274,11 +273,12 @@ final class DailyGameCardRating15018Tests: XCTestCase {
                 dynamicType: v.dynamicType,
                 contentSize: v.uiSize
             )
-            let ocr = try Self.recognizeText(in: XCTUnwrap(img.cgImage))
+            let ocr = rendered.strings.joined(separator: " | ")
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Was this a good card?"), "\(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Next card"), "\(ocr)")
-            XCTAssertFalse(flat.contains("…") || flat.contains("..."), "truncated: \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: rendered.image)
+            XCTAssertTrue(ellipses.isEmpty, "truncated: \(ellipses)")
         }
     }
 
@@ -361,7 +361,7 @@ final class DailyGameCardRating15018Tests: XCTestCase {
             .environment(\.colorScheme, .light)
             .environment(\.dynamicTypeSize, v.dynamicType)
 
-            let img = Self.renderPhoneFittingView(
+            let rendered = Self.renderPhoneFittingView(
                 content,
                 width: 390,
                 fallbackHeight: v.height,
@@ -369,14 +369,16 @@ final class DailyGameCardRating15018Tests: XCTestCase {
                 dynamicType: v.dynamicType,
                 contentSize: v.uiSize
             )
-            let ocr = try Self.recognizeText(in: XCTUnwrap(img.cgImage))
+            let img = rendered.image
+            let ocr = rendered.strings.joined(separator: " | ")
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Didn't know the subject"), "\(v.name): \(ocr)")
-            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Too obvious"), "\(v.name): \(ocr)")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Too hard to guess"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Confusing"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Not interesting"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Thanks."), "\(v.name): \(ocr)")
-            XCTAssertFalse(flat.contains("…") || flat.contains("..."), "\(v.name) truncated: \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "\(v.name) truncated: \(ellipses)")
 
             if let outDir {
                 let url = URL(fileURLWithPath: outDir).appendingPathComponent("\(v.name).png")
@@ -392,7 +394,7 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         style: UIUserInterfaceStyle,
         dynamicType: DynamicTypeSize,
         contentSize: UIContentSizeCategory
-    ) -> UIImage {
+    ) -> (image: UIImage, strings: [String]) {
         let host = hostForMeasurement(view, at: dynamicType)
         host.safeAreaRegions = []
         host.overrideUserInterfaceStyle = style
@@ -429,20 +431,12 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 3.0
         fmt.opaque = true
-        return UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { ctx in
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { ctx in
             host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
             _ = ctx
         }
-    }
-
-    private static func recognizeText(in cgImage: CGImage) throws -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        try handler.perform([request])
-        let strings = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        return strings.joined(separator: " | ")
+        let strings = DailyGameAXTreeCall227.strings(in: host)
+        return (image, strings)
     }
     #endif
 }

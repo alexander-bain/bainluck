@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -183,15 +182,24 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let defaultRenderer = rendererForMeasurement(defaultWrapped, at: .large)
         defaultRenderer.scale = 2
         let img = try XCTUnwrap(defaultRenderer.uiImage)
-        let cg = try XCTUnwrap(img.cgImage)
+        XCTAssertGreaterThan(img.size.width, 0)
 
-        var lines: [String] = []
-        let request = VNRecognizeTextRequest { req, _ in
-            let obs = (req.results as? [VNRecognizedTextObservation]) ?? []
-            lines = obs.compactMap { $0.topCandidates(1).first?.string }
-        }
-        request.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
+        let host = hostForMeasurement(defaultWrapped, at: .large)
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        host.view.frame = bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        let lines = DailyGameAXTreeCall227.strings(in: host)
+        window.isHidden = true
+        window.rootViewController = nil
         let joined = lines.joined(separator: " | ")
         XCTAssertTrue(joined.contains("Group standings"), "Missing heading: \(joined)")
         XCTAssertTrue(joined.contains("Sam (You)"), "Missing leader name: \(joined)")
@@ -310,17 +318,10 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let mountImg = UIGraphicsImageRenderer(bounds: bounds).image { _ in
             host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
         }
+        XCTAssertGreaterThan(mountImg.size.width, 0)
+        let mountLines = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
         window.isHidden = true
         window.rootViewController = nil
-
-        let mountCG = try XCTUnwrap(mountImg.cgImage)
-        var mountLines: [String] = []
-        let req = VNRecognizeTextRequest { r, _ in
-            let obs = (r.results as? [VNRecognizedTextObservation]) ?? []
-            mountLines = obs.compactMap { $0.topCandidates(1).first?.string }
-        }
-        req.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: mountCG, options: [:]).perform([req])
         let mountJoined = mountLines.joined(separator: " | ")
         XCTAssertTrue(mountJoined.contains("Group standings"), "DailyGameView finished state should mount group board: \(mountJoined)")
         XCTAssertTrue(mountJoined.contains("175 points"), "Mounted group board should show player points: \(mountJoined)")
@@ -427,24 +428,17 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let img = UIGraphicsImageRenderer(bounds: bounds).image { _ in
             host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
         }
+        XCTAssertGreaterThan(img.size.width, 0)
+        let headerEl = DailyGameAXTreeCall227.element(in: host) { $0.contains("Oddly Fun") }
+        let headerMaxY: CGFloat? = headerEl.map { el in
+            let frameInWindow = window.convert(el.accessibilityFrame, from: nil)
+            return 1.0 - (frameInWindow.minY / bounds.height)
+        }
         window.isHidden = true
         window.rootViewController = nil
 
-        let cgImage = try XCTUnwrap(img.cgImage)
-        var headerMaxY: CGFloat?
-        let req = VNRecognizeTextRequest { r, _ in
-            let obs = (r.results as? [VNRecognizedTextObservation]) ?? []
-            for item in obs {
-                let text = item.topCandidates(1).first?.string ?? ""
-                if text.contains("Oddly Fun") {
-                    headerMaxY = item.boundingBox.maxY
-                }
-            }
-        }
-        req.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([req])
         let maxY = try XCTUnwrap(headerMaxY, "Expected 'Oddly Fun' header in reveal render")
-        XCTAssertGreaterThan(maxY, 0.72, "Reveal block header must sit near the top under the title, got Vision maxY=\(maxY)")
+        XCTAssertGreaterThan(maxY, 0.72, "Reveal block header must sit near the top under the title, got AX maxY=\(maxY)")
     }
 
     func testGivenNameExtractsFirstWordAndNeverCutsTwoWordDisplayNameMidSecondWord() {
@@ -570,8 +564,11 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         gameVM.advanceAfterReveal()
         gameVM.advanceToNextStep()
 
-        // Card 2: times out (30s) with nil tap guess -> 0 pts
+        // Card 2: past 30s stays answerable (`703: A`), records elapsed step time, wrong option scores 0 pts
         gameVM.advanceClock(by: 30)
+        XCTAssertEqual(gameVM.phase, .playingCard)
+        gameVM.selectTapOption(0)
+        gameVM.lockInCurrentAnswer()
         gameVM.advanceAfterReveal()
         gameVM.advanceToNextStep()
 
@@ -961,6 +958,19 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
 
         var submitCount = 0
         var submittedNicknames: [String] = []
+        let boardSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+            submitCount += 1
+            submittedNicknames.append(submission.nickname)
+            return DailyGameGroupBoardResponse12619(
+                day: "2026-12-04",
+                editionCode: "4M",
+                groupCode: code,
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5),
+                    DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
+                ]
+            )
+        }
         let boardVM = DailyGameGroupBoardViewModel12619(
             loader: { code, _ in
                 DailyGameGroupBoardResponse12619(
@@ -973,19 +983,12 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
                     ]
                 )
             },
-            submitter: { code, submission in
-                submitCount += 1
-                submittedNicknames.append(submission.nickname)
-                return DailyGameGroupBoardResponse12619(
-                    day: "2026-12-04",
-                    editionCode: "4M",
-                    groupCode: code,
-                    entries: [
-                        DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5),
-                        DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
-                    ]
-                )
-            }
+            submitter: boardSubmitter
+        )
+        let boardAutoSender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: boardSubmitter
         )
 
         let view = NavigationStack {
@@ -995,7 +998,8 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
                 playerName: nil,
                 groupCode: nil,
                 groupBoardVM: boardVM,
-                groupStore: store
+                groupStore: store,
+                boardAutoSender: boardAutoSender
             )
         }
         .environment(\.colorScheme, .light)

@@ -69,6 +69,7 @@ jobs:
       run_db_groups: ${{ steps.pr_impact.outputs.run_db_groups }}
       has_frontend: ${{ steps.pr_impact.outputs.has_frontend }}
       frontend_reader_tests: ${{ steps.pr_impact.outputs.frontend_reader_tests }}
+      needs_frontend_build: ${{ steps.pr_impact.outputs.needs_frontend_build }}
       has_ios: ${{ steps.pr_impact.outputs.has_ios }}
       reuse: ${{ steps.prior.outputs.reuse }}
       reuse_run: ${{ steps.prior.outputs.reuse_run }}
@@ -5257,7 +5258,7 @@ jobs:
     needs: [change-scope, fast-gate]
     # #10708 & #14355: run website build/jest/typecheck on PRs whenever frontend/ changes
     # (or scope == 'frontend'), and on master pushes whenever scope != 'native'.
-    if: needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || (needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true'))) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.change-scope.outputs.superseded == 'true' || needs.fast-gate.outputs.superseded == 'true'))
+    if: needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || (needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.needs_frontend_build != 'true'))) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && (needs.change-scope.outputs.superseded == 'true' || needs.fast-gate.outputs.superseded == 'true'))
     runs-on: ubuntu-latest
     defaults:
       run:

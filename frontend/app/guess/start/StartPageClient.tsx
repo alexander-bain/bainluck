@@ -18,12 +18,11 @@ import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { preloadFirebaseAuth } from "@/lib/firebase";
 import { trackGuessStartDoorTap } from "@/lib/guess/analytics";
-import {
-  formatFirstScreenExamplesSentence,
-  type GuessFirstScreenExample,
-} from "@/lib/guess/examples";
-import { hasPlayedTodayGame, pacificTodayPackId } from "@/lib/guess/storage";
+import { type GuessFirstScreenExample } from "@/lib/guess/examples";
+import { hasEverFinishedAnyDaily, hasPlayedTodayGame, pacificTodayPackId } from "@/lib/guess/storage";
 import { fetchMyGuessGames } from "@/lib/guess/sync";
+
+import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
 
 import { useSignInGateState } from "../SignInGate";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
@@ -62,7 +61,7 @@ const MORE_WAYS: Way[] = [
   },
   {
     door: "together",
-    href: "/guess",
+    href: "/guess?mode=together",
     title: "Today's game, together",
     line: "The same cards as everyone else today. Add each name when the game asks who is playing.",
     testId: "start-way-together",
@@ -80,6 +79,7 @@ export default function StartPageClient({
   useEngagementTime({ pageType: "guess" });
 
   const [playedToday, setPlayedToday] = useState(false);
+  const [hasFinishedAny, setHasFinishedAny] = useState(false);
   const [showSignInOptions, setShowSignInOptions] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const auth = useOptionalAuthContext();
@@ -90,6 +90,7 @@ export default function StartPageClient({
   useEffect(() => {
     const localPlayed = hasPlayedTodayGame();
     setPlayedToday(localPlayed);
+    setHasFinishedAny(hasEverFinishedAnyDaily());
     if (localPlayed || !auth || auth.isLoading || !auth.isAuthenticated) return;
     let cancelled = false;
     void fetchMyGuessGames(pacificTodayPackId(), {
@@ -108,37 +109,29 @@ export default function StartPageClient({
   }, [auth]);
 
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
-  const examplesSentence = formatFirstScreenExamplesSentence(examples);
 
   return (
     <div className="px-1 pb-8">
-      <div className="mx-auto max-w-md space-y-5">
-        <div className="pt-6 text-center">
-          <h1 className="text-4xl font-black text-text-primary">Oddly Fun</h1>
-          <p className="mt-2 text-lg text-text-primary" data-testid="start-tagline">
-            <strong className="font-black">Just for fun</strong>: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.
-          </p>
-          {examplesSentence ? (
-            <p className="mt-2 text-base font-normal text-text-primary" data-testid="start-examples">
-              {examplesSentence}
-            </p>
-          ) : null}
-          <p className="mt-1 text-base font-bold text-text-primary" data-testid="start-not-betting">
-            Nothing to bet, nothing to buy.
-          </p>
-        </div>
+      <div className="mx-auto max-w-md space-y-4">
+        <FirstScreenHero
+          examples={examples}
+          taglineTestId="start-tagline"
+          notBettingTestId="start-not-betting"
+        />
 
-        <Link
-          href={playedToday ? "/guess" : "/guess?from=start"}
-          className={PRIMARY}
-          onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
-          data-testid="start-today"
-        >
-          {playedToday ? "See today's game" : "Play today's game"}
-        </Link>
+        <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="start-today-sticky">
+          <Link
+            href={playedToday ? "/guess" : "/guess?from=start"}
+            className={PRIMARY}
+            onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
+            data-testid="start-today"
+          >
+            {playedToday ? "See today's game" : "Play today's game"}
+          </Link>
+        </div>
         <p className="text-center text-base text-text-secondary">Free. No account. A new set every day.</p>
 
-        {gate === "ask" && auth !== null ? (
+        {gate === "ask" && auth !== null && hasFinishedAny ? (
           <div className="space-y-3 text-center" data-testid="start-existing-account">
             <button
               type="button"

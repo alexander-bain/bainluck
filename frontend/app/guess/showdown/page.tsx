@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
+import { isServedRodeoCardId } from "@/lib/guess/api";
 import { oneDecimal, type RodeoCard } from "@/lib/guess/rodeo";
 import { useRodeoDeck } from "@/lib/guess/rodeoServed";
 import { loadRodeo, loadShowdownSeen, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
@@ -43,6 +44,7 @@ import {
   winners,
 } from "@/lib/guess/showdown";
 
+import CardRatingBar from "../CardRatingBar";
 import SignInGate from "../SignInGate";
 
 const PRIMARY =
@@ -124,6 +126,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   // What saying 50% costs on each card of this deck, and the deck's ids.
   const pool = useMemo(() => luckPool(bank.map((c) => c.answer)), [bank]);
   const bankIds = useMemo(() => bank.map((c) => c.id), [bank]);
+  const ratingDay = useMemo(() => pacificTodayPackId(), []);
 
   const [phase, setPhase] = useState<Phase>("setup");
   const [typed, setTyped] = useState<string[]>(["", ""]);
@@ -313,6 +316,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                   <button type="button" className={PRIMARY} onClick={advance} data-testid="showdown-next">
                     {index + 1 < SHOWDOWN_CARDS ? "Next card" : "See who won"}
                   </button>
+                  {isServedRodeoCardId(card.id) && <CardRatingBar day={ratingDay} cardId={card.id} />}
                 </>
               )}
             </div>

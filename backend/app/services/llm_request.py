@@ -499,6 +499,40 @@ def _utc_now() -> datetime:
 # --------------------------------------------------------------------------
 
 
+def _merge_stream_delta_usage(response: Any, last_delta_usage: Any) -> None:
+    """Carry ``message_delta.usage`` breakdown (e.g. ``iterations``) onto ``response.usage`` (Call 209)."""
+    if last_delta_usage is None:
+        return
+    final_usage = getattr(response, "usage", None)
+    if final_usage is None:
+        try:
+            setattr(response, "usage", last_delta_usage)
+        except Exception as exc:
+            logger.warning("llm_stream_usage_carry_failed key=usage err=%s", type(exc).__name__)
+        return
+    extra_items: dict[str, Any] = {}
+    if isinstance(last_delta_usage, dict):
+        extra_items.update(last_delta_usage)
+    else:
+        model_extra = getattr(last_delta_usage, "model_extra", None)
+        if isinstance(model_extra, dict):
+            extra_items.update(model_extra)
+        iterations = getattr(last_delta_usage, "iterations", None)
+        if iterations is not None:
+            extra_items["iterations"] = iterations
+    for key, val in extra_items.items():
+        if val is None:
+            continue
+        if isinstance(final_usage, dict):
+            if key == "iterations" or final_usage.get(key) is None:
+                final_usage[key] = val
+        elif key == "iterations" or getattr(final_usage, key, None) is None:
+            try:
+                setattr(final_usage, key, val)
+            except Exception as exc:
+                logger.warning("llm_stream_usage_carry_failed key=%s err=%s", key, type(exc).__name__)
+
+
 def complete_chat_detailed(
     task: str,
     client: Any,
@@ -567,7 +601,15 @@ def complete_chat_detailed(
                     anth_payload = _anthropic_payload(request, messages, extra)
                     if stream and hasattr(client.messages, "stream"):
                         with client.messages.stream(**anth_payload) as msg_stream:
+                            last_delta_usage = None
+                            if hasattr(msg_stream, "__iter__"):
+                                for event in msg_stream:
+                                    if getattr(event, "type", None) == "message_delta":
+                                        ev_usage = getattr(event, "usage", None)
+                                        if ev_usage is not None:
+                                            last_delta_usage = ev_usage
                             response = msg_stream.get_final_message()
+                        _merge_stream_delta_usage(response, last_delta_usage)
                     else:
                         response = client.messages.create(**anth_payload)
                 else:

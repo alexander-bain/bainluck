@@ -175,11 +175,12 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "start-more-ways")).toBeUndefined();
       expect(byTestId(host, "start-open-more")).toBeUndefined();
       expect(host.textContent).not.toMatch(/Rodeo|Showdown|Other ways to play/);
-      expect(host.textContent).toContain("Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
+      expect(host.textContent).toContain("Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
+      expect(host.textContent).not.toContain("Just for fun");
       expect(host.textContent).toContain("Nothing to bet, nothing to buy.");
       expect(host.textContent).not.toContain("Just a fun quiz.");
       expect(host.textContent).toContain("Free. No account. A new set every day.");
-      expect(byTestId(host, "start-existing-account-sign-in")?.textContent).toBe("Already have an account? Sign in.");
+      expect(byTestId(host, "start-existing-account-sign-in")).toBeUndefined();
     });
 
     it("after today's game, a person not signed in sees the two games marked 'Sign in', and today's game together unmarked", async () => {
@@ -190,6 +191,7 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "start-way-showdown-sign-in")?.textContent).toBe("Sign in");
       expect(byTestId(host, "start-way-together")).toBeDefined();
       expect(byTestId(host, "start-way-together-sign-in")).toBeUndefined();
+      expect(byTestId(host, "start-existing-account-sign-in")?.textContent).toBe("Already have an account? Sign in.");
     });
 
     it("after today's game, a signed-in person sees the two games with no mark", async () => {

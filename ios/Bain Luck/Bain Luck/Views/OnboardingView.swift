@@ -4,6 +4,7 @@ import SwiftUI
 /// and My Stuff. Delegates directly to `FirstRunChecklistRootView364A` (`364: A`, `#11934`).
 struct OnboardingView: View {
     var entryPoint: String = "settings"
+    var onComplete: () -> Void = {}
 
     /// #13504 — retained chip minimum-width sizing helper tested by `ThreeWayLiveStreamGuard13509Tests`.
     static func selectedChipMinimumWidth(regularWidth: Bool) -> CGFloat {
@@ -11,6 +12,10 @@ struct OnboardingView: View {
     }
 
     var body: some View {
-        FirstRunChecklistRootView364A(arrivedHeadline: nil, entryPoint: entryPoint)
+        FirstRunChecklistRootView364A(
+            arrivedHeadline: nil,
+            entryPoint: entryPoint,
+            onComplete: onComplete
+        )
     }
 }

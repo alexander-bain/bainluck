@@ -290,6 +290,7 @@
   outline: 2px solid var(--green);
   outline-offset: -3px;
 }
+.floorSwipe { display: none; }
 .floorGrid {
   min-width: 820px;
 }
@@ -619,6 +620,8 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
+.roomRecords { display: contents; }
+.roomRecordsToggle { display: none; }
 .records:has(> details[open]) {
   grid-template-columns: 1fr;
 }
@@ -1170,6 +1173,33 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   width: 34px;
   height: 27px;
 }
+.eventDetails {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.eventReceipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  line-height: 1.2;
+}
+.eventReceipt > svg { flex: none; }
+.crewPlacard {
+  border: 1px solid var(--workshop-copper);
+  border-radius: 4px;
+  padding: 1px 4px;
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 750;
+  line-height: 1.2;
+  white-space: nowrap;
+  animation: liftPlacard var(--event-length) ease-in-out both;
+}
+.eventScene[data-outcome="failed"] .crewPlacard { border-color: var(--red); color: var(--red); }
 .eventCrate {
   border-radius: 3px;
   color: #fff;
@@ -1186,10 +1216,10 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 .eventScene[data-event="merge"] .eventCrate {
   animation: loadTruck var(--event-length) ease-in-out both;
 }
-.eventScene:is([data-event="deploy"], [data-event="live"]) .eventAction > svg {
+.eventScene:is([data-event="deploy"], [data-event="live"]) .eventReceipt > svg {
   animation: driveTruck var(--event-length) ease-in-out both;
 }
-.eventScene[data-event="live"] .eventAction > svg {
+.eventScene[data-event="live"] .eventReceipt > svg {
   animation-direction: reverse;
 }
 .eventScene[data-event="live"] .eventCrate {
@@ -1199,6 +1229,10 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   from { opacity: 0; }
   15%, 85% { opacity: 1; }
   to { opacity: 0; }
+}
+@keyframes liftPlacard {
+  0%, 14%, 100% { opacity: 0; transform: translateY(.45em); }
+  40%, 77% { opacity: 1; transform: translateY(-.38em); }
 }
 @keyframes eventTravel {
   from { transform: translateX(0); }
@@ -1806,7 +1840,6 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 }
 
 .builderDay svg { flex: none; color: var(--workshop-copper); }
-.builderDay span { color: var(--secondary); }
 
 .machine {
   position: relative;
@@ -2533,6 +2566,10 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 .worker[data-crew-move="flex"] { --crew-animation: flexPose; }
 .worker[data-crew-move="slide"] { --crew-animation: slideFeet; }
 .worker[data-crew-move="cartwheel"] { --crew-animation: cartwheel; }
+.worker[data-crew-move="settle"] { --crew-animation: chairSettle; }
+.worker[data-crew-move="settle"] .workerCue { animation: chairDoze var(--event-length) ease-in-out both; }
+.worker[data-crew-move="hoist"] { --crew-animation: hoistPose; }
+.worker[data-crew-move="clipboard"] { --crew-animation: clipboardMark; }
 
 @keyframes carrySteps {
   0%, 50%, 100% { transform: none; }
@@ -2548,28 +2585,49 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   35%, 75% { transform: translateY(3px) rotate(-12deg) scaleY(.85); }
 }
 @keyframes fistPump {
-  0%, 65%, 100% { transform: none; }
-  26%, 48% { transform: translateY(-3px) rotate(9deg); }
-  38% { transform: translateY(-1px) rotate(3deg); }
+  0%, 100% { transform: none; }
+  17% { transform: translateX(9%) rotate(7deg) scaleY(.94); }
+  39%, 60% { transform: translateX(-21%) rotate(-18deg); }
+  82% { transform: translateX(10%) rotate(5deg); }
 }
 @keyframes raiseSign {
   0%, 100% { transform: none; }
-  32%, 74% { transform: translateY(-4px) scale(1.12); }
+  18% { transform: translateX(-10%) scaleY(.84); }
+  42%, 76% { transform: translateX(-16%) rotate(-11deg) scaleX(1.16); }
 }
 @keyframes flexPose {
   0%, 100% { transform: none; }
-  30%, 70% { transform: scale(1.14) rotate(3deg); }
-  50% { transform: scale(1.16); }
+  17% { transform: scale(.91, .88); }
+  38%, 74% { transform: scale(1.34, 1) rotate(-5deg); }
 }
 @keyframes slideFeet {
-  0% { transform: translateX(-12px) rotate(-8deg); }
-  80% { transform: translateX(4px); }
-  100% { transform: none; }
+  0%, 100% { transform: none; }
+  32%, 67% { transform: translateX(-27%) rotate(-24deg) scaleY(.88); }
+  87% { transform: translateX(13%) rotate(7deg); }
 }
 @keyframes cartwheel {
   0% { transform: none; }
   50% { transform: translateY(-11px) rotate(180deg); }
   100% { transform: rotate(360deg); }
+}
+@keyframes chairSettle {
+  0%, 45% { transform: none; }
+  77% { transform: translateX(-20%) rotate(-22deg) scale(.90, .81); }
+  100% { transform: translateX(-13%) rotate(-16deg) scale(.93, .87); }
+}
+@keyframes chairDoze {
+  0%, 52% { opacity: 0; scale: .75; }
+  79%, 100% { opacity: 1; scale: 1.15; }
+}
+@keyframes hoistPose {
+  0%, 100% { transform: none; }
+  19% { transform: translateX(12%) rotate(14deg) scaleY(.82); }
+  39%, 71% { transform: translateX(-13%) rotate(-11deg) scaleX(1.11); }
+}
+@keyframes clipboardMark {
+  0%, 100% { transform: none; }
+  28% { transform: translateX(14%) rotate(15deg) scaleY(.91); }
+  50%, 76% { transform: translateX(-12%) rotate(-12deg); }
 }
 
 @media (max-width: 670px) {
@@ -2801,13 +2859,26 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 .crewStrip .eventScene[data-transfer="true"] { animation-timing-function: linear; }
 .crewStrip .eventAction {
   padding-block: 0;
-  gap: 2px;
+  align-items: flex-end;
+  gap: clamp(5px, calc(var(--crew-height) * .19), 14px);
   flex-wrap: nowrap;
   background: transparent;
   border: 0;
 }
 .crewStrip .eventScene[data-transfer="true"] .eventAction { animation: none; }
-.crewStrip .eventCrate { align-self: flex-end; margin-block-end: 6px; white-space: nowrap; }
+.crewStrip .eventScene:is([data-gesture="sign"], [data-gesture="clipboard"]) .eventAction {
+  padding-inline: 0;
+}
+.crewStrip .eventDetails { padding-block-end: 5px; }
+.crewStrip .eventCrate { white-space: nowrap; }
+.crewStrip .crewPlacard { font-size: clamp(11px, calc(var(--crew-height) * .22), 18px); }
+.crewStrip .eventScene[data-gesture="hoist"] .eventCrate {
+  animation: hoistCrate var(--event-length) ease-in-out both;
+}
+@keyframes hoistCrate {
+  0%, 23%, 100% { transform: none; }
+  43%, 75% { transform: translateY(calc(var(--crew-height) * -.44)); }
+}
 .crewStrip .mascotRoute { bottom: 0; }
 .crewStrip .mascotRoute[data-alongside] { z-index: 2; justify-items: start; }
 .crewStrip .mascotRoute[data-alongside] .mascot { width: calc(var(--crew-height) * .49); }
@@ -2823,8 +2894,11 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   --crew-animation: floorCartwheel;
 }
 @keyframes floorCartwheel {
-  from { rotate: 0deg; }
-  to { rotate: 360deg; }
+  0% { transform: none; }
+  25% { transform: translateX(-13%) rotate(90deg) scale(.86); }
+  50% { transform: rotate(180deg) scale(.9); }
+  75% { transform: translateX(13%) rotate(270deg) scale(.86); }
+  100% { transform: rotate(360deg); }
 }
 
 .speechBubble button {
@@ -2914,8 +2988,8 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .floorCard { min-height: calc(100svh - var(--screen-type) * 15); }
 }
 @media (max-width: 640px) {
-  .crewStrip .eventAction > svg { width: 12px; }
-  .crewStrip .eventAction { gap: 1px; }
+  .crewStrip .eventReceipt > svg { width: 12px; }
+  .crewStrip .eventReceipt { gap: 0 2px; }
 }
 
 @media (max-width: 720px) {
@@ -2942,7 +3016,8 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 }
 
 
-@media (max-width: 999px) {
+@media (min-width: 641px) and (max-width: 999px),
+  (max-width: 640px) and (max-width: 18em) {
   .floorScroll { overflow: visible; }
   .floorGrid { min-width: 0; }
   .stationHeadings { display: none; }
@@ -2969,13 +3044,84 @@ details[open] > .summary > svg { transform: rotate(90deg); }
   .belts { inset-inline: 0; }
 }
 
-@media (max-width: 540px) {
-  .machines { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 640px) and (width > 18em) {
+  .floorSwipe {
+    display: block;
+    margin: 6px var(--floor-inset);
+    color: var(--secondary);
+    font-size: 13px;
+  }
+  .lineRail,
+  .stationHeadings > span {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 2;
+    background-color: var(--paper);
+  }
+}
+
+@media (min-width: 1600px) and (min-height: 900px) and (orientation: landscape) {
+  .floorFooter { grid-template-columns: minmax(0, 2fr) auto minmax(0, 3fr); }
+  .crewStrip .eventAction { font-size: var(--screen-type); }
+  .crewStrip .crewPlacard { font-size: inherit; }
+  .factory:has(> .roomRecords) {
+    position: relative;
+    height: 100dvh;
+    min-height: 0;
+  }
+  .factory:has(> .roomRecords) > :not(.floorCard, .roomRecords) { flex-shrink: 0; }
+  .factory:has(> .roomRecords) > .floorCard {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .roomRecords { display: none; }
+  .roomRecords[data-open="true"] {
+    position: absolute;
+    z-index: 8;
+    inset-inline: calc(var(--screen-type) * .85);
+    bottom: calc(var(--screen-type) * 2.3);
+    display: block;
+    max-height: 56dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 8px;
+    border: 1px solid var(--workshop-copper);
+    border-radius: 8px;
+    background: var(--paper);
+    box-shadow: 0 3px 12px color-mix(in srgb, var(--ink) 20%, transparent);
+  }
+  .roomRecordsToggle {
+    display: flex;
+    align-items: center;
+    align-self: stretch;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: var(--screen-gap);
+    padding: 4px 10px;
+    border: 1px solid var(--workshop-copper);
+    border-radius: 6px;
+    color: var(--ink);
+    background: var(--paper);
+    cursor: pointer;
+  }
+  .roomRecordsToggle:focus-visible { outline: 2px solid var(--green); outline-offset: -3px; }
+  .roomRecordsToggle[aria-expanded="true"] svg { transform: rotate(-90deg); }
 }
 
 /* A phone with a larger browser font has fewer ems of room for the same words. */
 @media (max-width: 640px) and (max-width: 18em) {
   :global(main):has(.factory) > :global(div) { padding-inline: 0; }
+
+  .crewStrip .eventScene,
+  .crewStrip .eventScene[data-transfer="true"] {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    animation: none;
+  }
+  .crewStrip .eventAction { flex-wrap: wrap; }
+  .crewStrip .crewPlacard { animation: none; white-space: normal; overflow-wrap: anywhere; }
 
   .factory {
     margin-inline: 0;

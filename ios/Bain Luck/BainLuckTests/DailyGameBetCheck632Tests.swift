@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
@@ -78,8 +77,10 @@ final class DailyGameBetCheck632Tests: XCTestCase {
         XCTAssertEqual(DailyGameCopy12619.betCheckBeginButton, "Start card 1")
 
         day1VM.selectBetCheck(.yes)
-        XCTAssertEqual(day1VM.betCheckChoice, .yes)
-        XCTAssertEqual(day1VM.phase, .betCheckGate)
+        XCTAssertNil(day1VM.betCheckChoice)
+        XCTAssertEqual(day1VM.betCheckBannerChoice, .yes)
+        XCTAssertEqual(day1VM.phase, .playingCard)
+        XCTAssertFalse(day1VM.showsBetCheckBeforeCard1)
         XCTAssertTrue(tracker.hasAnsweredBetCheck)
         XCTAssertEqual(
             DailyGameCopy12619.betCheckReply(.yes),
@@ -90,13 +91,10 @@ final class DailyGameBetCheck632Tests: XCTestCase {
             "Right. Nothing to bet, nothing to buy."
         )
 
-        day1VM.beginCard1AfterBetCheck()
-        XCTAssertEqual(day1VM.phase, .playingCard)
-        XCTAssertFalse(day1VM.showsBetCheckBeforeCard1)
-
-        // Card 1 reveal on Day 1 never shows the bet check again and advances immediately.
+        // Card 1 reveal on Day 1 clears the card 1 reply banner, never shows bet check again, and advances immediately.
         day1VM.selectTapOption(0)
         day1VM.lockInCurrentAnswer()
+        XCTAssertNil(day1VM.betCheckBannerChoice)
         XCTAssertFalse(day1VM.showsBetCheckOnCurrentReveal)
         XCTAssertTrue(day1VM.canAdvanceCurrentReveal)
 
@@ -174,6 +172,7 @@ final class DailyGameBetCheck632Tests: XCTestCase {
         width: CGFloat = 390,
         height: CGFloat = 844
     ) -> Harness632 {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let host = UIHostingController(
             rootView: view
                 .environment(\.colorScheme, .light)
@@ -198,15 +197,6 @@ final class DailyGameBetCheck632Tests: XCTestCase {
         return Harness632(host: host, window: window, bounds: bounds)
     }
 
-    private func ocrStrings(_ image: UIImage) throws -> [String] {
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        let cg = try XCTUnwrap(image.cgImage)
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-    }
-
     private func renderOutDir() -> URL? {
         guard let dir = ProcessInfo.processInfo.environment["BL_14565_632_RENDER_DIR"]
             ?? ProcessInfo.processInfo.environment["TEST_RUNNER_BL_14565_632_RENDER_DIR"],
@@ -229,7 +219,7 @@ final class DailyGameBetCheck632Tests: XCTestCase {
             coinTapIndex: 0
         )
 
-        // 1: Prompt state before Card 1 (fresh device Yes/No question, no card yet)
+        // 1: Prompt state before Card 1 (fresh device Yes/No question alone: no chips, no steps, no card yet)
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(
@@ -241,49 +231,52 @@ final class DailyGameBetCheck632Tests: XCTestCase {
             )
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) })
             let img = h.snapshot()
-            let joined = try ocrStrings(img).joined(separator: " | ")
+            let joined = DailyGameAXTreeCall227.strings(in: h.host).joined(separator: " | ")
             let unwrapped = joined.replacingOccurrences(of: " | ", with: " ")
-            XCTAssertTrue(unwrapped.contains("Quick one before you start: can you bet on anything here?"), "Missing 653: C prompt: \(joined)")
+            XCTAssertTrue(unwrapped.contains("Quick one before you start: can you bet on anything here?"), "Missing 699: A prompt: \(joined)")
             XCTAssertTrue(joined.contains("Yes") && joined.contains("No"), "Missing Yes/No buttons: \(joined)")
-            XCTAssertFalse(joined.contains("Start card 1"), "Start card 1 must wait until question is answered: \(joined)")
+            XCTAssertFalse(joined.contains("Start card 1"), "Start card 1 must be absent under 699: A: \(joined)")
+            XCTAssertFalse(joined.contains("Easy"), "Question screen must hold nothing else: \(joined)")
             XCTAssertFalse(joined.contains("Just checking"), "Disallowed filler text: \(joined)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("14565-632-prompt-default-390.png")) }
             h.tearDown()
         }
 
-        // 2: Answered Yes -> "Nope. Nothing to bet, nothing to buy." + "Start card 1"
+        // 2: Answered Yes -> directly on Card 1 with "Nope. Nothing to bet, nothing to buy." above Card 1
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(
                 edition,
                 startAtIndex: 0,
-                phase: .betCheckGate,
-                betCheckChoice: .yes
+                phase: .playingCard,
+                betCheckBannerChoice: .yes,
+                betCheckCompletedOnDevice: true
             )
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) })
             let img = h.snapshot()
-            let joined = try ocrStrings(img).joined(separator: " | ")
-            XCTAssertTrue(joined.contains("Nope. Nothing to bet, nothing to buy."), "Missing Yes reply: \(joined)")
-            XCTAssertTrue(joined.contains("Start card 1"), "Missing Start card 1 CTA after Yes: \(joined)")
+            let joined = DailyGameAXTreeCall227.strings(in: h.host).joined(separator: " | ")
+            XCTAssertTrue(joined.contains("Nope. Nothing to bet, nothing to buy."), "Missing Yes reply banner above Card 1: \(joined)")
+            XCTAssertFalse(joined.contains("Start card 1"), "Start card 1 CTA must be gone: \(joined)")
             XCTAssertFalse(joined.contains("Just checking"), "Disallowed filler text: \(joined)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("14565-632-reply-yes-default-390.png")) }
             h.tearDown()
         }
 
-        // 3: Answered No -> "Right. Nothing to bet, nothing to buy." + "Start card 1"
+        // 3: Answered No -> directly on Card 1 with "Right. Nothing to bet, nothing to buy." above Card 1
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(
                 edition,
                 startAtIndex: 0,
-                phase: .betCheckGate,
-                betCheckChoice: .no
+                phase: .playingCard,
+                betCheckBannerChoice: .no,
+                betCheckCompletedOnDevice: true
             )
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) })
             let img = h.snapshot()
-            let joined = try ocrStrings(img).joined(separator: " | ")
-            XCTAssertTrue(joined.contains("Right. Nothing to bet, nothing to buy."), "Missing No reply: \(joined)")
-            XCTAssertTrue(joined.contains("Start card 1"), "Missing Start card 1 CTA after No: \(joined)")
+            let joined = DailyGameAXTreeCall227.strings(in: h.host).joined(separator: " | ")
+            XCTAssertTrue(joined.contains("Right. Nothing to bet, nothing to buy."), "Missing No reply banner above Card 1: \(joined)")
+            XCTAssertFalse(joined.contains("Start card 1"), "Start card 1 CTA must be gone: \(joined)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("14565-632-reply-no-default-390.png")) }
             h.tearDown()
         }
@@ -301,8 +294,8 @@ final class DailyGameBetCheck632Tests: XCTestCase {
                 betCheckChoice: nil
             )
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) })
-            let img = h.snapshot()
-            let joined = try ocrStrings(img).joined(separator: " | ")
+            _ = h.snapshot()
+            let joined = DailyGameAXTreeCall227.strings(in: h.host).joined(separator: " | ")
             XCTAssertFalse(joined.contains("can you bet"), "Card 1 reveal must omit bet-check prompt: \(joined)")
             XCTAssertTrue(joined.contains("Next card"), "Card 1 reveal must render Next card immediately: \(joined)")
             h.tearDown()

@@ -14,10 +14,19 @@ enum DailyGameCopy12619 {
     static let loadErrorFallback = "We couldn't load today's cards right now."
     static let unscheduledDetailFallback = "No new cards today. Check back tomorrow."
     static let playedTodayBadge = "Played today"
+    #if os(macOS)
+    static let keptOnPhoneNote = "Kept on this Mac for now"
+    #else
     static let keptOnPhoneNote = "Kept on this phone for now"
+    #endif
 
     static func editionSubtitle(asOf: String) -> String {
-        asOf.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = asOf.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.lowercased().hasPrefix("numbers as of ") {
+            return trimmed
+        }
+        return "Numbers as of \(trimmed)"
     }
 
     static func stepProgressLabel(stepIndex: Int, totalSteps: Int) -> String {
@@ -26,6 +35,14 @@ enum DailyGameCopy12619 {
 
     static func cardProgressLabel(inStep: Int, perStep: Int) -> String {
         "Card \(inStep) of \(perStep)"
+    }
+
+    static func overallCardProgressLabel(stepName: String, cardNumber: Int, totalCards: Int) -> String {
+        "\(stepName) · \(cardNumber) of \(totalCards)"
+    }
+
+    static func cardProgressMarkAccessibilityLabel(cardNumber: Int, state: String) -> String {
+        "Card \(cardNumber): \(state)"
     }
 
     // MARK: - Steps & 30s Clock (570: A) + In-Play Scoreboard (Decision 670: A)
@@ -85,8 +102,11 @@ enum DailyGameCopy12619 {
     static let timedOutNoSelectionLabel = "No pick locked in before 0:00"
     static let nextCardButton = "Next card"
 
-    // MARK: - Decision 632 / 653: C (Pre-Card-1 Bet Check)
+    // MARK: - Decision 632 / 653: C / 699: A (Pre-Card-1 Bet Check)
     static let betCheckPrompt = "Quick one before you start: can you bet on anything here?"
+    static let betCheckPromptLead = "Quick one before you start: can you "
+    static let betCheckPromptBoldWord = "bet"
+    static let betCheckPromptTail = " on anything here?"
     static let betCheckBeginButton = "Start card 1"
 
     static func betCheckOptionLabel(_ choice: DailyGameBetCheckChoice12619) -> String {
@@ -127,9 +147,39 @@ enum DailyGameCopy12619 {
         "The world: \(answerText)"
     }
 
-    // MARK: - Step Complete
+    // MARK: - Step Complete (`702: A`, Call 206)
     static func stepCompleteHeadline(stepName: String) -> String {
         "\(stepName) finished"
+    }
+
+    static func stepCompleteShortHeadline(stepName: String, scoreText: String, cardsLeft: Int) -> String {
+        cardsLeft > 0
+            ? "\(stepName): \(scoreText). \(cardsLeft) cards to go."
+            : "\(stepName): \(scoreText)."
+    }
+
+    static let pureLuckCard1Intro = "You're up against Pure Luck, which guesses at random. Beat it."
+
+    static func stepRunningTotalsLine(yourTotal: Int, pureLuckTotal: Int) -> String {
+        if yourTotal > pureLuckTotal {
+            return "You lead Pure Luck, \(yourTotal) to \(pureLuckTotal)."
+        } else if yourTotal < pureLuckTotal {
+            return "Pure Luck leads you, \(pureLuckTotal) to \(yourTotal)."
+        } else {
+            return "You and Pure Luck are level at \(yourTotal)."
+        }
+    }
+
+    static let likedCardsHeading = "Which of these were good? Tap any you liked."
+
+    static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int) -> String {
+        if yourTotal > pureLuckTotal {
+            return "You beat Pure Luck, \(yourTotal) to \(pureLuckTotal)."
+        } else if yourTotal < pureLuckTotal {
+            return "Pure Luck beat you, \(pureLuckTotal) to \(yourTotal)."
+        } else {
+            return "You and Pure Luck tied at \(yourTotal)."
+        }
     }
 
     static let easyMilestoneHeadline = "Played today unlocked"
@@ -308,6 +358,16 @@ enum DailyGameCopy12619 {
         "Page \(page) of \(totalPages)"
     }
 
+    // MARK: - First Run Post-Result (`#14966`, Decisions `679: A`, `692: C`, Calls 192 & 196)
+    static let postResultBoardSoloContext = "Your score is on today's board."
+    static func postResultBoardInviteContext(sender: String) -> String {
+        "See how you and \(sender) did."
+    }
+    static let postResultMoreWaysHeading = "Two more ways to play"
+    static let postResultRodeoLine = "Sliders, one after another. Stay within 20 points and the run goes on."
+    static let postResultSignInPlayFreeLine = "Sign in to play. Free."
+    static let postResultAddAnswersProfileLine = "Add today's answers to your profile."
+
     // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
     static let boardReportButton = "Report"
     static let boardReportConfirmPrompt = "Report this name?"
@@ -315,15 +375,15 @@ enum DailyGameCopy12619 {
     static let boardReportCancel = "Cancel"
     static let boardReportSending = "Sending…"
     static let boardReportConfirmed = "Reported. Thank you."
-    static let boardReportError = "Could not send that report right now. Try again."
+    static let boardReportError = "Could not send that report right now."
     static let boardReportRetry = "Try again"
 
-    // MARK: - Daily Reveal Card Rating (`#15018`, `#15020`)
+    // MARK: - Daily Reveal Card Rating (`#15018`, `#15020`, Decision `691: A`)
     static let cardRatingPrompt = "Was this a good card?"
     static let cardRatingUpAccessibilityLabel = "Good card"
     static let cardRatingDownAccessibilityLabel = "Not a good card"
     static let cardRatingReasonUnknownSubject = "Didn't know the subject"
-    static let cardRatingReasonTooObvious = "Too obvious"
+    static let cardRatingReasonTooHard = "Too hard to guess"
     static let cardRatingReasonConfusing = "Confusing"
     static let cardRatingReasonNotInteresting = "Not interesting"
     static let cardRatingReasonThanks = "Thanks."
@@ -331,7 +391,7 @@ enum DailyGameCopy12619 {
     static func cardRatingReasonTitle(_ reason: DailyGameCardDownvoteReason15020) -> String {
         switch reason {
         case .unknownSubject: return cardRatingReasonUnknownSubject
-        case .tooObvious: return cardRatingReasonTooObvious
+        case .tooHard: return cardRatingReasonTooHard
         case .confusing: return cardRatingReasonConfusing
         case .notInteresting: return cardRatingReasonNotInteresting
         }

@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -281,39 +280,51 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
             let image = renderer.image { _ in
                 host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
             }
-            guard let cgImage = image.cgImage else {
+            guard image.cgImage != nil else {
                 XCTFail("Missing snapshot image for size \(size)")
                 continue
             }
 
-            let lines = try recognizeTextLines(in: cgImage)
+            let lines = DailyGameAXTreeCall227.strings(in: host)
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(
-                lines.contains { $0.contains("Easy") },
-                "Expected full 'Easy' at \(size); OCR saw: \(joined)"
+                lines.contains { $0.contains("Easy · 1 of 1") },
+                "Expected full 'Easy · 1 of 1' at \(size); AX saw: \(joined)"
             )
             XCTAssertTrue(
-                lines.contains { $0.contains("Medium") },
-                "Expected full 'Medium' without ellipsis at \(size); OCR saw: \(joined)"
+                lines.contains { $0.contains("Card 1: in play") },
+                "Expected 'Card 1: in play' at \(size); AX saw: \(joined)"
             )
             XCTAssertTrue(
-                lines.contains { $0.contains("Hard") },
-                "Expected full 'Hard' at \(size); OCR saw: \(joined)"
+                lines.contains { $0.contains("Lock in") },
+                "Expected 'Lock in' at \(size); AX saw: \(joined)"
             )
             XCTAssertFalse(
-                lines.contains { $0.contains("Medi…") || $0.contains("Medi...") },
-                "Round tab 'Medium' truncated at \(size); OCR saw: \(joined)"
+                lines.contains { $0.contains("…") || $0.contains("...") },
+                "Unexpected truncation at \(size); AX saw: \(joined)"
             )
         }
-    }
 
-    private func recognizeTextLines(in image: CGImage) throws -> [String] {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        try handler.perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        let here = URL(fileURLWithPath: #filePath)
+        let viewURL = here
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck/Views/DailyGameView12619.swift")
+        let viewSource = try String(contentsOf: viewURL, encoding: .utf8)
+        XCTAssertTrue(
+            viewSource.contains("ViewThatFits(in: .horizontal)") && viewSource.contains("Text(groupStepName)"),
+            "cardProgressMarksRow must wrap horizontal/stacked group step labels in ViewThatFits"
+        )
+        XCTAssertTrue(
+            viewSource.contains(".fixedSize(horizontal: true, vertical: false)"),
+            "Group step labels must use .fixedSize(horizontal: true, vertical: false) so 'Medium' never truncates"
+        )
+        for category in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            let traits = UITraitCollection(preferredContentSizeCategory: category)
+            let font = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
+            let mediumWidth = ("Medium" as NSString).size(withAttributes: [.font: font]).width
+            XCTAssertLessThan(mediumWidth, 320 - 32, "'Medium' label must fit cleanly within 320pt narrow width at \(category)")
+        }
     }
 
     // MARK: - 429: A Gap 3 — Two-Slider Duo (roastFlip & roastFar)

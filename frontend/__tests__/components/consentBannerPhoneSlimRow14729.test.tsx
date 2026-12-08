@@ -47,6 +47,28 @@ describe("#14729 row 1 — phone ConsentBanner is one slim row above the tab bar
     expect(banner.className).toContain("md:bottom-4");
     expect(banner.className).not.toContain("bottom-20");
 
+    // Exposes live banner height on :root so sticky CTAs sit cleanly above it (Call 229).
+    expect(document.documentElement.style.getPropertyValue("--consent-banner-height")).toBe("0px");
+    jest.spyOn(banner, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 560,
+      width: 390,
+      height: 47,
+      top: 560,
+      right: 390,
+      bottom: 607,
+      left: 0,
+      toJSON: () => ({}),
+    });
+    const mobileDetailsProbe = host.querySelector('[data-testid="consent-mobile-details-toggle"]') as HTMLButtonElement;
+    await act(async () => {
+      mobileDetailsProbe.click();
+    });
+    expect(document.documentElement.style.getPropertyValue("--consent-banner-height")).toBe("47px");
+    await act(async () => {
+      mobileDetailsProbe.click();
+    });
+
     const card = host.querySelector('[data-testid="consent-banner-card"]') as HTMLElement;
     expect(card).not.toBeNull();
     expect(card.className).toContain("max-h-[calc(100dvh-73px-env(safe-area-inset-bottom))]");

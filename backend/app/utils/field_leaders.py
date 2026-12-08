@@ -44,6 +44,7 @@ from zoneinfo import ZoneInfo
 
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
 from app.utils.field_band import _iso_utc, _validate_narrative_copy
+from app.utils.film_poster_art import _extract_year, lookup_film_poster_art
 from app.utils.futures_liveness import leg_is_graded
 from app.utils.ladder_monotonicity import DEC, INC, parse_threshold
 from app.utils.outcome_display import (
@@ -622,7 +623,9 @@ def _build_box_office_card_payload(member: _CoherentFieldMember) -> dict[str, An
     )
     weekend_number, weekend_label, truth_kicker = _parse_box_office_weekend_info(member.name)
     film_title = _clean_box_office_film_title(member.subject)
-    return {
+    film_year = _extract_year(member.resolution_date) or _extract_year(member.name)
+    art = lookup_film_poster_art(film_title, year=film_year)
+    payload: dict[str, Any] = {
         "market_id": member.market_id,
         "film_title": film_title,
         "short_pill_title": _short_film_pill_title(film_title),
@@ -647,6 +650,9 @@ def _build_box_office_card_payload(member: _CoherentFieldMember) -> dict[str, An
             for b in ordered_buckets
         ],
     }
+    if art is not None:
+        payload["art"] = art
+    return payload
 
 
 def _build_field_leader_card(member: _CoherentFieldMember) -> dict[str, Any]:

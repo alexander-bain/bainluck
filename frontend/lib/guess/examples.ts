@@ -9,6 +9,7 @@ export const FIRST_SCREEN_EXAMPLES_REVALIDATE_S = 600;
 export interface GuessFirstScreenExample {
   percent: number;
   clause: string;
+  emoji?: string;
 }
 
 export function normalizeFirstScreenExamples(raw: unknown): GuessFirstScreenExample[] {
@@ -24,6 +25,7 @@ export function normalizeFirstScreenExamples(raw: unknown): GuessFirstScreenExam
     if (!item || typeof item !== "object") return [];
     const percent = (item as { percent?: unknown }).percent;
     const clause = (item as { clause?: unknown }).clause;
+    const emoji = (item as { emoji?: unknown }).emoji;
     if (
       typeof percent !== "number" ||
       !Number.isInteger(percent) ||
@@ -37,9 +39,31 @@ export function normalizeFirstScreenExamples(raw: unknown): GuessFirstScreenExam
     if (typeof clause !== "string" || clause.trim().length === 0) {
       return [];
     }
-    out.push({ percent, clause: clause.trim() });
+    const cleanEmoji = typeof emoji === "string" && emoji.trim().length > 0 ? emoji.trim() : undefined;
+    out.push(
+      cleanEmoji
+        ? { percent, clause: clause.trim(), emoji: cleanEmoji }
+        : { percent, clause: clause.trim() },
+    );
   }
   return out;
+}
+
+export function allFirstScreenExamplesHaveEmoji(
+  examples: readonly GuessFirstScreenExample[],
+): boolean {
+  return (
+    examples.length === 3 &&
+    examples.every((example) => typeof example.emoji === "string" && example.emoji.trim().length > 0)
+  );
+}
+
+/**
+ * "a 7% chance" but "an 8% chance": the article follows how the number is said aloud.
+ * Between 1 and 99 the numbers that start with a vowel sound are 8, 11, 18 and 80 to 89.
+ */
+export function articleForPercent(percent: number): "a" | "an" {
+  return percent === 8 || percent === 11 || percent === 18 || (percent >= 80 && percent <= 89) ? "an" : "a";
 }
 
 export function formatFirstScreenExamplesSentence(
@@ -48,7 +72,9 @@ export function formatFirstScreenExamplesSentence(
   const valid = normalizeFirstScreenExamples(examples);
   if (valid.length !== 3) return null;
   const [first, second, third] = valid;
-  return `The world thinks there's a ${first.percent}% chance that ${first.clause}, a ${second.percent}% chance that ${second.clause}, and a ${third.percent}% chance that ${third.clause}.`;
+  const chance = (example: GuessFirstScreenExample) =>
+    `${articleForPercent(example.percent)} ${example.percent}% chance that ${example.clause}`;
+  return `The world thinks there's ${chance(first)}, ${chance(second)}, and ${chance(third)}.`;
 }
 
 export async function fetchFirstScreenExamples(): Promise<GuessFirstScreenExample[]> {

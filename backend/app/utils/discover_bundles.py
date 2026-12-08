@@ -29,6 +29,11 @@ from app.utils.feed_market_quality import golf_tournament_display_name
 from app.utils.feed_market_quality import oscars_award_slot
 from app.utils.feed_market_quality import oscars_market_rank_key
 from app.utils.feed_market_quality import ufc_event_display_name
+from app.utils.lopsided_group_guard import (
+    ALL_CALL_217_TRAITS,
+    TraitHit,
+    repair_lopsided_group,
+)
 from app.utils.market_display_name import (
     _ANY_TEMPLATE_BLANK,
     fill_market_display_name_blank,
@@ -848,6 +853,32 @@ def _sanitize_bundle_members(members: list[dict[str, Any]]) -> list[dict[str, An
     return filtered
 
 
+def _apply_call_217_narrowed_bundle_copy(
+    bundle: dict[str, Any],
+    hit: TraitHit | None,
+) -> dict[str, Any]:
+    """Ensure narrowed 3–5 row bundle copy truthfully names the shared trait."""
+    if hit is None:
+        return bundle
+    shared = hit.display_name
+    data = bundle.get("data")
+    current_title = str(
+        (data.get("title") if isinstance(data, dict) else None)
+        or bundle.get("headline")
+        or ""
+    ).strip()
+    if shared.lower() not in current_title.lower():
+        new_title = f"{shared}: {current_title}" if current_title else shared
+        bundle["headline"] = new_title
+        if isinstance(data, dict):
+            data["title"] = new_title
+    if isinstance(data, dict) and data.get("story_key") == "swings":
+        sq = f"What moved for {shared} today?"
+        bundle["reason"] = sq
+        data["shared_question"] = sq
+    return bundle
+
+
 def _make_bundle_item(
     theme: str, measure: str, items: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -938,7 +969,21 @@ def assemble_discover_comparison_bundles(
     # whose first member ranks earliest, because `groups` is in feed order.
     best_by_theme: dict[str, tuple[tuple[float, int], list[dict[str, Any]], str]] = {}
     for (theme, measure), candidates in groups.items():
-        top_candidates = _sanitize_bundle_members(candidates)[:max_items_per_bundle]
+        sanitized = _sanitize_bundle_members(candidates)
+        initial = sanitized[:max_items_per_bundle]
+        if len(initial) < min_items:
+            continue
+        repaired, narrowed_hit = repair_lopsided_group(
+            initial,
+            fallback_pool=sanitized[max_items_per_bundle:],
+            traits=ALL_CALL_217_TRAITS,
+            min_members=max(2, min_items),
+            target_count=min(len(sanitized), max_items_per_bundle),
+            id_fn=_item_id,
+        )
+        if repaired is None:
+            continue
+        top_candidates = repaired
         if len(top_candidates) < min_items:
             continue
         rank = (
@@ -947,12 +992,16 @@ def assemble_discover_comparison_bundles(
         )
         incumbent = best_by_theme.get(theme)
         if incumbent is None or rank > incumbent[0]:
-            best_by_theme[theme] = (rank, top_candidates, measure)
+            best_by_theme[theme] = (rank, top_candidates, measure, narrowed_hit)
 
     bundle_items_by_theme: dict[str, list[dict[str, Any]]] = {}
     represented_ids: set[str] = set()
-    for theme, (_rank, top_candidates, measure) in best_by_theme.items():
-        bundles = [_make_bundle_item(theme, measure, top_candidates)]
+    for theme, (_rank, top_candidates, measure, narrowed_hit) in best_by_theme.items():
+        bundles = [
+            _apply_call_217_narrowed_bundle_copy(
+                _make_bundle_item(theme, measure, top_candidates), narrowed_hit
+            )
+        ]
         bundle_items_by_theme[theme] = bundles[:max_bundles_per_theme]
         if not bundle_items_by_theme[theme]:
             continue
@@ -2293,6 +2342,19 @@ def assemble_story_theme_bundles(
         chosen = members[:max_items_per_bundle]
         if len(chosen) < min_items:
             continue
+        repaired_chosen, narrowed_hit = repair_lopsided_group(
+            chosen,
+            fallback_pool=members[max_items_per_bundle:],
+            traits=ALL_CALL_217_TRAITS,
+            min_members=max(2, min_items),
+            target_count=min(len(members), max_items_per_bundle),
+            id_fn=_item_id,
+        )
+        if repaired_chosen is None:
+            continue
+        chosen = repaired_chosen
+        if len(chosen) < min_items:
+            continue
         if is_congress_control_story_key(story_key):
             if congress_control_bundle_members(story_key, chosen, folded) is None:
                 continue
@@ -2301,6 +2363,7 @@ def assemble_story_theme_bundles(
             # No statable shared question — leave the members unfolded rather
             # than spend a slot on "N related markets" (D1 clause c, #4066).
             continue
+        bundle = _apply_call_217_narrowed_bundle_copy(bundle, narrowed_hit)
         bundle_by_story[story_key] = bundle
         represented_ids.update(_item_id(item) for item in chosen)
         # A folded duplicate is REPRESENTED by the row that survived it, not
@@ -2595,7 +2658,20 @@ def assemble_awards_theme_bundles(
                 },
             )
             continue
-        bundle_by_group[group_id] = _make_awards_bundle_item(group_id, members)
+        repaired_awards, narrowed_award_hit = repair_lopsided_group(
+            members,
+            fallback_pool=(),
+            traits=ALL_CALL_217_TRAITS,
+            min_members=max(2, min_items),
+            target_count=len(members),
+            id_fn=_item_id,
+        )
+        if repaired_awards is None or len(repaired_awards) < min_items:
+            continue
+        bundle_by_group[group_id] = _apply_call_217_narrowed_bundle_copy(
+            _make_awards_bundle_item(group_id, repaired_awards),
+            narrowed_award_hit,
+        )
         survivor_ids.add(_item_id(item))
 
     if not bundle_by_group:
@@ -2857,8 +2933,21 @@ def assemble_deadline_family_bundles(
             chosen_members = ranked
             family_payload = capped_family
 
-        bundle_by_group[key] = _make_deadline_family_bundle_item(
-            family_payload, chosen_members, all_group_items=members
+        repaired_deadline, narrowed_deadline_hit = repair_lopsided_group(
+            chosen_members,
+            fallback_pool=(),
+            traits=ALL_CALL_217_TRAITS,
+            min_members=max(2, min_items),
+            target_count=len(chosen_members),
+            id_fn=_item_id,
+        )
+        if repaired_deadline is None or len(repaired_deadline) < min_items:
+            continue
+        bundle_by_group[key] = _apply_call_217_narrowed_bundle_copy(
+            _make_deadline_family_bundle_item(
+                family_payload, repaired_deadline, all_group_items=members
+            ),
+            narrowed_deadline_hit,
         )
         for m in members:
             represented_ids.add(_item_id(m))
@@ -3075,9 +3164,24 @@ def assemble_swings_theme_bundles(
     scored = [(mag, it) for mag, it in raw_scored if id(it) in allowed_swing_obj_ids]
     if len(scored) < min_items:
         return items
-    chosen = scored[:max_items_per_bundle]
+    initial_items = [it for _, it in scored[:max_items_per_bundle]]
+    fallback_items = [it for _, it in scored[max_items_per_bundle:]]
+    score_by_obj = {id(it): mag for mag, it in scored}
+    repaired_swing_items, narrowed_swing_hit = repair_lopsided_group(
+        initial_items,
+        fallback_pool=fallback_items,
+        traits=ALL_CALL_217_TRAITS,
+        min_members=max(2, min_items),
+        target_count=min(len(scored), max_items_per_bundle),
+        id_fn=_item_id,
+    )
+    if repaired_swing_items is None or len(repaired_swing_items) < min_items:
+        return items
+    chosen = [(score_by_obj[id(it)], it) for it in repaired_swing_items]
     chosen_ids = {_item_id(it) for _, it in chosen}
-    bundle = _make_swings_bundle_item(chosen)
+    bundle = _apply_call_217_narrowed_bundle_copy(
+        _make_swings_bundle_item(chosen), narrowed_swing_hit
+    )
 
     output: list[dict[str, Any]] = []
     emitted = False

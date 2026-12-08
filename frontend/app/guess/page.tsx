@@ -1,8 +1,13 @@
+import { fetchFirstScreenExamples } from "@/lib/guess/examples";
+
 import GuessPageClient from "./GuessPageClient";
 
-// Keep the reader's entry page prerendered. The score preview has its own route.
+// Server-render with 10-minute revalidation so live examples appear at first
+// paint on `/guess` with zero layout shift (matching `/guess/start`).
 export const dynamic = "error";
+export const revalidate = 600;
 
-export default function GuessPage() {
-  return <GuessPageClient />;
+export default async function GuessPage() {
+  const examples = await fetchFirstScreenExamples();
+  return <GuessPageClient initialExamples={examples} />;
 }

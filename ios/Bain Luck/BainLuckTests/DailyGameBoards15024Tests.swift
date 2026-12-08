@@ -1,7 +1,6 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
@@ -291,6 +290,17 @@ final class DailyGameBoards15024Tests: XCTestCase {
         await gameVM.load()
 
         var viewSubmittedNicknames: [String] = []
+        let viewSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+            viewSubmittedNicknames.append(submission.nickname)
+            return DailyGameGroupBoardResponse12619(
+                day: "2026-12-07",
+                editionCode: "4M",
+                groupCode: code,
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5)
+                ]
+            )
+        }
         let boardVM = DailyGameGroupBoardViewModel12619(
             loader: { code, _ in
                 DailyGameGroupBoardResponse12619(
@@ -302,17 +312,12 @@ final class DailyGameBoards15024Tests: XCTestCase {
                     }
                 )
             },
-            submitter: { code, submission in
-                viewSubmittedNicknames.append(submission.nickname)
-                return DailyGameGroupBoardResponse12619(
-                    day: "2026-12-07",
-                    editionCode: "4M",
-                    groupCode: code,
-                    entries: [
-                        DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5)
-                    ]
-                )
-            }
+            submitter: viewSubmitter
+        )
+        let boardAutoSender = DailyGameBoardAutoSenderCall211(
+            store: viewStore,
+            tracker: pingTracker,
+            submitter: viewSubmitter
         )
 
         let view = NavigationStack {
@@ -322,7 +327,8 @@ final class DailyGameBoards15024Tests: XCTestCase {
                 playerName: "Alex",
                 groupCode: nil,
                 groupBoardVM: boardVM,
-                groupStore: viewStore
+                groupStore: viewStore,
+                boardAutoSender: boardAutoSender
             )
         }
         .environment(\.colorScheme, .light)
@@ -477,6 +483,7 @@ final class DailyGameBoards15024Tests: XCTestCase {
                 let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
                     host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
                 }
+                let lines = DailyGameAXTreeCall227.strings(in: host)
                 window.isHidden = true
                 window.rootViewController = nil
 
@@ -486,14 +493,6 @@ final class DailyGameBoards15024Tests: XCTestCase {
                 }
 
                 if variant.size == .large {
-                    let cg = try XCTUnwrap(image.cgImage)
-                    var lines: [String] = []
-                    let request = VNRecognizeTextRequest { req, _ in
-                        let obs = (req.results as? [VNRecognizedTextObservation]) ?? []
-                        lines = obs.compactMap { $0.topCandidates(1).first?.string }
-                    }
-                    request.recognitionLevel = .accurate
-                    try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
                     let joined = lines.joined(separator: " | ")
                     for token in scenario.requiredText {
                         XCTAssertTrue(joined.contains(token), "Missing '\(token)' in \(scenario.slug): \(joined)")
