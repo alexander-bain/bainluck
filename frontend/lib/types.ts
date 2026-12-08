@@ -1329,6 +1329,9 @@ export interface FuturesMarketDetailResponse extends FuturesMarket {
    *  the page sends the reader there. Null everywhere else; absent on builds
    *  before #10173. */
   container_of_event_id?: number | null;
+  /** #14658: on a single-date container_member, its parent `field` ladder
+   *  (same `group_id`). Absent when none or not a single-date member. */
+  parent_ladder?: { id: number; name: string } | null;
   /** #9387/#10224 — the EFFECTIVE representation, present only when the caller
    *  opted in. Absent ⇒ source (old server, or a caller that did not ask). */
   representation?: FuturesRepresentation;

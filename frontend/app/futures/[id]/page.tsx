@@ -24,6 +24,7 @@ import {
 import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPairedCard";
 import type { FuturesOutcome } from "@/lib/types";
 import { NoRecentProbabilityOutcomes } from "@/components/futures/NoRecentProbabilityOutcomes";
+import { ParentLadderNotice } from "@/components/futures/ParentLadderNotice";
 import {
   marketEventKey,
   eventPath,
@@ -1324,6 +1325,9 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
           {settlementBanner}
         </div>
       )}
+
+      {/* #14658: a single-date container_member links directly back to its ladder. */}
+      <ParentLadderNotice parentLadder={market.parent_ladder} />
 
       {/* Probability Hero — design spec FD-1 (resolved-aware, #883 L2-49) */}
       <FuturesHero
