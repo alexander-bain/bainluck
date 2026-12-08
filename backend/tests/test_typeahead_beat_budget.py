@@ -1298,9 +1298,12 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # #14919 / #14931: `refresh-guess-rodeo-cards` (every 2h at `:20` on `background`,
     # `soft_time_limit=120` / `time_limit=180`, 90s loop wall budget, <= 40 LLM calls/run):
     # census over assembled `beat_schedule`: explicit 123, implicit 37, total 160.
-    assert explicit == 123, f"explicitly-routed background beats moved: {explicit}"
+    # #15080: `sync-resolved-bug-reports-and-notify` (every 30m on `background`,
+    # bounded <= 50 rows / <= 10 emails per run):
+    # census over assembled `beat_schedule`: explicit 124, implicit 37, total 161.
+    assert explicit == 124, f"explicitly-routed background beats moved: {explicit}"
     assert implicit == 37, f"default-queue fall-through moved: {implicit}"
-    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 160
+    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 161
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
     # too, so a silent revert cannot restore the count without being noticed.

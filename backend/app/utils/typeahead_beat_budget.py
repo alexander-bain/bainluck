@@ -2263,7 +2263,12 @@ def free_background_slots(
 #: `soft_time_limit=120` / `time_limit=180`, 90s loop wall budget, `<= 40` new
 #: card LLM calls/run, `SoftTimeLimitExceeded` exits cleanly as `partial`).
 #: Census over assembled `beat_schedule`: `explicit 123 implicit 37 total 160`.
-BACKGROUND_BEAT_COUNT = 160
+#: RE-DERIVED at atlas/15080-bug-fixed-email (#15080):
+#: 160 -> 161, explicit 123 -> 124, fall-through UNMOVED at 37
+#: (`sync-resolved-bug-reports-and-notify` `crontab(minute="*/30")` on `background`,
+#: bounded `<= 50` row scan and `<= 10` emails/run with `2026-12-08T00:00:00Z` cutoff).
+#: Census over assembled `beat_schedule`: `explicit 124 implicit 37 total 161`.
+BACKGROUND_BEAT_COUNT = 161
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT
