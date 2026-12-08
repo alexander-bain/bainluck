@@ -211,3 +211,104 @@ def test_fast_gate_runs_website_readers_on_backend_and_native_prs_only():
     assert _eval_if(run["if"], {**base_out, "has_frontend": "true"}) is False
     assert _eval_if(run["if"], {**base_out, "frontend_reader_tests": "[]"}) is False
     assert _eval_if(run["if"], base_out, event_name="push") is False
+
+
+def test_build_dependent_frontend_readers_route_to_frontend_build_not_fast_gate(tmp_path: Path):
+    # Initialize a minimal repo with a plain backend reader test and a `.next/static/chunks`
+    # reader test (`shippedCopyBans`-style) referencing the same backend module.
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+
+    be_mod = tmp_path / "backend" / "app" / "utils" / "sample_mod.py"
+    be_mod.parent.mkdir(parents=True, exist_ok=True)
+    be_mod.write_text("x = 1\n", encoding="utf-8")
+
+    tests_dir = tmp_path / TMP_FE_DIR / TMP_TESTS_DIR / "components"
+    tests_dir.mkdir(parents=True, exist_ok=True)
+    (tests_dir / "pureReader.test.ts").write_text(
+        'readFileSync("../backend/app/utils/sample_mod.py", "utf8");\n',
+        encoding="utf-8",
+    )
+    (tests_dir / "shippedCopyReader.test.ts").write_text(
+        'readFileSync("../backend/app/utils/sample_mod.py", "utf8");\n'
+        'const dir = ".next/static/chunks";\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True)
+    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+
+    be_mod.write_text("x = 2\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-a", "-q", "-m", "backend edit"], cwd=tmp_path, check=True)
+    head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+
+    out = json.loads(
+        subprocess.check_output(
+            [
+                sys.executable,
+                str(TOOLS_RELEASE / "pr_impact_tests.py"),
+                "--base",
+                base_sha,
+                "--head",
+                head_sha,
+                "--scope",
+                "full",
+                "--root",
+                str(tmp_path),
+                "--json",
+            ],
+            text=True,
+        )
+    )
+    assert out["frontend_reader_tests"] == [f"{TMP_TESTS_DIR}/components/pureReader.test.ts"]
+    assert out["frontend_build_reader_tests"] == [f"{TMP_TESTS_DIR}/components/shippedCopyReader.test.ts"]
+    assert out["needs_frontend_build"] is True
+
+    # Real repo check: a backend edit to `discover_bundles.py` routes `shippedCopyBans.test.ts`
+    # to `frontend_build_reader_tests` (`needs_frontend_build=True`) while keeping
+    # `forYouCueRenderPaths.test.tsx` in `frontend_reader_tests` (fast-gate).
+    raw_cm = pr_impact.select_frontend_path_readers(REPO_ROOT, ["backend/app/utils/discover_bundles.py"])
+    assert "__tests__/components/shippedCopyBans.test.ts" in raw_cm
+    assert pr_impact._frontend_test_needs_build(REPO_ROOT, "__tests__/components/shippedCopyBans.test.ts") is True
+    assert pr_impact._frontend_test_needs_build(REPO_ROOT, "__tests__/components/forYouCueRenderPaths.test.tsx") is False
+
+    # Call 227 guard: `frontend-build` is skipped when `scope == 'native'`, so no test routed
+    # by `_frontend_test_needs_build` may read a path under `ios/`.
+    routed_ios_readers = [
+        (test_rel, sorted(r for r in refs if r.startswith("ios/")))
+        for test_rel, refs in pr_impact.iter_frontend_cross_tier_refs(REPO_ROOT)
+        if pr_impact._frontend_test_needs_build(REPO_ROOT, test_rel)
+        and any(r.startswith("ios/") for r in refs)
+    ]
+    assert not routed_ios_readers, (
+        "Build-dependent frontend test(s) read ios/ paths, which would run nowhere on native PRs "
+        f"(because frontend-build skips on scope=='native'): {routed_ios_readers}. "
+        "Keep such tests in fast-gate for native scope or let frontend-build run for them."
+    )
+
+    # `frontend-build` workflow condition evaluates True when `needs_frontend_build == 'true'`.
+    wf = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))
+    fe_if = wf["jobs"]["frontend-build"]["if"]
+    fe_if_eval = fe_if.replace("github.event.pull_request.draft", "False").replace("github.ref", "'refs/pull/1/merge'")
+    fe_outputs = {
+        "live": "false",
+        "scope": "full",
+        "has_frontend": "false",
+        "needs_frontend_build": "true",
+        "superseded": "false",
+    }
+    def _eval_fe(outputs: dict[str, str]) -> bool:
+        rendered = (
+            fe_if.replace("github.event.pull_request.draft", "False")
+            .replace("github.ref", "'refs/pull/1/merge'")
+            .replace("github.event_name", "'pull_request'")
+            .replace("needs.fast-gate.outputs.superseded", "'false'")
+        )
+        for k, v in outputs.items():
+            rendered = rendered.replace(f"needs.change-scope.outputs.{k}", repr(v))
+        rendered = rendered.replace(" && ", " and ").replace(" || ", " or ").replace("!(", "not (")
+        return bool(eval(rendered, {"__builtins__": {}}, {}))  # noqa: S307
+
+    assert _eval_fe(fe_outputs) is True
+    assert _eval_fe({**fe_outputs, "needs_frontend_build": "false"}) is False

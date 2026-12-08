@@ -301,7 +301,7 @@ def test_reuse_never_removes_matrix_contexts_and_missing_decision_runs_tests(reu
         assert bool(any(s.get("if") == REUSED for s in ran)) == (reuse == "true")
     assert jobs["frontend-build"]["if"] == (
         f"{LIVE} && needs.change-scope.outputs.scope != 'native' && "
-        "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || (needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true'))) && "
+        "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || (needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.needs_frontend_build != 'true'))) && "
         f"{NOT_SUPERSEDED_ANY}"
     )
     assert jobs["frontend-build"]["needs"] == ["change-scope", "fast-gate"]
