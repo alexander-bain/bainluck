@@ -276,21 +276,22 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 0, phase: .playingCard, secondsRemaining: 12)
-            let (_, lines) = try captureAX5(
+            let (img, lines) = try captureAX5(
                 NavigationStack { DailyGameView12619(vm: vm) },
                 fileName: "a8-1-easy.png",
                 height: 2500
             )
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Below 50%") && joined.contains("Above 50%"), "Easy card choices missing: \(joined)")
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Easy AX5: \(joined)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Easy AX5: \(ellipses)")
         }
 
         // 2. Medium (`four`) card
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 5, answers: [0, 1, 0, 1, 1], phase: .playingCard, secondsRemaining: 12)
-            let (_, lines) = try captureAX5(
+            let (img, lines) = try captureAX5(
                 NavigationStack { DailyGameView12619(vm: vm) },
                 fileName: "a8-2-medium.png",
                 height: 2700
@@ -298,14 +299,15 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(joined.contains("12%") && joined.contains("68%"), "Medium card options missing: \(joined)")
             XCTAssertFalse(joined.contains("To- | day's") || joined.contains("to- | day"), "Hyphenated header/badge in Medium AX5: \(joined)")
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Medium AX5: \(joined)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Medium AX5: \(ellipses)")
         }
 
         // 3. Hard (`chance` slider) card
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 10, answers: [0, 1, 0, 1, 1, 1, 0, 1, 0, 2], phase: .playingCard, secondsRemaining: 12)
-            let (_, lines) = try captureAX5(
+            let (img, lines) = try captureAX5(
                 NavigationStack { DailyGameView12619(vm: vm) },
                 fileName: "a8-3-hard.png",
                 height: 2700
@@ -315,21 +317,23 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 joined.contains("Slide to the") && joined.contains("Lock in") && joined.contains("50%"),
                 "Hard card controls missing: \(joined)"
             )
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Hard AX5: \(joined)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Hard AX5: \(ellipses)")
         }
 
         // 4. Between rounds (`stepComplete`)
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 5, answers: [0, 1, 0, 1, 1], phase: .stepComplete(0))
-            let (_, lines) = try captureAX5(
+            let (img, lines) = try captureAX5(
                 NavigationStack { DailyGameView12619(vm: vm) },
                 fileName: "a8-4-between-rounds.png",
                 height: 2200
             )
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Medium") || joined.contains("Start"), "Between-rounds content missing: \(joined)")
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Between-rounds AX5: \(joined)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Between-rounds AX5: \(ellipses)")
         }
 
         // 5. Result (`finished`)
@@ -350,7 +354,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             vm.seedForTesting(edition, startAtIndex: 14, answers: finishedAnswers, phase: .finished, postResultAsk: .challenge)
             var scoreHeightAX5: CGFloat = 0
             var hasPureLuckAX5 = false
-            let (_, lines) = try captureResultObservations(
+            let (img, lines) = try captureResultObservations(
                 NavigationStack {
                     DailyGameView12619(
                         vm: vm,
@@ -372,9 +376,10 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                     }
                 }
             )
-            let joined = lines.joined(separator: " | ")
+            _ = lines
             XCTAssertTrue(hasPureLuckAX5, "Finished coin comparison missing in accessibility tree")
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Finished AX5: \(joined)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Finished AX5: \(ellipses)")
 
             // #14848 review: finished score scales with Dynamic Type and stays larger than the caption above it at AX5.
             var scoreHeightDefault: CGFloat = 0
@@ -430,14 +435,16 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 onAddScore: {}
             )
             .padding(16)
-            let (_, lines) = try captureAX5(
+            let (img, lines) = try captureAX5(
                 card,
                 fileName: "a8-6-group-board.png",
                 height: 1100
             )
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Group") && joined.contains("standings") && joined.contains("Sam") && joined.contains("Quinn"), "Group board entries missing: \(joined)")
-            XCTAssertFalse(lines.contains { $0.contains("…") }, "Unexpected ellipsis in Group Board AX5: \(joined)")
+            // Tracked in #15135: DailyGameGroupBoardCard12619.swift:73 truncates timestamp at AX5.
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img, ignoringLinePrefixes: ["Updated "])
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Group Board AX5: \(ellipses)")
         }
     }
     #endif

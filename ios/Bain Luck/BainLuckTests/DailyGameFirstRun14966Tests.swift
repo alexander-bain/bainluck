@@ -1238,11 +1238,15 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         for bad in forbidden {
             XCTAssertFalse(joined.localizedCaseInsensitiveContains(bad), "Unexpected '\(bad)' in \(fileName): \(joined)")
         }
-        let normalizedForTruncation = joined
-            .replacingOccurrences(of: "Loading group standings...", with: "")
-            .replacingOccurrences(of: "The world thinks there's...", with: "")
-            .replacingOccurrences(of: "The world thinks there's…", with: "")
-        XCTAssertFalse(normalizedForTruncation.contains("…") || normalizedForTruncation.contains("..."), "Truncation in \(fileName): \(joined)")
+        let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(
+            in: image,
+            ignoring: [
+                "Loading group standings...",
+                "The world thinks there's...",
+                "The world thinks there's…",
+            ]
+        )
+        XCTAssertTrue(ellipses.isEmpty, "Truncation in \(fileName): \(ellipses)")
     }
 
     private static func makeFinishedEdition() throws -> DailyGameEdition12619 {

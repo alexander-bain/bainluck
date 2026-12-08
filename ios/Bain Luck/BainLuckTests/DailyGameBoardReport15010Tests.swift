@@ -232,7 +232,8 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported. Thank you."), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Try again"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report"), "\(v.name): \(ocr)")
-            XCTAssertFalse(flat.contains("…") || flat.contains("..."), "\(v.name) truncated: \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "\(v.name) truncated: \(ellipses)")
 
             if let outDir {
                 let url = URL(fileURLWithPath: outDir).appendingPathComponent("\(v.name).png")

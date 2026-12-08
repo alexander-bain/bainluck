@@ -472,7 +472,8 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Previous"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Next"), "\(v.name): \(ocr)")
             XCTAssertFalse(flat.contains("Pre-"), "\(v.name) hyphenated Previous: \(ocr)")
-            XCTAssertFalse(flat.contains("…") || flat.contains("..."), "\(v.name) truncated: \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "\(v.name) truncated: \(ellipses)")
 
             if let outDir {
                 let url = URL(fileURLWithPath: outDir).appendingPathComponent("\(v.name).png")
@@ -536,7 +537,8 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
         let prePlayFlat = prePlayOCR.replacingOccurrences(of: " | ", with: " ")
         XCTAssertTrue(prePlayFlat.localizedCaseInsensitiveContains("Hide today's board"), "preplay: \(prePlayOCR)")
         XCTAssertTrue(prePlayFlat.localizedCaseInsensitiveContains("Everyone who played today"), "preplay: \(prePlayOCR)")
-        XCTAssertFalse(prePlayFlat.contains("…") || prePlayFlat.contains("..."), "preplay truncated: \(prePlayOCR)")
+        let prePlayEllipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: prePlayImg)
+        XCTAssertTrue(prePlayEllipses.isEmpty, "preplay truncated: \(prePlayEllipses)")
         if let outDir {
             let url = URL(fileURLWithPath: outDir).appendingPathComponent("public-board-preplay-390-light.png")
             try XCTUnwrap(prePlayImg.pngData()).write(to: url)

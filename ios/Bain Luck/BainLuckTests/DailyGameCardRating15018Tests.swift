@@ -277,7 +277,8 @@ final class DailyGameCardRating15018Tests: XCTestCase {
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Was this a good card?"), "\(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Next card"), "\(ocr)")
-            XCTAssertFalse(flat.contains("…") || flat.contains("..."), "truncated: \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: rendered.image)
+            XCTAssertTrue(ellipses.isEmpty, "truncated: \(ellipses)")
         }
     }
 
@@ -376,7 +377,8 @@ final class DailyGameCardRating15018Tests: XCTestCase {
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Confusing"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Not interesting"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Thanks."), "\(v.name): \(ocr)")
-            XCTAssertFalse(flat.contains("…") || flat.contains("..."), "\(v.name) truncated: \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "\(v.name) truncated: \(ellipses)")
 
             if let outDir {
                 let url = URL(fileURLWithPath: outDir).appendingPathComponent("\(v.name).png")

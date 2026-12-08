@@ -2,6 +2,9 @@ import Foundation
 #if canImport(UIKit)
 import UIKit
 #endif
+#if canImport(Vision)
+import Vision
+#endif
 
 enum DailyGameAXTreeCall227 {
     #if canImport(UIKit)
@@ -164,5 +167,42 @@ enum DailyGameAXTreeCall227 {
         }
         return collected
     }
+    #if canImport(Vision)
+    /// Detects drawn truncation ellipses directly from the rendered image.
+    static func drawnEllipsisLines(
+        in image: UIImage,
+        ignoring: [String] = [],
+        ignoringLinePrefixes: [String] = []
+    ) throws -> [String] {
+        guard let cg = image.cgImage else {
+            throw NSError(
+                domain: "DailyGameAXTreeCall227",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Missing cgImage for drawn ellipsis check"]
+            )
+        }
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+        try handler.perform([req])
+        let lines = (req.results ?? [])
+            .compactMap { $0.topCandidates(1).first?.string }
+            .filter { line in
+                !ignoringLinePrefixes.contains { prefix in line.hasPrefix(prefix) }
+            }
+        var joined = lines.joined(separator: " ")
+        for skip in ignoring {
+            joined = joined
+                .replacingOccurrences(of: skip, with: "")
+                .replacingOccurrences(of: skip.replacingOccurrences(of: "'", with: "’"), with: "")
+        }
+        guard joined.contains("…") || joined.contains("...") else {
+            return []
+        }
+        let matching = lines.filter { $0.contains("…") || $0.contains("...") }
+        return matching.isEmpty ? [joined] : matching
+    }
+    #endif
     #endif
 }

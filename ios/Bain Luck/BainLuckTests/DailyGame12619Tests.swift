@@ -401,7 +401,8 @@ final class DailyGame12619Tests: XCTestCase {
                 "Countdown clock must be removed under 703: A in \(fileName): \(ocr)"
             )
             XCTAssertTrue(ocr.contains { $0.contains("Lock in") }, "Missing Lock in CTA in \(fileName): \(ocr)")
-            XCTAssertFalse(ocr.contains { $0.contains("…") }, "Unexpected truncation in \(fileName): \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected truncation in \(fileName): \(ellipses)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent(fileName)) }
             h.tearDown()
         }

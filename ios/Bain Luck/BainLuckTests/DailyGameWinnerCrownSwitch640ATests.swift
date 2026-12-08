@@ -364,7 +364,8 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Wear the crown on your Home Screen."), "\(v.name) OCR: \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Wear the crown"), "\(v.name) OCR: \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Change it any time in Preferences."), "\(v.name) OCR: \(ocr)")
-            XCTAssertFalse(flat.contains("…") || flat.contains("..."), "\(v.name) truncated: \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "\(v.name) truncated: \(ellipses)")
 
             if let outDir {
                 let url = URL(fileURLWithPath: outDir).appendingPathComponent("\(v.name).png")
@@ -398,7 +399,8 @@ final class DailyGameWinnerCrownSwitch640ATests: XCTestCase {
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Original"), "\(v.name) OCR: \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Crown"), "\(v.name) OCR: \(ocr)")
-            XCTAssertFalse(flat.contains("…") || flat.contains("..."), "\(v.name) truncated: \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "\(v.name) truncated: \(ellipses)")
 
             if let outDir {
                 let url = URL(fileURLWithPath: outDir).appendingPathComponent("\(v.name).png")
