@@ -40,6 +40,15 @@ import type { ActionBarProps, CardActionCallbacks } from "./types";
 import { HERO_PROBABILITY_HINT } from "@/lib/discoverFirstRun";
 import { normalizeTier, probabilityAuthorityClass } from "@/lib/confidence";
 
+function hasThresholdLadder(data: FeedFuturesData): boolean {
+  const card = (
+    data as FeedFuturesData & {
+      discover_card?: { threshold_points?: unknown[] | null } | null;
+    }
+  ).discover_card;
+  return (card?.threshold_points?.length ?? 0) >= 2;
+}
+
 // Deterministic exposure hash — the same char-fold the card has always used,
 // factored out so the SSR/first-render seed and the post-mount session
 // assignment share one implementation (L2-199).
@@ -765,7 +774,10 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
   // served 0 over a live 0.003 prints `<1%` and not `0%`. That composition lives
   // in `formatProbabilityPercent`; passing `{ rendered }` does not opt out of it.
   const pctDisplay = prob != null ? formatProbabilityPercent(prob, { rendered: heroPercent }) : null;
-  const twoPair = twoOutcomePair(data.top_outcomes, leader);
+  const twoPair = twoOutcomePair(data.top_outcomes, leader, {
+    outcomeCount: data.outcome_count,
+    isThresholdLadder: hasThresholdLadder(data),
+  });
   // #9876 — "Will AOC announce a run for Senate or President …?" headlined
   // 48% over "Senate" and printed President nowhere. The other choice the
   // title offers rides the leader's name line with its own served number.
@@ -1577,7 +1589,10 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   // own `FuturesCard`, so leaving it on raw rounding would have moved the
   // disagreement one component sideways instead of removing it.
   const compactPercent = renderedLeaderPercent(data.top_outcomes, leader);
-  const compactTwoPair = twoOutcomePair(data.top_outcomes, leader);
+  const compactTwoPair = twoOutcomePair(data.top_outcomes, leader, {
+    outcomeCount: data.outcome_count,
+    isThresholdLadder: hasThresholdLadder(data),
+  });
   const context = feedContextSnippet(item);
   // #4396 — and that "no outcome label at all" was still true a week later, on
   // 7 of the 22 rows page one served. `rowAnswerLabel` fills the CAPTION'S gap:

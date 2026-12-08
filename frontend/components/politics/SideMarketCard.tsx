@@ -29,6 +29,11 @@ export function SideMarketCard({ market }: { market: PoliticsMarketRow }) {
             probability: o.prob != null ? o.prob / 100 : null,
             rendered_percent: o.rendered_percent,
           })),
+          null,
+          {
+            outcomeCount: market.outcome_count,
+            mutuallyExclusive: market.mutually_exclusive,
+          },
         )
       : null;
 

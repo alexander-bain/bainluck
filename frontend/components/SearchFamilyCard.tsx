@@ -76,7 +76,10 @@ function AnswerRow({
   }));
   const twoPair =
     verdict === null && !listing
-      ? twoOutcomePair(pairedOutcomes, leaderIdx >= 0 ? pairedOutcomes[leaderIdx] : null)
+      ? twoOutcomePair(pairedOutcomes, leaderIdx >= 0 ? pairedOutcomes[leaderIdx] : null, {
+          outcomeCount: market.outcome_count ?? market.outcomes?.length ?? null,
+          mutuallyExclusive: market.mutually_exclusive,
+        })
       : null;
   const nameClass = prominent
     ? "text-sm font-medium text-text-primary"
@@ -171,12 +174,12 @@ function AnswerRow({
             className="flex flex-wrap items-baseline justify-end gap-x-2.5 gap-y-0.5 ml-auto text-sm text-text-primary"
             data-testid="search-answer-two-outcome"
           >
-            <span className="font-medium">
-              {twoPair[0].name}{" "}
+            <span>
+              <span className="font-medium">{twoPair[0].name}</span>{" "}
               <span className="font-mono font-bold tabular-nums">{twoPair[0].percentText}</span>
             </span>
-            <span className="font-medium">
-              {twoPair[1].name}{" "}
+            <span>
+              <span className="font-medium">{twoPair[1].name}</span>{" "}
               <span className="font-mono font-bold tabular-nums">{twoPair[1].percentText}</span>
             </span>
             {arrow && (

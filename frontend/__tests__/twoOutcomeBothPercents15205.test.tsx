@@ -380,4 +380,53 @@ describe("Decision 659 (#15205) — every two-outcome card prints both percentag
     expect(text).toContain("Yes 71%");
     expect(text).toContain("No 29%");
   });
+
+  test("twoOutcomePair refuses truncated multi-outcome markets, independent prices, threshold ladders, and non-complement sums", () => {
+    expect(
+      twoOutcomePair(
+        [
+          { name: "October 31", probability: 0.635 },
+          { name: "September 30", probability: 0.285 },
+        ],
+        null,
+        { outcomeCount: 5 },
+      ),
+    ).toBeNull();
+
+    expect(
+      twoOutcomePair(
+        [
+          { name: "Yes", probability: 0.52 },
+          { name: "No", probability: 0.48 },
+        ],
+        null,
+        { outcomePricesAreIndependent: true },
+      ),
+    ).toBeNull();
+
+    expect(
+      twoOutcomePair(
+        [
+          { name: "Yes", probability: 0.52 },
+          { name: "No", probability: 0.48 },
+        ],
+        null,
+        { isThresholdLadder: true },
+      ),
+    ).toBeNull();
+
+    expect(
+      twoOutcomePair([
+        { name: "December 31", probability: 0.935 },
+        { name: "October 31", probability: 0.63 },
+      ]),
+    ).toBeNull();
+
+    expect(
+      twoOutcomePair([
+        { name: "October 31", probability: 0.67 },
+        { name: "September 30", probability: 0.27 },
+      ]),
+    ).toBeNull();
+  });
 });
