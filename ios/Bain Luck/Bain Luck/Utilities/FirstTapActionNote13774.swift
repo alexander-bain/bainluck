@@ -2,12 +2,19 @@ import Combine
 import Foundation
 import SwiftUI
 
-/// #13774 (Decision 712: A / Decision 720 pending):
-/// One-time inline confirmation note shown under Pin (or Follow once ruled)
-/// on the reader's first tap, once per person (or once per device while signed out).
+/// #13774 (Decision 712: A / Decision 720: A):
+/// One-time inline confirmation note shown in a fixed spot just above the tab bar
+/// on a reader's first Pin or first Follow, once per person (or once per guest device
+/// while signed out), never covering card content and causing 0 pt layout shift.
 enum FirstTapActionKind13774: String, Sendable {
     case pin
     case follow
+}
+
+struct FirstTapActionBanner13774: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let kind: FirstTapActionKind13774
+    let message: String
 }
 
 @MainActor
@@ -19,7 +26,10 @@ final class FirstTapActionNoteStore13774: ObservableObject {
     /// Decision 720 is ruled A (#13774): Follow wording shown once per person/device.
     static let productionFollowMessage: String? = "Following: always in My Stuff from now on."
 
+    @Published private(set) var activeBanner: FirstTapActionBanner13774?
+
     private let defaults: UserDefaults
+    private var dismissTask: Task<Void, Never>?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -69,64 +79,99 @@ final class FirstTapActionNoteStore13774: ObservableObject {
         defaults.set(true, forKey: key)
         return message
     }
+
+    /// Consumes and presents the one-time note in the shared bottom banner above the tab bar
+    /// for up to `displayDurationSeconds`. Returns `true` when presented.
+    @discardableResult
+    func presentIfEligible(
+        kind: FirstTapActionKind13774,
+        userID: String?,
+        isAuthenticated: Bool,
+        followMessageOverride: String? = nil,
+        displayDurationSeconds: Double = 4.0
+    ) -> Bool {
+        guard let message = consumeIfEligible(
+            kind: kind,
+            userID: userID,
+            isAuthenticated: isAuthenticated,
+            followMessageOverride: followMessageOverride
+        ) else {
+            return false
+        }
+
+        let banner = FirstTapActionBanner13774(id: UUID(), kind: kind, message: message)
+        dismissTask?.cancel()
+        activeBanner = banner
+        dismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(displayDurationSeconds))
+            guard !Task.isCancelled, let self else { return }
+            if self.activeBanner?.id == banner.id {
+                self.activeBanner = nil
+            }
+        }
+        return true
+    }
+
+    func dismissBanner(id: UUID? = nil) {
+        if let id, activeBanner?.id != id { return }
+        dismissTask?.cancel()
+        activeBanner = nil
+    }
 }
 
-/// Overlay-only one-time note placed beneath the control's own bounds so showing
-/// or hiding it adds 0 pt to any enclosing card or row layout (#13774).
-struct FirstTapActionNoteOverlayModifier13774: ViewModifier {
-    let message: String?
-    let yOffset: CGFloat
-    let alignment: Alignment
-    let accessibilityId: String
+/// Solid 100%-opaque pill rendered in one fixed spot above the tab bar so it never
+/// covers card titles, percentages, or controls, and never lets underlying text show through (#13774).
+struct FirstTapActionNoteBannerView13774: View {
+    let banner: FirstTapActionBanner13774
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    func body(content: Content) -> some View {
-        let bubbleWidth: CGFloat = dynamicTypeSize.isAccessibilitySize ? 290 : 255
-        return content.overlay(alignment: alignment) {
-            if let message, !message.isEmpty {
-                Text(message)
-                    .font(dynamicTypeSize.isAccessibilitySize ? .subheadline.weight(.medium) : .caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.leading)
-                    .frame(width: bubbleWidth - 20, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(colorScheme == .dark ? Color(hex: "#1E222B") : .white)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.14), lineWidth: 0.75)
-                    )
-                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 8, x: 0, y: 3)
-                    .fixedSize(horizontal: true, vertical: true)
-                    .offset(y: yOffset)
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier(accessibilityId)
-                    .transition(.opacity)
-            }
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: banner.kind == .pin ? "bookmark.fill" : "checkmark.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(banner.kind == .pin ? .orange : (colorScheme == .dark ? DS.emerald : DS.greenReadable))
+
+            Text(banner.message)
+                .font(dynamicTypeSize.isAccessibilitySize ? .footnote.weight(.semibold) : .subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(colorScheme == .dark ? Color(hex: "#161B22") : .white)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.primary.opacity(colorScheme == .dark ? 0.24 : 0.16), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.40 : 0.14), radius: 10, x: 0, y: 4)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(banner.message)
+        .accessibilityIdentifier(banner.kind == .pin ? "pin.firstTapNote" : "follow.firstTapNote")
     }
 }
 
-extension View {
-    func firstTapActionNote13774(
-        _ message: String?,
-        yOffset: CGFloat,
-        alignment: Alignment = .topTrailing,
-        accessibilityId: String
-    ) -> some View {
-        modifier(
-            FirstTapActionNoteOverlayModifier13774(
-                message: message,
-                yOffset: yOffset,
-                alignment: alignment,
-                accessibilityId: accessibilityId
-            )
-        )
+struct FirstTapActionNoteToastHost13774: View {
+    @ObservedObject var store: FirstTapActionNoteStore13774 = .shared
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    var body: some View {
+        VStack {
+            Spacer(minLength: 0)
+            if let banner = store.activeBanner {
+                FirstTapActionNoteBannerView13774(banner: banner)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, PinFeedbackToast.bottomClearance(horizontalSizeClass: horizontalSizeClass))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
     }
 }

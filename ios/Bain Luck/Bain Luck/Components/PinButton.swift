@@ -12,12 +12,12 @@ struct PinButton: View {
     var testTapPublisher13774: AnyPublisher<Void, Never>? = nil
     @EnvironmentObject var pinManager: PinManager
     @Environment(\.isPresented) private var isPresented
+    @Environment(\.gameAlertsPrompt295A) private var alertsPrompt
     @State private var showManagementAlert = false
     @State private var showPinManagement = false
     @State private var managementMessage = ""
     @State private var managementAlertTitle = "Manage pins"
-    @State private var firstTapNoteMessage: String?
-    @State private var firstTapNoteDismissTask: Task<Void, Never>?
+    @State private var deferredFirstTapNote13774 = false
     @ScaledMetric(relativeTo: .caption) private var compactGlyph12312: CGFloat = 12
     @ScaledMetric(relativeTo: .body) private var fullGlyph12312: CGFloat = 14
     private var glyphSize12312: CGFloat { compact ? min(compactGlyph12312, 22) : min(fullGlyph12312, 30) }
@@ -26,32 +26,23 @@ struct PinButton: View {
     private var saving: Bool { pinManager.isSaving(type: type, id: id) }
 
     private func triggerFirstTapPinNote13774() {
-        guard let message = firstTapNoteStore.consumeIfEligible(
+        _ = firstTapNoteStore.presentIfEligible(
             kind: .pin,
             userID: pinManager.boundUserID,
             isAuthenticated: pinManager.isAuthenticated
-        ) else {
-            return
-        }
-        firstTapNoteDismissTask?.cancel()
-        firstTapNoteMessage = message
-        firstTapNoteDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) {
-                firstTapNoteMessage = nil
-            }
-        }
+        )
     }
 
     private func handlePinOutcome13774(wasPinned: Bool, previousFeedbackID: UUID?) {
         // #10876 — a pin that took is the action its tip teaches.
         if !wasPinned, pinned {
             ContextualTips10876.pinLearned()
-            if type == "event" {
-                _ = GameAlertsPromptController295A.shared.offerSheet(subjectName: nil)
+            let sheetOpened = type == "event" && alertsPrompt.offerSheet(subjectName: nil)
+            if sheetOpened || alertsPrompt.isSheetPresented {
+                deferredFirstTapNote13774 = true
+            } else {
+                triggerFirstTapPinNote13774()
             }
-            triggerFirstTapPinNote13774()
         }
         // A root overlay may sit below a presented detail sheet. Its pin
         // button owns a local limit alert and a sheet above that detail.
@@ -102,15 +93,14 @@ struct PinButton: View {
             showPinManagement = false
         }
         .accessibilityLabel(saving ? "Pinning" : (pinned ? "Unpin" : "Pin"))
-        .firstTapActionNote13774(
-            firstTapNoteMessage,
-            yOffset: compact ? 30 : 46,
-            alignment: .topTrailing,
-            accessibilityId: "pin.firstTapNote"
-        )
-        .zIndex(firstTapNoteMessage == nil ? 0 : 10)
         .onDisappear {
-            firstTapNoteDismissTask?.cancel()
+            deferredFirstTapNote13774 = false
+        }
+        .onReceive(alertsPrompt.$isSheetPresented) { presented in
+            if !presented, deferredFirstTapNote13774 {
+                deferredFirstTapNote13774 = false
+                triggerFirstTapPinNote13774()
+            }
         }
         .onReceive(testTapPublisher13774 ?? Empty().eraseToAnyPublisher()) { _ in
             let previousFeedbackID = pinManager.feedback?.id

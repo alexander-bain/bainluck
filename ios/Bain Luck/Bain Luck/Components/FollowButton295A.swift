@@ -41,27 +41,15 @@ private struct FollowButtonBody295A: View {
     @ObservedObject var alertsPrompt: GameAlertsPromptController295A
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .subheadline) private var labelFontSize: CGFloat = 14
-    @State private var firstTapNoteMessage: String?
-    @State private var firstTapNoteDismissTask: Task<Void, Never>?
+    @State private var deferredFirstTapNote13774 = false
 
     private func triggerFirstTapFollowNote13774() {
-        guard let message = firstTapNoteStore.consumeIfEligible(
+        _ = firstTapNoteStore.presentIfEligible(
             kind: .follow,
             userID: manager.authenticatedUserID,
             isAuthenticated: manager.isAuthenticated,
             followMessageOverride: followNoteMessageOverride
-        ) else {
-            return
-        }
-        firstTapNoteDismissTask?.cancel()
-        firstTapNoteMessage = message
-        firstTapNoteDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) {
-                firstTapNoteMessage = nil
-            }
-        }
+        )
     }
 
     private var isFollowing: Bool {
@@ -99,12 +87,18 @@ private struct FollowButtonBody295A: View {
         let nowFollowing = manager.toggle(subject)
         if nowFollowing {
             let alertSubjectName = subject.kind == .team ? subject.name : ""
+            let sheetOpened: Bool
             if let pageContextId {
                 _ = alertsPrompt.offerInlineOnPage(contextId: pageContextId, subjectName: alertSubjectName)
+                sheetOpened = false
             } else {
-                _ = alertsPrompt.offerSheet(subjectName: subject.kind == .team ? subject.name : nil)
+                sheetOpened = alertsPrompt.offerSheet(subjectName: subject.kind == .team ? subject.name : nil)
             }
-            triggerFirstTapFollowNote13774()
+            if sheetOpened || alertsPrompt.isSheetPresented {
+                deferredFirstTapNote13774 = true
+            } else {
+                triggerFirstTapFollowNote13774()
+            }
         }
     }
 
@@ -131,15 +125,14 @@ private struct FollowButtonBody295A: View {
         .buttonStyle(.borderless)
         .accessibilityLabel(isFollowing ? "Following \(subject.name)" : "Follow \(subject.name)")
         .accessibilityIdentifier("followButton295A.\(subject.id)")
-        .firstTapActionNote13774(
-            firstTapNoteMessage,
-            yOffset: 48,
-            alignment: .topTrailing,
-            accessibilityId: "follow.firstTapNote.\(subject.id)"
-        )
-        .zIndex(firstTapNoteMessage == nil ? 0 : 10)
         .onDisappear {
-            firstTapNoteDismissTask?.cancel()
+            deferredFirstTapNote13774 = false
+        }
+        .onChange(of: alertsPrompt.isSheetPresented) { _, presented in
+            if !presented, deferredFirstTapNote13774 {
+                deferredFirstTapNote13774 = false
+                triggerFirstTapFollowNote13774()
+            }
         }
         .onReceive(testTapPublisher13774 ?? Empty().eraseToAnyPublisher()) { _ in
             handleFollowTap13774()
@@ -186,30 +179,15 @@ private struct GameCardTeamFollowBarBody295A: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.discoverNarrowTwoColumn13914) private var isNarrowTwoColumn
-    @State private var firstTapNoteSubjectID: String?
-    @State private var firstTapNoteMessage: String?
-    @State private var firstTapNoteDismissTask: Task<Void, Never>?
+    @State private var deferredFirstTapFollow13774 = false
 
-    private func triggerFirstTapFollowNote13774(for subjectId: String) {
-        guard let message = firstTapNoteStore.consumeIfEligible(
+    private func triggerFirstTapFollowNote13774() {
+        _ = firstTapNoteStore.presentIfEligible(
             kind: .follow,
             userID: manager.authenticatedUserID,
             isAuthenticated: manager.isAuthenticated,
             followMessageOverride: followNoteMessageOverride
-        ) else {
-            return
-        }
-        firstTapNoteDismissTask?.cancel()
-        firstTapNoteSubjectID = subjectId
-        firstTapNoteMessage = message
-        firstTapNoteDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) {
-                firstTapNoteMessage = nil
-                firstTapNoteSubjectID = nil
-            }
-        }
+        )
     }
 
     private var usesStackedFollowChips: Bool {
@@ -277,8 +255,12 @@ private struct GameCardTeamFollowBarBody295A: View {
         return Button {
             let nowFollowing = manager.toggle(subject)
             if nowFollowing {
-                _ = alertsPrompt.offerSheet(subjectName: subject.name)
-                triggerFirstTapFollowNote13774(for: subject.id)
+                let sheetOpened = alertsPrompt.offerSheet(subjectName: subject.name)
+                if sheetOpened || alertsPrompt.isSheetPresented {
+                    deferredFirstTapFollow13774 = true
+                } else {
+                    triggerFirstTapFollowNote13774()
+                }
             }
         } label: {
             Group {
@@ -360,15 +342,14 @@ private struct GameCardTeamFollowBarBody295A: View {
         .buttonStyle(.borderless)
         .accessibilityLabel(following ? "Following \(subject.name)" : "Follow \(subject.name)")
         .accessibilityIdentifier("gameCardFollow.\(eventId).\(subject.id)")
-        .firstTapActionNote13774(
-            firstTapNoteSubjectID == subject.id ? firstTapNoteMessage : nil,
-            yOffset: usesStackedFollowChips ? 54 : 38,
-            alignment: .topLeading,
-            accessibilityId: "follow.firstTapNote.\(subject.id)"
-        )
-        .zIndex(firstTapNoteSubjectID == subject.id && firstTapNoteMessage != nil ? 10 : 0)
         .onDisappear {
-            firstTapNoteDismissTask?.cancel()
+            deferredFirstTapFollow13774 = false
+        }
+        .onChange(of: alertsPrompt.isSheetPresented) { _, presented in
+            if !presented, deferredFirstTapFollow13774 {
+                deferredFirstTapFollow13774 = false
+                triggerFirstTapFollowNote13774()
+            }
         }
     }
 }
