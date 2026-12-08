@@ -964,7 +964,7 @@ def _names_could_describe_same_team(ours: str, espn: str) -> bool:
     ours_words = set(normalize_team_name_for_matching(ours).split())
     espn_words = set(normalize_team_name_for_matching(espn).split())
     return bool(ours_words and espn_words) and (
-        ours_words <= espn_words or espn_words <= ours_words
+        ours_words.issubset(espn_words) or espn_words.issubset(ours_words)
     )
 
 
