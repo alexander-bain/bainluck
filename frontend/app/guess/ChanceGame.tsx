@@ -978,7 +978,7 @@ function PublicBoardPanel({
         includePureLuck &&
         !inserted &&
         pureLuck &&
-        (entry.rank > pureLuck.rank || (entry.rank === pureLuck.rank && pureLuck.points >= entry.points))
+        entry.points < pureLuck.points
       ) {
         items.push({ kind: "pure_luck", entry: pureLuck });
         inserted = true;
