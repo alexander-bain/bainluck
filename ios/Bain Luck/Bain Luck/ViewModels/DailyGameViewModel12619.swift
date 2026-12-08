@@ -65,6 +65,8 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var isPlayedToday: Bool
     @Published var draftGuess: Int?
     @Published private(set) var betCheckChoice: DailyGameBetCheckChoice12619?
+    @Published private(set) var betCheckBannerChoice: DailyGameBetCheckChoice12619?
+    @Published private(set) var likedCardIds: Set<String> = []
     @Published private(set) var betCheckCompletedOnDevice: Bool
     @Published private(set) var backTomorrowChoice: DailyGameBackTomorrowChoice12619?
     @Published private(set) var liveReturnForecastPercent: Int?
@@ -147,6 +149,31 @@ final class DailyGameViewModel12619: ObservableObject {
     var maxPossiblePoints: Int {
         guard let pack else { return 0 }
         return pack.cards.reduce(0) { $0 + DailyGameScoring12619.fullPoints($1) }
+    }
+
+    var pureLuckTotalPoints: Int {
+        guard let pack else { return 0 }
+        return runningTotals(upTo: pack.cards.count).pureLuckTotal
+    }
+
+    func runningTotals(upTo completedCount: Int) -> (yourTotal: Int, pureLuckTotal: Int) {
+        guard let pack else { return (0, 0) }
+        let upTo = max(0, min(completedCount, pack.cards.count))
+        let padded: [Int?] = (0..<pack.cards.count).map { idx in
+            idx < answers.count ? answers[idx] : nil
+        }
+        let coin = DailyGameWinChanceA9.coinEntry(for: pack)
+        let mine = DailyGameWinChanceA9.totalPoints(pack: pack, guesses: padded, upTo: upTo)
+        let luck = DailyGameWinChanceA9.totalPoints(pack: pack, guesses: coin.guesses, upTo: upTo)
+        return (mine, luck)
+    }
+
+    func toggleLikedCard(_ id: String) {
+        if likedCardIds.contains(id) {
+            likedCardIds.remove(id)
+        } else {
+            likedCardIds.insert(id)
+        }
     }
 
     /// Validated per-step elapsed seconds (`1...3` entries) ready for `POST /api/guess/groups/{code}/entries`.
@@ -323,6 +350,8 @@ final class DailyGameViewModel12619: ObservableObject {
                 currentIndex = max(0, loaded.pack.cards.count - 1)
                 isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
                 backTomorrowChoice = tracker.loadBackTomorrowChoice(for: dayPT)
+                betCheckBannerChoice = nil
+                likedCardIds = []
                 liveReturnForecastPercent = nil
                 postResultAsk = .challenge
                 phase = .finished
@@ -331,6 +360,8 @@ final class DailyGameViewModel12619: ObservableObject {
             isPlayedToday = tracker.isPlayedToday(dayPT: dayPT)
             betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
             betCheckChoice = nil
+            betCheckBannerChoice = nil
+            likedCardIds = []
             backTomorrowChoice = nil
             liveReturnForecastPercent = nil
             postResultAsk = .challenge
@@ -362,6 +393,7 @@ final class DailyGameViewModel12619: ObservableObject {
         phase overridePhase: Phase? = nil,
         secondsRemaining overrideSeconds: Int? = nil,
         betCheckChoice overrideBetCheckChoice: DailyGameBetCheckChoice12619? = nil,
+        betCheckBannerChoice overrideBetCheckBannerChoice: DailyGameBetCheckChoice12619? = nil,
         betCheckCompletedOnDevice overrideBetCheckCompleted: Bool? = nil,
         backTomorrowChoice overrideBackTomorrowChoice: DailyGameBackTomorrowChoice12619? = nil,
         postResultAsk overridePostResultAsk: DailyGamePostResultAsk12619 = .challenge,
@@ -374,6 +406,8 @@ final class DailyGameViewModel12619: ObservableObject {
         currentIndex = min(max(0, startAtIndex), max(0, loaded.pack.cards.count - 1))
         isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
         betCheckChoice = overrideBetCheckChoice
+        betCheckBannerChoice = overrideBetCheckBannerChoice
+        likedCardIds = []
         betCheckCompletedOnDevice = overrideBetCheckCompleted ?? tracker.hasAnsweredBetCheck
         backTomorrowChoice = overrideBackTomorrowChoice
         postResultAsk = overridePostResultAsk
@@ -480,14 +514,16 @@ final class DailyGameViewModel12619: ObservableObject {
     }
 
     func selectBetCheck(_ choice: DailyGameBetCheckChoice12619) {
-        guard phase == .betCheckGate, betCheckChoice == nil else { return }
-        betCheckChoice = choice
+        guard phase == .betCheckGate else { return }
+        betCheckChoice = nil
+        betCheckBannerChoice = choice
         betCheckCompletedOnDevice = true
         tracker.recordBetCheckAnswered()
+        prepareCurrentCard()
     }
 
     func beginCard1AfterBetCheck() {
-        guard phase == .betCheckGate, betCheckChoice != nil else { return }
+        guard phase == .betCheckGate else { return }
         betCheckChoice = nil
         prepareCurrentCard()
     }
@@ -543,6 +579,8 @@ final class DailyGameViewModel12619: ObservableObject {
         isPlayedToday = tracker.isPlayedToday(dayPT: pack.id)
         betCheckCompletedOnDevice = tracker.hasAnsweredBetCheck
         betCheckChoice = nil
+        betCheckBannerChoice = nil
+        likedCardIds = []
         backTomorrowChoice = nil
         postResultAsk = .challenge
         answers = []
@@ -567,6 +605,9 @@ final class DailyGameViewModel12619: ObservableObject {
         pack: DailyGamePack12619
     ) {
         stopClock()
+        if currentIndex == 0 {
+            betCheckBannerChoice = nil
+        }
         while answers.count <= currentIndex {
             answers.append(nil)
         }

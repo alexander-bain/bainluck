@@ -433,30 +433,49 @@ enum DailyGameScoring12619 {
         completedCardCount >= easyPlayedTodayThreshold
     }
 
-    static func stepScoreLabel(pack: DailyGamePack12619, stepIndex: Int, answers: [Int?]) -> String {
+    /// Call 207: mirrors `cardMarkOutcome` in `frontend/app/guess/ChanceGame.tsx`
+    /// (tap cards require full points; slider cards require at least half of max points).
+    static func isCardMarkRight(_ card: DailyGameCard12619, guess: Int?) -> Bool {
+        guard let guess else { return false }
+        let pts = pointsFor(card, guess: guess)
+        let max = fullPoints(card)
+        return isTap(card) ? (pts == max) : (pts * 2 >= max)
+    }
+
+    static func stepScoreParts(
+        pack: DailyGamePack12619,
+        stepIndex: Int,
+        answers: [Int?]
+    ) -> (scoreText: String, points: Int, maxPoints: Int, isTapStep: Bool) {
         let perRound = max(1, pack.perRound)
         let start = stepIndex * perRound
         let end = min(pack.cards.count, start + perRound)
-        guard start < end else { return DailyGameCopy12619.stepScorePoints(0) }
+        guard start < end else { return ("0 pts", 0, 0, false) }
         let stepCards = Array(pack.cards[start..<end])
-        if stepCards.allSatisfy(isTap) {
-            var right = 0
-            for (offset, card) in stepCards.enumerated() {
-                let idx = start + offset
-                let guess = idx < answers.count ? answers[idx] : nil
-                if pointsFor(card, guess: guess) == fullPoints(card) {
-                    right += 1
-                }
-            }
-            return DailyGameCopy12619.tapScoreRatio(correct: right, total: stepCards.count)
-        }
+        let isTapStep = stepCards.allSatisfy(isTap)
+        var right = 0
         var total = 0
+        var maxPts = 0
         for (offset, card) in stepCards.enumerated() {
             let idx = start + offset
             let guess = idx < answers.count ? answers[idx] : nil
-            total += pointsFor(card, guess: guess)
+            let pts = pointsFor(card, guess: guess)
+            let full = fullPoints(card)
+            total += pts
+            maxPts += full
+            if pts == full {
+                right += 1
+            }
         }
-        return DailyGameCopy12619.stepScorePoints(total)
+        let text = isTapStep
+            ? DailyGameCopy12619.tapScoreRatio(correct: right, total: stepCards.count)
+            : "\(total) of \(maxPts) points"
+        return (text, total, maxPts, isTapStep)
+    }
+
+    static func stepScoreLabel(pack: DailyGamePack12619, stepIndex: Int, answers: [Int?]) -> String {
+        let parts = stepScoreParts(pack: pack, stepIndex: stepIndex, answers: answers)
+        return parts.isTapStep ? parts.scoreText : DailyGameCopy12619.stepScorePoints(parts.points)
     }
 
     static func answerSummaryText(for card: DailyGameCard12619) -> String {

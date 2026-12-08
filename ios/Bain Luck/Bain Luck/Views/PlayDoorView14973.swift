@@ -6,6 +6,46 @@ enum PlayDoorRoute14973: Hashable {
     case showdown
 }
 
+/// Prefetches and caches up to three validated landing examples (`695: A`, #15061)
+/// ahead of `PlayDoorView14973`'s first frame so an appearance never shifts after drawing.
+@MainActor
+final class PlayDoorExamplesStore14966 {
+    static let shared = PlayDoorExamplesStore14966()
+
+    private(set) var examples: [GuessFirstScreenExample14966] = []
+    private var inFlightTask: Task<[GuessFirstScreenExample14966], Never>?
+    private let defaultLoader: @Sendable () async throws -> [GuessFirstScreenExample14966]
+
+    init(loader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil) {
+        self.defaultLoader = loader ?? { try await APIClient.shared.fetchGuessFirstScreenExamples() }
+    }
+
+    func seedForTesting(_ items: [GuessFirstScreenExample14966]) {
+        examples = GuessFirstScreenExample14966.validatedThree(items)
+    }
+
+    func prefetch(loader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil) async {
+        if !examples.isEmpty {
+            return
+        }
+        if let inFlightTask {
+            _ = await inFlightTask.value
+            return
+        }
+        let chosenLoader = loader ?? defaultLoader
+        let task = Task { @MainActor in
+            let fetched = (try? await chosenLoader()) ?? []
+            return GuessFirstScreenExample14966.validatedThree(fetched)
+        }
+        inFlightTask = task
+        let validated = await task.value
+        inFlightTask = nil
+        if examples.isEmpty && !validated.isEmpty {
+            examples = validated
+        }
+    }
+}
+
 /// Decision `674: A` (#14973, #14919) — One Play tab door:
 /// - Before the first Daily finishes: Today's game only.
 /// - After Daily finishes when signed out: Rodeo and Showdown appear and ask for sign-in
@@ -20,7 +60,6 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     let onAppleSignIn: () -> Void
     let onGoogleSignIn: () -> Void
     let preloadedExamples: [GuessFirstScreenExample14966]?
-    let examplesLoader: @Sendable () async throws -> [GuessFirstScreenExample14966]
     @ViewBuilder let dailyDestination: () -> DailyContent
     @ViewBuilder let rodeoDestination: () -> RodeoContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
@@ -30,7 +69,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @ScaledMetric(relativeTo: .caption) private var badgeHorizontalPadding: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var badgeVerticalPadding: CGFloat = 4
     @State private var showQuietSignInSheet = false
-    @State private var loadedExamples: [GuessFirstScreenExample14966] = []
+    /// Locked once before the appearance's first frame so a late fetch never shifts this screen.
+    @State private var lockedExamplesForAppearance: [GuessFirstScreenExample14966]
 
     init(
         isPlayedToday: Bool,
@@ -41,7 +81,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         onAppleSignIn: @escaping () -> Void = {},
         onGoogleSignIn: @escaping () -> Void = {},
         preloadedExamples: [GuessFirstScreenExample14966]? = nil,
-        examplesLoader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil,
+        examplesStore: PlayDoorExamplesStore14966 = .shared,
         @ViewBuilder dailyDestination: @escaping () -> DailyContent,
         @ViewBuilder rodeoDestination: @escaping () -> RodeoContent,
         @ViewBuilder showdownDestination: @escaping () -> ShowdownContent
@@ -54,14 +94,15 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.onAppleSignIn = onAppleSignIn
         self.onGoogleSignIn = onGoogleSignIn
         self.preloadedExamples = preloadedExamples
-        self.examplesLoader = examplesLoader ?? { try await APIClient.shared.fetchGuessFirstScreenExamples() }
+        let initial = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
+        self._lockedExamplesForAppearance = State(initialValue: initial)
         self.dailyDestination = dailyDestination
         self.rodeoDestination = rodeoDestination
         self.showdownDestination = showdownDestination
     }
 
     private var examplesSentence: String? {
-        PlayDoorCopy14973.examplesSentence(from: preloadedExamples ?? loadedExamples)
+        PlayDoorCopy14973.examplesSentence(from: lockedExamplesForAppearance)
     }
 
     var body: some View {
@@ -106,11 +147,6 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         }
         .onAppear {
             AnalyticsService.trackScreen(name: "play_door", type: "guess_start")
-        }
-        .task(id: isPlayedToday) {
-            guard !isPlayedToday, preloadedExamples == nil else { return }
-            let fetched = (try? await examplesLoader()) ?? []
-            loadedExamples = GuessFirstScreenExample14966.validatedThree(fetched)
         }
         .onChange(of: isSignedIn) { _, signedIn in
             if signedIn {

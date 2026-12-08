@@ -28,6 +28,14 @@ enum DailyGameCopy12619 {
         "Card \(inStep) of \(perStep)"
     }
 
+    static func overallCardProgressLabel(stepName: String, cardNumber: Int, totalCards: Int) -> String {
+        "\(stepName) · \(cardNumber) of \(totalCards)"
+    }
+
+    static func cardProgressMarkAccessibilityLabel(cardNumber: Int, state: String) -> String {
+        "Card \(cardNumber): \(state)"
+    }
+
     // MARK: - Steps & 30s Clock (570: A) + In-Play Scoreboard (Decision 670: A)
     static let stepEasyGoalNote = "Counts as played today"
     static let stepMediumShortHint = "Pick one of four"
@@ -85,8 +93,11 @@ enum DailyGameCopy12619 {
     static let timedOutNoSelectionLabel = "No pick locked in before 0:00"
     static let nextCardButton = "Next card"
 
-    // MARK: - Decision 632 / 653: C (Pre-Card-1 Bet Check)
+    // MARK: - Decision 632 / 653: C / 699: A (Pre-Card-1 Bet Check)
     static let betCheckPrompt = "Quick one before you start: can you bet on anything here?"
+    static let betCheckPromptLead = "Quick one before you start: can you "
+    static let betCheckPromptBoldWord = "bet"
+    static let betCheckPromptTail = " on anything here?"
     static let betCheckBeginButton = "Start card 1"
 
     static func betCheckOptionLabel(_ choice: DailyGameBetCheckChoice12619) -> String {
@@ -127,9 +138,32 @@ enum DailyGameCopy12619 {
         "The world: \(answerText)"
     }
 
-    // MARK: - Step Complete
+    // MARK: - Step Complete (`702: A`, Call 206)
     static func stepCompleteHeadline(stepName: String) -> String {
         "\(stepName) finished"
+    }
+
+    static func stepCompleteShortHeadline(stepName: String, scoreText: String, cardsLeft: Int) -> String {
+        cardsLeft > 0
+            ? "\(stepName): \(scoreText). \(cardsLeft) cards to go."
+            : "\(stepName): \(scoreText)."
+    }
+
+    static func stepRunningTotalsLine(yourTotal: Int, pureLuckTotal: Int) -> String {
+        "Your total \(yourTotal), Pure Luck \(pureLuckTotal)."
+    }
+
+    static let likedCardsHeading = "Which of these were good? Tap any you liked."
+
+    static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int) -> String {
+        let prefix = "You \(yourTotal), Pure Luck \(pureLuckTotal)."
+        if yourTotal > pureLuckTotal {
+            return "\(prefix) You beat Pure Luck by \(yourTotal - pureLuckTotal)."
+        } else if yourTotal < pureLuckTotal {
+            return "\(prefix) Pure Luck beat you by \(pureLuckTotal - yourTotal). It happens to the best."
+        } else {
+            return "\(prefix) You tied Pure Luck."
+        }
     }
 
     static let easyMilestoneHeadline = "Played today unlocked"

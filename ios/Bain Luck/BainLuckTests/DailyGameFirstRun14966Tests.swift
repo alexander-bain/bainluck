@@ -60,6 +60,16 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         return nil
     }
 
+    private static func accessibilityElementWithLabel(_ target: String, in root: NSObject) -> NSObject? {
+        if root.accessibilityLabel == target {
+            return root
+        }
+        for child in accessibilityChildren(of: root) {
+            if let found = accessibilityElementWithLabel(target, in: child) { return found }
+        }
+        return nil
+    }
+
     private static func accessibilityChildren(of root: NSObject) -> [NSObject] {
         var children: [NSObject] = []
         if let elements = root.accessibilityElements as? [NSObject] { children += elements }
@@ -261,8 +271,12 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         // Shared finished edition & board mocks with made-up names only ("Devon", "Maya")
         let edition = try Self.makeFinishedEdition()
         let answers: [Int?] = [0, 1, 0, 0, 1, 1, 0, 2, 0, 1, 64, 38, 70, 77, 81]
+        let sampleVM = DailyGameViewModel12619(runClockLoop: false)
+        sampleVM.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
+        let devonPoints = sampleVM.totalPoints
+        let pureLuckPoints = sampleVM.pureLuckTotalPoints
 
-        let devonEntry = DailyGamePublicBoardEntry12619(entryId: 901, rank: 2, nickname: "Devon", points: 158)
+        let devonEntry = DailyGamePublicBoardEntry12619(entryId: 901, rank: 2, nickname: "Devon", points: devonPoints)
         let mayaEntry = DailyGamePublicBoardEntry12619(entryId: 900, rank: 1, nickname: "Maya", points: 171)
         let soloPublicBoard = DailyGamePublicBoardResponse12619(
             day: "2026-12-07",
@@ -274,8 +288,128 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             entries: [mayaEntry, devonEntry],
             me: devonEntry
         )
+        let syncedSoloGroupBoard = DailyGameGroupBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "4M",
+            groupCode: "solo9001",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 901, nickname: "Devon", points: devonPoints, totalTimeSeconds: 48)
+            ]
+        )
 
-        // 2. Daily result signed out
+        // 1c. Isolated bet question (699: A) & Card 1 with bet-check reply banner
+        do {
+            let suiteName = "FirstRun14966.BetGate.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let gateVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            gateVM.seedForTesting(edition, startAtIndex: 0, phase: .betCheckGate, betCheckCompletedOnDevice: false)
+            let gateView = NavigationStack {
+                DailyGameView12619(vm: gateVM, isSignedIn: false, playerName: "Devon")
+            }
+            try Self.renderAndVerifyOCR(
+                gateView,
+                fileName: "first-run-bet-check-390-light.png",
+                width: 390,
+                height: 760,
+                dynamicType: .large,
+                outDir: outDir,
+                expected: ["Quick one before you start: can you bet on anything here?", "Yes", "No"],
+                forbidden: ["Start card 1", "Card 1 of 5", "Easy"]
+            )
+            try Self.renderAndVerifyOCR(
+                gateView,
+                fileName: "first-run-bet-check-390-ax5-light.png",
+                width: 390,
+                height: 1200,
+                dynamicType: .accessibility5,
+                outDir: outDir,
+                expected: ["Quick one before you start", "Yes", "No"],
+                forbidden: ["Start card 1"]
+            )
+
+            let card1VM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            card1VM.seedForTesting(
+                edition,
+                startAtIndex: 0,
+                phase: .playingCard,
+                secondsRemaining: 28,
+                betCheckBannerChoice: .no,
+                betCheckCompletedOnDevice: true
+            )
+            let card1View = NavigationStack {
+                DailyGameView12619(vm: card1VM, isSignedIn: false, playerName: "Devon")
+            }
+            try Self.renderAndVerifyOCR(
+                card1View,
+                fileName: "first-run-card1-390-light.png",
+                width: 390,
+                height: 844,
+                dynamicType: .large,
+                outDir: outDir,
+                expected: ["Easy", "Medium", "Hard", "1 of 15", "Right. Nothing to bet, nothing to buy.", "Home side wins opening match"],
+                forbidden: ["Start card 1", "Card 1 of 5"]
+            )
+            try Self.renderAndVerifyOCR(
+                card1View,
+                fileName: "first-run-card1-390-ax5-light.png",
+                width: 390,
+                height: 1850,
+                dynamicType: .accessibility5,
+                outDir: outDir,
+                expected: ["Easy", "1 of 15", "Right. Nothing to bet, nothing to buy."],
+                forbidden: ["Start card 1"]
+            )
+        }
+
+        // 1d. Short after-Easy screen (702: A + Call 207 + Call 206)
+        do {
+            let suiteName = "FirstRun14966.AfterEasy.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let tracker = DailyGameReturnPing12619(defaults: defaults, deliveryAllowed: { false })
+            let stepVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            // First 2 right (0 matches 24 < 50; 1 matches Team B 62 > 31), next 3 missed
+            let easyAnswers: [Int?] = [0, 1, 1, 1, 0]
+            stepVM.seedForTesting(edition, startAtIndex: 4, answers: easyAnswers, phase: .stepComplete(0))
+            let stepView = NavigationStack {
+                DailyGameView12619(vm: stepVM, isSignedIn: false, playerName: "Devon")
+            }
+            let expectedTotals = stepVM.runningTotals(upTo: 5)
+            try Self.renderAndVerifyOCR(
+                stepView,
+                fileName: "first-run-after-easy-390-light.png",
+                width: 390,
+                height: 760,
+                dynamicType: .large,
+                outDir: outDir,
+                expected: [
+                    "Easy: 2 of 5. 10 cards to go.",
+                    "Your total \(expectedTotals.yourTotal), Pure Luck \(expectedTotals.pureLuckTotal).",
+                    "On to Medium",
+                    "Easy",
+                    "5 of 15"
+                ],
+                forbidden: ["Which of these were good?", "Step by step"]
+            )
+            try Self.renderAndVerifyOCR(
+                stepView,
+                fileName: "first-run-after-easy-390-ax5-light.png",
+                width: 390,
+                height: 1500,
+                dynamicType: .accessibility5,
+                outDir: outDir,
+                expected: ["Easy: 2 of 5. 10 cards to go.", "Your total \(expectedTotals.yourTotal)", "On to Medium"],
+                forbidden: ["Which of these were good?", "Step by step"]
+            )
+        }
+
+        // 2. Daily result signed out (real synced solo board carries Devon's row)
         do {
             let suiteName = "FirstRun14966.SignedOut.\(UUID().uuidString)"
             let defaults = UserDefaults(suiteName: suiteName)!
@@ -284,22 +418,19 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
 
             let store = DailyGameGroupStore12619(defaults: defaults)
             store.saveBoardName("Devon")
+            store.saveKeptGroupCode("solo9001")
+            store.recordSubmitted(groupCode: "solo9001", dayPT: "2026-12-07", nickname: "Devon")
             let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in soloPublicBoard })
             await pubVM.load(day: "2026-12-07", page: 1, entryId: 901)
 
             let vm = DailyGameViewModel12619(runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished, backTomorrowChoice: .yes, postResultAsk: .done)
 
-            let emptyGroupBoard = DailyGameGroupBoardResponse12619(
-                day: "2026-12-07",
-                editionCode: "4M",
-                groupCode: "solo0",
-                entries: []
-            )
             let groupVM = DailyGameGroupBoardViewModel12619(
-                loader: { _, _ in emptyGroupBoard },
-                submitter: { _, _ in emptyGroupBoard }
+                loader: { _, _ in syncedSoloGroupBoard },
+                submitter: { _, _ in syncedSoloGroupBoard }
             )
+            await groupVM.load(groupCode: "solo9001", day: "2026-12-07")
 
             let view = NavigationStack {
                 DailyGameView12619(
@@ -315,10 +446,11 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 view,
                 fileName: "first-run-result-signedout-390-light.png",
                 width: 390,
-                height: 1550,
+                height: 2150,
                 dynamicType: .large,
                 outDir: outDir,
                 expected: [
+                    "You \(devonPoints), Pure Luck \(pureLuckPoints).",
                     "Your score is on today's board.",
                     "Devon",
                     "You",
@@ -330,6 +462,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Sign in to play. Free.",
                     "Add today's answers to your profile.",
                     "Sign in",
+                    "Which of these were good?",
                 ],
                 forbidden: ["Make Bain Luck yours", "Discover", "teams"]
             )
@@ -337,10 +470,11 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 view,
                 fileName: "first-run-result-signedout-390-ax5-light.png",
                 width: 390,
-                height: 5100,
+                height: 6200,
                 dynamicType: .accessibility5,
                 outDir: outDir,
                 expected: [
+                    "You \(devonPoints), Pure Luck \(pureLuckPoints).",
                     "Your score is on today's board.",
                     "Two more ways to play",
                     "Sign in to play. Free.",
@@ -351,7 +485,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             )
         }
 
-        // 3. Daily result signed in (no sign-in ask)
+        // 3. Daily result signed in (real synced solo board carries Devon's row, no sign-in ask)
         do {
             let suiteName = "FirstRun14966.SignedIn.\(UUID().uuidString)"
             let defaults = UserDefaults(suiteName: suiteName)!
@@ -360,22 +494,19 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
 
             let store = DailyGameGroupStore12619(defaults: defaults)
             store.saveBoardName("Devon")
+            store.saveKeptGroupCode("solo9001")
+            store.recordSubmitted(groupCode: "solo9001", dayPT: "2026-12-07", nickname: "Devon")
             let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in soloPublicBoard })
             await pubVM.load(day: "2026-12-07", page: 1, entryId: 901)
 
             let vm = DailyGameViewModel12619(runClockLoop: false)
             vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished, backTomorrowChoice: .yes, postResultAsk: .done)
 
-            let emptyGroupBoard = DailyGameGroupBoardResponse12619(
-                day: "2026-12-07",
-                editionCode: "4M",
-                groupCode: "solo0",
-                entries: []
-            )
             let groupVM = DailyGameGroupBoardViewModel12619(
-                loader: { _, _ in emptyGroupBoard },
-                submitter: { _, _ in emptyGroupBoard }
+                loader: { _, _ in syncedSoloGroupBoard },
+                submitter: { _, _ in syncedSoloGroupBoard }
             )
+            await groupVM.load(groupCode: "solo9001", day: "2026-12-07")
 
             let view = NavigationStack {
                 DailyGameView12619(
@@ -391,15 +522,17 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 view,
                 fileName: "first-run-result-signedin-390-light.png",
                 width: 390,
-                height: 1550,
+                height: 2150,
                 dynamicType: .large,
                 outDir: outDir,
                 expected: [
+                    "You \(devonPoints), Pure Luck \(pureLuckPoints).",
                     "Your score is on today's board.",
                     "Devon",
                     "Two more ways to play",
                     "Keep going: the Rodeo",
                     "Play it with someone: Showdown",
+                    "Which of these were good?",
                 ],
                 forbidden: ["Sign in to play", "Add today's answers", "Make Bain Luck yours"]
             )
@@ -407,7 +540,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 view,
                 fileName: "first-run-result-signedin-390-ax5-light.png",
                 width: 390,
-                height: 4700,
+                height: 5800,
                 dynamicType: .accessibility5,
                 outDir: outDir,
                 expected: ["Your score is on today's board.", "Two more ways to play", "Rodeo", "Showdown"],
@@ -461,7 +594,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 view,
                 fileName: "first-run-result-invite-390-light.png",
                 width: 390,
-                height: 2050,
+                height: 2350,
                 dynamicType: .large,
                 outDir: outDir,
                 expected: [
@@ -479,7 +612,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 view,
                 fileName: "first-run-result-invite-390-ax5-light.png",
                 width: 390,
-                height: 5400,
+                height: 6200,
                 dynamicType: .accessibility5,
                 outDir: outDir,
                 expected: ["See how you and Maya did.", "Maya", "Devon", "Two more ways to play"],
@@ -488,15 +621,214 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         }
     }
 
+    func testSoloBoardContextLineRequiresPlayersOwnRowOnLoadedBoard() async throws {
+        let edition = try Self.makeFinishedEdition()
+        let answers: [Int?] = [0, 1, 0, 0, 1, 1, 0, 2, 0, 1, 64, 38, 70, 77, 81]
+        let suiteName = "FirstRun14966.SoloGate.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DailyGameGroupStore12619(defaults: defaults)
+        store.saveBoardName("Devon")
+        store.saveKeptGroupCode("solo9002")
+
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished, backTomorrowChoice: .yes, postResultAsk: .done)
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+            DailyGamePublicBoardResponse12619(
+                day: "2026-12-07",
+                editionCode: "4M",
+                totalCount: 1,
+                page: 1,
+                pageSize: 20,
+                totalPages: 1,
+                entries: [],
+                me: nil
+            )
+        })
+
+        // 1. Empty board without player's row -> line is absent
+        let emptyBoard = DailyGameGroupBoardResponse12619(day: "2026-12-07", editionCode: "4M", groupCode: "solo9002", entries: [])
+        let emptyGroupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in emptyBoard }, submitter: { _, _ in emptyBoard })
+        await emptyGroupVM.load(groupCode: "solo9002", day: "2026-12-07")
+        let emptyView = NavigationStack {
+            DailyGameView12619(vm: vm, isSignedIn: false, playerName: "Devon", groupBoardVM: emptyGroupVM, groupStore: store, publicBoardVM: pubVM)
+        }
+        try Self.renderAndVerifyOCR(
+            emptyView,
+            fileName: "first-run-solo-empty-guard-390.png",
+            width: 390,
+            height: 1900,
+            dynamicType: .large,
+            outDir: nil,
+            expected: ["No scores on this group board yet."],
+            forbidden: ["Your score is on today's board."]
+        )
+
+        // 2. Loaded board with Devon's row -> both the solo line and Devon's row appear
+        let syncedBoard = DailyGameGroupBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "4M",
+            groupCode: "solo9002",
+            entries: [DailyGameGroupBoardEntry12619(entryId: 901, nickname: "Devon", points: vm.totalPoints, totalTimeSeconds: 45)]
+        )
+        let syncedGroupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in syncedBoard }, submitter: { _, _ in syncedBoard })
+        await syncedGroupVM.load(groupCode: "solo9002", day: "2026-12-07")
+        let syncedView = NavigationStack {
+            DailyGameView12619(vm: vm, isSignedIn: false, playerName: "Devon", groupBoardVM: syncedGroupVM, groupStore: store, publicBoardVM: pubVM)
+        }
+        try Self.renderAndVerifyOCR(
+            syncedView,
+            fileName: "first-run-solo-present-guard-390.png",
+            width: 390,
+            height: 1950,
+            dynamicType: .large,
+            outDir: nil,
+            expected: ["Your score is on today's board.", "Devon"],
+            forbidden: []
+        )
+    }
+
+    func testLateExamplesPrefetchDoesNotShiftCurrentAppearanceButNextAppearanceShowsSentence() async throws {
+        let store = PlayDoorExamplesStore14966()
+        let firstAppearance = NavigationStack {
+            PlayDoorView14973(
+                isPlayedToday: false,
+                isSignedIn: false,
+                examplesStore: store,
+                dailyDestination: { Text("Daily") },
+                rodeoDestination: { Text("Rodeo") },
+                showdownDestination: { Text("Showdown") }
+            )
+        }
+        let (host1, window1) = try Self.mountWindow(firstAppearance, width: 390, height: 844, dynamicType: .large)
+        defer {
+            window1.isHidden = true
+            window1.rootViewController = nil
+        }
+
+        let firstTextBefore = try Self.ocrJoined(window: window1, height: 844)
+        XCTAssertFalse(firstTextBefore.localizedCaseInsensitiveContains("12% chance"), "Frame 1 began without examples: \(firstTextBefore)")
+
+        // Prefetch finishes AFTER frame 1 of the first appearance
+        await store.prefetch {
+            [
+                GuessFirstScreenExample14966(percent: 12, clause: "the Harbor City Comets win the North Cup"),
+                GuessFirstScreenExample14966(percent: 41, clause: "Orion Seven reaches Mars orbit in 2028"),
+                GuessFirstScreenExample14966(percent: 63, clause: "Cedar Valley wins Best Picture")
+            ]
+        }
+        for _ in 0..<8 {
+            host1.view.setNeedsLayout()
+            host1.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+        let firstTextAfter = try Self.ocrJoined(window: window1, height: 844)
+        XCTAssertFalse(firstTextAfter.localizedCaseInsensitiveContains("12% chance"), "Late loader must not shift already-drawn appearance: \(firstTextAfter)")
+
+        // The next appearance begins with examples already in hand before frame 1
+        let secondAppearance = NavigationStack {
+            PlayDoorView14973(
+                isPlayedToday: false,
+                isSignedIn: false,
+                examplesStore: store,
+                dailyDestination: { Text("Daily") },
+                rodeoDestination: { Text("Rodeo") },
+                showdownDestination: { Text("Showdown") }
+            )
+        }
+        let (host2, window2) = try Self.mountWindow(secondAppearance, width: 390, height: 920, dynamicType: .large)
+        defer {
+            window2.isHidden = true
+            window2.rootViewController = nil
+        }
+        host2.view.layoutIfNeeded()
+        let secondText = try Self.ocrJoined(window: window2, height: 920)
+        XCTAssertTrue(secondText.localizedCaseInsensitiveContains("12% chance"), "Next appearance must show examples from frame 1: \(secondText)")
+    }
+
+    func testMarksBetweenStepsAndLikedCardsContractsIncludingHard() throws {
+        let edition = try Self.makeFinishedEdition()
+        let answers: [Int?] = [
+            0, 0, 1, 1, 1, // Easy: c0 right (24<50->tap0), c1 missed (tap0 vs B 62%), etc.
+            1, 0, 2, 0, 1,
+            64, 15, 70, 77, 81 // Hard: h1=64 (exact->20pts->right), h2=15 vs 38 (miss 23 -> 0pts < 10 -> missed)
+        ]
+
+        // 1. After Card 5 (stepComplete(0)): short headline, running totals, 1 button, no liked-cards
+        let stepVM = DailyGameViewModel12619(runClockLoop: false)
+        stepVM.seedForTesting(edition, startAtIndex: 4, answers: Array(answers.prefix(5)), phase: .stepComplete(0))
+        let stepView = NavigationStack { DailyGameView12619(vm: stepVM, isSignedIn: false) }
+        let (stepHost, stepWin) = try Self.mountWindow(stepView, width: 390, height: 844, dynamicType: .large)
+        defer { stepWin.isHidden = true; stepWin.rootViewController = nil }
+
+        let continueBtn = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame12619.stepComplete.continue", matchingButtonLabel: "On to Medium", in: stepHost))
+        XCTAssertTrue(continueBtn.accessibilityTraits.contains(.button))
+        XCTAssertNil(Self.accessibilityElement(identifiedBy: "dailyGame12619.likedCards", in: stepHost))
+        let mark1 = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame12619.progressMark.1", matchingButtonLabel: "Card 1: right", in: stepHost)
+            ?? Self.accessibilityElementWithLabel("Card 1: right", in: stepHost))
+        let mark2 = try XCTUnwrap(Self.accessibilityElement(identifiedBy: "dailyGame12619.progressMark.2", matchingButtonLabel: "Card 2: missed", in: stepHost)
+            ?? Self.accessibilityElementWithLabel("Card 2: missed", in: stepHost))
+        XCTAssertEqual(mark1.accessibilityLabel, "Card 1: right")
+        XCTAssertEqual(mark2.accessibilityLabel, "Card 2: missed")
+
+        // 2. Playing Hard Card 13 (index 12) after h1 (right) & h2 (missed)
+        let hardVM = DailyGameViewModel12619(runClockLoop: false)
+        hardVM.seedForTesting(edition, startAtIndex: 12, answers: Array(answers.prefix(12)), phase: .playingCard, betCheckCompletedOnDevice: true)
+        let hardView = NavigationStack { DailyGameView12619(vm: hardVM, isSignedIn: false) }
+        let (hardHost, hardWin) = try Self.mountWindow(hardView, width: 390, height: 844, dynamicType: .large)
+        defer { hardWin.isHidden = true; hardWin.rootViewController = nil }
+        let mark11 = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame12619.progressMark.11", in: hardHost)
+            ?? Self.accessibilityElementWithLabel("Card 11: right", in: hardHost))
+        let mark12 = try XCTUnwrap(Self.accessibilityElement(identifiedBy: "dailyGame12619.progressMark.12", in: hardHost)
+            ?? Self.accessibilityElementWithLabel("Card 12: missed", in: hardHost))
+        XCTAssertEqual(mark11.accessibilityLabel, "Card 11: right")
+        XCTAssertEqual(mark12.accessibilityLabel, "Card 12: missed")
+        XCTAssertTrue(DailyGameScoring12619.isCardMarkRight(edition.pack.cards[10], guess: 64))
+        XCTAssertFalse(DailyGameScoring12619.isCardMarkRight(edition.pack.cards[11], guess: 15))
+    }
+
     // MARK: - Helpers
 
     private static func renderOutDir() -> URL? {
-        guard let raw = ProcessInfo.processInfo.environment["BL_SAVE_14966_RENDERS_DIR"], !raw.isEmpty else {
+        let env = ProcessInfo.processInfo.environment
+        guard let raw = env["TEST_RUNNER_BL_SAVE_14966_RENDERS_DIR"] ?? env["BL_SAVE_14966_RENDERS_DIR"],
+              !raw.isEmpty else {
             return nil
         }
         let url = URL(fileURLWithPath: raw)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+
+    private static func firstScrollView(in root: UIView) -> UIScrollView? {
+        if let sv = root as? UIScrollView { return sv }
+        for sub in root.subviews {
+            if let found = firstScrollView(in: sub) { return found }
+        }
+        return nil
+    }
+
+    private static func ocrJoined(window: UIWindow, height: CGFloat) throws -> String {
+        let fmt = UIGraphicsImageRendererFormat(for: UITraitCollection(traitsFrom: [
+            UITraitCollection(displayScale: 2.0),
+            UITraitCollection(userInterfaceStyle: .light)
+        ]))
+        fmt.opaque = true
+        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(window.bounds)
+            if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+                window.layer.render(in: ctx.cgContext)
+            }
+        }
+        let cg = try XCTUnwrap(image.cgImage)
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
     }
 
     private static func mountWindow<V: View>(
@@ -513,7 +845,6 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 .environment(\.horizontalSizeClass, .compact),
             at: dynamicType
         )
-        host.safeAreaRegions = []
         host.overrideUserInterfaceStyle = .light
         host.traitOverrides.horizontalSizeClass = .compact
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
@@ -559,29 +890,100 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         expected: [String],
         forbidden: [String]
     ) throws {
-        let (host, window) = try mountWindow(view, width: width, height: height, dynamicType: dynamicType)
+        let windowHeight = min(height, 2200)
+        let (host, window) = try mountWindow(view, width: width, height: windowHeight, dynamicType: dynamicType)
         defer {
             window.isHidden = true
             window.rootViewController = nil
         }
 
-        let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = height > 2400 ? 1.0 : 2.0
+        let fmt = UIGraphicsImageRendererFormat(for: UITraitCollection(traitsFrom: [
+            UITraitCollection(displayScale: 2.0),
+            UITraitCollection(userInterfaceStyle: .light)
+        ]))
         fmt.opaque = true
-        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: fmt).image { ctx in
-            if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
-                host.view.layer.render(in: ctx.cgContext)
+
+        let image: UIImage
+        var ocrSlices: [UIImage] = []
+        if let sv = firstScrollView(in: host.view), sv.contentSize.height > sv.bounds.height + 10 {
+            let topInset = sv.adjustedContentInset.top
+            let startY = -topInset
+            let maxOffset = max(startY, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
+            let cappedMaxOffset = min(maxOffset, startY + 5500)
+            var slices: [(CGFloat, UIImage)] = []
+            var y = startY
+            let overlap: CGFloat = max(140, topInset + 80)
+            let cropTopPt: CGFloat = max(110, topInset + 20)
+            while true {
+                let clampedY = min(y, cappedMaxOffset)
+                sv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+                let slice = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
+                    UIColor.white.setFill()
+                    ctx.fill(window.bounds)
+                    if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+                        window.layer.render(in: ctx.cgContext)
+                    }
+                }
+                slices.append((clampedY - startY, slice))
+                ocrSlices.append(slice)
+                if clampedY >= cappedMaxOffset - 0.5 { break }
+                y += max(300, windowHeight - overlap)
             }
+            let stitchFmt = UIGraphicsImageRendererFormat(for: UITraitCollection(traitsFrom: [
+                UITraitCollection(displayScale: 1.5),
+                UITraitCollection(userInterfaceStyle: .light)
+            ]))
+            stitchFmt.opaque = true
+            let fullSize = CGSize(width: width, height: (slices.last?.0 ?? 0) + windowHeight)
+            image = UIGraphicsImageRenderer(size: fullSize, format: stitchFmt).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(origin: .zero, size: fullSize))
+                for (index, pair) in slices.enumerated() {
+                    let (relOffsetY, slice) = pair
+                    if index == 0 {
+                        slice.draw(in: CGRect(x: 0, y: 0, width: width, height: windowHeight))
+                    } else if let cgSlice = slice.cgImage {
+                        let scale = slice.scale
+                        let cropRectPx = CGRect(
+                            x: 0,
+                            y: cropTopPt * scale,
+                            width: CGFloat(cgSlice.width),
+                            height: CGFloat(cgSlice.height) - cropTopPt * scale
+                        )
+                        if let cropped = cgSlice.cropping(to: cropRectPx) {
+                            UIImage(cgImage: cropped, scale: scale, orientation: .up).draw(
+                                in: CGRect(x: 0, y: relOffsetY + cropTopPt, width: width, height: windowHeight - cropTopPt)
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            let single = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(window.bounds)
+                if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+                    window.layer.render(in: ctx.cgContext)
+                }
+            }
+            image = single
+            ocrSlices = [single]
         }
         if let outDir, let data = image.pngData() {
             try data.write(to: outDir.appendingPathComponent(fileName))
         }
-        let cg = try XCTUnwrap(image.cgImage)
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        let joined = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        var lines: [String] = []
+        for sliceImg in ocrSlices {
+            let cg = try XCTUnwrap(sliceImg.cgImage)
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            lines.append(contentsOf: (req.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+        }
+        let joined = lines.joined(separator: " ")
 
         for token in expected {
             XCTAssertTrue(joined.localizedCaseInsensitiveContains(token), "Missing '\(token)' in \(fileName): \(joined)")
