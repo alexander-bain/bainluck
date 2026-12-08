@@ -491,3 +491,128 @@ async def test_real_schedule_returns_three_examples_without_subject_overlap():
         for ex in examples:
             for sw in clause_to_subjects[ex["clause"]]:
                 assert not re.search(rf"(?<!\w){re.escape(sw)}(?!\w)", excluded_text)
+
+
+def _extract_won_contest_phrase(clause: str) -> str:
+    """Extract the contest/award phrase after 'win'/'wins' from an example clause."""
+    import re
+
+    m = re.search(
+        r"\bwins?\s+(?:the\s+|a\s+)?(?:\d{4}(?:-\d{2,4})?\s+)?(.+)$",
+        clause.strip(),
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return ""
+    rest = m.group(1)
+    rest = re.split(
+        r"\s+(?:at\s+the|in\s+|by\s+|before\s+|this\s+season\b)",
+        rest,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    return rest.strip(" .,?!\"'").lower()
+
+
+@pytest.mark.asyncio
+async def test_win_clause_entries_include_contest_in_subject_words():
+    import re
+
+    cfg = load_first_screen_examples_config()
+    for group in cfg["groups"]:
+        for entry in group["entries"]:
+            clause = str(entry["clause"])
+            if not re.search(r"\bwin(?:s)?\b", clause, flags=re.IGNORECASE):
+                continue
+            contest = _extract_won_contest_phrase(clause)
+            assert contest, f"Could not parse contest from win-clause: {clause!r}"
+            subjects = [str(w).strip().lower() for w in entry.get("subject_words") or ()]
+            assert contest in subjects, (
+                f"Entry {entry['market_id']} ({clause!r}) is missing contest {contest!r} "
+                f"in subject_words={subjects!r}"
+            )
+
+    # Synthetic verification: shared contest excludes another contender even when team names differ.
+    ref_utc = datetime(2025, 11, 15, 22, 0, tzinfo=timezone.utc)
+    stamp = ref_utc.isoformat()
+    config = {
+        "version": 1,
+        "groups": [
+            {
+                "key": "sports",
+                "entries": [
+                    {
+                        "market_id": 8801,
+                        "outcome": "Harbor Gulls",
+                        "clause": "the Harbor Gulls win the 2027 Stanley Cup",
+                        "subject_words": ["harbor gulls", "stanley cup"],
+                    },
+                    {
+                        "market_id": 8802,
+                        "outcome": "Oak Valley",
+                        "clause": "Oak Valley wins the 2027 shield",
+                        "subject_words": ["oak valley", "shield"],
+                    },
+                ],
+            },
+            {
+                "key": "the_world",
+                "entries": [
+                    {
+                        "market_id": 8811,
+                        "outcome": "Yes",
+                        "clause": "the East Bridge opens in 2027",
+                        "subject_words": ["east bridge"],
+                    }
+                ],
+            },
+            {
+                "key": "stars",
+                "entries": [
+                    {
+                        "market_id": 8821,
+                        "outcome": "Golden Stage",
+                        "clause": "Golden Stage wins Best Play in 2027",
+                        "subject_words": ["golden stage", "best play"],
+                    }
+                ],
+            },
+        ],
+    }
+    schedule = {
+        "version": 1,
+        "days": {
+            "2025-11-16": {
+                "step_cards": {
+                    "easy": [
+                        {
+                            "id": "card-1",
+                            "market_id": 999999,
+                            "prompt": "Do the River Kings win the 2027 Stanley Cup?",
+                            "short": "River Kings Stanley Cup",
+                            "sub": "Hockey title",
+                        }
+                    ]
+                }
+            }
+        },
+    }
+    details = {
+        8801: _make_detail(8801, [("Harbor Gulls", 0.62)], name="Gulls", last_updated=stamp),
+        8802: _make_detail(8802, [("Oak Valley", 0.35)], name="Oak", last_updated=stamp),
+        8811: _make_detail(8811, [("Yes", 0.55)], name="Bridge", last_updated=stamp),
+        8821: _make_detail(8821, [("Golden Stage", 0.41)], name="Stage", last_updated=stamp),
+    }
+    examples = await resolve_first_screen_examples(
+        None,
+        today_pt=date(2025, 11, 15),
+        now=ref_utc,
+        config=config,
+        schedule=schedule,
+        market_details=details,
+    )
+    assert examples == [
+        {"percent": 35, "clause": "Oak Valley wins the 2027 shield"},
+        {"percent": 55, "clause": "the East Bridge opens in 2027"},
+        {"percent": 41, "clause": "Golden Stage wins Best Play in 2027"},
+    ]

@@ -8,31 +8,31 @@
           "market_id": 20569230,
           "outcome": "Boston Celtics",
           "clause": "the Celtics win the 2027 NBA Finals",
-          "subject_words": ["celtics"]
+          "subject_words": ["celtics", "nba finals"]
         },
         {
           "market_id": 129037,
           "outcome": "Buffalo Bills",
           "clause": "the Bills win the Super Bowl in February",
-          "subject_words": ["bills"]
+          "subject_words": ["bills", "super bowl"]
         },
         {
           "market_id": 67792267,
           "outcome": "1+ major championship wins",
           "clause": "Scottie Scheffler wins a major in 2027",
-          "subject_words": ["scheffler"]
+          "subject_words": ["scheffler", "major"]
         },
         {
           "market_id": 68198529,
           "outcome": "Los Angeles Dodgers",
           "clause": "the Dodgers win the 2027 World Series",
-          "subject_words": ["dodgers"]
+          "subject_words": ["dodgers", "world series"]
         },
         {
           "market_id": 52755659,
           "outcome": "Carolina Hurricanes",
           "clause": "the Hurricanes win the 2027 Stanley Cup",
-          "subject_words": ["hurricanes"]
+          "subject_words": ["hurricanes", "stanley cup"]
         },
         {
           "market_id": 31834301,
@@ -90,7 +90,7 @@
           "market_id": 6173044,
           "outcome": "The Odyssey",
           "clause": "The Odyssey wins Best Picture at the 2027 Oscars",
-          "subject_words": ["odyssey"]
+          "subject_words": ["odyssey", "best picture"]
         },
         {
           "market_id": 108263,
@@ -102,13 +102,13 @@
           "market_id": 52755801,
           "outcome": "Lux",
           "clause": "Lux wins Album of the Year at the 2027 Grammys",
-          "subject_words": ["lux"]
+          "subject_words": ["lux", "album of the year"]
         },
         {
           "market_id": 5869747,
           "outcome": "Christopher Nolan",
           "clause": "Christopher Nolan wins Best Director at the 2027 Oscars",
-          "subject_words": ["nolan"]
+          "subject_words": ["nolan", "best director"]
         },
         {
           "market_id": 69851943,

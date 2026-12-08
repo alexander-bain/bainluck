@@ -14,10 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.utils.guess_daily as guess_daily
 from app.models.models import GuessDailyEdition
-from app.utils.guess_daily import (
-    _read_outcome_percent,
-    _schedule_market_ids,
-)
 
 FIRST_SCREEN_EXAMPLES_PATH = (
     Path(__file__).resolve().parents[2] / "data" / "guess" / "first_screen_examples.json"
@@ -97,7 +93,7 @@ def collect_excluded_market_ids(
             except ValueError:
                 continue
             if entry_day >= day_pt:
-                excluded.update(_schedule_market_ids(raw_entry))
+                excluded.update(guess_daily._schedule_market_ids(raw_entry))
 
     if edition is not None:
         excluded.update(_collect_snapshot_market_ids(getattr(edition, "source_snapshot", None)))
@@ -261,7 +257,7 @@ async def resolve_first_screen_examples(
                     continue
                 details = await guess_daily.load_site_market_details(db, [raw_mid])
 
-            resolved = _read_outcome_percent(details, raw_mid, outcome_name, ref_utc)
+            resolved = guess_daily._read_outcome_percent(details, raw_mid, outcome_name, ref_utc)
             if resolved is None:
                 continue
             pct = int(resolved[0])

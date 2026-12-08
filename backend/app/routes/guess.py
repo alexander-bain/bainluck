@@ -2137,8 +2137,8 @@ async def _get_cached_first_screen_examples(day_key: str) -> Optional[dict]:
                 parsed = json.loads(decoded)
                 if isinstance(parsed, dict) and isinstance(parsed.get("examples"), list):
                     return parsed
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("guess_first_screen_examples_cache_read_failed day=%s: %s", day_key, exc)
     cached = _EXAMPLES_MEM_CACHE.get(day_key)
     if cached is not None:
         exp_mono, payload = cached
@@ -2161,8 +2161,8 @@ async def _store_cached_first_screen_examples(day_key: str, payload: dict) -> No
                 timeout=1.0,
             )
             return
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("guess_first_screen_examples_cache_write_failed day=%s: %s", day_key, exc)
     _EXAMPLES_MEM_CACHE[day_key] = (time.monotonic() + _EXAMPLES_CACHE_TTL_S, payload)
 
 
