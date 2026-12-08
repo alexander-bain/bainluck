@@ -67,6 +67,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var badgeHorizontalPadding: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var badgeVerticalPadding: CGFloat = 4
     @State private var showQuietSignInSheet = false
@@ -104,8 +105,11 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.showdownDestination = showdownDestination
     }
 
-    private var examplesSentence: String? {
-        PlayDoorCopy14973.examplesSentence(from: lockedExamplesForAppearance)
+    @ScaledMetric(relativeTo: .title3) private var exampleEmojiColumnWidth: CGFloat = 28
+    @ScaledMetric(relativeTo: .title3) private var examplePercentColumnWidth: CGFloat = 58
+
+    private var validatedExamples: [GuessFirstScreenExample14966] {
+        GuessFirstScreenExample14966.validatedThree(lockedExamplesForAppearance)
     }
 
     var body: some View {
@@ -193,7 +197,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     // MARK: - Sections
 
     private var heroHeader: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 14) {
             Text(PlayDoorCopy14973.title)
                 .font(.largeTitle.weight(.black))
                 .foregroundStyle(DS.textPrimary)
@@ -201,20 +205,35 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .fixedSize(horizontal: false, vertical: true)
 
             if !isPlayedToday {
-                (Text(PlayDoorCopy14973.subtitleLead).fontWeight(.heavy) + Text(PlayDoorCopy14973.subtitleRest))
+                VStack(alignment: .leading, spacing: 6) {
+                    crossedOutIntroRow(
+                        visibleText: PlayDoorCopy14973.notGamblingVisible,
+                        accessibilityText: PlayDoorCopy14973.notGamblingAccessibility,
+                        identifier: "playDoor14973.notGambling"
+                    )
+                    crossedOutIntroRow(
+                        visibleText: PlayDoorCopy14973.notPredictionMarketVisible,
+                        accessibilityText: PlayDoorCopy14973.notPredictionMarketAccessibility,
+                        identifier: "playDoor14973.notPredictionMarket"
+                    )
+                    checkedIntroRow(
+                        text: PlayDoorCopy14973.freeDailyGuessingGame,
+                        identifier: "playDoor14973.freeDailyGuessingGame"
+                    )
+                }
+                .padding(.horizontal, 8)
+
+                Text(PlayDoorCopy14973.subtitle)
                     .font(.body)
+                    .fontWeight(.regular)
                     .foregroundStyle(DS.textPrimary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 272)
+                    .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 14 : 0)
 
-                if let examplesSentence {
-                    Text(examplesSentence)
-                        .font(.body)
-                        .fontWeight(.regular)
-                        .foregroundStyle(DS.textPrimary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("playDoor14973.examplesSentence")
+                if validatedExamples.count == 3 {
+                    examplesCard(validatedExamples)
                 }
             }
 
@@ -226,6 +245,120 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         }
         .frame(maxWidth: .infinity)
         .padding(.top, isPlayedToday ? 2 : 12)
+    }
+
+    private func crossedOutIntroRow(
+        visibleText: String,
+        accessibilityText: String,
+        identifier: String
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "xmark")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.danger)
+                .frame(width: 18, alignment: .center)
+                .accessibilityHidden(true)
+
+            Text(visibleText)
+                .font(.subheadline)
+                .foregroundStyle(DS.textPrimary)
+                .strikethrough(true, color: DS.danger)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func checkedIntroRow(text: String, identifier: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "checkmark")
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.greenReadable)
+                .frame(width: 18, alignment: .center)
+                .accessibilityHidden(true)
+
+            Text(text)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func examplesCard(_ items: [GuessFirstScreenExample14966]) -> some View {
+        let showEmoji = GuessFirstScreenExample14966.showsEmojiColumn(for: items)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(PlayDoorCopy14973.examplesCardTitle)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    if showEmoji, let emoji = item.emoji {
+                                        Text(emoji)
+                                            .font(.title2)
+                                            .accessibilityHidden(true)
+                                    }
+                                    Text("\(item.percent)%")
+                                        .font(.title3.weight(.heavy))
+                                        .monospacedDigit()
+                                        .foregroundStyle(DS.textPrimary)
+                                }
+                                Text("\(PlayDoorCopy14973.exampleChanceBridge) \(item.clause)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DS.textPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.leading)
+                            }
+                        } else {
+                            HStack(alignment: .center, spacing: 10) {
+                                if showEmoji, let emoji = item.emoji {
+                                    Text(emoji)
+                                        .font(.title2)
+                                        .frame(width: exampleEmojiColumnWidth, alignment: .center)
+                                        .accessibilityHidden(true)
+                                }
+
+                                Text("\(item.percent)%")
+                                    .font(.title3.weight(.heavy))
+                                    .monospacedDigit()
+                                    .foregroundStyle(DS.textPrimary)
+                                    .frame(minWidth: examplePercentColumnWidth, alignment: .leading)
+                                    .fixedSize(horizontal: true, vertical: false)
+
+                                Text("\(PlayDoorCopy14973.exampleChanceBridge) \(item.clause)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DS.textPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("playDoor14973.exampleRow.\(idx)")
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
+        .accessibilityIdentifier("playDoor14973.examplesCard")
     }
 
     private var todayCard: some View {

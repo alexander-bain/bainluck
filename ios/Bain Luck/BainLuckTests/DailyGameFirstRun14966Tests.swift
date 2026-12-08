@@ -8,8 +8,8 @@ import UIKit
 import Vision
 #endif
 
-/// `#14966` (`678`, `679: A`, `692: C`, Calls 191, 192 & 196):
-/// - Item 1 & 2: PlayDoor first screen copy (`"Just for fun"` heavy + regular rest; `"Nothing to bet, nothing to buy."` only directly below it, keeping full `646` sentence on Rodeo & Showdown).
+/// `#14966` (`678`, `679: A`, `692: C`, `709: D/B`, Calls 191, 192 & 196):
+/// - PlayDoor first screen: `"Oddly Fun"`, crossed-out `"Gambling"`/`"A prediction market"` (AX `"Not gambling"`/`"Not a prediction market"`), checked `"A free daily guessing game"`, regular subtitle, 3-row examples card with optional `emoji` column when all 3 carry `emoji`, `"Nothing to bet, nothing to buy."` below it, keeping full `646` sentence on Rodeo & Showdown.
 /// - Item 4: Post-result board context line (`"Your score is on today's board."` / `"See how you and <sender> did."`) + `"Two more ways to play"` panel (links in every state; Call 192 short lines in `DS.textPrimary`; Call 196 signed-out ask; no ask signed in).
 @MainActor
 final class DailyGameFirstRun14966Tests: XCTestCase {
@@ -113,11 +113,17 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
     #endif
 
     func testCopyMatchesDecisions678_679A_692CAndCalls191_192_196() {
-        XCTAssertEqual(PlayDoorCopy14973.subtitleLead, "Just for fun")
+        XCTAssertEqual(PlayDoorCopy14973.notGamblingVisible, "Gambling")
+        XCTAssertEqual(PlayDoorCopy14973.notGamblingAccessibility, "Not gambling")
+        XCTAssertEqual(PlayDoorCopy14973.notPredictionMarketVisible, "A prediction market")
+        XCTAssertEqual(PlayDoorCopy14973.notPredictionMarketAccessibility, "Not a prediction market")
+        XCTAssertEqual(PlayDoorCopy14973.freeDailyGuessingGame, "A free daily guessing game")
         XCTAssertEqual(
             PlayDoorCopy14973.subtitle,
-            "Just for fun: guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
+            "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
         )
+        XCTAssertEqual(PlayDoorCopy14973.examplesCardTitle, "The world thinks there's…")
+        XCTAssertEqual(PlayDoorCopy14973.exampleChanceBridge, "chance that")
         XCTAssertEqual(PlayDoorCopy14973.quizNote, "Nothing to bet, nothing to buy.")
         XCTAssertEqual(RodeoCopy14973.quizNote, "Nothing to bet, nothing to buy. Just a fun quiz.")
         XCTAssertEqual(ShowdownCopy14973.quizNote, "Nothing to bet, nothing to buy. Just a fun quiz.")
@@ -164,47 +170,32 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         XCTAssertEqual(DailyGameCopy12619.keptOnPhoneNote, "Kept on this phone for now")
         #endif
 
-        // 695: A (#15061) live examples decoder & owner sentence formatting
-        let wrappedJSON = Data(#"{"examples":[{"percent":12,"clause":"the Harbor City Comets win the North Cup"},{"percent":41,"clause":"Orion Seven reaches Mars orbit in 2028"},{"percent":63,"clause":"Cedar Valley wins Best Picture"}]}"#.utf8)
+        // 695: A (#15061) & 709: D/B live examples decoder + optional emoji column rules
+        let wrappedJSON = Data(#"{"examples":[{"percent":12,"clause":"the Harbor City Comets win the North Cup","emoji":"🏒"},{"percent":41,"clause":"Orion Seven reaches Mars orbit in 2028","emoji":"🚀"},{"percent":63,"clause":"Cedar Valley wins Best Picture","emoji":"🎬"}]}"#.utf8)
         let decodedWrapped = GuessFirstScreenExample14966.decodeExamples(from: wrappedJSON)
         XCTAssertEqual(decodedWrapped.count, 3)
-        XCTAssertEqual(
-            PlayDoorCopy14973.examplesSentence(from: decodedWrapped),
-            "The world thinks there's a 12% chance that the Harbor City Comets win the North Cup, a 41% chance that Orion Seven reaches Mars orbit in 2028, and a 63% chance that Cedar Valley wins Best Picture."
-        )
+        XCTAssertEqual(decodedWrapped.map(\.emoji), ["🏒", "🚀", "🎬"])
+        XCTAssertTrue(GuessFirstScreenExample14966.showsEmojiColumn(for: decodedWrapped))
 
         let bareJSON = Data(#"[{"percent":12,"clause":"a"},{"percent":41,"clause":"b"},{"percent":63,"clause":"c"}]"#.utf8)
-        XCTAssertEqual(GuessFirstScreenExample14966.decodeExamples(from: bareJSON).count, 3)
+        let decodedBare = GuessFirstScreenExample14966.decodeExamples(from: bareJSON)
+        XCTAssertEqual(decodedBare.count, 3)
+        XCTAssertFalse(GuessFirstScreenExample14966.showsEmojiColumn(for: decodedBare))
+
+        let partialEmojiJSON = Data(#"{"examples":[{"percent":12,"clause":"a","emoji":"🏒"},{"percent":41,"clause":"b","emoji":"   "},{"percent":63,"clause":"c","emoji":"🎬"}]}"#.utf8)
+        let decodedPartial = GuessFirstScreenExample14966.decodeExamples(from: partialEmojiJSON)
+        XCTAssertEqual(decodedPartial.count, 3)
+        XCTAssertFalse(GuessFirstScreenExample14966.showsEmojiColumn(for: decodedPartial))
 
         let twoJSON = Data(#"{"examples":[{"percent":12,"clause":"a"},{"percent":41,"clause":"b"}]}"#.utf8)
         XCTAssertEqual(GuessFirstScreenExample14966.decodeExamples(from: twoJSON), [])
-        XCTAssertNil(PlayDoorCopy14973.examplesSentence(from: Array(decodedWrapped.prefix(2))))
+        XCTAssertFalse(GuessFirstScreenExample14966.showsEmojiColumn(for: Array(decodedWrapped.prefix(2))))
 
         let zeroJSON = Data(#"{"examples":[{"percent":0,"clause":"a"},{"percent":41,"clause":"b"},{"percent":63,"clause":"c"}]}"#.utf8)
         XCTAssertEqual(GuessFirstScreenExample14966.decodeExamples(from: zeroJSON), [])
 
         let hundredJSON = Data(#"{"examples":[{"percent":100,"clause":"a"},{"percent":41,"clause":"b"},{"percent":63,"clause":"c"}]}"#.utf8)
         XCTAssertEqual(GuessFirstScreenExample14966.decodeExamples(from: hundredJSON), [])
-
-        // #15103 parity: "an" before 8, 11, 18, and 80...89; "a" before every other percent 1...99.
-        let vowelPercents = Set([8, 11, 18]).union(80...89)
-        for percent in 1...99 {
-            let expectedArticle = vowelPercents.contains(percent) ? "an" : "a"
-            XCTAssertEqual(
-                PlayDoorCopy14973.articleForPercent(percent),
-                expectedArticle,
-                "Unexpected article for \(percent)%"
-            )
-            let sample = [
-                GuessFirstScreenExample14966(percent: percent, clause: "first"),
-                GuessFirstScreenExample14966(percent: 12, clause: "second"),
-                GuessFirstScreenExample14966(percent: 18, clause: "third"),
-            ]
-            XCTAssertEqual(
-                PlayDoorCopy14973.examplesSentence(from: sample),
-                "The world thinks there's \(expectedArticle) \(percent)% chance that first, a 12% chance that second, and an 18% chance that third."
-            )
-        }
     }
 
     #if os(iOS)
@@ -265,6 +256,17 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
     func testRendersFirstScreenAndPostResultStatesAt390DefaultAndAX5WithMadeUpNames() async throws {
         let outDir = Self.renderOutDir()
 
+        // 709: D/B — verify the sentence lays out via TextKit at default `.large` inside its 272pt
+        // column (on a 390pt screen) without an orphan word on the last line (>= 3 words).
+        let subtitleLines = Self.subtitleTextKitLines(width: 272)
+        XCTAssertEqual(subtitleLines.count, 3, "Expected three balanced lines at 390pt default: \(subtitleLines)")
+        let lastSubtitleWords = (subtitleLines.last ?? "").split(whereSeparator: \.isWhitespace)
+        XCTAssertGreaterThanOrEqual(
+            lastSubtitleWords.count,
+            3,
+            "Subtitle last line at 390pt must hold at least 3 words: '\(subtitleLines.last ?? "")' in \(subtitleLines)"
+        )
+
         // 1. Play first screen (390 default + AX5)
         let door = PlayDoorView14973(
             isPlayedToday: false,
@@ -282,32 +284,33 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             outDir: outDir,
             expected: [
                 "Oddly Fun",
-                "Just for fun",
+                "A free daily guessing game",
+                "Guess what the world thinks will happen.",
                 "Beat Pure Luck, then beat the people you know.",
                 "Nothing to bet, nothing to buy.",
                 "Play today's game",
             ],
-            forbidden: ["Just a fun quiz"]
+            forbidden: ["Just for fun", "Just a fun quiz", "The world thinks there's"]
         )
         try Self.renderAndVerifyOCR(
             NavigationStack { door },
             fileName: "first-run-play-door-390-ax5-light.png",
             width: 390,
-            height: 1550,
+            height: 1750,
             dynamicType: .accessibility5,
             outDir: outDir,
-            expected: ["Oddly Fun", "Just for fun", "Nothing to bet", "today's game"],
-            forbidden: ["Just a fun quiz"]
+            expected: ["Oddly Fun", "A free daily guessing game", "Nothing to bet", "today's game"],
+            forbidden: ["Just for fun", "Just a fun quiz", "The world thinks there's"]
         )
 
-        // 1b. Play first screen with three live examples (695: A, made-up examples)
+        // 1b. Play first screen with three live examples + emoji column (709: D/B, made-up examples)
         let doorWithExamples = PlayDoorView14973(
             isPlayedToday: false,
             isSignedIn: false,
             preloadedExamples: [
-                GuessFirstScreenExample14966(percent: 12, clause: "the Harbor City Comets win the North Cup"),
-                GuessFirstScreenExample14966(percent: 41, clause: "Orion Seven reaches Mars orbit in 2028"),
-                GuessFirstScreenExample14966(percent: 63, clause: "Cedar Valley wins Best Picture")
+                GuessFirstScreenExample14966(percent: 12, clause: "the Harbor City Comets win the North Cup", emoji: "🏒"),
+                GuessFirstScreenExample14966(percent: 41, clause: "Orion Seven reaches Mars orbit in 2028", emoji: "🚀"),
+                GuessFirstScreenExample14966(percent: 63, clause: "Cedar Valley wins Best Picture", emoji: "🎬")
             ],
             dailyDestination: { Text("Daily") },
             rodeoDestination: { Text("Rodeo") },
@@ -322,25 +325,66 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             outDir: outDir,
             expected: [
                 "Oddly Fun",
-                "Just for fun",
-                "12% chance",
-                "41% chance",
-                "63% chance",
+                "A free daily guessing game",
+                "The world thinks there's",
+                "12%",
+                "41%",
+                "63%",
+                "Harbor City Comets",
                 "Nothing to bet, nothing to buy.",
                 "Play today's game",
             ],
-            forbidden: ["Just a fun quiz"]
+            expectedAccessibility: [
+                "Not gambling",
+                "Not a prediction market",
+                "A free daily guessing game",
+            ],
+            forbidden: ["Just for fun", "Just a fun quiz"]
         )
         try Self.renderAndVerifyOCR(
             NavigationStack { doorWithExamples },
             fileName: "first-run-play-door-examples-390-ax5-light.png",
             width: 390,
-            height: 2900,
+            height: 3100,
             dynamicType: .accessibility5,
             outDir: outDir,
-            expected: ["Oddly Fun", "Just for fun", "12% chance", "Nothing to bet", "Play today's game"],
-            forbidden: ["Just a fun quiz"]
+            expected: ["Oddly Fun", "A free daily guessing game", "The world thinks there's", "12%", "Nothing to bet", "Play today's game"],
+            forbidden: ["Just for fun", "Just a fun quiz"]
         )
+
+        // 1c. Accessibility rules (709: D/B): crossed-out rows announce "Not gambling" / "Not a prediction market"
+        // with marks hidden, and <3 valid examples hides the card completely.
+        let (axHost, axWin) = try Self.mountWindow(NavigationStack { doorWithExamples }, width: 390, height: 920, dynamicType: .large)
+        axHost.view.layoutIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        let notGamblingEl = try XCTUnwrap(Self.accessibilityElementWithLabel("Not gambling", in: axHost.view))
+        XCTAssertEqual(notGamblingEl.accessibilityLabel, "Not gambling")
+        let notPredEl = try XCTUnwrap(Self.accessibilityElementWithLabel("Not a prediction market", in: axHost.view))
+        XCTAssertEqual(notPredEl.accessibilityLabel, "Not a prediction market")
+        let freeGameEl = try XCTUnwrap(Self.accessibilityElementWithLabel("A free daily guessing game", in: axHost.view))
+        XCTAssertEqual(freeGameEl.accessibilityLabel, "A free daily guessing game")
+        XCTAssertNotNil(Self.accessibilityElementWithLabel("The world thinks there's…", in: axHost.view))
+        axWin.isHidden = true
+        axWin.rootViewController = nil
+
+        let partialDoor = PlayDoorView14973(
+            isPlayedToday: false,
+            isSignedIn: false,
+            preloadedExamples: [
+                GuessFirstScreenExample14966(percent: 12, clause: "only one example", emoji: "🏒"),
+                GuessFirstScreenExample14966(percent: 41, clause: "only two examples", emoji: "🚀")
+            ],
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        let (partialHost, partialWin) = try Self.mountWindow(NavigationStack { partialDoor }, width: 390, height: 844, dynamicType: .large)
+        partialHost.view.layoutIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNotNil(Self.accessibilityElementWithLabel("Not gambling", in: partialHost.view))
+        XCTAssertNil(Self.accessibilityElementWithLabel("The world thinks there's…", in: partialHost.view))
+        partialWin.isHidden = true
+        partialWin.rootViewController = nil
 
         // Shared finished edition & board mocks with made-up names only ("Devon", "Maya")
         let edition = try Self.makeFinishedEdition()
@@ -901,14 +945,14 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         }
 
         let firstTextBefore = try Self.ocrJoined(window: window1, height: 844)
-        XCTAssertFalse(firstTextBefore.localizedCaseInsensitiveContains("12% chance"), "Frame 1 began without examples: \(firstTextBefore)")
+        XCTAssertFalse(firstTextBefore.localizedCaseInsensitiveContains("Harbor City Comets"), "Frame 1 began without examples: \(firstTextBefore)")
 
         // Prefetch finishes AFTER frame 1 of the first appearance
         await store.prefetch {
             [
-                GuessFirstScreenExample14966(percent: 12, clause: "the Harbor City Comets win the North Cup"),
-                GuessFirstScreenExample14966(percent: 41, clause: "Orion Seven reaches Mars orbit in 2028"),
-                GuessFirstScreenExample14966(percent: 63, clause: "Cedar Valley wins Best Picture")
+                GuessFirstScreenExample14966(percent: 12, clause: "the Harbor City Comets win the North Cup", emoji: "🏒"),
+                GuessFirstScreenExample14966(percent: 41, clause: "Orion Seven reaches Mars orbit in 2028", emoji: "🚀"),
+                GuessFirstScreenExample14966(percent: 63, clause: "Cedar Valley wins Best Picture", emoji: "🎬")
             ]
         }
         for _ in 0..<8 {
@@ -917,7 +961,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.03))
         }
         let firstTextAfter = try Self.ocrJoined(window: window1, height: 844)
-        XCTAssertFalse(firstTextAfter.localizedCaseInsensitiveContains("12% chance"), "Late loader must not shift already-drawn appearance: \(firstTextAfter)")
+        XCTAssertFalse(firstTextAfter.localizedCaseInsensitiveContains("Harbor City Comets"), "Late loader must not shift already-drawn appearance: \(firstTextAfter)")
 
         // The next appearance begins with examples already in hand before frame 1
         let secondAppearance = NavigationStack {
@@ -937,7 +981,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         }
         host2.view.layoutIfNeeded()
         let secondText = try Self.ocrJoined(window: window2, height: 920)
-        XCTAssertTrue(secondText.localizedCaseInsensitiveContains("12% chance"), "Next appearance must show examples from frame 1: \(secondText)")
+        XCTAssertTrue(secondText.localizedCaseInsensitiveContains("Harbor City Comets"), "Next appearance must show examples from frame 1: \(secondText)")
     }
 
     func testMarksBetweenStepsAndLikedCardsContractsIncludingHard() throws {
@@ -1072,6 +1116,31 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         return accessibilityElement(identifiedBy: target, matchingButtonLabel: labelToken, in: host)
     }
 
+    private static func subtitleTextKitLines(width: CGFloat) -> [String] {
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        let storage = NSTextStorage(
+            string: PlayDoorCopy14973.subtitle,
+            attributes: [.font: font]
+        )
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        let layoutManager = NSLayoutManager()
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        let fullGlyphRange = layoutManager.glyphRange(for: container)
+        var lines: [String] = []
+        let nsText = PlayDoorCopy14973.subtitle as NSString
+        layoutManager.enumerateLineFragments(forGlyphRange: fullGlyphRange) { _, _, _, glyphRange, _ in
+            let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            let line = nsText.substring(with: charRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !line.isEmpty {
+                lines.append(line)
+            }
+        }
+        return lines
+    }
+
     private static func renderAndVerifyOCR<V: View>(
         _ view: V,
         fileName: String,
@@ -1189,7 +1258,10 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         for bad in forbidden {
             XCTAssertFalse(joined.localizedCaseInsensitiveContains(bad), "Unexpected '\(bad)' in \(fileName): \(joined)")
         }
-        let normalizedForTruncation = joined.replacingOccurrences(of: "Loading group standings...", with: "")
+        let normalizedForTruncation = joined
+            .replacingOccurrences(of: "Loading group standings...", with: "")
+            .replacingOccurrences(of: "The world thinks there's...", with: "")
+            .replacingOccurrences(of: "The world thinks there's…", with: "")
         XCTAssertFalse(normalizedForTruncation.contains("…") || normalizedForTruncation.contains("..."), "Truncation in \(fileName): \(joined)")
     }
 

@@ -4,7 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import ChanceGame from "@/app/guess/ChanceGame";
-import GuessPage from "@/app/guess/page";
+import GuessPage from "@/app/guess/GuessPageClient";
 import { ALL_COPY_BANS, findBannedCopy, visibleTextFromHtml } from "@/lib/copyBans";
 import {
   evaluateGroupVisitOnResults,

@@ -1840,7 +1840,6 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 }
 
 .builderDay svg { flex: none; color: var(--workshop-copper); }
-.builderDay span { color: var(--secondary); }
 
 .machine {
   position: relative;
@@ -3062,6 +3061,7 @@ details[open] > .summary > svg { transform: rotate(90deg); }
 }
 
 @media (min-width: 1600px) and (min-height: 900px) and (orientation: landscape) {
+  .floorFooter { grid-template-columns: minmax(0, 2fr) auto minmax(0, 3fr); }
   .crewStrip .eventAction { font-size: var(--screen-type); }
   .crewStrip .crewPlacard { font-size: inherit; }
   .factory:has(> .roomRecords) {

@@ -19,7 +19,9 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     @Published private(set) var isRefreshing: Bool = false
     @Published private(set) var refreshError: String?
     @Published private(set) var currentPage: Int = 1
+    @Published private(set) var lastPointsByPage: [Int: Int] = [:]
 
+    private var trackedDay: String?
     private let loader: @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619
 
     init(
@@ -33,6 +35,11 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
                 entryId: entryId
             )
         }
+    }
+
+    func previousPageLastPoints(for page: Int) -> Int? {
+        guard page > 1 else { return nil }
+        return lastPointsByPage[page - 1]
     }
 
     func load(day: String? = nil, page: Int = 1, entryId: Int? = nil) async {
@@ -52,6 +59,15 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
 
         do {
             let response = try await loader(day, targetPage, Self.defaultPageSize, entryId)
+            if trackedDay != response.day {
+                trackedDay = response.day
+                lastPointsByPage = [:]
+            }
+            if let lastPoints = response.entries.last?.points {
+                lastPointsByPage[response.page] = lastPoints
+            } else {
+                lastPointsByPage.removeValue(forKey: response.page)
+            }
             currentPage = max(1, response.page)
             state = .loaded(response)
             refreshError = nil

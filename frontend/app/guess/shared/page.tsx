@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { fetchFirstScreenExamples } from "@/lib/guess/examples";
 import { buildGuessShareMetadata, fetchPackForMetadata } from "@/lib/guess/sharePreview";
 import GuessPageClient from "../GuessPageClient";
 
@@ -24,6 +25,7 @@ export async function generateMetadata({ searchParams }: GuessSharePageProps): P
   });
 }
 
-export default function GuessSharePage() {
-  return <GuessPageClient />;
+export default async function GuessSharePage() {
+  const examples = await fetchFirstScreenExamples();
+  return <GuessPageClient initialExamples={examples} />;
 }

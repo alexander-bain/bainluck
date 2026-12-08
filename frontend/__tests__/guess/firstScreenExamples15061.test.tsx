@@ -13,6 +13,9 @@ jest.mock("@/hooks", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
+import GuessPageClient from "@/app/guess/GuessPageClient";
+import GuessPage, { revalidate as guessPageRevalidate } from "@/app/guess/page";
+import GuessSharePage from "@/app/guess/shared/page";
 import StartPageClient from "@/app/guess/start/StartPageClient";
 import StartPage, { revalidate as startPageRevalidate } from "@/app/guess/start/page";
 import { LATEST_PACK } from "@/lib/guess/packs";
@@ -88,22 +91,26 @@ describe("709: D and B first screen (#15061 updated)", () => {
     // Screen readers hear "Not gambling" and "Not a prediction market"; marks/struck words are aria-hidden.
     expect(notGamblingRow.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
     expect(notGamblingRow.querySelector('[aria-hidden="true"].line-through')?.textContent).toBe("Gambling");
+    expect(notGamblingRow.querySelector('[aria-hidden="true"].line-through')?.className).toContain("text-lg");
     expect(notGamblingRow.querySelector(".sr-only")?.textContent).toBe("Not gambling");
 
     expect(notMarketRow.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
     expect(notMarketRow.querySelector('[aria-hidden="true"].line-through')?.textContent).toBe("A prediction market");
+    expect(notMarketRow.querySelector('[aria-hidden="true"].line-through')?.className).toContain("text-lg");
     expect(notMarketRow.querySelector(".sr-only")?.textContent).toBe("Not a prediction market");
 
     expect(guessingRow.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
     expect(guessingRow.textContent).toBe("A free daily guessing game");
-    expect(guessingRow.querySelector(".font-black")).not.toBeNull();
+    expect(guessingRow.querySelector(".text-xl.font-black")).not.toBeNull();
 
     expect(tagline.textContent).toBe(
       "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
     );
     expect(tagline.textContent).not.toContain("Just for fun");
+    expect(tagline.className).toContain("text-lg");
     expect(tagline.className).toContain("font-normal");
     expect(tagline.className).toContain("text-text-primary");
+    expect(tagline.className).toContain("text-balance");
 
     expect(card).not.toBeNull();
     expect(card.textContent).toContain("The world thinks there's…");
@@ -115,6 +122,7 @@ describe("709: D and B first screen (#15061 updated)", () => {
     expect(container!.querySelector('[data-testid="start-example-row-2"]')?.textContent).toContain(
       "chance that Golden Pine wins Best Feature at the 2027 Pacific Film Festival even after a late theater run",
     );
+    expect(container!.querySelector('[data-testid="start-example-row-2"] .text-base')).not.toBeNull();
     expect(container!.querySelector('[data-testid="start-example-row-2"]')?.innerHTML).not.toContain("truncate");
     expect(noBet.textContent).toBe("Nothing to bet, nothing to buy.");
 
@@ -207,5 +215,56 @@ describe("709: D and B first screen (#15061 updated)", () => {
     expect(card?.textContent).toContain("The world thinks there's…");
     expect(card?.textContent).toContain("18%chance that the Harbor Gulls win the 2027 cup");
     expect(container!.querySelector('[data-testid="start-example-symbol-0"]')?.textContent).toBe("🏒");
+  });
+
+  it("hands 10-minute server examples into /guess and renders the card on first paint with zero browser examples fetch", async () => {
+    expect(guessPageRevalidate).toBe(600);
+
+    const serverFetchMock = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toContain("/api/guess/examples");
+      expect((init as { next?: { revalidate?: number } } | undefined)?.next?.revalidate).toBe(600);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ examples: THREE_WITH_EMOJI }),
+      } as unknown as Response;
+    });
+    globalThis.fetch = serverFetchMock as typeof fetch;
+
+    const pageEl = (await GuessPage()) as React.ReactElement<{ initialExamples?: GuessFirstScreenExample[] }>;
+    expect(pageEl.type).toBe(GuessPageClient);
+    expect(pageEl.props.initialExamples).toEqual(THREE_WITH_EMOJI);
+
+    const sharePageEl = (await GuessSharePage()) as React.ReactElement<{
+      initialExamples?: GuessFirstScreenExample[];
+    }>;
+    expect(sharePageEl.type).toBe(GuessPageClient);
+    expect(sharePageEl.props.initialExamples).toEqual(THREE_WITH_EMOJI);
+
+    // Mount ChanceGame's start state in the browser with a strict fetch guard: no client fetch to /api/guess/examples.
+    const browserUrls: string[] = [];
+    const browserFetchSpy = jest.fn(async (url: string | URL | Request) => {
+      browserUrls.push(String(url));
+      return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+    });
+    globalThis.fetch = browserFetchSpy as unknown as typeof fetch;
+
+    root = createRoot(container!);
+    await act(async () => {
+      root!.render(
+        <ChanceGame
+          pack={LATEST_PACK}
+          isLegacyPack={false}
+          isToday={true}
+          examples={pageEl.props.initialExamples}
+        />,
+      );
+    });
+
+    const card = container!.querySelector('[data-testid="start-examples"]');
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("The world thinks there's…");
+    expect(card?.textContent).toContain("18%chance that the Harbor Gulls win the 2027 cup");
+    expect(browserUrls.some((url) => url.includes("/api/guess/examples"))).toBe(false);
   });
 });

@@ -46,7 +46,7 @@ export default function FirstScreenHero({
           </svg>
           <span
             aria-hidden="true"
-            className="text-base font-medium text-text-primary line-through decoration-accent-danger decoration-2"
+            className="text-lg font-medium text-text-primary line-through decoration-accent-danger decoration-2"
           >
             Gambling
           </span>
@@ -67,7 +67,7 @@ export default function FirstScreenHero({
           </svg>
           <span
             aria-hidden="true"
-            className="text-base font-medium text-text-primary line-through decoration-accent-danger decoration-2"
+            className="text-lg font-medium text-text-primary line-through decoration-accent-danger decoration-2"
           >
             A prediction market
           </span>
@@ -87,12 +87,12 @@ export default function FirstScreenHero({
           >
             <path d="M3.5 8.5l3 3 6-7" />
           </svg>
-          <span className="text-lg font-black text-text-primary">A free daily guessing game</span>
+          <span className="text-xl font-black text-text-primary">A free daily guessing game</span>
         </li>
       </ul>
 
       <p
-        className="mx-auto mt-3.5 max-w-sm text-base font-normal leading-snug text-text-primary text-balance"
+        className="mx-auto mt-3.5 max-w-[19rem] text-lg font-normal leading-snug text-text-primary text-balance"
         data-testid={taglineTestId}
       >
         Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.
@@ -126,7 +126,7 @@ export default function FirstScreenHero({
                 >
                   {example.percent}%
                 </span>
-                <span className="min-w-0 flex-1 text-sm font-normal leading-snug text-text-primary">
+                <span className="min-w-0 flex-1 text-base font-normal leading-snug text-text-primary">
                   chance that {example.clause}
                 </span>
               </li>

@@ -90,17 +90,3 @@ export async function fetchFirstScreenExamples(): Promise<GuessFirstScreenExampl
     return [];
   }
 }
-
-export async function fetchClientFirstScreenExamples(
-  signal?: AbortSignal,
-): Promise<GuessFirstScreenExample[]> {
-  if (typeof fetch !== "function") return [];
-  try {
-    const res = await fetch(`${API_URL}/api/guess/examples`, { signal });
-    if (!res.ok) return [];
-    const data: unknown = await res.json();
-    return normalizeFirstScreenExamples(data);
-  } catch {
-    return [];
-  }
-}

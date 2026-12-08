@@ -11,7 +11,7 @@ jest.mock("@/hooks", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
-import GuessPage from "@/app/guess/page";
+import GuessPage from "@/app/guess/GuessPageClient";
 import { ALL_COPY_BANS, findBannedCopy } from "@/lib/copyBans";
 import {
   cleanDailyNickname,
