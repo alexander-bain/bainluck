@@ -615,3 +615,47 @@ def test_a_retry_past_the_shutdown_date_asks_for_the_replacement(ledger, monkeyp
     result = _call(client, today=None)
     assert [c["model"] for c in client.calls] == [LEGACY_MODEL, REPLACEMENT_MODEL]
     assert result.model == REPLACEMENT_MODEL
+
+
+def test_soft_time_limit_in_cause_or_context_chain_is_never_retried(ledger, monkeypatch):
+    """Call 227 (#15160): SoftTimeLimitExceeded in __cause__ or __context__ re-raises at once."""
+    import anthropic
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    monkeypatch.setattr(llm_request, "_sleep", lambda _s: None)
+
+    class _ChainClient:
+        def __init__(self, exc_factory):
+            self.calls = 0
+            outer = self
+
+            class _Completions:
+                def create(self, **kwargs):
+                    outer.calls += 1
+                    raise exc_factory()
+
+            self.chat = type("Chat", (), {"completions": _Completions()})()
+
+    def _from_cause():
+        try:
+            raise SoftTimeLimitExceeded()
+        except SoftTimeLimitExceeded as soft_exc:
+            raise anthropic.APIConnectionError(request=_request()) from soft_exc
+
+    def _from_context():
+        try:
+            raise SoftTimeLimitExceeded()
+        except SoftTimeLimitExceeded:
+            raise httpx.ConnectError("interrupted by soft limit", request=_request())
+
+    c_cause = _ChainClient(_from_cause)
+    with pytest.raises(SoftTimeLimitExceeded):
+        _call(c_cause)
+    assert c_cause.calls == 1
+    assert ledger.totals[DAY.isoformat()] == RESERVATION
+
+    c_ctx = _ChainClient(_from_context)
+    with pytest.raises(SoftTimeLimitExceeded):
+        _call(c_ctx)
+    assert c_ctx.calls == 1
+    assert ledger.totals[DAY.isoformat()] == 2 * RESERVATION
