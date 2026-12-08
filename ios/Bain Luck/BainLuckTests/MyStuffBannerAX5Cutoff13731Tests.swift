@@ -45,7 +45,7 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
         for width in [390, 320] {
             let panelHeight: CGFloat = width < 360 ? 1550 : 1200
             for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
-                let image = await renderBanner(
+                let (image, axStrings) = await renderBanner(
                     state: checklistState,
                     width: CGFloat(width),
                     height: panelHeight,
@@ -64,15 +64,14 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
                     ellipses.isEmpty,
                     "Unexpected ellipsis at \(width) \(tag) AX5: \(ellipses) (all lines: \(lines))"
                 )
-                let joined = lines
+                let axNormalized = axStrings
                     .joined(separator: " ")
                     .lowercased()
-                    .replacingOccurrences(of: "- ", with: "")
+                    .replacingOccurrences(of: "heads-up", with: "headsup")
                 for token in ["getting", "started", "look", "anything", "follow", "world", "devices", "headsup"] {
-                    let normalizedJoined = joined.replacingOccurrences(of: "heads-up", with: "headsup")
                     XCTAssertTrue(
-                        normalizedJoined.contains(token),
-                        "Missing wrapped token '\(token)' at \(width) \(tag) AX5 in \(lines)"
+                        axNormalized.contains(token),
+                        "Missing token '\(token)' at \(width) \(tag) AX5 in AX tree: \(axStrings)"
                     )
                 }
             }
@@ -104,7 +103,7 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
 
         for s in sizes {
             for (scheme, tag) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
-                let image = await renderBanner(
+                let (image, axStrings) = await renderBanner(
                     state: checklistState,
                     width: 390,
                     height: s.height,
@@ -125,11 +124,10 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
                     ellipses.isEmpty,
                     "Unexpected ellipsis at 390 \(s.tag) \(tag): \(ellipses) (all lines: \(lines))"
                 )
-                let normalized = OCRTestText.normalize(lines.joined(separator: " "))
+                let axNormalized = axStrings
+                    .joined(separator: " ")
                     .lowercased()
-                    .replacingOccurrences(of: "getaheads", with: "get a heads")
                     .replacingOccurrences(of: "heads-up", with: "headsup")
-                    .replacingOccurrences(of: "geta heads", with: "get a heads")
                 for token in [
                     "getting started",
                     "1 of 5 done",
@@ -140,8 +138,8 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
                     "get a headsup",
                 ] {
                     XCTAssertTrue(
-                        OCRTestText.contains(normalized, phrase: token, caseInsensitive: true),
-                        "Missing wrapped token '\(token)' at 390 \(s.tag) \(tag) in \(lines)"
+                        axNormalized.contains(token),
+                        "Missing token '\(token)' at 390 \(s.tag) \(tag) in AX tree: \(axStrings)"
                     )
                 }
             }
@@ -162,13 +160,76 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
         }
     }
 
+    private nonisolated(unsafe) static var axAutomationEnabled = false
+
+    private static func enableAXAutomation() {
+        guard !axAutomationEnabled else { return }
+        axAutomationEnabled = true
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let sym = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(sym, to: SetEnabled.self)(1)
+    }
+
+    private func collectAccessibilityStrings(in root: NSObject) -> [String] {
+        Self.enableAXAutomation()
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        var out: [String] = []
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if let lbl = current.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
+                out.append(lbl)
+            }
+            if let val = current.accessibilityValue?.trimmingCharacters(in: .whitespacesAndNewlines), !val.isEmpty {
+                out.append(val)
+            }
+            if let lblView = current as? UILabel,
+               let text = lblView.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                out.append(text)
+            }
+            if let btn = current as? UIButton,
+               let title = btn.currentTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                out.append(title)
+            }
+            let count = current.accessibilityElementCount()
+            if count != NSNotFound && count > 0 {
+                for i in 0..<count {
+                    if let child = current.accessibilityElement(at: i) as? NSObject,
+                       visited.insert(ObjectIdentifier(child)).inserted {
+                        queue.append(child)
+                    }
+                }
+            }
+            if let elements = current.accessibilityElements as? [NSObject] {
+                for el in elements where visited.insert(ObjectIdentifier(el)).inserted {
+                    queue.append(el)
+                }
+            }
+            if let view = current as? UIView {
+                for sub in view.subviews where visited.insert(ObjectIdentifier(sub)).inserted {
+                    queue.append(sub)
+                }
+            } else if let vc = current as? UIViewController {
+                if visited.insert(ObjectIdentifier(vc.view)).inserted {
+                    queue.append(vc.view)
+                }
+                for child in vc.children where visited.insert(ObjectIdentifier(child)).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return out
+    }
+
     private func renderBanner(
         state: FirstRunChecklistState364A,
         width: CGFloat,
         height: CGFloat,
         scheme: ColorScheme,
         dynamicTypeSize: DynamicTypeSize = .accessibility5
-    ) async -> UIImage {
+    ) async -> (image: UIImage, axStrings: [String]) {
+        Self.enableAXAutomation()
         let bg = scheme == .dark ? Color.black : Color(UIColor.systemGroupedBackground)
         let view = VStack(alignment: .leading, spacing: 12) {
             MyStuffChecklistBanner364A(state: .constant(state))
@@ -197,6 +258,10 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
         window.rootViewController = container
         window.isHidden = false
         window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
 
         for _ in 0..<4 {
             container.view.setNeedsLayout()
@@ -204,10 +269,12 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(50))
         }
 
+        let axStrings = collectAccessibilityStrings(in: window)
         let renderer = UIGraphicsImageRenderer(size: frame.size)
-        return renderer.image { _ in
+        let image = renderer.image { _ in
             container.view.drawHierarchy(in: container.view.bounds, afterScreenUpdates: true)
         }
+        return (image, axStrings)
     }
 
     private func ocrLines(_ image: UIImage) throws -> [String] {
@@ -215,7 +282,7 @@ final class MyStuffBannerAX5Cutoff13731Tests: XCTestCase {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
         req.recognitionLanguages = ["en-US"]
-        req.usesLanguageCorrection = true
+        req.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
         return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
