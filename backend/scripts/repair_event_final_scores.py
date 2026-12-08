@@ -864,6 +864,7 @@ def espn_date_matches(our_game_date, espn_dt) -> bool:
 SCORE_DRIFTED = "score_drifted"
 ESPN_ID_DRIFTED = "espn_id_drifted"
 ESPN_ID_UNRESOLVABLE = "espn_id_unresolvable"
+NAME_NOT_PROVEN_SAME = "name_not_proven_same"
 LINK_PROVEN = "proven"
 #: The reader-facing class: the event row is right and the PAGE is still wrong,
 #: because a score observation stamped after full time outranks it in the hero's
@@ -952,6 +953,34 @@ def _names_match_strict(a: str, b: str) -> bool:
     from app.utils.name_normalization import names_match
 
     return names_match(a, b, allow_token_overlap=False)
+
+
+def _names_could_describe_same_team(ours: str, espn: str) -> bool:
+    """Containment can explain a refusal in the report, but cannot prove a team."""
+    from app.utils.name_normalization import normalize_team_name_for_matching
+
+    if _names_match_strict(ours, espn):
+        return True
+    ours_words = set(normalize_team_name_for_matching(ours).split())
+    espn_words = set(normalize_team_name_for_matching(espn).split())
+    return bool(ours_words and espn_words) and (
+        ours_words <= espn_words or espn_words <= ours_words
+    )
+
+
+def _name_refusal_report_class(row, game, sport_key: str) -> str:
+    """Classify only same-date name refusals, independently of the repair verdict."""
+    for home_team, away_team in (
+        (game.home_team, game.away_team),
+        (game.away_team, game.home_team),
+    ):
+        if _side_matches_team(
+            row.home_team_name, home_team, _names_could_describe_same_team, sport_key
+        ) and _side_matches_team(
+            row.away_team_name, away_team, _names_could_describe_same_team, sport_key
+        ):
+            return NAME_NOT_PROVEN_SAME
+    return ESPN_ID_DRIFTED
 
 
 def same_fixture_games(
@@ -1285,6 +1314,7 @@ async def repair(
         "snapshot_backup_refused": 0,
     }
     ledger: list[dict] = []
+    name_not_proven_same_by_sport: dict[str, int] = {}
     groups_scanned = 0
     stopped_on_deadline = False
 
@@ -1375,6 +1405,13 @@ async def repair(
                     "reason": reason,
                     "remedy": DEFECT_REMEDY[verdict],
                 }
+                if action == "skip_identity_mismatch":
+                    report_class = _name_refusal_report_class(r, held, sport_key)
+                    entry["report_class"] = report_class
+                    if report_class == NAME_NOT_PROVEN_SAME:
+                        name_not_proven_same_by_sport[sport_key] = (
+                            name_not_proven_same_by_sport.get(sport_key, 0) + 1
+                        )
                 if held is not None:
                     entry["espn_for_stored_id"] = (
                         f"{_espn_team_name(held.away_team)} @ "
@@ -1647,6 +1684,7 @@ async def repair(
             population=population,
         ),
         "ledger": ledger,
+        "name_not_proven_same_by_sport": name_not_proven_same_by_sport,
     }
 
 
@@ -1672,6 +1710,7 @@ async def run(apply: bool, limit: int, sport: str | None, offset: int = 0) -> No
     print(f"identity_blocked={res['identity_blocked']} date_blocked={res['date_blocked']} "
           f"doubleheader_ambiguous={res['doubleheader_ambiguous']} "
           f"not_final={res['espn_not_final']} not_found={res['espn_not_found']}")
+    print(f"name not proven the same (by sport): {res['name_not_proven_same_by_sport']}")
     print(f"post_final_snapshot_defects={res['post_final_snapshot_defects']} "
           f"(events) dropped={res['post_final_snapshots_dropped']} (rows) "
           f"refused={res['snapshot_backup_refused']}")

@@ -589,7 +589,7 @@ def espn_id_linkage_defects(ledger: list[dict]) -> list[dict]:
     ``espn_id_unresolvable_rows``) but never claimed as a defect."""
     out = []
     for e in ledger or []:
-        if e.get("defect_class") != "espn_id_drifted":
+        if e.get("report_class", e.get("defect_class")) != "espn_id_drifted":
             continue
         out.append({
             "event_id": e.get("event_id"), "sport": e.get("sport_key"),
@@ -616,7 +616,7 @@ def espn_id_unresolvable_rows(ledger: list[dict]) -> list[dict]:
     thing it must never be again is INVISIBLE."""
     out = []
     for e in ledger or []:
-        if e.get("defect_class") != "espn_id_unresolvable":
+        if e.get("report_class", e.get("defect_class")) != "espn_id_unresolvable":
             continue
         out.append({
             "event_id": e.get("event_id"), "sport": e.get("sport_key"),
@@ -2335,6 +2335,9 @@ async def _run_settled_score_integrity(client: httpx.AsyncClient) -> list[dict]:
     frozen = frozen_final_score_events(ledger)
     linkage = espn_id_linkage_defects(ledger)
     unresolvable = espn_id_unresolvable_rows(ledger)
+    name_refusals = result.get("name_not_proven_same_by_sport")
+    if name_refusals is not None:
+        logger.info("Score repair: name not proven the same (by sport): %s", name_refusals)
 
     score_failures = [
         {"detail": f"settled {f['sport']} event {f['matchup']} stores score "
@@ -2371,11 +2374,11 @@ async def _run_settled_score_integrity(client: httpx.AsyncClient) -> list[dict]:
         "next_offset": result.get("next_offset"),
         "class_counts": {
             "score_drifted": int(result.get("score_defects") or 0),
-            "espn_id_drifted": int(result.get("espn_id_drifted") or 0),
-            "espn_id_drifted_with_target": int(
-                result.get("espn_id_drifted_with_target") or 0
+            "espn_id_drifted": len(linkage),
+            "espn_id_drifted_with_target": sum(
+                f["proposed_espn_id"] is not None for f in linkage
             ),
-            "espn_id_unresolvable": int(result.get("espn_id_unresolvable") or 0),
+            "espn_id_unresolvable": len(unresolvable),
         },
     }
 
@@ -2410,6 +2413,7 @@ async def _run_settled_score_integrity(client: httpx.AsyncClient) -> list[dict]:
             # empty read is not a fact — but they were previously a bare counter
             # with no ledger row, i.e. invisible, which is what this fixes.
             "espn_id_unresolvable_watch": unresolvable,
+            "name_not_proven_same_by_sport": name_refusals,
         },
     }
     return [score_flow, linkage_flow]
