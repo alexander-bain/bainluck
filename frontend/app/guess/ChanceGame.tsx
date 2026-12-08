@@ -23,7 +23,9 @@
 //   • something to play against when you are first      → the Coin
 //   • easy, medium and hard, and a score for each       → the step screen, Results
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import BainLuckMark from "@/components/BainLuckMark";
@@ -1831,8 +1833,8 @@ export default function ChanceGame({
     [pack, isLegacyPack, recordSavedEntryIds],
   );
 
-  // Read the link, the group board, and anything kept on this phone after first paint.
-  useEffect(() => {
+  // Read the link, the group board, and anything kept on this phone synchronously before first paint.
+  useIsomorphicLayoutEffect(() => {
     const decoded = decodeGroup(pack, window.location.hash);
     const fromLink = decoded.ok ? decoded.players : [];
     const searchParams = new URLSearchParams(window.location.search);
@@ -3014,21 +3016,23 @@ export default function ChanceGame({
           <div className="contents lg:grid lg:grid-cols-12 lg:items-start lg:gap-6">
             <div className="contents lg:block lg:space-y-4 lg:col-span-7">
               {saved && (
-                <div className={PANEL} data-testid="saved-game">
-                  <div className="text-sm font-black text-text-primary">
-                    {saved.here.length === 1 && saved.here[0].name.trim().toLowerCase() === "you"
-                      ? isDesktop
-                        ? "Your game is waiting."
-                        : "Your game is waiting on this phone."
-                      : isDesktop
-                        ? `A game for ${joinNames(saved.here.map((p) => p.name))} is waiting.`
-                        : `A game for ${joinNames(saved.here.map((p) => p.name))} is waiting on this phone.`}
-                  </div>
-                  <div className="mt-3 flex gap-2">
+                <div className="contents lg:block lg:space-y-4" data-testid="saved-game">
+                  <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="carry-on-sticky">
+                    <p className="mb-1.5 text-center text-sm font-bold text-text-primary" data-testid="saved-game-notice">
+                      {saved.here.length === 1 && saved.here[0].name.trim().toLowerCase() === "you"
+                        ? isDesktop
+                          ? "Your game is waiting in this browser."
+                          : "Your game is waiting on this phone."
+                        : isDesktop
+                          ? `A game for ${joinNames(saved.here.map((p) => p.name))} is waiting in this browser.`
+                          : `A game for ${joinNames(saved.here.map((p) => p.name))} is waiting on this phone.`}
+                    </p>
                     <button type="button" className={PRIMARY} onClick={carryOn} data-testid="carry-on">
                       Carry on
                     </button>
-                    <button type="button" className={QUIET} onClick={startOver} data-testid="start-over">
+                  </div>
+                  <div className={PANEL} data-testid="start-over-panel">
+                    <button type="button" className={`${QUIET} w-full`} onClick={startOver} data-testid="start-over">
                       Start over
                     </button>
                   </div>
