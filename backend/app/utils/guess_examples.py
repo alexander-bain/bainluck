@@ -72,6 +72,7 @@ _SPECIFIC_CATEGORY_EMOJI: dict[str, str] = {
     "weather": "⛅",
     "climate": "⛅",
     "meteorology": "⛅",
+    "science": "🔬",
 }
 
 _GENERAL_CATEGORY_EMOJI: dict[str, str] = {
@@ -84,13 +85,13 @@ _GENERAL_CATEGORY_EMOJI: dict[str, str] = {
     "oscars": "🎬",
     "emmys": "🎬",
     "entertainment": "🎬",
-    "economy": "📈",
-    "economics": "📈",
-    "finance": "📈",
-    "macro": "📈",
-    "macroeconomics": "📈",
-    "markets": "📈",
-    "business": "📈",
+    "economy": "📊",
+    "economics": "📊",
+    "finance": "📊",
+    "macro": "📊",
+    "macroeconomics": "📊",
+    "markets": "📊",
+    "business": "📊",
     "election": "🗳️",
     "elections": "🗳️",
     "politics": "🗳️",
@@ -100,8 +101,6 @@ _GENERAL_CATEGORY_EMOJI: dict[str, str] = {
     "technology": "💻",
     "ai": "💻",
     "artificial_intelligence": "💻",
-    "science": "💻",
-    "science_tech": "💻",
 }
 
 
