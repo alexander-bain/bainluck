@@ -1451,6 +1451,8 @@ _NOT_A_TITLE_QUESTION: tuple[str, ...] = (
     "advance to",
     "to make ",
     "undefeated",  # "Pro Football Teams to go Undefeated in their Division" at tier 4
+    "runner-up",  # finishing second is not a stage toward winning the title (#14356)
+    "runner up",
     # Awards that sit at tier 1/2 and printed as the hero: "MLB: NL Platinum Glove
     # Winner" was the Giants' "Championship" (0.3%), "AFC Defensive Player of the
     # Month" the Steelers' "Conference".
@@ -1577,7 +1579,7 @@ def _championship_path_stmt(team_id: int, market_ids: Sequence[int] | None = Non
         [
             FuturesMarket.status == "open",
             FuturesMarket.event_id.is_(None),
-            FuturesMarket.market_tier.in_([1, 2, 4]),
+            FuturesMarket.market_tier.in_([1, 2, 4, 5]),
             ~graded.exists(),
         ]
     )
@@ -1594,7 +1596,55 @@ def _championship_path_stmt(team_id: int, market_ids: Sequence[int] | None = Non
     )
 
 
-_TIER_LABELS = {1: "Championship", 2: "Conference", 4: "Division"}
+_TIER_LABELS = {1: "Championship", 2: "Conference", 4: "Division", 5: "Playoffs"}
+_PATH_STAGE_ORDER: tuple[int, ...] = (1, 2, 4, 5)
+
+_MAKE_PLAYOFFS_STAGE_RE = re.compile(
+    r"\b(?:make|reach)(?:\s+the)?\s+(?:playoffs|postseason)\b",
+    re.IGNORECASE,
+)
+_PRO_CONFERENCE_TITLE_RE = re.compile(
+    r"\b(?:eastern conference|western conference|afc|nfc|american league|national league)\b",
+    re.IGNORECASE,
+)
+_TITLE_WORD_RE = re.compile(r"\b(?:champion|winner|title|pennant)\b", re.IGNORECASE)
+_NON_PATH_FRAGMENTS: tuple[str, ...] = tuple(
+    frag
+    for frag in _NOT_A_TITLE_QUESTION
+    if frag not in ("advance to", "to make ")
+)
+
+
+def _championship_path_stage(
+    market_tier: int | None, market_name: str | None
+) -> int | None:
+    """Map an open futures market to its Championship Path stage tier (#14356).
+
+    Emitted title-first (`1` Championship -> `2` Conference/Pennant -> `4` Division ->
+    `5` Playoffs) so first-N consumers (My Stuff prefix(3), headline fallback) keep
+    seeing Championship first, excluding runner-up, award, qualifier, seed, matchup,
+    Cup, and college-conference-as-tier-1 markets.
+    """
+    name = market_name or ""
+    lowered = name.lower()
+    if any(frag in lowered for frag in _NON_PATH_FRAGMENTS):
+        return None
+    if market_tier in (4, 5) and _MAKE_PLAYOFFS_STAGE_RE.search(name):
+        return 5
+    if market_tier in (1, 2, 5) and (
+        (_PRO_CONFERENCE_TITLE_RE.search(name) and _TITLE_WORD_RE.search(name))
+        or (market_tier == 2 and _answers_its_tier(name))
+    ):
+        return 2
+    if market_tier == 4 and _answers_its_tier(name):
+        return 4
+    if (
+        market_tier == 1
+        and _answers_its_tier(name)
+        and not _is_a_conference_title_at_tier_one(1, name)
+    ):
+        return 1
+    return None
 
 _AMERICAN_LEAGUE = re.compile(r"\b(?:(?i:american league)|AL)\b")
 _NATIONAL_LEAGUE = re.compile(r"\b(?:(?i:national league)|NL)\b")
@@ -1686,7 +1736,7 @@ async def _get_championship_path(
         title_filters = (
             FuturesMarket.status == open_status,
             FuturesMarket.event_id.is_(None),
-            FuturesMarket.market_tier.in_([1, 2, 4]),
+            FuturesMarket.market_tier.in_([1, 2, 4, 5]),
         )
         open_title_ids = list(
             (await db.execute(select(FuturesMarket.id).where(*title_filters))).scalars().all()
@@ -1726,12 +1776,9 @@ async def _get_championship_path(
         if _is_future_season(market.name or "", max_year):
             continue
 
-        # Skip markets whose question is not the one this tier would label them
-        # with (#1752) — a qualification or award market rendered as "Win
-        # Division" / "Win Championship" is a claim the team never made.
-        if not _answers_its_tier(market.name):
-            continue
-        if _is_a_conference_title_at_tier_one(market.market_tier, market.name):
+        # Map each market into its ordered Championship Path stage (#14356).
+        tier = _championship_path_stage(market.market_tier, market.name)
+        if tier is None:
             continue
 
         # #2593: another sport's market linked to this team by city name.
@@ -1759,11 +1806,12 @@ async def _get_championship_path(
         if prob is None:
             continue
 
-        tier = market.market_tier
         tier_candidates.setdefault(tier, []).append((prob, outcome, market))
 
     path = []
-    for tier in sorted(tier_candidates.keys()):
+    for tier in _PATH_STAGE_ORDER:
+        if tier not in tier_candidates:
+            continue
         candidates = tier_candidates[tier]
         tier_market_ids = sorted(
             {m.id for _, _, m in candidates if getattr(m, "id", None) is not None}
