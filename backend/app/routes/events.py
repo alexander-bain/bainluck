@@ -15356,6 +15356,14 @@ async def search_events(
         degraded.append("verified_title")
     deduped_futures = _dedup_verified_title_markets(deduped_futures, _verified_by_id)
     futures_markets = _dedup_verified_title_markets(futures_markets, _verified_by_id)
+    from app.utils.container_member_rendered_percent import (
+        apply_board_member_rendered_percents,
+        load_board_member_rendered_percents,
+    )
+
+    _member_rps_by_market = await load_board_member_rendered_percents(
+        db, (*deduped_futures, *futures_markets)
+    )
     _formatted_by_id = {
         m.id: _format_futures_for_search(
             m, _withheld_by_market.get(m.id), query_terms=expanded,  # #8842
@@ -15363,6 +15371,12 @@ async def search_events(
         )
         for m in (*deduped_futures, *futures_markets)
     }
+    for m in (*deduped_futures, *futures_markets):
+        _member_rps = _member_rps_by_market.get(m.id)
+        if _member_rps:
+            apply_board_member_rendered_percents(
+                _formatted_by_id[m.id].get("top_outcomes") or [], _member_rps
+            )
     # #10298: a Polymarket game listing whose game is on this page says so; the
     # families read the same dicts, so one stamp covers both reader lists.
     for m in (*deduped_futures, *futures_markets):
