@@ -62,7 +62,7 @@
           }
         ],
         "ours": true,
-        "prompt": "Which happens first in the synthetic slate?",
+        "prompt": "Which is more likely?",
         "short": "Comet vs Probe",
         "topic": "Sports"
       },
@@ -122,7 +122,7 @@
           }
         ],
         "ours": true,
-        "prompt": "Which synthetic milestone arrives sooner?",
+        "prompt": "Which is more likely?",
         "short": "Sail vs Coating",
         "topic": "Odd stuff"
       },
@@ -248,7 +248,7 @@
           }
         ],
         "ours": false,
-        "prompt": "Lead synthetic fiction imprint for autumn",
+        "prompt": "Which synthetic fiction imprint is most likely to lead autumn?",
         "short": "Fiction imprint",
         "topic": "Stars"
       },

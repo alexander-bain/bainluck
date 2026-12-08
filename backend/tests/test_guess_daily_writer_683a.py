@@ -597,7 +597,7 @@ def test_count_ladder_middle_bracket_rejected_but_threshold_allowed_683a():
         "kind": "leader",
         "topic": "Odd stuff",
         "emoji": "📱",
-        "prompt": "How many posts does Elon Musk finish with this week?",
+        "prompt": "Which bracket is most likely for Elon Musk posts this week?",
         "short": "Elon post bracket",
         "context": "Counts track public posts across a seven-day window.",
         "market_id": 970001,
@@ -1720,7 +1720,7 @@ async def test_hand_written_day_completes_through_real_evening_task_with_recordi
         }
         for m in range(10, 14)
     ] + [
-        {"kind": "leader", "topic": "Sports" if m == 16 else "Odd stuff", "prompt": f"Which leads race {m}?", "short": f"Leader race {m}", "context": "Alpha, Beta, Gamma, and Delta compete in this yearly ranking.", "emoji": "🏁", "market_id": 930000 + m, "options": [
+        {"kind": "leader", "topic": "Sports" if m == 16 else "Odd stuff", "prompt": f"Which entrant is most likely to win race {m}?", "short": f"Leader race {m}", "context": "Alpha, Beta, Gamma, and Delta compete in this yearly ranking.", "emoji": "🏁", "market_id": 930000 + m, "options": [
             {"outcome_name": "Alpha", "label": "Alpha leads", "short": "Alpha", "emoji": "🥇"},
             {"outcome_name": "Beta", "label": "Beta leads", "short": "Beta", "emoji": "🥈"},
             {"outcome_name": "Gamma", "label": "Gamma leads", "short": "Gamma", "emoji": "🥉"},
