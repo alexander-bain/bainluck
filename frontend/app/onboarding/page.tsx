@@ -116,6 +116,7 @@ export default function OnboardingPage() {
   const [followTeams, setFollowTeams] = useState<SelectedTeam[]>([]);
   const [followSearching, setFollowSearching] = useState(false);
   const [followSearchError, setFollowSearchError] = useState(false);
+  const [followSaveError, setFollowSaveError] = useState<string | null>(null);
 
   // Step 3: Alma maters
   const [schoolQuery, setSchoolQuery] = useState("");
@@ -354,6 +355,7 @@ export default function OnboardingPage() {
   const addFollowTeam = (team: TeamSearchResult) => {
     if (followTeams.some((t) => t.id === team.id)) return;
 
+    setFollowSaveError(null);
     setFollowTeams((prev) => [
       ...prev,
       {
@@ -367,24 +369,21 @@ export default function OnboardingPage() {
     setFollowQuery("");
     setFollowResults([]);
 
-    void Promise.resolve(
-      typeof addFavorite === "function"
-        ? addFavorite(team.id, "follow")
-        : undefined,
-    )
+    void addFavorite(team.id, "follow")
       .then(() => {
         followNote.trigger();
       })
       .catch(() => {
         setFollowTeams((prev) => prev.filter((t) => t.id !== team.id));
+        setFollowSaveError("Could not save that team. Try again.");
       });
   };
 
   const removeFollowTeam = (teamId: number) => {
     const removed = followTeams.find((t) => t.id === teamId);
+    setFollowSaveError(null);
     setFollowTeams((prev) => prev.filter((t) => t.id !== teamId));
-    if (typeof removeFavorite !== "function") return;
-    void Promise.resolve(removeFavorite(teamId, "follow")).catch(() => {
+    void removeFavorite(teamId, "follow").catch(() => {
       if (removed) {
         setFollowTeams((prev) =>
           prev.some((t) => t.id === removed.id) ? prev : [...prev, removed],
@@ -724,6 +723,7 @@ export default function OnboardingPage() {
             onRemove={removeFollowTeam}
             searching={followSearching}
             searchError={followSearchError}
+            followSaveError={followSaveError}
             followNoteVisible={followNote.visible}
             followNoteFading={followNote.fading}
           />
@@ -939,6 +939,7 @@ function StepFollow({
   onRemove,
   searching,
   searchError,
+  followSaveError,
   followNoteVisible,
   followNoteFading,
 }: {
@@ -950,6 +951,7 @@ function StepFollow({
   onRemove: (teamId: number) => void;
   searching: boolean;
   searchError: boolean;
+  followSaveError: string | null;
   followNoteVisible: boolean;
   followNoteFading: boolean;
 }) {
@@ -1045,6 +1047,12 @@ function StepFollow({
             </span>
           ))}
         </div>
+      )}
+
+      {followSaveError && (
+        <p className="text-sm text-text-primary mt-2" role="alert" data-testid="follow-save-error">
+          {followSaveError}
+        </p>
       )}
 
       {selected.length === 0 && (

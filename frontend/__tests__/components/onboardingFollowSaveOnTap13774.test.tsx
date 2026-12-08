@@ -46,10 +46,19 @@ jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush, replace: jest.fn(), prefetch: jest.fn() }),
 }));
 
+let currentUserUid = "fb-test-77";
+
 jest.mock("@/components/AuthProvider", () => ({
   __esModule: true,
   useAuthContext: () => ({
-    user: { id: 77, firebase_uid: "fb-test-77" },
+    user: { id: 77, uid: currentUserUid },
+    isAuthenticated: true,
+    isLoading: false,
+    getToken: jest.fn().mockResolvedValue("test-token"),
+    signInWithGoogle: jest.fn(),
+  }),
+  useOptionalAuthContext: () => ({
+    user: { id: 77, uid: currentUserUid },
     isAuthenticated: true,
     isLoading: false,
     getToken: jest.fn().mockResolvedValue("test-token"),
@@ -163,9 +172,13 @@ describe("#13774 onboarding follow persists immediately on tap", () => {
   let root: Root;
   let persistedFavorites: UserFavoriteItem[];
 
+  let testCounter = 0;
+
   beforeEach(() => {
     jest.clearAllMocks();
     jest.useFakeTimers();
+    testCounter += 1;
+    currentUserUid = `fb-test-77-${testCounter}`;
     try {
       window.localStorage.clear();
     } catch {
@@ -299,7 +312,7 @@ describe("#13774 onboarding follow persists immediately on tap", () => {
     expect(persistedFavorites).toEqual([]);
   });
 
-  it("rolls back the chip and suppresses the Follow note when addFavorite rejects", async () => {
+  it("rolls back the chip, shows an error message, and suppresses the Follow note when addFavorite rejects", async () => {
     mockAddFavorite.mockRejectedValueOnce(new Error("save failed"));
 
     await goToStepFollow();
@@ -308,6 +321,12 @@ describe("#13774 onboarding follow persists immediately on tap", () => {
     expect(mockAddFavorite).toHaveBeenCalledWith(203, "follow");
     expect(host.textContent).not.toContain("Denver Broncos");
     expect(host.textContent).not.toContain(FIRST_FOLLOW_NOTE);
+    expect(host.textContent).toContain("Could not save that team. Try again.");
     expect(persistedFavorites).toEqual([]);
+
+    await searchAndTapTeam(SAMPLE_TEAMS[202]);
+    expect(host.textContent).not.toContain("Could not save that team. Try again.");
+    expect(host.textContent).toContain("Kansas City Chiefs");
+    expect(host.textContent).toContain(FIRST_FOLLOW_NOTE);
   });
 });
