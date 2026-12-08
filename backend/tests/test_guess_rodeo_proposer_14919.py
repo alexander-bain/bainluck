@@ -1612,6 +1612,18 @@ async def test_deactivation_reasons_breakdown_covers_all_six_buckets():
         )
         m_closed.status = "settled"
 
+        # 7. live_or_settling_soon in market loop (resolving inside RODEO_NEXT_RUN_WINDOW)
+        m_soon = _seed_market(
+            sync_db,
+            market_id=8957,
+            name="Match starting very soon",
+            description="Official rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=now + timedelta(minutes=30),
+        )
+        m_soon.volume_24h = 500.0
+
         sync_db.add_all(
             [
                 GuessRodeoCard(
@@ -1691,6 +1703,17 @@ async def test_deactivation_reasons_breakdown_covers_all_six_buckets():
                     active=True,
                     version=1,
                 ),
+                GuessRodeoCard(
+                    id=9957,
+                    market_id=8957,
+                    outcome_id=89571,
+                    topic="Sports",
+                    prompt="Match starts inside next run window",
+                    sub="Official rules.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
             ]
         )
         sync_db.commit()
@@ -1700,18 +1723,149 @@ async def test_deactivation_reasons_breakdown_covers_all_six_buckets():
             now_utc=now,
             client=None,
             max_per_topic=1,
-            market_scan_limit=5,
+            market_scan_limit=6,
         )
 
-        assert res["cards_deactivated"] == 6
+        assert res["cards_deactivated"] == 7
         assert res["cards_deactivated_by_reason"] == {
             "fault": 1,
             "group_or_key_taken": 1,
             "not_scanned": 1,
             "no_dealable_outcome": 1,
+            "live_or_settling_soon": 1,
             "topic_full": 1,
             "market_not_open": 1,
         }
     finally:
+        set_ledger(None)
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_owner_good_switches_off_when_live_or_settling_soon_and_returns_when_window_clears(
+    monkeypatch, tmp_path
+):
+    p_good = "Max Verstappen wins the Monaco Grand Prix"
+    owner_card_ratings = _patch_temp_owner_ratings(monkeypatch, tmp_path, [p_good])
+
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    db, sync_db = _make_session()
+    try:
+        m_good = _seed_market(
+            sync_db,
+            market_id=8961,
+            name="Max Verstappen wins Monaco GP",
+            description="Official race rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=now + timedelta(minutes=30),
+        )
+        m_good.volume_24h = 200.0
+
+        sync_db.add(Sport(id=1, key="soccer_epl", name="EPL", group="Soccer"))
+        ev_soon = Event(
+            id=89620,
+            sport_id=1,
+            external_id="ev-89620",
+            home_team_name="Home FC",
+            away_team_name="Away FC",
+            commence_time=now + timedelta(minutes=15),
+            status="upcoming",
+        )
+        sync_db.add(ev_soon)
+        m_unrated_live = _seed_market(
+            sync_db,
+            market_id=8962,
+            name="Home FC wins EPL title",
+            description="Official league rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=now + timedelta(days=90),
+        )
+        m_unrated_live.event_id = ev_soon.id
+        m_unrated_live.volume_24h = 100.0
+
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9961,
+                    market_id=8961,
+                    outcome_id=89611,
+                    topic="Sports",
+                    prompt=p_good,
+                    sub="Official race rules.",
+                    tags={"subtopic": "f1"},
+                    active=True,
+                    version=3,
+                ),
+                GuessRodeoCard(
+                    id=9962,
+                    market_id=8962,
+                    outcome_id=89621,
+                    topic="Sports",
+                    prompt="Home FC wins EPL title",
+                    sub="Official league rules.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        calls: list[str] = []
+        cli = _fake_client(
+            lambda msg: {
+                "prompt": "Should not run",
+                "sub": "Should not run.",
+                "sub_sources": [{"sentence": 1, "input": "description"}],
+            },
+            db,
+            calls,
+        )
+        res_off = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=cli, max_new_cards=6
+        )
+        assert res_off["llm_calls"] == 0
+        assert calls == []
+        assert res_off["owner_good_kept"] == 0
+        assert res_off["cards_deactivated"] == 2
+        assert res_off["cards_deactivated_by_reason"]["live_or_settling_soon"] == 2
+
+        sync_db.expire_all()
+        row_9961 = sync_db.get(GuessRodeoCard, 9961)
+        assert row_9961 is not None
+        assert row_9961.active is False
+        assert row_9961.prompt == p_good
+        assert row_9961.sub == "Official race rules."
+        assert row_9961.tags == {"subtopic": "f1"}
+        assert row_9961.version == 3
+        assert sync_db.get(GuessRodeoCard, 9962).active is False
+
+        # Once the market leaves RODEO_NEXT_RUN_WINDOW, the owner-good card comes back on untouched.
+        m_good_reloaded = sync_db.get(FuturesMarket, 8961)
+        m_good_reloaded.resolution_date = now + timedelta(days=30)
+        sync_db.commit()
+
+        res_back = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=cli, max_new_cards=6
+        )
+        assert res_back["llm_calls"] == 0
+        assert calls == []
+        assert res_back["owner_good_kept"] == 1
+        assert res_back["owner_good_reactivated"] == 1
+        assert res_back["cards_reactivated"] == 1
+
+        sync_db.expire_all()
+        row_9961_back = sync_db.get(GuessRodeoCard, 9961)
+        assert row_9961_back is not None
+        assert row_9961_back.active is True
+        assert row_9961_back.prompt == p_good
+        assert row_9961_back.sub == "Official race rules."
+        assert row_9961_back.tags == {"subtopic": "f1"}
+        assert row_9961_back.version == 3
+    finally:
+        owner_card_ratings.load_owner_card_ratings_map.cache_clear()
         set_ledger(None)
         sync_db.close()
