@@ -102,7 +102,7 @@ function ChanceReveal({ card, slots }: { card: ChanceCard; slots: RevealSlot[] }
       <div className="text-center">
         <div className="text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>
         <div className="text-5xl font-black tabular-nums text-text-primary" data-testid="world-number">
-          {card.answer}%
+          {card.answer}% chance
         </div>
       </div>
       <Track
@@ -178,13 +178,15 @@ function DuoReveal({ card, slots }: { card: DuoCard; slots: RevealSlot[] }) {
       <div className="text-center text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>
       {card.parts.map((part, i) => (
         <div key={part.label} className="rounded-2xl border-2 border-surface-border bg-surface-card px-1 pb-2 pt-3">
-          <div className="flex items-center gap-2 px-2">
-            <span className="text-2xl" aria-hidden="true">
-              {part.emoji}
-            </span>
-            <span className="min-w-0 flex-1 text-sm font-bold leading-snug text-text-primary">{part.label}</span>
-            <span className="shrink-0 text-3xl font-black tabular-nums text-text-primary" data-testid={`world-number-${i + 1}`}>
-              {part.answer}%
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2">
+            <div className="flex min-w-[140px] flex-1 items-center gap-2">
+              <span className="text-2xl shrink-0" aria-hidden="true">
+                {part.emoji}
+              </span>
+              <span className="min-w-0 flex-1 text-sm font-bold leading-snug text-text-primary">{part.label}</span>
+            </div>
+            <span className="max-w-full text-3xl font-black leading-tight tabular-nums text-text-primary" data-testid={`world-number-${i + 1}`}>
+              {part.answer}% chance
             </span>
           </div>
           <Track
@@ -228,17 +230,23 @@ function ChoiceRows({ rows, right, slots }: { rows: ChoiceRow[]; right: number; 
             data-right={won ? "yes" : undefined}
             className={`rounded-2xl border-2 bg-surface-card px-3 py-2 ${won ? "border-text-primary" : "border-surface-border"}`}
           >
-            <div className="flex items-center gap-2">
-              {row.emoji && (
-                <span className="text-xl" aria-hidden="true">
-                  {row.emoji}
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <div className="flex min-w-[150px] flex-1 items-center gap-2">
+                {row.emoji && (
+                  <span className="text-xl shrink-0" aria-hidden="true">
+                    {row.emoji}
+                  </span>
+                )}
+                <span className={`min-w-0 flex-1 text-sm leading-snug text-text-primary ${won ? "font-black" : "font-semibold"}`}>
+                  {row.label}
+                  {won && <span className="ml-1.5 whitespace-nowrap text-sm font-black text-text-primary">✓ right</span>}
+                </span>
+              </div>
+              {row.percent !== null && (
+                <span className="max-w-full text-base font-black tabular-nums text-text-primary">
+                  {row.percent}% chance
                 </span>
               )}
-              <span className={`min-w-0 flex-1 text-sm leading-snug text-text-primary ${won ? "font-black" : "font-semibold"}`}>
-                {row.label}
-                {won && <span className="ml-1.5 whitespace-nowrap text-sm font-black text-text-primary">✓ right</span>}
-              </span>
-              {row.percent !== null && <span className="shrink-0 text-base font-black tabular-nums text-text-primary">{row.percent}%</span>}
             </div>
             {row.percent !== null && (
               <span className="mt-1 block h-2 overflow-hidden rounded-full bg-surface-elevated" aria-hidden="true">
@@ -273,7 +281,7 @@ function WorldNumber({ percent }: { percent: number }) {
     <div className="text-center">
       <div className="text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>
       <div className="text-5xl font-black tabular-nums text-text-primary" data-testid="world-number">
-        {percent}%
+        {percent}% chance
       </div>
     </div>
   );
