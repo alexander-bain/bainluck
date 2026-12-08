@@ -45,6 +45,13 @@ class TestTitleImpliedStale:
             f"{title} on February 2", "tennis", now, resolution_date=upcoming
         ) == "stale_explicit_title_date"
 
+    def test_yearless_recurring_title_with_a_settlement_delay_is_stale(self):
+        now = datetime(2026, 2, 9, tzinfo=timezone.utc)
+        deadline = datetime(2026, 2, 19, tzinfo=timezone.utc)
+        assert is_title_implied_stale(
+            "Australian Open men's winner", "tennis", now, resolution_date=deadline
+        ) == "stale_recurring_event_calendar"
+
     def test_recurring_event_past_is_stale(self):
         # Eurovision ends May 31 (grace 0); on June 11 it is over.
         assert is_title_implied_stale("Eurovision Winner 2026?", "entertainment", NOW) == (

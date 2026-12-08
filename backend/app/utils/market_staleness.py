@@ -146,6 +146,7 @@ _RECURRING_MARKET_EVENT_END_RULES: tuple[
 PROBABILITY_EXTREME_LOW = 0.02
 PROBABILITY_EXTREME_HIGH = 0.98
 _TITLE_YEAR_RE = re.compile(r"\b20\d{2}\b")
+_RECURRING_EDITION_DEADLINE_GAP = timedelta(days=90)
 
 
 def _implied_year_from_market_name(market_name: str, now: datetime) -> int:
@@ -256,10 +257,14 @@ def is_title_implied_stale(
     if now <= implied_end + timedelta(days=grace_days):
         return None
     if reason == "recurring_event_calendar" and not _TITLE_YEAR_RE.search(market_name or ""):
-        # A future deadline is stronger evidence than the default calendar
-        # year when the title gives no edition of its own.
+        # A deadline near the implied end can be this edition's settlement
+        # window. A much later future deadline is evidence of a later edition.
         deadline = _as_utc(resolution_date)
-        if deadline is not None and deadline > now:
+        if (
+            deadline is not None
+            and deadline > now
+            and deadline - implied_end > _RECURRING_EDITION_DEADLINE_GAP
+        ):
             return None
     return f"stale_{reason}"
 
