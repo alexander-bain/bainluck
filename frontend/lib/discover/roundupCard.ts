@@ -16,6 +16,7 @@
  *   not old (the product never calls a price it cannot date stale).
  */
 import { probabilityParts, type ProbabilityParts } from "@/lib/probabilityDisplay";
+import { verifiedFilmPosterUrl, type FilmPosterArt } from "@/lib/discover/filmPosterArt";
 import { FUTURES_STALE_AFTER_MS, SOURCE_STALE_AFTER_MS, oldestSourceStamp, sourceIsStale } from "@/lib/sourceAge";
 import type { FeedRoundupContract } from "@/lib/types";
 
@@ -49,6 +50,8 @@ export interface RoundupRowModel {
   observedAt: string | null;
   /** This row carries its own age mark (the "some rows old" state). */
   rowMark: boolean;
+  /** Vetted TMDB poster art attached by server (#15079, #15083). */
+  posterArt?: FilmPosterArt | null;
 }
 
 export interface RoundupCardModel {
@@ -202,6 +205,8 @@ export function buildRoundupCardModel(
     const splitParts = label.includes(" · ") ? label.split(" · ", 2) : null;
     const opponentLabel = text(row.opponent_label) || (splitParts ? splitParts[0].trim() : null);
     const dateLabel = text(row.date_label) || (splitParts ? splitParts[1].trim() : null);
+    const rawPosterArt = row.box_office_card?.art ?? row.art ?? null;
+    const posterArt = verifiedFilmPosterUrl(rawPosterArt) ? rawPosterArt : null;
     return {
       marketId: rowId,
       kind,
@@ -215,6 +220,7 @@ export function buildRoundupCardModel(
       secondary,
       observedAt: stamps[i],
       rowMark: !allOld && stale[i],
+      posterArt,
     };
   });
 
