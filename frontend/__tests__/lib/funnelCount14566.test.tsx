@@ -375,4 +375,62 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
       expect(Object.keys(item).sort()).toEqual(["app_version", "campaign", "count", "day_pt", "door", "step"]);
     }
   });
+
+  it("supports Call 242 campaigns (test, invite, m01..m40) and persists first campaign across return visits (#15210)", async () => {
+    const fetchMock = global.fetch as jest.Mock;
+
+    for (const valid of ["test", "invite", "m01", "m40"]) {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      _resetFunnelQueueForTest();
+      fetchMock.mockClear();
+      window.history.replaceState({}, "", `/guess?c=${valid}&utm_campaign=game`);
+      expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-03T20:00:00Z") })).toBe(true);
+      await flushFunnelCounts();
+      const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+      expect(body.campaign).toBe(valid);
+    }
+
+    for (const invalid of ["m00", "m41", "m1"]) {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+      _resetFunnelQueueForTest();
+      fetchMock.mockClear();
+      window.history.replaceState({}, "", `/guess?c=${invalid}`);
+      expect(recordFunnelStep("G", "arrived", { now: new Date("2026-12-03T20:00:00Z") })).toBe(true);
+      await flushFunnelCounts();
+      const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+      expect(body.campaign).toBe("none");
+    }
+
+    // Gap 2: return visit in a fresh session with no ?c= keeps the first campaign on device.
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    _resetFunnelQueueForTest();
+    fetchMock.mockClear();
+
+    const day1 = new Date("2026-12-03T20:00:00Z");
+    const day2 = new Date("2026-12-04T20:00:00Z");
+    window.history.replaceState({}, "", "/guess?c=m07");
+    checkAndRecordFunnelReturn("G", day1);
+    expect(recordFunnelStep("G", "all_fifteen_finished", { now: day1 })).toBe(true);
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_617a_first_campaign")).toBe("m07");
+
+    // Simulate new browser session arriving cleanly without ?c=
+    window.sessionStorage.clear();
+    window.history.replaceState({}, "", "/guess");
+    fetchMock.mockClear();
+    checkAndRecordFunnelReturn("G", day2);
+    await flushFunnelCounts();
+    const day2Items = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)).items as {
+      step: string;
+      campaign: string;
+    }[];
+    expect(day2Items.map((i) => [i.step, i.campaign])).toEqual([
+      ["opened_next_day", "m07"],
+      ["back_after_all_fifteen_finished", "m07"],
+      ["opened_within_week", "m07"],
+    ]);
+  });
 });

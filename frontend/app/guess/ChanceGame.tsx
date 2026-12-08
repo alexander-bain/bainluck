@@ -2928,6 +2928,7 @@ export default function ChanceGame({
       contentType: "game",
       itemId: pack.id,
       params: {
+        c: "invite",
         group: !isLegacyPack && groupCode ? groupCode : undefined,
         day: !isLegacyPack && groupCode ? pack.id : undefined,
         n: shareSenderName,

@@ -22,6 +22,7 @@ export async function generateMetadata({ searchParams }: GuessSharePageProps): P
     rawUtmCampaign: params.utm_campaign,
     rawContentType: params.content_type,
     rawItemId: params.item_id,
+    rawC: params.c,
   });
 }
 

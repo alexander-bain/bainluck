@@ -245,7 +245,7 @@ describe("#14729 rows 10 and 11 — phone share sheet (652: A) and pre-card-1 be
     expect(nativeShare).toHaveBeenCalledTimes(1);
     const arg = nativeShare.mock.calls[0]?.[0] ?? {};
     expect(arg.url).toBe(
-      "https://www.bainluck.com/guess?utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-04",
+      "https://www.bainluck.com/guess?c=invite&utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-04",
     );
     expect(arg.text).toBe("Think you can beat Pure Luck today?");
     expect(arg.text).not.toContain("http");
@@ -258,7 +258,7 @@ describe("#14729 rows 10 and 11 — phone share sheet (652: A) and pre-card-1 be
     });
     await flushUi();
     expect(clipboardWrite).toHaveBeenCalledWith(
-      "https://www.bainluck.com/guess?utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-04",
+      "https://www.bainluck.com/guess?c=invite&utm_source=share&utm_medium=web&utm_campaign=game&content_type=game&item_id=2026-12-04",
     );
     expect(copyBtn?.textContent).toBe("Link copied");
   });
