@@ -248,7 +248,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
               />
               <div className="flex justify-between text-sm font-semibold text-text-secondary">
                 <span>1%</span>
-                <span>50% coin flip</span>
+                <span>50% even chance</span>
                 <span>99%</span>
               </div>
               <button type="button" className={PRIMARY} onClick={lock} data-testid="rodeo-lock">

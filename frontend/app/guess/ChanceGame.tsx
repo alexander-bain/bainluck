@@ -113,6 +113,7 @@ import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "./FirstScreenHer
 export const GAME_STICKY_CTA_CLASS =
   "sticky bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+8px)] z-40 mt-3 md:bottom-4";
 import CardRatingBar from "./CardRatingBar";
+import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
 import {
@@ -325,6 +326,7 @@ interface BoardRow {
   points: number;
   chance: number | null;
   dot: string;
+  pureLuckPose?: PureLuckPose;
   /** True for the player whose guess this is, when several people share the phone. */
   turn: boolean;
 }
@@ -443,7 +445,11 @@ function Board({
           <>
             <span className="flex w-full items-center justify-between gap-1.5">
               <span className="flex min-w-0 items-center gap-1.5">
-                <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
+                {row.pureLuckPose ? (
+                  <PureLuckFace pose={row.pureLuckPose} size={22} />
+                ) : (
+                  <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
+                )}
                 <span className="truncate text-sm font-bold text-text-primary">{row.name}</span>
               </span>
               <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
@@ -456,7 +462,11 @@ function Board({
           </>
         ) : (
           <>
-            <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
+            {row.pureLuckPose ? (
+              <PureLuckFace pose={row.pureLuckPose} size={22} />
+            ) : (
+              <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
+            )}
             <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
             <span className="text-sm font-black tabular-nums text-text-primary">{row.points}</span>
             {row.chance !== null && (
@@ -862,7 +872,11 @@ function StepTable({
               >
               <td className="py-1.5 pr-1">
                 <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                  <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
+                  {row.name === COIN_NAME ? (
+                    <PureLuckFace pose="idle" size={22} />
+                  ) : (
+                    <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
+                  )}
                   <span className="min-w-0 break-words text-xs min-[390px]:text-sm font-bold leading-tight text-text-primary">
                     {row.name}
                   </span>
@@ -1253,9 +1267,10 @@ function PublicBoardPanel({
                           </span>
                           <span
                             data-testid="public-board-pure-luck-pill"
-                            className="shrink-0 rounded-full border border-surface-border bg-surface-card px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-text-secondary"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-surface-border bg-surface-card py-0.5 pl-1 pr-2 text-xs font-bold uppercase tracking-wide text-text-secondary"
                           >
-                            Random
+                            <PureLuckFace pose="idle" size={22} />
+                            <span>Random</span>
                           </span>
                         </span>
                       </td>
@@ -1977,14 +1992,27 @@ export default function ChanceGame({
 
   const rows: BoardRow[] = useMemo(() => {
     const chanceOf = new Map(board.map((entry, i) => [entry.name, chances[i]]));
-    return standings(pack, board, done).map((s) => ({
-      name: s.entry.name,
-      points: s.points,
-      chance: board.length > 1 && done < total ? (chanceOf.get(s.entry.name) ?? null) : null,
-      dot: s.entry.from === "house" ? HOUSE_DOT : dotOf(s.entry.name),
-      turn: game.phase === "play" && game.here.length > 1 && game.here[game.turn]?.name === s.entry.name,
-    }));
-  }, [pack, board, chances, done, dotOf, total, game.phase, game.here, game.turn]);
+    return standings(pack, board, done).map((s) => {
+      const pureLuckPose: PureLuckPose | undefined =
+        s.entry.from === "house"
+          ? game.phase === "play"
+            ? "picking"
+            : game.phase === "reveal"
+              ? cardMarkOutcome(card, s.entry.guesses[game.index] ?? null) === "right"
+                ? "right"
+                : "wrong"
+              : "idle"
+          : undefined;
+      return {
+        name: s.entry.name,
+        points: s.points,
+        chance: board.length > 1 && done < total ? (chanceOf.get(s.entry.name) ?? null) : null,
+        dot: s.entry.from === "house" ? HOUSE_DOT : dotOf(s.entry.name),
+        pureLuckPose,
+        turn: game.phase === "play" && game.here.length > 1 && game.here[game.turn]?.name === s.entry.name,
+      };
+    });
+  }, [pack, board, chances, done, dotOf, total, game.phase, game.here, game.turn, card, game.index]);
 
   // Every player's score step by step, in the order of the board.
   const stepRows: StepRow[] = useMemo(() => {
@@ -3237,9 +3265,9 @@ export default function ChanceGame({
                 {FULL_POINTS} for dead on, and less the further off you are.
               </span>
             </li>
-            <li className="flex gap-2 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
-              <span aria-hidden="true">🪙</span>
-              <span>Pure Luck plays too. It flips a coin for every tap and leaves every slider in the middle. Beat it.</span>
+            <li className="flex items-start gap-2 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
+              <PureLuckFace pose="idle" size={24} />
+              <span>Pure Luck plays too. It picks at random on every card. Beat it.</span>
             </li>
             <li className="flex gap-2 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
               <span aria-hidden="true">🔗</span>
@@ -3363,10 +3391,11 @@ export default function ChanceGame({
                 </p>
               )}
               <p
-                className="text-sm font-normal text-text-primary"
+                className="flex items-center gap-2 text-sm font-normal text-text-primary"
                 data-testid="pure-luck-intro"
               >
-                You&apos;re up against Pure Luck, which guesses at random. Beat it.
+                <PureLuckFace pose="idle" size={24} />
+                <span>You&apos;re up against Pure Luck, which picks at random. Beat it.</span>
               </p>
             </div>
           )}
@@ -3418,12 +3447,18 @@ export default function ChanceGame({
   if (game.phase === "reveal") {
     const slots: RevealSlot[] = board
       .filter((entry) => entry.guesses[game.index] !== null)
-      .map((entry) => ({
+      .map((entry): RevealSlot => ({
         name: entry.name,
         guess: entry.guesses[game.index] as number,
         points: pointsFor(card, entry.guesses[game.index]),
         dot: entry.from === "house" ? HOUSE_DOT : dotOf(entry.name),
         house: entry.from === "house",
+        pureLuckPose:
+          entry.from === "house"
+            ? cardMarkOutcome(card, entry.guesses[game.index] ?? null) === "right"
+              ? "right"
+              : "wrong"
+            : undefined,
       }))
       .sort((a, b) => b.points - a.points);
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
@@ -3847,9 +3882,18 @@ export default function ChanceGame({
             <div className="text-center">
               {!boardLeaderAhead && (
                 <>
-                  <div className="text-5xl" aria-hidden="true">
-                    {winners.includes(COIN_NAME) ? "🪙" : "🏆"}
-                  </div>
+                  {winners.includes(COIN_NAME) ? (
+                    <div className="flex justify-center">
+                      <PureLuckFace
+                        pose={winners.length === 1 && winners[0] === COIN_NAME ? "right" : "idle"}
+                        size={56}
+                      />
+                    </div>
+                  ) : (
+                    <div className="text-5xl" aria-hidden="true">
+                      🏆
+                    </div>
+                  )}
                   <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
                     {winners.length === 1 && winners[0] === COIN_NAME
                       ? "Pure Luck wins. Ouch."

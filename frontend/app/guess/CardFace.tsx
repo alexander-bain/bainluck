@@ -234,7 +234,7 @@ function PercentScale() {
   return (
     <div className="flex justify-between text-sm font-semibold text-text-secondary">
       <span>0% never</span>
-      <span>50% coin flip</span>
+      <span>50% even chance</span>
       <span>100% certain</span>
     </div>
   );

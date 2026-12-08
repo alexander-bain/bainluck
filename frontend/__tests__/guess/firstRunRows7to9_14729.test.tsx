@@ -225,7 +225,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     expect(host.textContent).not.toContain("🎲");
     expect(walk(host).some((n) => n.tagName?.toLowerCase() === "svg" || n.tagName?.toLowerCase() === "img")).toBe(true);
     expect(host.textContent).toContain(
-      "Pure Luck plays too. It flips a coin for every tap and leaves every slider in the middle. Beat it.",
+      "Pure Luck plays too. It picks at random on every card. Beat it.",
     );
 
     expect(COIN_NAME).toBe("Pure Luck");
