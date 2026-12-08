@@ -762,6 +762,7 @@ struct LabelerDailyReminderCard14562: View {
     var titleWeight: Font.Weight = .semibold
     var subtitleFont: Font = .caption
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isUpdatingReminder = false
 
     var body: some View {
@@ -775,6 +776,7 @@ struct LabelerDailyReminderCard14562: View {
                         Text("Daily labeling reminder")
                             .font(.subheadline.weight(titleWeight))
                             .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(LabelerDailyReminder14562.toggleSubtitle(
                             hour: reminderTime.hour,
                             minute: reminderTime.minute
@@ -789,15 +791,34 @@ struct LabelerDailyReminderCard14562: View {
 
                 if reminderEnabled {
                     Divider()
-                    DatePicker(
-                        "Reminder time",
-                        selection: reminderTimeBinding,
-                        displayedComponents: .hourAndMinute
-                    )
-                    .datePickerStyle(.compact)
-                    .font(.subheadline)
-                    .disabled(isUpdatingReminder)
-                    .accessibilityIdentifier("daily-labeling-reminder-time-picker-14562")
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Reminder time")
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            DatePicker(
+                                "Reminder time",
+                                selection: reminderTimeBinding,
+                                displayedComponents: .hourAndMinute
+                            )
+                            .labelsHidden()
+                            .datePickerStyle(.compact)
+                            .disabled(isUpdatingReminder)
+                            .accessibilityLabel("Reminder time")
+                            .accessibilityIdentifier("daily-labeling-reminder-time-picker-14562")
+                        }
+                    } else {
+                        DatePicker(
+                            "Reminder time",
+                            selection: reminderTimeBinding,
+                            displayedComponents: .hourAndMinute
+                        )
+                        .datePickerStyle(.compact)
+                        .font(.subheadline)
+                        .disabled(isUpdatingReminder)
+                        .accessibilityIdentifier("daily-labeling-reminder-time-picker-14562")
+                    }
                 }
             }
             .padding(cardPadding)
