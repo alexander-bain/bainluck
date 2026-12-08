@@ -5674,7 +5674,7 @@ async def produce_container_machinery(
                     repaired_ev, repaired_ev_hit = repair_lopsided_group(
                         in_band_items[:max_items],
                         fallback_pool=in_band_items[max_items:],
-                        traits=("league", "team"),
+                        traits=("league",),
                         min_members=min(2, min_items),
                         target_count=max_items,
                         id_fn=lambda it: it["event_id"],
@@ -5691,7 +5691,7 @@ async def produce_container_machinery(
                     repaired_ev, repaired_ev_hit = repair_lopsided_group(
                         ev_items[:max_items],
                         fallback_pool=ev_items[max_items:],
-                        traits=("league", "team"),
+                        traits=("league",),
                         min_members=min(2, min_items),
                         target_count=max_items,
                         id_fn=lambda it: it["event_id"],
@@ -5711,7 +5711,7 @@ async def produce_container_machinery(
                 repaired_ev, repaired_ev_hit = repair_lopsided_group(
                     ev_items[:max_items],
                     fallback_pool=ev_items[max_items:],
-                    traits=("league", "team"),
+                    traits=("league",),
                     min_members=min(2, min_items),
                     target_count=max_items,
                     id_fn=lambda it: it["event_id"],

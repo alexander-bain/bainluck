@@ -238,14 +238,14 @@ def test_core_guard_catches_alex_examples_and_preserves_balanced_and_all_same():
 
 def test_window_events_closest_guards_team_trait_both_ways():
     w_start, w_end = sports_day_window(NOW)
-    # Multi-day NBA slate: 2 Lakers games + 1 Celtics vs Knicks -> narrows to Lakers & names Lakers
-    lopsided = [
+    # Call 228: a game row has two teams, so 3 NBA games with 2 Lakers games stay intact (3 rows).
+    same_league_schedule = [
         _game(901, "Los Angeles Lakers", "Phoenix Suns", "basketball_nba", 0.52, commence_time="2025-11-14T00:00:00+00:00"),
         _game(902, "Los Angeles Lakers", "Denver Nuggets", "basketball_nba", 0.54, commence_time="2025-11-14T03:00:00+00:00"),
         _game(903, "Boston Celtics", "New York Knicks", "basketball_nba", 0.56, commence_time="2025-11-14T01:00:00+00:00"),
     ]
-    res = select_closest_window_events(
-        lopsided,
+    res_same_league = select_closest_window_events(
+        same_league_schedule,
         now=NOW,
         window_start=w_start,
         window_end=w_end,
@@ -253,13 +253,32 @@ def test_window_events_closest_guards_team_trait_both_ways():
         minimum=3,
         footer_template="The 3 closest of {n} games tonight",
     )
-    assert isinstance(res, RoundupMembers)
-    assert [m["id"] for m in res.members] == [902, 901]
-    assert "Lakers" in (res.title or "")
+    assert isinstance(res_same_league, RoundupMembers)
+    assert len(res_same_league.members) == 3
+    assert "Lakers" not in (res_same_league.title or "")
 
-    # 2 Lakers + 2 Celtics (2+2) -> stays intact with all 4
-    balanced = lopsided + [
-        _game(904, "Boston Celtics", "Miami Heat", "basketball_nba", 0.58, commence_time="2025-11-14T02:00:00+00:00"),
+    # Lopsided league (2 NBA + 1 NHL) -> narrows to the 2 NBA games and names NBA.
+    lopsided_league = [
+        _game(901, "Los Angeles Lakers", "Phoenix Suns", "basketball_nba", 0.52, commence_time="2025-11-14T00:00:00+00:00"),
+        _game(902, "Boston Celtics", "Denver Nuggets", "basketball_nba", 0.54, commence_time="2025-11-14T03:00:00+00:00"),
+        _game(905, "Seattle Kraken", "Anaheim Ducks", "icehockey_nhl", 0.56, commence_time="2025-11-14T01:00:00+00:00"),
+    ]
+    res_league = select_closest_window_events(
+        lopsided_league,
+        now=NOW,
+        window_start=w_start,
+        window_end=w_end,
+        count=3,
+        minimum=3,
+        footer_template="The 3 closest of {n} games tonight",
+    )
+    assert isinstance(res_league, RoundupMembers)
+    assert [m["id"] for m in res_league.members] == [902, 901]
+    assert "NBA" in (res_league.title or "")
+
+    # 2 NBA + 2 NHL (2+2) -> stays intact with all 4.
+    balanced = lopsided_league + [
+        _game(906, "Winnipeg Jets", "Utah Mammoth", "icehockey_nhl", 0.58, commence_time="2025-11-14T02:00:00+00:00"),
     ]
     res_bal = select_closest_window_events(
         balanced,
@@ -766,7 +785,7 @@ def test_call_217_does_not_misclassify_leading_outcome_or_shorthand_person():
 
 
 @pytest.mark.asyncio
-async def test_container_machinery_events_narrowing_keeps_two_team_slate_when_min_items_is_three():
+async def test_container_machinery_events_schedule_keeps_three_games_when_team_repeats_call_228():
     defn = {
         "slug": "machinery-college-basketball-slate",
         "name": "College Basketball Slate",
@@ -803,5 +822,5 @@ async def test_container_machinery_events_narrowing_keeps_two_team_slate_when_mi
     ]
     res = await produce_container_machinery({"events": events, "markets": []}, defn, now=NOW)
     assert isinstance(res, RoundupMembers)
-    assert len(res.members) == 2
-    assert "Duke Blue Devils" in res.sections[0]["title"] or "Florida Gators" in res.sections[0]["title"]
+    assert [m["id"] for m in res.members] == [9201, 9202, 9203]
+    assert res.sections[0]["title"] == "Upcoming Matchups"

@@ -257,7 +257,7 @@ def select_window_events_upsets(
     repaired_upsets, repaired_hit = repair_lopsided_group(
         candidates[:max_rows],
         fallback_pool=candidates[max_rows:],
-        traits=("league", "team"),
+        traits=("league",),
         min_members=max(2, int(min_members)),
         target_count=max_rows,
         id_fn=lambda c: c.event_id,

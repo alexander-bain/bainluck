@@ -417,7 +417,7 @@ def select_closest_window_events(
     repaired, repaired_hit = repair_lopsided_group(
         ranked[: int(count)],
         fallback_pool=ranked[int(count) :],
-        traits=("league", "team"),
+        traits=("league",),
         min_members=2,
         target_count=int(count),
         id_fn=lambda g: g.event_id,
