@@ -2,6 +2,11 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+const mockCaptureMessage = jest.fn();
+jest.mock("@sentry/nextjs", () => ({
+  captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
+}));
+
 import CardRatingBar from "@/app/guess/CardRatingBar";
 import { loadCardDownReason, loadCardVote } from "@/lib/guess/api";
 import {
@@ -29,6 +34,7 @@ describe("#15131 failed card rating does not show Thanks and retries boundedly",
 
   beforeEach(() => {
     window.localStorage.clear();
+    mockCaptureMessage.mockReset();
     host = document.createElement("div");
     document.body.appendChild(host);
   });
@@ -125,9 +131,11 @@ describe("#15131 failed card rating does not show Thanks and retries boundedly",
     expect(sentPayloads).toHaveLength(2);
   });
 
-  it("stops retrying after MAX_RATING_RETRY_ATTEMPTS failures and logs dropped count", async () => {
+  it("stops retrying after MAX_RATING_RETRY_ATTEMPTS failures, logs dropped count, and reports to Sentry once per day", async () => {
     const day = "2025-11-15";
     const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const prevDsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
+    process.env.NEXT_PUBLIC_SENTRY_DSN = "https://examplePublicKey@o0.ingest.sentry.io/0";
     let postCount = 0;
 
     globalThis.fetch = jest.fn(async () => {
@@ -140,13 +148,35 @@ describe("#15131 failed card rating does not show Thanks and retries boundedly",
       for (let i = 0; i < MAX_RATING_RETRY_ATTEMPTS + 2; i += 1) {
         await flushPendingCardRatings(day);
       }
+      await flushUi();
 
       expect(postCount).toBe(MAX_RATING_RETRY_ATTEMPTS);
       expect(getUnsavedCardRatingDropCount(day)).toBe(1);
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(String(warnSpy.mock.calls[0]?.[0] ?? "")).toContain("dropped=1");
+      expect(mockCaptureMessage).toHaveBeenCalledTimes(1);
+      expect(mockCaptureMessage).toHaveBeenCalledWith(
+        "[guess] card rating never saved (dropped=1, day=2025-11-15)",
+        expect.objectContaining({ level: "warning", extra: { dropped: 1, day: "2025-11-15" } }),
+      );
+
+      // A second dropped rating on the same browser & day increments the local drop log, but does not re-report to Sentry.
+      enqueueFailedCardRating({ day, cardId: "f-drop-2", target: "card", vote: "up" });
+      for (let i = 0; i < MAX_RATING_RETRY_ATTEMPTS; i += 1) {
+        await flushPendingCardRatings(day);
+      }
+      await flushUi();
+
+      expect(getUnsavedCardRatingDropCount(day)).toBe(2);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      expect(mockCaptureMessage).toHaveBeenCalledTimes(1);
     } finally {
       warnSpy.mockRestore();
+      if (prevDsn === undefined) {
+        delete process.env.NEXT_PUBLIC_SENTRY_DSN;
+      } else {
+        process.env.NEXT_PUBLIC_SENTRY_DSN = prevDsn;
+      }
     }
   });
 

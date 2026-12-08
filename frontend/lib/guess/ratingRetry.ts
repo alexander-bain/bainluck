@@ -13,6 +13,7 @@ export const MAX_RATING_RETRY_ATTEMPTS = 3;
 
 const RETRY_QUEUE_STORAGE_KEY = "bainluck_guess_rating_retry_v1";
 const DROPPED_COUNT_STORAGE_KEY = "bainluck_guess_rating_dropped_v1";
+const DROPPED_REPORTED_STORAGE_KEY = "bainluck_guess_rating_dropped_reported_v1";
 
 export interface FailedCardRatingItem {
   day: string;
@@ -108,6 +109,40 @@ function incrementDroppedCount(day: string, delta: number): number {
   return next;
 }
 
+function hasReportedDropToday(day: string): boolean {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return false;
+    return window.localStorage.getItem(DROPPED_REPORTED_STORAGE_KEY) === day;
+  } catch {
+    return false;
+  }
+}
+
+function markDropReportedToday(day: string): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(DROPPED_REPORTED_STORAGE_KEY, day);
+    }
+  } catch {
+    // Ignore private-browsing storage errors cleanly.
+  }
+}
+
+function reportDroppedRatingsOncePerDay(message: string, totalDropped: number, day: string): void {
+  if (hasReportedDropToday(day)) return;
+  markDropReportedToday(day);
+  if (!process.env.NEXT_PUBLIC_SENTRY_DSN) return;
+  void import("@sentry/nextjs")
+    .then((Sentry) => {
+      Sentry.captureMessage(message, {
+        level: "warning",
+        tags: { feature: "guess_card_rating", day },
+        extra: { dropped: totalDropped, day },
+      });
+    })
+    .catch(() => {});
+}
+
 export function getUnsavedCardRatingDropCount(day: string): number {
   return readDroppedCount(day);
 }
@@ -187,7 +222,9 @@ export function flushPendingCardRatings(day: string): Promise<void> {
     writeQueue(remaining);
     if (droppedThisPass > 0) {
       const totalDropped = incrementDroppedCount(day, droppedThisPass);
-      console.warn(`[guess] card rating never saved (dropped=${totalDropped}, day=${day})`);
+      const message = `[guess] card rating never saved (dropped=${totalDropped}, day=${day})`;
+      console.warn(message);
+      reportDroppedRatingsOncePerDay(message, totalDropped, day);
     }
   })();
 
