@@ -8,8 +8,8 @@ export const FIRST_TAP_NOTE_COPY: Record<FirstTapKind, string> = {
   pin: FIRST_PIN_NOTE,
 };
 
-export const FIRST_TAP_FADE_MS = 3000;
-export const FIRST_TAP_HIDE_MS = 3500;
+export const FIRST_TAP_FADE_MS = 5000;
+export const FIRST_TAP_HIDE_MS = 5500;
 
 const memorySeenKeys = new Set<string>();
 

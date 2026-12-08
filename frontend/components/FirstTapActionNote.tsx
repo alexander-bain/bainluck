@@ -13,6 +13,7 @@ const useResolvedAuth =
     : typeof AuthProviderModule.useAuthContext === "function"
       ? AuthProviderModule.useAuthContext
       : () => null;
+import { isMomentDismissed } from "@/lib/accountPitchMoments";
 import {
   claimFirstTapNote,
   FIRST_TAP_FADE_MS,
@@ -46,6 +47,17 @@ export function useFirstTapNote(kind: FirstTapKind) {
 
   const trigger = useCallback(() => {
     if (!claimFirstTapNote(kind, userId)) return false;
+    // Signed-out first pin opens #14536's sheet carrying the same confirmation
+    // sentence; keep it marked seen here without showing a duplicate note.
+    if (
+      kind === "pin" &&
+      auth !== null &&
+      !auth.isAuthenticated &&
+      !auth.isLoading &&
+      !isMomentDismissed("first_pin")
+    ) {
+      return false;
+    }
     clearTimers();
     setPhase("visible");
     timersRef.current.fade = setTimeout(() => {
@@ -55,7 +67,7 @@ export function useFirstTapNote(kind: FirstTapKind) {
       setPhase("hidden");
     }, FIRST_TAP_HIDE_MS);
     return true;
-  }, [kind, userId, clearTimers]);
+  }, [kind, userId, auth, clearTimers]);
 
   return {
     visible: phase !== "hidden",
@@ -136,16 +148,17 @@ export function FirstTapActionNote({
         shouldPortal && portalCoords
           ? {
               top: `${portalCoords.top}px`,
+              maxWidth: `calc(100vw - ${(portalCoords.left ?? portalCoords.right ?? 8) + 8}px)`,
               ...(portalCoords.left !== undefined ? { left: `${portalCoords.left}px` } : {}),
               ...(portalCoords.right !== undefined ? { right: `${portalCoords.right}px` } : {}),
             }
           : undefined
       }
       className={cn(
-        "pointer-events-none z-50 w-max max-w-[calc(100vw-1rem)] text-[11px] font-medium leading-snug text-text-primary whitespace-nowrap transition-opacity duration-500",
+        "pointer-events-none z-50 text-xs font-medium leading-snug text-text-primary whitespace-normal break-words transition-opacity duration-500",
         inline
-          ? "inline-block"
-          : "absolute rounded-lg border border-surface-border bg-surface-card px-2.5 py-1 shadow-sm",
+          ? "inline-block max-w-full"
+          : "absolute w-max max-w-[calc(100vw-1rem)] rounded-lg border border-surface-border bg-surface-card px-2.5 py-1 shadow-sm",
         !inline && (!shouldPortal || !portalCoords) && PLACEMENT_CLASSES[placement],
         fading ? "opacity-0" : "opacity-100",
         className,
