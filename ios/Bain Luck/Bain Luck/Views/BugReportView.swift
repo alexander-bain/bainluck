@@ -14,7 +14,11 @@ struct BugReportView: View {
 
     @State private var screenshot: PlatformImage?
     @State private var description = ""
-    @State private var notifyOnFix = false
+    @State private var notifyOnFix = true
+
+    private static var isTestFlightBuild: Bool {
+        Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
+    }
     @State private var submitting = false
     @State private var submitted = false
     @State private var submitError: String? = nil
@@ -197,19 +201,33 @@ struct BugReportView: View {
                     .padding(.horizontal)
 
                     if authManager.isAuthenticated {
-                        Toggle(isOn: $notifyOnFix) {
-                            Text("Email me when this is fixed")
-                                .font(.subheadline)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle(isOn: $notifyOnFix) {
+                                Text("Email me when this is fixed")
+                                    .font(.subheadline)
+                            }
+                            .tint(.orange)
+                            if Self.isTestFlightBuild {
+                                Text("TestFlight reports don't carry your account, so we can only email you on reports sent from inside the app.")
+                                    .font(.caption)
+                                    .foregroundStyle(DS.textPrimary)
+                            }
                         }
-                        .tint(.orange)
                         .padding(.horizontal)
                     } else {
-                        HStack(spacing: 8) {
-                            Image(systemName: "envelope")
-                                .foregroundStyle(.secondary)
-                            Text("Sign in to get notified when your bug is fixed")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "envelope")
+                                    .foregroundStyle(.secondary)
+                                Text("Sign in and shake in the app to get an email when it's fixed.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if Self.isTestFlightBuild {
+                                Text("TestFlight reports don't carry an account.")
+                                    .font(.caption)
+                                    .foregroundStyle(DS.textPrimary)
+                            }
                         }
                         .padding(.horizontal)
                     }
