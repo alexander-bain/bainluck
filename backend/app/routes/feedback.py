@@ -174,7 +174,7 @@ class BugReportSubmission(BaseModel):
     description: Optional[str] = None
     screenshot_base64: Optional[str] = None
     app_state: Optional[dict] = None
-    notify_on_fix: bool = False
+    notify_on_fix: Optional[bool] = None
 
     @pydantic_field_validator("description")
     @classmethod
@@ -242,15 +242,20 @@ async def submit_bug_report(
 
     user_email = user.email if user else None
 
+    stored_app_state = dict(body.app_state) if isinstance(body.app_state, dict) else body.app_state
+    if body.notify_on_fix is not None:
+        stored_app_state = dict(stored_app_state) if isinstance(stored_app_state, dict) else {}
+        stored_app_state["notify_on_fix"] = bool(body.notify_on_fix)
+
     report = BugReport(
         user_id=user_id,
         user_email=user_email,
         session_id=session_id,
         description=body.description,
         screenshot_base64=body.screenshot_base64,
-        app_state=body.app_state,
+        app_state=stored_app_state,
         status="new",
-        category=categorize_bug_report(body.description, body.app_state),
+        category=categorize_bug_report(body.description, stored_app_state),
     )
     db.add(report)
     await db.commit()

@@ -11,8 +11,8 @@ from typing import Any
 
 from app.utils.guess_card_quality import Answer, PassRate, QuestionAgreement, _rate
 from app.utils.guess_card_quality_reports import STATEMENT_DIGEST, statement_hash
+from app.utils.owner_card_ratings import OWNER_CARD_RATINGS_PATH
 
-OWNER_RATINGS_FILE = Path(__file__).with_name("guess_cards") / "owner_card_ratings.json"
 TASTE_REASONS = {
     "familiar_subject": "subject",
     "worth_guessing": "boring",
@@ -47,7 +47,7 @@ def owner_holdout_hashes(joined: Collection[str]) -> set[str]:
     return {digest for digest in joined if digest[0] in "abcdef"}
 
 
-def load_owner_ratings(path: Path = OWNER_RATINGS_FILE) -> dict[str, OwnerRating]:
+def load_owner_ratings(path: Path = OWNER_CARD_RATINGS_PATH) -> dict[str, OwnerRating]:
     source = json.loads(path.read_text(encoding="utf-8"))
     if source["version"] != "owner-card-ratings/v1":
         raise ValueError("Unknown owner ratings version")

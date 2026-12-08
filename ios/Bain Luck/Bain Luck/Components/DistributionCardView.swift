@@ -108,6 +108,14 @@ struct DistributionCardView: View {
             && !DistributionBoardOrder.isNumerical(outcomes, order: data.discoverCard?.distributionOrder)
     }
 
+    private var showsOutcomeArt: Bool {
+        listedRows.contains(where: { $0.outcome.art?.verifiedURL != nil })
+    }
+
+    private var outcomeArtIsPoster: Bool {
+        listedRows.contains(where: { $0.outcome.art?.isPoster == true })
+    }
+
     private var remainingCount: Int {
         let explicit = data.discoverCard?.remainingOutcomeCount ?? 0
         let overflow = max(0, outcomes.count - 4)
@@ -410,6 +418,18 @@ struct DistributionCardView: View {
                     .foregroundStyle(DS.textSecondaryReadable)
                     .frame(minWidth: isAX ? rankWidth12312 : 20, maxWidth: isAX ? nil : 20, alignment: .leading)
                     .fixedSize(horizontal: isAX, vertical: false)
+            }
+
+            if showsOutcomeArt {
+                MachinerySubjectArtView(
+                    art: outcome.art,
+                    width: outcomeArtIsPoster ? 28 : 30,
+                    height: outcomeArtIsPoster ? 42 : 30,
+                    reservesWidthWhenEmpty: true,
+                    emptySlotIsPoster: outcomeArtIsPoster,
+                    subjectName: outcome.label,
+                    defaultSubjectKind: outcomeArtIsPoster ? "tmdb_poster" : nil
+                )
             }
 
             if isAX {

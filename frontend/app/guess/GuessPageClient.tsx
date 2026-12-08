@@ -25,6 +25,7 @@ interface ResolvedEdition {
   initialGroupCode: string | null;
   isLegacyPack: boolean;
   isToday: boolean;
+  autoStartFromDoor: boolean;
   initialGroupError: string | null;
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
@@ -49,6 +50,7 @@ export default function GuessPage() {
     const rawGroup = params.get("group");
     const rawDay = params.get("day");
     const legacyPack = !rawGroup && !rawDay ? packForHash(window.location.hash) : null;
+    const fromStartDoor = params.get("from") === "start" && !rawGroup && !rawDay && !legacyPack;
 
     if (legacyPack) {
       setEdition({
@@ -56,6 +58,7 @@ export default function GuessPage() {
         initialGroupCode: null,
         isLegacyPack: true,
         isToday: true,
+        autoStartFromDoor: false,
         initialGroupError: null,
         earlierDayNotice: null,
         expiredDayNotice: null,
@@ -95,6 +98,7 @@ export default function GuessPage() {
         initialGroupCode: effectiveGroup,
         isLegacyPack: false,
         isToday,
+        autoStartFromDoor: fromStartDoor && !effectiveGroup && isToday,
         initialGroupError: groupErr,
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
@@ -111,6 +115,7 @@ export default function GuessPage() {
             initialGroupCode: null,
             isLegacyPack: false,
             isToday: todayResp.is_today !== false,
+            autoStartFromDoor: false,
             initialGroupError: null,
             earlierDayNotice: null,
             expiredDayNotice: "That day's cards and board are not available. Here are today's cards.",
@@ -124,6 +129,7 @@ export default function GuessPage() {
             initialGroupCode: null,
             isLegacyPack: true,
             isToday: true,
+            autoStartFromDoor: false,
             initialGroupError: null,
             earlierDayNotice: null,
             expiredDayNotice: null,
@@ -138,6 +144,7 @@ export default function GuessPage() {
         initialGroupCode: null,
         isLegacyPack: true,
         isToday: true,
+        autoStartFromDoor: fromStartDoor,
         initialGroupError: null,
         earlierDayNotice: null,
         expiredDayNotice: null,
@@ -189,6 +196,7 @@ export default function GuessPage() {
           initialGroupCode={edition.initialGroupCode}
           isLegacyPack={edition.isLegacyPack}
           isToday={edition.isToday}
+          autoStartFromDoor={edition.autoStartFromDoor}
           initialGroupError={edition.initialGroupError}
           earlierDayNotice={edition.earlierDayNotice}
           expiredDayNotice={edition.expiredDayNotice}

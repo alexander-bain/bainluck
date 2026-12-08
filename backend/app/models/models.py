@@ -4166,6 +4166,9 @@ class GuessCardRating(Base):
     down_too_obvious: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )
+    down_too_hard: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
     down_confusing: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0"
     )

@@ -54,6 +54,8 @@ export interface GroupBoardResponse {
   day: string;
   edition_code: string;
   group_code: string;
+  entry_id?: number;
+  entry_key?: string;
   entries: GroupBoardEntry[];
 }
 
@@ -62,6 +64,11 @@ export interface GroupEntrySubmissionPayload {
   nickname: string;
   answers: number[];
   step_times: number[];
+}
+
+export interface GroupEntryRenamePayload {
+  entry_key: string;
+  nickname: string;
 }
 
 export interface AdminHiddenEntry {
@@ -311,6 +318,26 @@ export async function submitGroupEntry(groupCode: string, payload: GroupEntrySub
   });
   if (!res.ok) {
     const info = await readErrorInfo(res, "Could not save your finished game right now.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+  return (await res.json()) as GroupBoardResponse;
+}
+
+export async function renameGroupEntry(
+  groupCode: string,
+  entryId: number,
+  payload: GroupEntryRenamePayload,
+): Promise<GroupBoardResponse> {
+  const res = await fetch(`${API_URL}/api/guess/groups/${encodeURIComponent(groupCode)}/entries/${entryId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      entry_key: payload.entry_key,
+      nickname: payload.nickname,
+    }),
+  });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not update your name right now.");
     throw new GuessApiError(res.status, info.detail, info.reason);
   }
   return (await res.json()) as GroupBoardResponse;

@@ -49,9 +49,10 @@ TOKEN_LIFETIME_SECONDS = 15 * 60
 MAX_DAILY_SCREENSHOT_SUMMARIES = 25
 SCREENSHOT_SUMMARY_DAILY_CAP_ENV = "TESTFLIGHT_SCREENSHOT_SUMMARY_DAILY_CAP"
 SCREENSHOT_SUMMARY_TIMEOUT_SECONDS = 8.0
-SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS = 220
+SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS = 700
 SCREENSHOT_SUMMARY_MAX_EDGE = 1024
-SCREENSHOT_SUMMARY_MAX_CHARS = 1200
+SCREENSHOT_SUMMARY_MAX_CHARS = 4000
+SCREENSHOT_SUMMARY_TRUNCATED_NOTICE = "(Description cut short at the length limit.)"
 _SUMMARY_CAP_KEY_PREFIX = "bainluck:tf_screenshot_summary"
 _SUMMARY_CAP_TTL_S = 48 * 3600
 
@@ -79,12 +80,17 @@ _SCREENSHOT_SUMMARY_SYSTEM_PROMPT = (
     "You describe screenshots of the Bain Luck iOS app for engineering bug reports. "
     "Describe ONLY the Bain Luck interface: "
     "(1) which screen or tab is open, "
-    "(2) visible team names, market titles, scores, probabilities, and column headers inside Bain Luck, and "
-    "(3) any visible layout, formatting, clipping, overlap, color, or data defects. "
+    "(2) visible sports team names, market titles, probabilities, and column headers inside Bain Luck, "
+    "(3) every visible control and mark in reading order (top to bottom, left to right), "
+    "small unlabeled ones included (for example, three small rising bars to the left of the Like control), "
+    "and say where each sits, and "
+    "(4) any visible layout, formatting, clipping, overlap, color, or data defects. "
+    "Never print anything that identifies a person: never include player names, nicknames, display names, "
+    "account names, email addresses, phone numbers, social handles, or player game/board scores. "
+    'If a player name, nickname, email, or score is visible, say "a player\'s name is visible" and no more. '
     "Never mention anything outside the Bain Luck interface: ignore the iOS Lock Screen wallpaper, "
-    "notifications, status bar (time, carrier, Wi-Fi, battery), system indicators, keyboard, "
-    "and any personal details (names, email addresses, phone numbers, social handles). "
-    "Keep it factual and concise: at most 5 short bullet points, plain English."
+    "notifications, status bar (time, carrier, Wi-Fi, battery), system indicators, and keyboard. "
+    "Keep it factual and concise: short bullet points in plain English."
 )
 
 SCREENSHOT = "betaFeedbackScreenshotSubmissions"
@@ -342,7 +348,13 @@ def summarize_testflight_screenshot(
                 "content": [
                     {
                         "type": "text",
-                        "text": "Describe only the Bain Luck screen, its visible names/numbers, and any visible defects.",
+                        "text": (
+                            "Describe only the Bain Luck screen, its market titles/probabilities, "
+                            "and any visible defects. List every control and mark in reading order "
+                            "(top to bottom, left to right), small unlabeled ones included, and say "
+                            "where each sits. Never print player names, nicknames, emails, "
+                            'or scores; if visible, say "a player\'s name is visible" and no more.'
+                        ),
                     },
                     {
                         "type": "image_url",
@@ -369,13 +381,22 @@ def summarize_testflight_screenshot(
             report_id, result.model, cost_str,
         )
         choices = getattr(result.response, "choices", None) or []
-        raw_text = getattr(getattr(choices[0], "message", None), "content", None) if choices else None
+        first_choice = choices[0] if choices else None
+        raw_text = getattr(getattr(first_choice, "message", None), "content", None) if first_choice is not None else None
         if not isinstance(raw_text, str):
             return None
         cleaned = strip_emails_and_phones(raw_text)
         if not cleaned:
             return None
-        return cleaned[:SCREENSHOT_SUMMARY_MAX_CHARS]
+        finish_reason = getattr(first_choice, "finish_reason", None) if first_choice is not None else None
+        hit_token_limit = str(finish_reason or "").lower() == "length"
+        hit_char_limit = len(cleaned) > SCREENSHOT_SUMMARY_MAX_CHARS
+        if hit_token_limit or hit_char_limit:
+            suffix = f"\n{SCREENSHOT_SUMMARY_TRUNCATED_NOTICE}"
+            max_body = max(0, SCREENSHOT_SUMMARY_MAX_CHARS - len(suffix))
+            body = cleaned[:max_body].rstrip()
+            return f"{body}{suffix}" if body else SCREENSHOT_SUMMARY_TRUNCATED_NOTICE
+        return cleaned
     except Exception as exc:
         logger.warning("TestFlight screenshot summary skipped for report #%d: %s", report_id, exc)
         return None

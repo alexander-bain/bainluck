@@ -205,6 +205,17 @@ final class FirstRunChecklistCoordinatorVM364A: ObservableObject {
     }
 }
 
+private struct ChecklistCompleteActionKey14351: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var checklistComplete14351: (() -> Void)? {
+        get { self[ChecklistCompleteActionKey14351.self] }
+        set { self[ChecklistCompleteActionKey14351.self] = newValue }
+    }
+}
+
 private enum ChecklistSheetRoute364A: Hashable {
     case step(FirstRunChecklistRowID364A)
     case appRoute(Route)
@@ -285,6 +296,7 @@ private struct FirstRunChecklistRootBody364A: View {
     let onComplete: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.checklistComplete14351) private var checklistComplete
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var pinManager: PinManager
 
@@ -308,6 +320,7 @@ private struct FirstRunChecklistRootBody364A: View {
                     FirstRunChecklistView364A(
                         content: coordinatorVM.content,
                         state: storeBinding,
+                        entryPoint: entryPoint,
                         onSkipOrFinish: finishAndDismiss,
                         onOpenRow: openStep(_:)
                     )
@@ -511,6 +524,7 @@ private struct FirstRunChecklistRootBody364A: View {
             path.removeLast()
         } else {
             onComplete()
+            checklistComplete?()
             dismiss()
         }
     }
@@ -545,6 +559,7 @@ private struct FirstRunChecklistRootBody364A: View {
                     followedSubjects: followManager.subjects
                 )
                 onComplete()
+                checklistComplete?()
                 dismiss()
             }
         )

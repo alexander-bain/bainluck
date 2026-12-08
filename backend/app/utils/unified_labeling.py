@@ -14,7 +14,7 @@ Reuses the existing ``ranking_grades`` table without new schema or auth changes:
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from app.utils.daily_label_set import (
     filter_batch_spec_by_categories,
@@ -1273,8 +1273,13 @@ def get_mixed_batch_items(
 ) -> list[dict[str, Any]]:
     """Return deterministically mixed batch items including server-side check metadata."""
     spec = spec_override if spec_override is not None else UNIFIED_LABEL_BATCHES[batch_id]
-    if allowed_categories:
+    if allowed_categories and not spec.get("skip_category_filter"):
         spec = filter_batch_spec_by_categories(spec, allowed_categories)
+    if spec.get("custom_mixer") == "sequential":
+        return [
+            {**item, "position": idx + 1}
+            for idx, item in enumerate((spec.get("real_items") or ())[:500])
+        ]
     if spec.get("custom_mixer") == "outside_100":
         return mix_outside_100_items(spec)
     return mix_spec_items(spec, seed_override=f"506a:{batch_id}")
@@ -1333,43 +1338,66 @@ def build_batch_payload(
     }
 
 
+def _summarize_dynamic_batch_option(
+    spec: Mapping[str, Any],
+    *,
+    counts: dict[tuple[str, str], set[str]],
+    allowed_categories: list[str] | None,
+) -> dict[str, Any]:
+    spec_id = str(spec["batch_id"])
+    mixed = get_mixed_batch_items(
+        spec_id,
+        spec_override=spec,
+        allowed_categories=allowed_categories,
+    )
+    done = len(
+        counts.get((str(spec["surface"]), spec_id), set())
+        & {m["item_key"] for m in mixed}
+    )
+    eff_cats = (
+        None
+        if spec.get("skip_category_filter")
+        else (allowed_categories if allowed_categories else spec.get("allowed_categories"))
+    )
+    return {
+        "batch_id": spec_id,
+        "surface": spec["surface"],
+        "question_kind": spec["question_kind"],
+        "title": spec["title"],
+        "short_label": spec["short_label"],
+        "intro": spec["intro"],
+        "example_count": len(_batch_examples(spec)),
+        "allowed_categories": eff_cats,
+        "total_items": len(mixed),
+        "completed_count": done,
+    }
+
+
 def list_batches_payload(
     completed_by_surface_slate: dict[tuple[str, str], set[str]] | None = None,
     *,
     daily_spec: Mapping[str, Any] | None = None,
+    extra_specs: Sequence[Mapping[str, Any]] | None = None,
     allowed_categories: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build lightweight catalog summary for the batch picker."""
     counts = completed_by_surface_slate or {}
     out: list[dict[str, Any]] = []
     if daily_spec is not None:
-        daily_id = str(daily_spec["batch_id"])
-        mixed_daily = get_mixed_batch_items(
-            daily_id,
-            spec_override=daily_spec,
-            allowed_categories=allowed_categories,
-        )
-        done_daily = len(
-            counts.get((str(daily_spec["surface"]), daily_id), set())
-            & {m["item_key"] for m in mixed_daily}
-        )
         out.append(
-            {
-                "batch_id": daily_id,
-                "surface": daily_spec["surface"],
-                "question_kind": daily_spec["question_kind"],
-                "title": daily_spec["title"],
-                "short_label": daily_spec["short_label"],
-                "intro": daily_spec["intro"],
-                "example_count": len(_batch_examples(daily_spec)),
-                "allowed_categories": (
-                    allowed_categories
-                    if allowed_categories
-                    else daily_spec.get("allowed_categories")
-                ),
-                "total_items": len(mixed_daily),
-                "completed_count": done_daily,
-            }
+            _summarize_dynamic_batch_option(
+                daily_spec,
+                counts=counts,
+                allowed_categories=allowed_categories,
+            )
+        )
+    for extra_spec in extra_specs or ():
+        out.append(
+            _summarize_dynamic_batch_option(
+                extra_spec,
+                counts=counts,
+                allowed_categories=allowed_categories,
+            )
         )
     for batch_id, spec in UNIFIED_LABEL_BATCHES.items():
         mixed = get_mixed_batch_items(

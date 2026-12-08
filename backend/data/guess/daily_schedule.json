@@ -4043,7 +4043,7 @@
             ],
             "prompt": "Spider-Man: Brand New Day is the highest-grossing movie in 2026",
             "short": "Spider-Man is the top-grossing movie in 2026",
-            "context": "It opened in the summer. Avengers: Doomsday opens in December.",
+            "context": "It opened in July 2026. Avengers: Doomsday opens in December 2026.",
             "source": {
               "market_id": 113355,
               "outcome_name": "Spider-Man: Brand New Day"
@@ -4051,44 +4051,36 @@
           },
           {
             "id": "e4",
-            "kind": "versus",
+            "kind": "side",
             "topic": "Odd stuff",
-            "emoji": "⏳",
-            "prompt": "Which is more likely?",
-            "short": "Max Verstappen retires before the 2030 season, or a Chicago team wins a title before July 2030",
-            "context": "Verstappen is 29 and won his first Formula 1 title in 2021. The Bears’ one Super Bowl win came in 1986.",
-            "options": [
-              {
-                "market_id": 8061950,
-                "outcome_name": "Before the 2030 season",
-                "label": "Max Verstappen retires from Formula 1 before the 2030 season",
-                "short": "Verstappen retires",
-                "emoji": "🏎️"
-              },
-              {
-                "market_id": 52755545,
-                "outcome_name": "1+ championships",
-                "label": "A Chicago team wins a championship before July 2030",
-                "short": "Chicago wins a title",
-                "emoji": "🌬️"
-              }
-            ]
+            "emoji": "🌡️",
+            "extras": [
+              "☀️",
+              "🌍"
+            ],
+            "prompt": "2026 goes down as the hottest year on record worldwide",
+            "short": "2026 is the world’s hottest year on record",
+            "context": "The record belongs to 2024. Before that it belonged to 2023.",
+            "source": {
+              "market_id": 109358,
+              "outcome_name": "Hottest"
+            }
           },
           {
             "id": "e5",
             "kind": "side",
             "topic": "Odd stuff",
-            "emoji": "❄️",
+            "emoji": "💾",
             "extras": [
-              "🌬️",
-              "🏙️"
+              "🎵",
+              "👥"
             ],
-            "prompt": "Chicago gets more than 4 inches of snow in December 2026",
-            "short": "More than 4 inches of snow in Chicago this month",
-            "context": "The count is for the whole month of December, in inches of snowfall.",
+            "prompt": "Myspace is relaunched in 2026",
+            "short": "Myspace comes back this year",
+            "context": "Myspace was the biggest social network before Facebook. In August 2026 its owners said they plan to bring it back.",
             "source": {
-              "market_id": 65536374,
-              "outcome_name": "Above 4 inches"
+              "market_id": 58461708,
+              "outcome_name": "Yes"
             }
           }
         ],
@@ -4138,9 +4130,9 @@
               "🔭",
               "🌌"
             ],
-            "prompt": "Astronomers confirm a new visitor from another star system before 2027",
-            "short": "A new interstellar visitor this year",
-            "context": "Only three such objects have ever been confirmed, the last one in 2025.",
+            "prompt": "A new interstellar object is confirmed passing through our solar system before 2027",
+            "short": "A new interstellar object this year",
+            "context": "A comet found in July 2025 was the third interstellar object ever confirmed.",
             "source": {
               "market_id": 109599,
               "outcome_name": "Yes"
@@ -4154,9 +4146,9 @@
             "emoji": "🏀",
             "independent": false,
             "market_id": 20569230,
-            "prompt": "Which of these teams is most likely to win the 2027 NBA title?",
-            "short": "Most likely 2027 NBA champion",
-            "context": "Thirty teams started the season. The Finals are in June.",
+            "prompt": "Which of these teams wins the 2027 NBA title?",
+            "short": "The 2027 NBA champion",
+            "context": "Thirty teams started the season. The Finals are in June 2027.",
             "options": [
               {
                 "outcome_name": "San Antonio Spurs",
@@ -4191,8 +4183,8 @@
             "emoji": "🍸",
             "independent": true,
             "market_id": 108263,
-            "prompt": "Which of these actresses is most likely to be cast as a Bond girl in the next James Bond film?",
-            "short": "Most likely Bond girl",
+            "prompt": "Which of these actresses is cast as a Bond girl in the next James Bond film?",
+            "short": "The next Bond girl",
             "context": "Denis Villeneuve, who made the Dune films, is directing the next James Bond film.",
             "options": [
               {
@@ -4226,20 +4218,20 @@
           {
             "id": "h1",
             "kind": "chance",
-            "topic": "Sports",
-            "emoji": "🌀",
+            "topic": "Odd stuff",
+            "emoji": "🤖",
             "extras": [
-              "🏒",
-              "🏆"
+              "6️⃣",
+              "📅"
             ],
-            "prompt": "The Carolina Hurricanes win the 2027 Stanley Cup",
-            "short": "The Hurricanes win the 2027 Stanley Cup",
-            "context": "The Hurricanes play in Raleigh, North Carolina. Sixteen of the NHL’s 32 teams make the playoffs.",
-            "roastHigh": "{n} said {g}%. {n} {has} already booked the parade route.",
-            "roastLow": "{n} said {g}%. The forecast in Raleigh is stormier than that.",
+            "prompt": "Anthropic releases Claude 6 by March 31, 2027",
+            "short": "Claude 6 is out by the end of March",
+            "context": "Claude is the AI system made by Anthropic. Its first Claude 5 models came out in June 2026.",
+            "roastHigh": "{n} said {g}%. {n} {has} the launch party catered.",
+            "roastLow": "{n} said {g}%. Somebody thinks five is a fine number.",
             "source": {
-              "market_id": 35961638,
-              "outcome_name": "Carolina Hurricanes"
+              "market_id": 60197872,
+              "outcome_name": "March 31, 2027"
             }
           },
           {
@@ -4265,57 +4257,57 @@
             "id": "h3",
             "kind": "chance",
             "topic": "Odd stuff",
-            "emoji": "🚀",
+            "emoji": "👽",
             "extras": [
-              "🛰️",
-              "🔥"
+              "🛸",
+              "🏛️"
             ],
-            "prompt": "SpaceX makes more than 140 launches in 2026",
-            "short": "More than 140 SpaceX launches",
-            "context": "That would be a launch about every two and a half days, all year.",
-            "roastHigh": "{n} said {g}%. {n} {is} counting down out loud.",
+            "prompt": "The U.S. government confirms that aliens exist before 2028",
+            "short": "The U.S. confirms aliens before 2028",
+            "context": "In July 2023 a former intelligence officer told Congress he was told the U.S. holds alien craft. A Pentagon report in March 2024 found no evidence.",
+            "roastHigh": "{n} said {g}%. {n} {is} packed for the mothership.",
             "roastLow": "{n} said {g}%. Somebody has not looked up lately.",
             "source": {
-              "market_id": 109529,
-              "outcome_name": "Above 140"
+              "market_id": 109435,
+              "outcome_name": "Before Jan 1, 2028"
             }
           },
           {
             "id": "h4",
             "kind": "chance",
             "topic": "Sports",
-            "emoji": "🏹",
+            "emoji": "🪄",
             "extras": [
-              "🏈",
-              "🏆"
+              "🏀",
+              "📈"
             ],
-            "prompt": "The Kansas City Chiefs win the AFC this season",
-            "short": "The Chiefs win the AFC",
-            "context": "The AFC’s champion plays in the Super Bowl. Sixteen teams start the season with a chance.",
-            "roastHigh": "{n} said {g}%. {n} {has} a red jersey for every day of the week.",
-            "roastLow": "{n} said {g}%. Nobody tell Kansas City.",
+            "prompt": "Luka Dončić leads the NBA in points per game this season",
+            "short": "Dončić leads the NBA in scoring",
+            "context": "Dončić plays for the Los Angeles Lakers. He first led the NBA in scoring in the 2023-24 season.",
+            "roastHigh": "{n} said {g}%. {n} {has} the scoring trophy engraved already.",
+            "roastLow": "{n} said {g}%. {n} {has} not seen the step-back.",
             "source": {
-              "market_id": 31616,
-              "outcome_name": "Kansas City"
+              "market_id": 65521771,
+              "outcome_name": "Luka Dončić"
             }
           },
           {
             "id": "h5",
             "kind": "chance",
-            "topic": "Sports",
-            "emoji": "⚾",
+            "topic": "Stars",
+            "emoji": "🕶️",
             "extras": [
-              "🗽",
-              "🏟️"
+              "🏆",
+              "🎬"
             ],
-            "prompt": "The New York Yankees reach the 2027 World Series",
-            "short": "The Yankees reach the World Series",
-            "context": "The Yankees play in the American League. Its champion goes to the World Series.",
-            "roastHigh": "{n} said {g}%. {n} {has} pinstripes in the closet.",
-            "roastLow": "{n} said {g}%. The Bronx would like a word.",
+            "prompt": "Tom Cruise wins best actor in a movie comedy or musical at the 2027 Golden Globes",
+            "short": "Tom Cruise wins the Golden Globe",
+            "context": "Cruise is nominated for the movie Digger. He won three Golden Globes and gave them all back in 2021, in a protest.",
+            "roastHigh": "{n} said {g}%. {n} {is} running to the stage, arms pumping.",
+            "roastLow": "{n} said {g}%. Tom Cruise does his own stunts, you know.",
             "source": {
-              "market_id": 68954932,
-              "outcome_name": "Yes"
+              "market_id": 70160314,
+              "outcome_name": "Tom Cruise"
             }
           }
         ]
@@ -4340,43 +4332,26 @@
             }
           },
           {
-            "id": "se2",
-            "kind": "side",
-            "topic": "Odd stuff",
-            "emoji": "🌡️",
-            "extras": [
-              "☀️",
-              "🌍"
-            ],
-            "prompt": "2026 goes down as the hottest year on record",
-            "short": "2026 is the hottest year on record",
-            "context": "The record belongs to 2024. The final numbers come out in January.",
-            "source": {
-              "market_id": 109358,
-              "outcome_name": "Hottest"
-            }
-          },
-          {
             "id": "sv",
             "kind": "versus",
             "topic": "Sports",
             "emoji": "🏀",
             "prompt": "Which is more likely?",
-            "short": "First place in men’s basketball this season: Illinois in the Big Ten, or Florida in the SEC",
-            "context": "Each league’s regular season ends in March. First place goes to the best record in league games.",
+            "short": "Regular-season champion in men’s basketball this season: Illinois in the Big Ten, or Florida in the SEC",
+            "context": "Each league’s regular season ends in March. The Big Ten has 18 teams and the SEC has 16.",
             "options": [
               {
                 "market_id": 56775520,
                 "outcome_name": "Illinois",
-                "label": "Illinois finishes first in the Big Ten in men’s basketball this season",
-                "short": "Illinois tops the Big Ten",
+                "label": "Illinois is the Big Ten’s regular-season champion in men’s basketball this season",
+                "short": "Illinois wins the Big Ten",
                 "emoji": "🟧"
               },
               {
                 "market_id": 55674228,
                 "outcome_name": "Florida",
-                "label": "Florida finishes first in the SEC in men’s basketball this season",
-                "short": "Florida tops the SEC",
+                "label": "Florida is the SEC’s regular-season champion in men’s basketball this season",
+                "short": "Florida wins the SEC",
                 "emoji": "🐊"
               }
             ]
@@ -4387,54 +4362,54 @@
             "id": "sm1",
             "kind": "four",
             "topic": "Sports",
-            "emoji": "🧢",
+            "emoji": "⛳",
             "extras": [
-              "🏈",
+              "🇺🇸",
               "🏆"
             ],
-            "prompt": "Kyle Shanahan is the NFL’s Coach of the Year for the 2026 season",
-            "short": "Shanahan is Coach of the Year",
-            "context": "Shanahan has coached the San Francisco 49ers since 2017. The award is announced in February.",
+            "prompt": "The United States wins the 2027 Ryder Cup",
+            "short": "The U.S. wins the 2027 Ryder Cup",
+            "context": "It is played in Ireland in September 2027. The U.S. last won a Ryder Cup in Europe in 1993.",
             "source": {
-              "market_id": 8122712,
-              "outcome_name": "Kyle Shanahan"
+              "market_id": 3970169,
+              "outcome_name": "Team USA"
             },
-            "answer_slot": 3
+            "answer_slot": 1
           },
           {
             "id": "sm2",
             "kind": "leader",
             "topic": "Sports",
-            "emoji": "🏈",
+            "emoji": "🏆",
             "independent": false,
-            "market_id": 31615,
-            "prompt": "Which of these teams is most likely to win the NFC this season?",
-            "short": "Most likely NFC champion",
-            "context": "The NFC’s champion plays in the Super Bowl. Sixteen teams start the season with a chance.",
+            "market_id": 68948333,
+            "prompt": "Which of these teams wins the 2027 women’s college basketball national title?",
+            "short": "The 2027 women’s college basketball champion",
+            "context": "Seventy-six teams make the tournament. It ends with the Final Four in April 2027.",
             "options": [
               {
-                "outcome_name": "San Francisco",
-                "label": "San Francisco 49ers",
-                "short": "49ers",
-                "emoji": "🌉"
+                "outcome_name": "South Carolina",
+                "label": "South Carolina",
+                "short": "South Carolina",
+                "emoji": "🐔"
               },
               {
-                "outcome_name": "Chicago",
-                "label": "Chicago Bears",
-                "short": "Bears",
-                "emoji": "🐻"
+                "outcome_name": "UConn",
+                "label": "UConn",
+                "short": "UConn",
+                "emoji": "🐺"
               },
               {
-                "outcome_name": "Minnesota",
-                "label": "Minnesota Vikings",
-                "short": "Vikings",
-                "emoji": "⚔️"
+                "outcome_name": "Michigan",
+                "label": "Michigan",
+                "short": "Michigan",
+                "emoji": "〽️"
               },
               {
-                "outcome_name": "Detroit",
-                "label": "Detroit Lions",
-                "short": "Lions",
-                "emoji": "🦁"
+                "outcome_name": "USC",
+                "label": "Southern California",
+                "short": "Southern Cal",
+                "emoji": "✌️"
               }
             ]
           }
@@ -4449,8 +4424,8 @@
               "🏀",
               "🏆"
             ],
-            "prompt": "Duke finishes first in the ACC in men’s basketball this season",
-            "short": "Duke tops the ACC in men’s basketball",
+            "prompt": "Duke is the ACC’s regular-season champion in men’s basketball this season",
+            "short": "Duke wins the ACC regular season",
             "context": "Duke plays in the ACC, which has 18 teams. The regular season ends in March.",
             "roastHigh": "{n} said {g}%. {n} {has} a tent in line outside the arena.",
             "roastLow": "{n} said {g}%. Durham has noticed.",
@@ -4462,20 +4437,20 @@
           {
             "id": "sh2",
             "kind": "chance",
-            "topic": "Odd stuff",
-            "emoji": "🌵",
+            "topic": "Sports",
+            "emoji": "👋",
             "extras": [
-              "🌧️",
-              "☔"
+              "🎾",
+              "🏆"
             ],
-            "prompt": "Phoenix gets more than 1 inch of rain in December 2026",
-            "short": "More than an inch of rain in Phoenix this month",
-            "context": "The count is for the whole month of December, in inches of rain.",
-            "roastHigh": "{n} said {g}%. {n} {has} an umbrella in the desert.",
-            "roastLow": "{n} said {g}%. {n} {has} never seen a monsoon.",
+            "prompt": "Novak Djokovic retires before the 2028 season",
+            "short": "Djokovic retires before the 2028 season",
+            "context": "Djokovic turns 40 in May 2027. He has won 24 Grand Slam singles titles, the most of any man.",
+            "roastHigh": "{n} said {g}%. {n} {has} the farewell tour booked.",
+            "roastLow": "{n} said {g}%. {n} think{s} he plays until he is 50.",
             "source": {
-              "market_id": 73190168,
-              "outcome_name": "Above 1 inch"
+              "market_id": 25922484,
+              "outcome_name": "Before the 2028 season"
             }
           }
         ]
