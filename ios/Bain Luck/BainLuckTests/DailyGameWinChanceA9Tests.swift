@@ -18,6 +18,7 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
         struct Scenario: Decodable {
             let name: String
             let useCoinTaps: Bool
+            let useCoinSliders: Bool?
             let upTo: Int
             let guesses: [Int?]
             let expectedPlayerPoints: Int
@@ -70,21 +71,17 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
         XCTAssertFalse(fixture.scenarios.isEmpty)
 
         for scenario in fixture.scenarios {
-            let activePack: DailyGamePack12619
-            if scenario.useCoinTaps {
-                activePack = edition.pack
-            } else {
-                activePack = DailyGamePack12619(
-                    id: edition.pack.id,
-                    code: edition.pack.code,
-                    asOf: edition.pack.asOf,
-                    perRound: edition.pack.perRound,
-                    steps: edition.pack.steps,
-                    coinTaps: nil,
-                    topics: edition.pack.topics,
-                    cards: edition.pack.cards
-                )
-            }
+            let activePack = DailyGamePack12619(
+                id: edition.pack.id,
+                code: edition.pack.code,
+                asOf: edition.pack.asOf,
+                perRound: edition.pack.perRound,
+                steps: edition.pack.steps,
+                coinTaps: scenario.useCoinTaps ? edition.pack.coinTaps : nil,
+                coinSliders: (scenario.useCoinSliders ?? false) ? edition.pack.coinSliders : nil,
+                topics: edition.pack.topics,
+                cards: edition.pack.cards
+            )
 
             let snapshot = try XCTUnwrap(
                 DailyGameWinChanceA9.inPlayScoreboard(
@@ -201,7 +198,27 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
     }
 
     func testViewModelInPlayScoreboardLifecycleAcrossCardsAndSteps() throws {
-        let edition = try loadServerBuiltEdition()
+        let serverEdition = try loadServerBuiltEdition()
+        let legacyPack = DailyGamePack12619(
+            id: serverEdition.pack.id,
+            code: serverEdition.pack.code,
+            asOf: serverEdition.pack.asOf,
+            perRound: serverEdition.pack.perRound,
+            steps: serverEdition.pack.steps,
+            coinTaps: serverEdition.pack.coinTaps,
+            coinSliders: nil,
+            topics: serverEdition.pack.topics,
+            cards: serverEdition.pack.cards
+        )
+        let edition = DailyGameEdition12619(
+            day: serverEdition.day,
+            todayDay: serverEdition.todayDay,
+            isToday: serverEdition.isToday,
+            editionCode: serverEdition.editionCode,
+            frozenAt: serverEdition.frozenAt,
+            returnForecastPercent: serverEdition.returnForecastPercent,
+            pack: legacyPack
+        )
         let fixture = try loadParityFixture()
         let mixedAfter1 = try XCTUnwrap(fixture.scenarios.first { $0.name == "mixed_after_1" })
         let mixedAfter5 = try XCTUnwrap(fixture.scenarios.first { $0.name == "mixed_after_5" || $0.name == "mixed_after_3" })
@@ -289,6 +306,18 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
         // Finished screen uses its own recap card.
         vm.seedForTesting(edition, startAtIndex: 14, answers: mixedAfter15.guesses, phase: .finished)
         XCTAssertNil(vm.inPlayScoreboard)
+
+        // Real server-built edition carrying `coinSliders` scores Pure Luck from `coinSliders` (`Call 212`).
+        if let coinSliders = serverEdition.pack.coinSliders, !coinSliders.isEmpty {
+            let serverVM = DailyGameViewModel12619(runClockLoop: false)
+            serverVM.seedForTesting(serverEdition, startAtIndex: 14, answers: mixedAfter15.guesses, phase: .finished)
+            let expectedCoinTotal = DailyGameWinChanceA9.totalPoints(
+                pack: serverEdition.pack,
+                guesses: DailyGameWinChanceA9.coinEntry(for: serverEdition.pack).guesses
+            )
+            XCTAssertEqual(serverVM.pureLuckTotalPoints, expectedCoinTotal)
+            XCTAssertNotEqual(serverVM.pureLuckTotalPoints, mixedAfter15.expectedPureLuckPoints)
+        }
     }
 
     #if canImport(UIKit)
