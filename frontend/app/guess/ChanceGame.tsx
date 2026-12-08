@@ -179,7 +179,7 @@ import { winChanceHistory, winChances } from "@/lib/guess/winChance";
 import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
 
 import CardFace, { tintFor } from "./CardFace";
-import CardReveal, { type RevealSlot } from "./CardReveal";
+import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { LineChart, type ChartSeries } from "./GameCharts";
 
 const DOTS = [
@@ -3492,6 +3492,10 @@ export default function ChanceGame({
           answered.map((p) => pointsFor(card, p.guesses[game.index]) === fullPoints(card)),
         )
       : "";
+    const selfEntry = game.here[0];
+    const selfGuess = selfEntry?.guesses[game.index] ?? null;
+    const selfVerdictOutcome = cardMarkOutcome(card, selfGuess) === "right" ? "right" : "wrong";
+    const selfVerdictPoints = pointsFor(card, selfGuess);
     return (
       <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
         <div className="mx-auto max-w-md space-y-2">
@@ -3522,6 +3526,7 @@ export default function ChanceGame({
             stepLabel={`${game.index + 1} of ${total}`}
           />
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
+            <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} />
             {cardHead(true)}
             <CardReveal card={card} slots={slots} />
             {note && (
