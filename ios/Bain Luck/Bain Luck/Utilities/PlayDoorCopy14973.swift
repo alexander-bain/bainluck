@@ -46,12 +46,18 @@ nonisolated enum PlayDoorCopy14973 {
     // Call 191 (#14966): keep "Fun" once here where it sits directly below Decision 678.
     static let quizNote = "Nothing to bet, nothing to buy."
 
+    /// Returns `"an"` before vowel-sound numbers `8`, `11`, `18`, and `80...89`, and `"a"` otherwise (`#15103` parity).
+    static func articleForPercent(_ percent: Int) -> String {
+        (percent == 8 || percent == 11 || percent == 18 || (80...89).contains(percent)) ? "an" : "a"
+    }
+
     /// Decision `695: A` (#15061, #14966): returns the owner-form sentence for exactly three
     /// valid live examples, or `nil` when empty or incomplete.
     static func examplesSentence(from examples: [GuessFirstScreenExample14966]) -> String? {
         let valid = GuessFirstScreenExample14966.validatedThree(examples)
         guard valid.count == 3 else { return nil }
-        return "The world thinks there's a \(valid[0].percent)% chance that \(valid[0].clause), a \(valid[1].percent)% chance that \(valid[1].clause), and a \(valid[2].percent)% chance that \(valid[2].clause)."
+        let parts = valid.map { "\(articleForPercent($0.percent)) \($0.percent)% chance that \($0.clause)" }
+        return "The world thinks there's \(parts[0]), \(parts[1]), and \(parts[2])."
     }
 
     static let todayPill = "Today's game"

@@ -159,6 +159,26 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
 
         let hundredJSON = Data(#"{"examples":[{"percent":100,"clause":"a"},{"percent":41,"clause":"b"},{"percent":63,"clause":"c"}]}"#.utf8)
         XCTAssertEqual(GuessFirstScreenExample14966.decodeExamples(from: hundredJSON), [])
+
+        // #15103 parity: "an" before 8, 11, 18, and 80...89; "a" before every other percent 1...99.
+        let vowelPercents = Set([8, 11, 18]).union(80...89)
+        for percent in 1...99 {
+            let expectedArticle = vowelPercents.contains(percent) ? "an" : "a"
+            XCTAssertEqual(
+                PlayDoorCopy14973.articleForPercent(percent),
+                expectedArticle,
+                "Unexpected article for \(percent)%"
+            )
+            let sample = [
+                GuessFirstScreenExample14966(percent: percent, clause: "first"),
+                GuessFirstScreenExample14966(percent: 12, clause: "second"),
+                GuessFirstScreenExample14966(percent: 18, clause: "third"),
+            ]
+            XCTAssertEqual(
+                PlayDoorCopy14973.examplesSentence(from: sample),
+                "The world thinks there's \(expectedArticle) \(percent)% chance that first, a 12% chance that second, and an 18% chance that third."
+            )
+        }
     }
 
     #if os(iOS)
