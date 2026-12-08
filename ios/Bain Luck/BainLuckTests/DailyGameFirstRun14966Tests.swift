@@ -109,6 +109,34 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         )
         XCTAssertEqual(DailyGameCopy12619.postResultSignInPlayFreeLine, "Sign in to play. Free.")
         XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile.")
+        XCTAssertEqual(
+            DailyGameCopy12619.pureLuckCard1Intro,
+            "You're up against Pure Luck, which guesses at random. Beat it."
+        )
+        XCTAssertEqual(DailyGameCopy12619.stepRunningTotalsLine(yourTotal: 35, pureLuckTotal: 20), "You lead Pure Luck, 35 to 20.")
+        XCTAssertEqual(DailyGameCopy12619.stepRunningTotalsLine(yourTotal: 20, pureLuckTotal: 35), "Pure Luck leads you, 35 to 20.")
+        XCTAssertEqual(DailyGameCopy12619.stepRunningTotalsLine(yourTotal: 20, pureLuckTotal: 20), "You and Pure Luck are level at 20.")
+        XCTAssertEqual(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: 102, pureLuckTotal: 46), "You beat Pure Luck, 102 to 46.")
+        XCTAssertEqual(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: 46, pureLuckTotal: 102), "Pure Luck beat you, 102 to 46.")
+        XCTAssertEqual(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: 60, pureLuckTotal: 60), "You and Pure Luck tied at 60.")
+        XCTAssertEqual(
+            DailyGameCopy12619.editionSubtitle(asOf: "Mon Dec 7, 6:00 AM PT"),
+            "Numbers as of Mon Dec 7, 6:00 AM PT"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.editionSubtitle(asOf: "Numbers as of Mon Dec 7, 6:00 AM PT"),
+            "Numbers as of Mon Dec 7, 6:00 AM PT"
+        )
+        XCTAssertEqual(DailyGameCopy12619.editionSubtitle(asOf: "   "), "")
+        #if os(macOS)
+        XCTAssertFalse(
+            DailyGameCopy12619.keptOnPhoneNote.localizedCaseInsensitiveContains("phone"),
+            "macOS copy must never say phone: \(DailyGameCopy12619.keptOnPhoneNote)"
+        )
+        XCTAssertEqual(DailyGameCopy12619.keptOnPhoneNote, "Kept on this Mac for now")
+        #else
+        XCTAssertEqual(DailyGameCopy12619.keptOnPhoneNote, "Kept on this phone for now")
+        #endif
 
         // 695: A (#15061) live examples decoder & owner sentence formatting
         let wrappedJSON = Data(#"{"examples":[{"percent":12,"clause":"the Harbor City Comets win the North Cup"},{"percent":41,"clause":"Orion Seven reaches Mars orbit in 2028"},{"percent":63,"clause":"Cedar Valley wins Best Picture"}]}"#.utf8)
@@ -350,7 +378,15 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 height: 844,
                 dynamicType: .large,
                 outDir: outDir,
-                expected: ["Easy", "Medium", "Hard", "1 of 15", "Right. Nothing to bet, nothing to buy.", "Home side wins opening match"],
+                expected: [
+                    "Easy",
+                    "Medium",
+                    "Hard",
+                    "1 of 15",
+                    "Right. Nothing to bet, nothing to buy.",
+                    "You're up against Pure Luck, which guesses at random. Beat it.",
+                    "Home side wins opening match"
+                ],
                 forbidden: ["Start card 1", "Card 1 of 5"]
             )
             try Self.renderAndVerifyOCR(
@@ -360,8 +396,45 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 height: 1850,
                 dynamicType: .accessibility5,
                 outDir: outDir,
-                expected: ["Easy", "1 of 15", "Right. Nothing to bet, nothing to buy."],
+                expected: [
+                    "Easy",
+                    "1 of 15",
+                    "Right. Nothing to bet, nothing to buy.",
+                    "You're up against Pure Luck"
+                ],
                 forbidden: ["Start card 1"]
+            )
+
+            // Once Card 1 is answered, Pure Luck intro is gone (never appears on reveal or Card 2)
+            let reveal1 = DailyGameViewModel12619.CardReveal(
+                cardIndex: 0,
+                card: edition.pack.cards[0],
+                guess: 0,
+                coinGuess: 0,
+                points: 10,
+                coinPoints: 10,
+                timedOut: false
+            )
+            let revealedVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+            revealedVM.seedForTesting(
+                edition,
+                startAtIndex: 0,
+                answers: [0],
+                phase: .revealedCard(reveal1),
+                betCheckCompletedOnDevice: true
+            )
+            let revealedView = NavigationStack {
+                DailyGameView12619(vm: revealedVM, isSignedIn: false, playerName: "Devon")
+            }
+            try Self.renderAndVerifyOCR(
+                revealedView,
+                fileName: "first-run-card1-revealed-390-light.png",
+                width: 390,
+                height: 844,
+                dynamicType: .large,
+                outDir: nil,
+                expected: ["Next card"],
+                forbidden: ["You're up against Pure Luck"]
             )
         }
 
@@ -381,6 +454,10 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 DailyGameView12619(vm: stepVM, isSignedIn: false, playerName: "Devon")
             }
             let expectedTotals = stepVM.runningTotals(upTo: 5)
+            let expectedTotalsLine = DailyGameCopy12619.stepRunningTotalsLine(
+                yourTotal: expectedTotals.yourTotal,
+                pureLuckTotal: expectedTotals.pureLuckTotal
+            )
             try Self.renderAndVerifyOCR(
                 stepView,
                 fileName: "first-run-after-easy-390-light.png",
@@ -390,7 +467,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 outDir: outDir,
                 expected: [
                     "Easy: 2 of 5. 10 cards to go.",
-                    "Your total \(expectedTotals.yourTotal), Pure Luck \(expectedTotals.pureLuckTotal).",
+                    expectedTotalsLine,
                     "On to Medium",
                     "Easy",
                     "5 of 15"
@@ -404,7 +481,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 height: 1500,
                 dynamicType: .accessibility5,
                 outDir: outDir,
-                expected: ["Easy: 2 of 5. 10 cards to go.", "Your total \(expectedTotals.yourTotal)", "On to Medium"],
+                expected: ["Easy: 2 of 5. 10 cards to go.", expectedTotalsLine, "On to Medium"],
                 forbidden: ["Which of these were good?", "Step by step"]
             )
         }
@@ -442,6 +519,10 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     publicBoardVM: pubVM
                 )
             }
+            let expectedFinishedLine = DailyGameCopy12619.finishedTotalsSummaryLine(
+                yourTotal: devonPoints,
+                pureLuckTotal: pureLuckPoints
+            )
             try Self.renderAndVerifyOCR(
                 view,
                 fileName: "first-run-result-signedout-390-light.png",
@@ -450,7 +531,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 dynamicType: .large,
                 outDir: outDir,
                 expected: [
-                    "You \(devonPoints), Pure Luck \(pureLuckPoints).",
+                    expectedFinishedLine,
                     "Your score is on today's board.",
                     "Devon",
                     "You",
@@ -474,7 +555,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 dynamicType: .accessibility5,
                 outDir: outDir,
                 expected: [
-                    "You \(devonPoints), Pure Luck \(pureLuckPoints).",
+                    expectedFinishedLine,
                     "Your score is on today's board.",
                     "Two more ways to play",
                     "Sign in to play. Free.",
@@ -518,6 +599,10 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     publicBoardVM: pubVM
                 )
             }
+            let expectedFinishedLineIn = DailyGameCopy12619.finishedTotalsSummaryLine(
+                yourTotal: devonPoints,
+                pureLuckTotal: pureLuckPoints
+            )
             try Self.renderAndVerifyOCR(
                 view,
                 fileName: "first-run-result-signedin-390-light.png",
@@ -526,7 +611,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 dynamicType: .large,
                 outDir: outDir,
                 expected: [
-                    "You \(devonPoints), Pure Luck \(pureLuckPoints).",
+                    expectedFinishedLineIn,
                     "Your score is on today's board.",
                     "Devon",
                     "Two more ways to play",
@@ -662,11 +747,15 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             height: 1900,
             dynamicType: .large,
             outDir: nil,
-            expected: ["No scores on this group board yet."],
+            expected: [
+                "No scores on this group board yet.",
+                "Kept on this phone for now",
+                "Numbers as of Mon Dec 7, 6:00 AM PT",
+            ],
             forbidden: ["Your score is on today's board."]
         )
 
-        // 2. Loaded board with Devon's row -> both the solo line and Devon's row appear
+        // 2. Loaded board with Devon's row -> both the solo line and Devon's row appear, and "Kept on this phone for now" never prints
         let syncedBoard = DailyGameGroupBoardResponse12619(
             day: "2026-12-07",
             editionCode: "4M",
@@ -685,9 +774,67 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             height: 1950,
             dynamicType: .large,
             outDir: nil,
-            expected: ["Your score is on today's board.", "Devon"],
-            forbidden: []
+            expected: [
+                "Your score is on today's board.",
+                "Devon",
+                "Numbers as of Mon Dec 7, 6:00 AM PT",
+            ],
+            forbidden: ["Kept on this phone for now"]
         )
+    }
+
+    func testLikedCardTapSendsOneUpVoteAndSecondTapChangesLookOnly() async throws {
+        let suiteName = "FirstRun14966.LikedCardVote.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var sentRequests: [DailyGameCardRatingRequest15018] = []
+        let store = DailyGameCardRatingStore15018(defaults: defaults)
+        let controller = DailyGameCardRatingController15018(store: store) { req in
+            sentRequests.append(req)
+            return DailyGameCardRatingResponse15018(
+                status: "recorded",
+                day: req.day,
+                cardId: req.cardId,
+                target: req.target,
+                vote: req.vote.rawValue
+            )
+        }
+
+        let edition = try Self.makeFinishedEdition()
+        let answers: [Int?] = [0, 1, 0, 0, 1, 1, 0, 2, 0, 1, 64, 38, 70, 77, 81]
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished)
+
+        // First tap selects card and sends one `.up` vote through `DailyGameCardRatingController15018`.
+        let firstTask = DailyGameView12619.handleLikedCardTap(
+            vm: vm,
+            cardRatingController: controller,
+            day: edition.day,
+            cardId: "e1"
+        )
+        await firstTask?.value
+
+        XCTAssertTrue(vm.likedCardIds.contains("e1"))
+        XCTAssertEqual(sentRequests.count, 1)
+        XCTAssertEqual(sentRequests.first?.day, "2026-12-07")
+        XCTAssertEqual(sentRequests.first?.cardId, "e1")
+        XCTAssertEqual(sentRequests.first?.target, "card")
+        XCTAssertEqual(sentRequests.first?.vote, .up)
+        XCTAssertEqual(controller.vote(forDay: "2026-12-07", cardId: "e1"), .up)
+
+        // Second tap toggles visual state only; sends no second request.
+        let secondTask = DailyGameView12619.handleLikedCardTap(
+            vm: vm,
+            cardRatingController: controller,
+            day: edition.day,
+            cardId: "e1"
+        )
+        XCTAssertNil(secondTask)
+        XCTAssertFalse(vm.likedCardIds.contains("e1"))
+        XCTAssertEqual(sentRequests.count, 1)
+        XCTAssertEqual(controller.vote(forDay: "2026-12-07", cardId: "e1"), .up)
     }
 
     func testLateExamplesPrefetchDoesNotShiftCurrentAppearanceButNextAppearanceShowsSentence() async throws {

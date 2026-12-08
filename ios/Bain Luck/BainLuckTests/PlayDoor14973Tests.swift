@@ -35,29 +35,50 @@ final class PlayDoor14973Tests: XCTestCase {
     }
 
     #if os(iOS)
-    func testQuietSignInLineShownSignedOutAndHiddenSignedInAt390AndAX5() throws {
-        let signedOutView = PlayDoorView14973(
+    func testQuietSignInLineHiddenBeforeFirstGameShownAfterFirstGameAndHiddenSignedInAt390AndAX5() throws {
+        // Call 214: a person who has never finished a game on this device sees NO sign-in link on the first screen.
+        let firstTimeSignedOutView = PlayDoorView14973(
             isPlayedToday: false,
+            hasFinishedAnyGame: false,
             isSignedIn: false,
             dailyDestination: { Text("Daily") },
             rodeoDestination: { Text("Rodeo") },
             showdownDestination: { Text("Showdown") }
         )
         try renderAndVerify(
-            view: signedOutView,
-            fileName: "play-door-signin-signed-out-390-light.png",
+            view: firstTimeSignedOutView,
+            fileName: "play-door-signin-first-time-390-light.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Oddly Fun", "Just for fun", "Nothing to bet, nothing to buy.", "Play today's game", "Already have an account? Sign in."],
-            forbiddenWords: ["Keep going: the Rodeo", "Just a fun quiz"],
+            expectedWords: ["Oddly Fun", "Just for fun", "Nothing to bet, nothing to buy.", "Play today's game"],
+            forbiddenWords: ["Already have an account", "Sign in.", "Keep going: the Rodeo", "Just a fun quiz"],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
         try renderAndVerify(
-            view: signedOutView,
-            fileName: "play-door-signin-signed-out-390-ax5-light.png",
+            view: firstTimeSignedOutView,
+            fileName: "play-door-signin-first-time-390-ax5-light.png",
             dynamicType: .accessibility5,
             height: 1550,
-            expectedWords: ["Oddly Fun", "Just for fun", "Already have an account?", "Sign in."],
+            expectedWords: ["Oddly Fun", "Just for fun", "Play today's game"],
+            forbiddenWords: ["Already have an account", "Sign in.", "Keep going: the Rodeo", "Just a fun quiz"],
+            exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
+        )
+
+        // Call 214: once they have finished a game before (`hasFinishedAnyGame: true`), quiet sign-in appears while signed out.
+        let returningSignedOutView = PlayDoorView14973(
+            isPlayedToday: false,
+            hasFinishedAnyGame: true,
+            isSignedIn: false,
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        try renderAndVerify(
+            view: returningSignedOutView,
+            fileName: "play-door-signin-returning-signed-out-390-light.png",
+            dynamicType: .large,
+            height: 844,
+            expectedWords: ["Oddly Fun", "Just for fun", "Nothing to bet, nothing to buy.", "Play today's game", "Already have an account? Sign in."],
             forbiddenWords: ["Keep going: the Rodeo", "Just a fun quiz"],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
@@ -74,7 +95,13 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "play-door-signin-signed-in-390-light.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Oddly Fun", "Play today's game", "A new set every day"],
+            expectedWords: [
+                "Oddly Fun",
+                "Play today's game",
+                "A new set every day",
+                "Keep going: the Rodeo",
+                "Play it with someone: Showdown",
+            ],
             forbiddenWords: ["Already have an account", "Sign in."],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
@@ -82,8 +109,8 @@ final class PlayDoor14973Tests: XCTestCase {
             view: signedInView,
             fileName: "play-door-signin-signed-in-390-ax5-light.png",
             dynamicType: .accessibility5,
-            height: 1550,
-            expectedWords: ["Oddly Fun", "Play today's game"],
+            height: 2100,
+            expectedWords: ["Oddly Fun", "Play today's game", "Keep going: the Rodeo", "Showdown"],
             forbiddenWords: ["Already have an account", "Sign in."],
             exportEnvKey: "EXPORT_PLAY_DOOR_SIGNIN_DIR"
         )
@@ -186,6 +213,122 @@ final class PlayDoor14973Tests: XCTestCase {
                 "Showdown",
             ],
             forbiddenWords: ["Sign in to play the Rodeo and Showdown"]
+        )
+    }
+
+    func testCall210SignedInShowsRodeoAndShowdownBeforePlayingWhileSignedOutHidesThem() throws {
+        let beforeSignedIn = PlayDoorView14973(
+            isPlayedToday: false,
+            isSignedIn: true,
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        try renderAndVerify(
+            view: beforeSignedIn,
+            fileName: "door-call210-signedin-before-daily-390.png",
+            dynamicType: .large,
+            height: 920,
+            expectedWords: [
+                "Play today's game",
+                "Keep going: the Rodeo",
+                "Play it with someone: Showdown",
+            ],
+            forbiddenWords: ["Sign in to play", "Already have an account"]
+        )
+
+        let beforeSignedOut = PlayDoorView14973(
+            isPlayedToday: false,
+            hasFinishedAnyGame: false,
+            isSignedIn: false,
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        try renderAndVerify(
+            view: beforeSignedOut,
+            fileName: "door-call210-signedout-before-daily-390.png",
+            dynamicType: .large,
+            height: 844,
+            expectedWords: [
+                "Play today's game",
+                "Nothing to bet, nothing to buy.",
+            ],
+            forbiddenWords: ["Keep going: the Rodeo", "Play it with someone: Showdown", "Already have an account", "Sign in."]
+        )
+    }
+
+    func testPlayDoorKnowsFinishedGameOnDeviceBeforeDrawingWithoutNetwork() throws {
+        let suiteName = "PlayDoorFinishedBeforeDraw.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fixedDate = Date(timeIntervalSince1970: 1796659200)
+        let fixedDayPT = DailyGameBadge625A.pacificDayString(for: fixedDate)
+        let emptyTrackerDefaultsName = "PlayDoorEmptyHistory.\(UUID().uuidString)"
+        let emptyTrackerDefaults = UserDefaults(suiteName: emptyTrackerDefaultsName)!
+        emptyTrackerDefaults.removePersistentDomain(forName: emptyTrackerDefaultsName)
+        defer { emptyTrackerDefaults.removePersistentDomain(forName: emptyTrackerDefaultsName) }
+        let emptyTracker = DailyGameReturnPing12619(defaults: emptyTrackerDefaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let freshDeviceVM = DailyGameViewModel12619(
+            loader: { throw URLError(.notConnectedToInternet) },
+            tracker: emptyTracker,
+            runClockLoop: false,
+            todayDayPT: fixedDayPT
+        )
+        XCTAssertFalse(freshDeviceVM.hasFinishedAnyGameOnDevice(date: fixedDate))
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: fixedDayPT,
+                answers: Array(repeating: 0, count: 15),
+                timedOutIndices: []
+            )
+        )
+
+        // Fresh ViewModel with no network call yet must know today's game is finished before frame 1.
+        let vm = DailyGameViewModel12619(
+            loader: { throw URLError(.notConnectedToInternet) },
+            tracker: tracker,
+            runClockLoop: false,
+            todayDayPT: fixedDayPT
+        )
+        XCTAssertTrue(vm.hasCompletedTodayOnDevice(date: fixedDate))
+        XCTAssertTrue(vm.hasFinishedAnyGameOnDevice(date: fixedDate))
+
+        // Even if a later tracker write happened after init, refreshPlayedTodayFromTracker catches it synchronously.
+        let delayedTracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let staleVM = DailyGameViewModel12619(
+            loader: { throw URLError(.notConnectedToInternet) },
+            tracker: delayedTracker,
+            runClockLoop: false,
+            todayDayPT: "1999-01-01"
+        )
+        XCTAssertFalse(staleVM.isPlayedToday)
+        XCTAssertTrue(staleVM.hasCompletedTodayOnDevice(date: fixedDate))
+        staleVM.refreshPlayedTodayFromTracker(date: fixedDate)
+        XCTAssertTrue(staleVM.isPlayedToday)
+
+        let doorView = PlayDoorView14973(
+            isPlayedToday: vm.hasCompletedTodayOnDevice(date: fixedDate),
+            isSignedIn: false,
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+        try renderAndVerify(
+            view: doorView,
+            fileName: "door-finished-before-draw-390.png",
+            dynamicType: .large,
+            height: 980,
+            expectedWords: [
+                "See today's game",
+                "Keep going: the Rodeo",
+                "Play it with someone: Showdown",
+            ],
+            forbiddenWords: ["Play today's game"]
         )
     }
 

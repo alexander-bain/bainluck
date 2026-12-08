@@ -152,6 +152,54 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
         XCTAssertEqual(DailyGameWinChanceA9.formatChance(1.0), "99%+ chance to win")
     }
 
+    func testCoinSlidersReadsValidValuesAndFallsBackToMiddleWhenMissingNilOrInvalid() throws {
+        let baseEdition = try loadServerBuiltEdition()
+        let cards = baseEdition.pack.cards
+        let sliderIndices = cards.indices.filter { !DailyGameScoring12619.isTap(cards[$0]) }
+        XCTAssertGreaterThanOrEqual(sliderIndices.count, 3)
+
+        let firstSliderIdx = sliderIndices[0]
+        let secondSliderIdx = sliderIndices[1]
+        let thirdSliderIdx = sliderIndices[2]
+
+        var customSliders: [Int?] = Array(repeating: nil, count: cards.count)
+        customSliders[firstSliderIdx] = 18
+        customSliders[secondSliderIdx] = 101 // out of 0...100 range -> must fall back to middle
+        // thirdSliderIdx stays nil -> must fall back to middle
+
+        let rawFixture = try Data(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .appendingPathComponent("Fixtures")
+                .appendingPathComponent("ServerBuilt")
+                .appendingPathComponent("guess_today.json")
+        )
+        var jsonObj = try XCTUnwrap(JSONSerialization.jsonObject(with: rawFixture) as? [String: Any])
+        var packObj = try XCTUnwrap(jsonObj["pack"] as? [String: Any])
+        packObj["coinSliders"] = customSliders.map { $0 as Any? ?? NSNull() }
+        jsonObj["pack"] = packObj
+        let modifiedData = try JSONSerialization.data(withJSONObject: jsonObj)
+        let decoded = try JSONDecoder().decode(DailyGameEdition12619.self, from: modifiedData)
+
+        XCTAssertEqual(decoded.pack.coinSliders?.count, cards.count)
+        XCTAssertEqual(DailyGameWinChanceA9.coinGuess(pack: decoded.pack, index: firstSliderIdx), 18)
+        XCTAssertEqual(
+            DailyGameWinChanceA9.coinGuess(pack: decoded.pack, index: secondSliderIdx),
+            DailyGameWinChanceA9.coinSliderStartGuess(for: cards[secondSliderIdx])
+        )
+        XCTAssertEqual(
+            DailyGameWinChanceA9.coinGuess(pack: decoded.pack, index: thirdSliderIdx),
+            DailyGameWinChanceA9.coinSliderStartGuess(for: cards[thirdSliderIdx])
+        )
+
+        let coin = DailyGameWinChanceA9.coinEntry(for: decoded.pack)
+        XCTAssertEqual(coin.guesses[firstSliderIdx], 18)
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        vm.seedForTesting(decoded, startAtIndex: 14, answers: Array(repeating: 50, count: cards.count), phase: .finished)
+        let expectedTotal = DailyGameWinChanceA9.totalPoints(pack: decoded.pack, guesses: coin.guesses)
+        XCTAssertEqual(vm.pureLuckTotalPoints, expectedTotal)
+    }
+
     func testViewModelInPlayScoreboardLifecycleAcrossCardsAndSteps() throws {
         let edition = try loadServerBuiltEdition()
         let fixture = try loadParityFixture()
@@ -385,21 +433,19 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
             "You 50",
             "Pure Luck 20",
             "84% chance to win",
-            "30s card clock",
-            "0:24",
         ]
         try captureAndVerify390(
             playView,
             fileName: "a9-play-card6-default-390.png",
             dynamicType: .large,
-            expectClock: true,
+            expectClock: false,
             requiredTextSubstrings: expectedPlayStrings
         )
         try captureAndVerify390(
             playView,
             fileName: "a9-play-card6-largest-390.png",
             dynamicType: .accessibility5,
-            expectClock: true,
+            expectClock: false,
             requiredTextSubstrings: expectedPlayStrings
         )
 

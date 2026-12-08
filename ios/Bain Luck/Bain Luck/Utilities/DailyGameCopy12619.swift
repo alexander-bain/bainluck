@@ -14,10 +14,19 @@ enum DailyGameCopy12619 {
     static let loadErrorFallback = "We couldn't load today's cards right now."
     static let unscheduledDetailFallback = "No new cards today. Check back tomorrow."
     static let playedTodayBadge = "Played today"
+    #if os(macOS)
+    static let keptOnPhoneNote = "Kept on this Mac for now"
+    #else
     static let keptOnPhoneNote = "Kept on this phone for now"
+    #endif
 
     static func editionSubtitle(asOf: String) -> String {
-        asOf.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = asOf.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.lowercased().hasPrefix("numbers as of ") {
+            return trimmed
+        }
+        return "Numbers as of \(trimmed)"
     }
 
     static func stepProgressLabel(stepIndex: Int, totalSteps: Int) -> String {
@@ -149,20 +158,27 @@ enum DailyGameCopy12619 {
             : "\(stepName): \(scoreText)."
     }
 
+    static let pureLuckCard1Intro = "You're up against Pure Luck, which guesses at random. Beat it."
+
     static func stepRunningTotalsLine(yourTotal: Int, pureLuckTotal: Int) -> String {
-        "Your total \(yourTotal), Pure Luck \(pureLuckTotal)."
+        if yourTotal > pureLuckTotal {
+            return "You lead Pure Luck, \(yourTotal) to \(pureLuckTotal)."
+        } else if yourTotal < pureLuckTotal {
+            return "Pure Luck leads you, \(pureLuckTotal) to \(yourTotal)."
+        } else {
+            return "You and Pure Luck are level at \(yourTotal)."
+        }
     }
 
     static let likedCardsHeading = "Which of these were good? Tap any you liked."
 
     static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int) -> String {
-        let prefix = "You \(yourTotal), Pure Luck \(pureLuckTotal)."
         if yourTotal > pureLuckTotal {
-            return "\(prefix) You beat Pure Luck by \(yourTotal - pureLuckTotal)."
+            return "You beat Pure Luck, \(yourTotal) to \(pureLuckTotal)."
         } else if yourTotal < pureLuckTotal {
-            return "\(prefix) Pure Luck beat you by \(pureLuckTotal - yourTotal). It happens to the best."
+            return "Pure Luck beat you, \(pureLuckTotal) to \(yourTotal)."
         } else {
-            return "\(prefix) You tied Pure Luck."
+            return "You and Pure Luck tied at \(yourTotal)."
         }
     }
 

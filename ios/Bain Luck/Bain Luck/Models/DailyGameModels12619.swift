@@ -117,8 +117,31 @@ nonisolated struct DailyGamePack12619: Decodable, Sendable {
     let perRound: Int
     let steps: [DailyGameStepInfo12619]
     let coinTaps: [Int?]?
+    let coinSliders: [Int?]?
     let topics: [String]
     let cards: [DailyGameCard12619]
+
+    init(
+        id: String,
+        code: String,
+        asOf: String,
+        perRound: Int,
+        steps: [DailyGameStepInfo12619],
+        coinTaps: [Int?]? = nil,
+        coinSliders: [Int?]? = nil,
+        topics: [String],
+        cards: [DailyGameCard12619]
+    ) {
+        self.id = id
+        self.code = code
+        self.asOf = asOf
+        self.perRound = perRound
+        self.steps = steps
+        self.coinTaps = coinTaps
+        self.coinSliders = coinSliders
+        self.topics = topics
+        self.cards = cards
+    }
 }
 
 nonisolated struct DailyGameStepInfo12619: Decodable, Sendable, Hashable {

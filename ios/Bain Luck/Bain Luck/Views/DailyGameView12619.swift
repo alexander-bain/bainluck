@@ -147,10 +147,9 @@ struct DailyGameView12619: View {
                             if let scoreboard = vm.inPlayScoreboard {
                                 inPlayScoreboardBar(scoreboard)
                             }
-                            if vm.currentIndex == 0, let bannerChoice = vm.betCheckBannerChoice {
-                                betCheckReplyBanner(choice: bannerChoice)
+                            if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
+                                card1IntroBanner(betCheckChoice: vm.betCheckBannerChoice)
                             }
-                            clockBanner
                             cardPlaySection(card: card, pack: pack)
                             if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
                                 prePlayPublicBoardSheetButton
@@ -351,8 +350,8 @@ struct DailyGameView12619: View {
                 let end = min(total, start + perRound)
                 let groupStepName = pack.steps.indices.contains(groupIdx) ? pack.steps[groupIdx].name : ""
                 let isCurrentStep = groupIdx == stepIdx
-                if start < end {
-                    VStack(alignment: .center, spacing: 3) {
+                VStack(alignment: .center, spacing: 3) {
+                    if start < end {
                         HStack(spacing: 2) {
                             ForEach(start..<end, id: \.self) { idx in
                                 let card = pack.cards[idx]
@@ -410,14 +409,14 @@ struct DailyGameView12619: View {
                             }
                         }
                         .accessibilityElement(children: .contain)
+                    }
 
-                        if !groupStepName.isEmpty {
-                            Text(groupStepName)
-                                .font(.caption2.weight(isCurrentStep ? .bold : .medium))
-                                .foregroundStyle(isCurrentStep ? DS.textPrimary : DS.textSecondaryReadable)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .accessibilityHidden(true)
-                        }
+                    if !groupStepName.isEmpty {
+                        Text(groupStepName)
+                            .font(.caption2.weight(isCurrentStep ? .bold : .medium))
+                            .foregroundStyle(isCurrentStep ? DS.textPrimary : DS.textSecondaryReadable)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityHidden(true)
                     }
                 }
             }
@@ -456,21 +455,30 @@ struct DailyGameView12619: View {
         .accessibilityIdentifier("dailyGame12619.progressMarks")
     }
 
-    private func betCheckReplyBanner(choice: DailyGameBetCheckChoice12619) -> some View {
-        Text(DailyGameCopy12619.betCheckReply(choice))
-            .font(.subheadline.weight(.bold))
-            .foregroundStyle(DS.textPrimary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DS.cardBg)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(DS.border, lineWidth: 1.5)
-            )
-            .accessibilityIdentifier("dailyGame12619.betCheck.reply.\(choice.rawValue)")
+    private func card1IntroBanner(betCheckChoice: DailyGameBetCheckChoice12619?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let choice = betCheckChoice {
+                Text(DailyGameCopy12619.betCheckReply(choice))
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame12619.betCheck.reply.\(choice.rawValue)")
+            }
+            Text(DailyGameCopy12619.pureLuckCard1Intro)
+                .font(.subheadline.weight(betCheckChoice == nil ? .semibold : .medium))
+                .foregroundStyle(betCheckChoice == nil ? DS.textPrimary : DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dailyGame12619.pureLuckIntro")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
     }
 
     private func stepStrip(pack: DailyGamePack12619) -> some View {
@@ -629,70 +637,6 @@ struct DailyGameView12619: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame.inPlayScoreboard")
-    }
-
-    // MARK: - 30s Clock (`570: A`)
-
-    private var clockBanner: some View {
-        let ratio = Double(vm.secondsRemaining) / Double(DailyGameScoring12619.cardTimeLimitSeconds)
-        let titleStack = VStack(alignment: .leading, spacing: 2) {
-            Text(DailyGameCopy12619.clockTitle)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(DailyGameCopy12619.clockNoSpeedBonusHint)
-                .font(.caption2)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        let timerPill = Label(
-            DailyGameCopy12619.clockCountdownLabel(secondsRemaining: vm.secondsRemaining),
-            systemImage: "timer"
-        )
-        .font(.subheadline.weight(.heavy).monospacedDigit())
-        .foregroundStyle(vm.secondsRemaining <= 5 ? DS.danger : DS.amber)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background((vm.secondsRemaining <= 5 ? DS.danger : DS.amber).opacity(0.15))
-        .clipShape(RoundedRectangle(cornerRadius: dynamicTypeSize.isAccessibilitySize ? 12 : 999, style: .continuous))
-        .accessibilityLabel(
-            DailyGameCopy12619.clockAccessibilityLabel(secondsRemaining: vm.secondsRemaining)
-        )
-
-        return VStack(spacing: 8) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
-                    titleStack
-                    timerPill
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                HStack(spacing: 10) {
-                    titleStack
-                    Spacer()
-                    timerPill
-                }
-            }
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(DS.trackBg)
-                    Capsule()
-                        .fill(vm.secondsRemaining <= 5 ? DS.danger : DS.amber)
-                        .frame(width: max(0, geo.size.width * min(1, max(0, ratio))))
-                }
-            }
-            .frame(height: 5)
-        }
-        .padding(12)
-        .background(DS.cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(DS.border, lineWidth: 1)
-        )
-        .accessibilityIdentifier("dailyGame.clockBanner")
     }
 
     // MARK: - Card In Play
@@ -1321,9 +1265,11 @@ struct DailyGameView12619: View {
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
-                Text(DailyGameCopy12619.keptOnPhoneNote)
-                    .font(.caption)
-                    .foregroundStyle(DS.textSecondaryReadable)
+                if postResultBoardContextLine == nil {
+                    Text(DailyGameCopy12619.keptOnPhoneNote)
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1551,7 +1497,12 @@ struct DailyGameView12619: View {
                 ForEach(pack.cards) { card in
                     let isSelected = vm.likedCardIds.contains(card.id)
                     Button {
-                        vm.toggleLikedCard(card.id)
+                        Self.handleLikedCardTap(
+                            vm: vm,
+                            cardRatingController: cardRatingController,
+                            day: vm.edition?.day ?? pack.id,
+                            cardId: card.id
+                        )
                     } label: {
                         Text("\(card.emoji) \(card.short)")
                             .font(.caption.weight(.semibold))
@@ -1582,6 +1533,21 @@ struct DailyGameView12619: View {
                 .stroke(DS.border, lineWidth: 1)
         )
         .accessibilityIdentifier("dailyGame12619.likedCards")
+    }
+
+    @discardableResult
+    static func handleLikedCardTap(
+        vm: DailyGameViewModel12619,
+        cardRatingController: DailyGameCardRatingController15018,
+        day: String,
+        cardId: String
+    ) -> Task<Void, Never>? {
+        let wasSelected = vm.likedCardIds.contains(cardId)
+        vm.toggleLikedCard(cardId)
+        guard !wasSelected else { return nil }
+        return Task { @MainActor in
+            await cardRatingController.submitVote(day: day, cardId: cardId, vote: .up)
+        }
     }
 
     private func topicBreakdownCard(topic: DailyGameViewModel12619.TopicSummary) -> some View {
@@ -2591,7 +2557,8 @@ struct DailyGameTabHost12619: View {
                     #endif
             } else {
                 PlayDoorView14973(
-                    isPlayedToday: vm.isPlayedToday,
+                    isPlayedToday: vm.hasCompletedTodayOnDevice(),
+                    hasFinishedAnyGame: vm.hasFinishedAnyGameOnDevice(),
                     isSignedIn: authManager.isAuthenticated,
                     isSigningIn: authManager.isSigningIn,
                     authErrorMessage: authManager.error,
@@ -2614,7 +2581,11 @@ struct DailyGameTabHost12619: View {
                 )
             }
         }
+        .onAppear {
+            vm.refreshPlayedTodayFromTracker()
+        }
         .task {
+            vm.refreshPlayedTodayFromTracker()
             await PlayDoorExamplesStore14966.shared.prefetch()
             await reloadIfPacificDayChanged()
         }

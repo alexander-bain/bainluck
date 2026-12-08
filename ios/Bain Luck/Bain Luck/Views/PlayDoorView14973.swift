@@ -53,6 +53,7 @@ final class PlayDoorExamplesStore14966 {
 /// - After Daily finishes when signed in: Today's game + Rodeo + Showdown unlocked.
 struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent: View>: View {
     let isPlayedToday: Bool
+    let hasFinishedAnyGame: Bool
     let isSignedIn: Bool
     let isSigningIn: Bool
     let authErrorMessage: String?
@@ -74,6 +75,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
 
     init(
         isPlayedToday: Bool,
+        hasFinishedAnyGame: Bool = false,
         isSignedIn: Bool,
         isSigningIn: Bool = false,
         authErrorMessage: String? = nil,
@@ -87,6 +89,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         @ViewBuilder showdownDestination: @escaping () -> ShowdownContent
     ) {
         self.isPlayedToday = isPlayedToday
+        self.hasFinishedAnyGame = hasFinishedAnyGame
         self.isSignedIn = isSignedIn
         self.isSigningIn = isSigningIn
         self.authErrorMessage = authErrorMessage
@@ -112,16 +115,16 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                     heroHeader
                     todayCard
 
-                    if !isPlayedToday && !isSignedIn {
+                    if !isPlayedToday && !isSignedIn && hasFinishedAnyGame {
                         quietSignInButton
                     }
 
-                    if isPlayedToday {
+                    if isPlayedToday || isSignedIn {
                         moreWaysSection(scrollProxy: proxy)
-                        if !isSignedIn {
-                            signInCard
-                                .id("playDoorSignIn14973")
-                        }
+                    }
+                    if isPlayedToday && !isSignedIn {
+                        signInCard
+                            .id("playDoorSignIn14973")
                     }
                 }
                 .padding(.horizontal, 16)
