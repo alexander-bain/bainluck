@@ -43,14 +43,48 @@ nonisolated enum SavedPinContent: Sendable {
     /// (404/410) outranks a feed card for the same item: the feed can still
     /// carry a deleted row, and that card would read as a live game. A failed
     /// read says nothing about the item, so it never displaces the feed card.
+    /// Collapse `container_member` future pins when their parent board (`parentLadderId` or matching `groupId`)
+    /// is also present in `pins` (`#15187`), so My Stuff renders one row instead of two.
+    static func dedupePins(
+        _ pins: [SavedPin],
+        content: [SavedPin: SavedPinContent]
+    ) -> [SavedPin] {
+        var boardIDs = Set<Int>()
+        var boardGroupIDs = Set<String>()
+        for pin in pins where pin.type == "future" {
+            guard case .market(let f) = content[pin],
+                  f.marketType != "container_member" else { continue }
+            boardIDs.insert(f.id)
+            if let gid = f.groupId, !gid.isEmpty {
+                boardGroupIDs.insert(gid)
+            }
+        }
+        guard !boardIDs.isEmpty || !boardGroupIDs.isEmpty else { return pins }
+        return pins.filter { pin in
+            guard pin.type == "future",
+                  case .market(let f) = content[pin],
+                  f.marketType == "container_member" else {
+                return true
+            }
+            if let parentID = f.parentLadderId, boardIDs.contains(parentID) {
+                return false
+            }
+            if let gid = f.groupId, !gid.isEmpty, boardGroupIDs.contains(gid) {
+                return false
+            }
+            return true
+        }
+    }
+
     static func section(
         pins: [SavedPin],
         feed: [FeedItem],
         content: [SavedPin: SavedPinContent]
     ) -> (items: [FeedItem], fallbacks: [SavedPin]) {
+        let visiblePins = dedupePins(pins, content: content)
         var items: [FeedItem] = []
         var fallbacks: [SavedPin] = []
-        for pin in pins {
+        for pin in visiblePins {
             if case .unavailable = content[pin] {
                 fallbacks.append(pin)
                 continue
@@ -213,11 +247,13 @@ extension FeedFuturesData {
             marketTier: nil, status: d.status, resolutionDate: d.resolutionDate,
             topOutcomes: leaders, previewOutcomeLimit: d.previewOutcomeLimit,
             outcomeCount: d.outcomeCount ?? d.outcomes.count,
-            canonicalMarketKey: nil, groupId: nil, groupType: nil, imageUrl: d.imageUrl,
+            canonicalMarketKey: nil, groupId: d.groupId, groupType: nil,
+            marketType: d.marketType, imageUrl: d.imageUrl,
             hookDescription: d.hookDescription, matchedOutcomes: nil, discoverCard: nil,
             confidenceTier: nil, confidenceScore: nil, resolved: nil, winner: winner?.name,
             winnerOpeningProbability: winner.flatMap(FuturesReadableOpening8313.of), storyKey: nil,
-            priceObservedAt: nil, cardSumReason: nil
+            priceObservedAt: nil, cardSumReason: nil,
+            parentLadderId: d.parentLadder?.id
         )
     }
 }
