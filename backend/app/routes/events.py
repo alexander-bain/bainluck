@@ -14965,11 +14965,14 @@ async def search_events(
     ]
     # #14658: fold container_member single-date markets when their same-group
     # `field` ladder is listed in the same results (filter-then-slice).
-    futures_markets, _ladder_member_folded_ids = (
+    _ladder_page, _ladder_member_folded_ids = (
         _select_search_futures_page_with_ladder_fold(
             _surviving_futures, page_size=_SEARCH_FUTURES_PAGE
         )
-    )  # flat list (unchanged shape)
+    )
+    futures_markets = [
+        m for m in _ladder_page
+    ][:_SEARCH_FUTURES_PAGE]  # flat list (unchanged shape)
 
     # UX-P259/#2579: the tournament a player can win is reachable by their name.
     #
