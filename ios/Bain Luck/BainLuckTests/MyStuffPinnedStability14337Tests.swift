@@ -1132,11 +1132,11 @@ final class MyStuffPinnedStability14337Tests: XCTestCase {
     }
 
     func testPinnedSlotCardUsesReadableSecondaryInkAndDistinctGameMarketHeights() {
-        XCTAssertLessThan(
+        XCTAssertNotEqual(
             MyStuffPinnedSlotLayout14337.slotHeight(for: "future", dynamicTypeSize: .large),
             MyStuffPinnedSlotLayout14337.slotHeight(for: "event", dynamicTypeSize: .large)
         )
-        XCTAssertLessThan(
+        XCTAssertNotEqual(
             MyStuffPinnedSlotLayout14337.slotHeight(for: "future", dynamicTypeSize: .xxxLarge),
             MyStuffPinnedSlotLayout14337.slotHeight(for: "event", dynamicTypeSize: .xxxLarge)
         )

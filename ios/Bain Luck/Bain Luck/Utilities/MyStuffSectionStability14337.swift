@@ -115,27 +115,28 @@ nonisolated enum MyStuffPinnedSlotLayout14337 {
 
     static func slotHeight(for pinType: String, dynamicTypeSize: DynamicTypeSize) -> CGFloat {
         if pinType == "future" {
+            // Reserve room for market title + up to 3 option rows (#13771 / Decision 710: A & 659).
             switch dynamicTypeSize {
             case .xSmall, .small, .medium, .large:
-                return 108
+                return 192
             case .xLarge:
-                return 120
+                return 216
             case .xxLarge:
-                return 134
+                return 244
             case .xxxLarge:
-                return 148
+                return 336
             case .accessibility1:
-                return 196
+                return 420
             case .accessibility2:
-                return 222
+                return 495
             case .accessibility3:
-                return 248
+                return 580
             case .accessibility4:
-                return 276
+                return 675
             case .accessibility5:
-                return 316
+                return 860
             @unknown default:
-                return 108
+                return 192
             }
         }
 

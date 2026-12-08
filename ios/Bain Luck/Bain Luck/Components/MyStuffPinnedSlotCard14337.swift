@@ -126,11 +126,46 @@ struct MyStuffPinnedSlotCard14337: View {
         .accessibilityHidden(true)
     }
 
+    private static let binarySideLabels: Set<String> = ["yes", "no"]
+
+    static func isBinarySideLabel(_ name: String) -> Bool {
+        binarySideLabels.contains(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    /// Top 2 or 3 options to draw for a pinned market (#13771 / Decision 710: A & Decision 659):
+    /// a pinned card shows the whole market (both options for Yes/No, or top 2-3 for multi-option
+    /// and ladder markets) and never renders a single row labelled `"Yes"` or `"No"` by itself.
+    static func displayedOptions(for futures: FeedFuturesData) -> [FeedFuturesOutcome] {
+        var rows = Array(FuturesCardView(futures: futures).displayedOutcomes.rows.prefix(3))
+        if rows.isEmpty, let fallback = futures.topOutcomes?.first {
+            rows = [fallback]
+        }
+        if rows.count == 1, isBinarySideLabel(rows[0].name) {
+            let only = rows[0]
+            let lower = only.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let partnerName = lower == "yes" ? "No" : "Yes"
+            if let prob = only.probability {
+                let partnerProb = max(0.0, min(1.0, 1.0 - prob))
+                let partner = FeedFuturesOutcome(
+                    id: -abs(only.id == 0 ? 1 : only.id),
+                    name: partnerName,
+                    probability: partnerProb,
+                    rank: 2,
+                    movement: nil
+                )
+                return [only, partner]
+            }
+            // Priceless single Yes/No outcome: withhold bare solitary side row.
+            return []
+        }
+        return rows
+    }
+
     @ViewBuilder
     private func marketSlotBody(_ futures: FeedFuturesData) -> some View {
-        let sorted = futures.topOutcomes ?? []
-        let leader = sorted.first(where: { $0.probability != nil }) ?? sorted.first
+        let rows = Self.displayedOptions(for: futures)
         let badge = FuturesCardView.cardFaceSourceBadge(for: futures)
+        let namesWrap = dynamicTypeSize >= .xxxLarge
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(futures.sportName ?? "Market")
@@ -150,44 +185,80 @@ struct MyStuffPinnedSlotCard14337: View {
             Text(futures.name)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
-                .lineLimit(2)
+                .lineLimit(namesWrap ? nil : 2)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let leader {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(leader.name)
-                        .font(.subheadline)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    if let prob = leader.probability {
-                        HStack(spacing: 4) {
-                            Text(formatProbability(prob, renderedPercent: leader.renderedPercent))
-                                .font(.title3.weight(.bold).monospacedDigit())
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            if let mark = SourceMarkButton(
-                                leader.sourceMark ?? futures.sourceMark,
-                                number: prob,
-                                renderedPercent: leader.renderedPercent,
-                                subject: leader.name,
-                                subtitle: futures.name,
-                                numberSize: 16,
-                                compactRow: true
-                            ) {
-                                mark.buttonStyle(.borderless)
-                            }
-                        }
-                    } else if let winner = futures.winner, SettledQuote.isSettled(futures.status) {
-                        Text(winner)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
-                            .lineLimit(1)
+            if !rows.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(rows) { outcome in
+                        pinnedOutcomeRow(outcome, in: futures, namesWrap: namesWrap)
                     }
                 }
+            } else if let winner = futures.winner,
+                      SettledQuote.isSettled(futures.status),
+                      !Self.isBinarySideLabel(winner) {
+                Text(winner)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                    .lineLimit(1)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func pinnedOutcomeRow(
+        _ outcome: FeedFuturesOutcome,
+        in futures: FeedFuturesData,
+        namesWrap: Bool
+    ) -> some View {
+        let labelView = Text(outcome.name)
+            .font(.subheadline)
+            .foregroundStyle(DS.textSecondaryReadable)
+            .lineLimit(namesWrap ? 2 : 1)
+            .fixedSize(horizontal: false, vertical: namesWrap)
+
+        if namesWrap {
+            VStack(alignment: .leading, spacing: 2) {
+                labelView
+                pinnedOutcomeValue(outcome, in: futures)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                labelView
+                Spacer(minLength: 8)
+                pinnedOutcomeValue(outcome, in: futures)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func pinnedOutcomeValue(_ outcome: FeedFuturesOutcome, in futures: FeedFuturesData) -> some View {
+        if let prob = outcome.probability {
+            HStack(spacing: 4) {
+                Text(formatProbability(prob, renderedPercent: outcome.renderedPercent))
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let mark = SourceMarkButton(
+                    outcome.sourceMark ?? futures.sourceMark,
+                    number: prob,
+                    renderedPercent: outcome.renderedPercent,
+                    subject: outcome.name,
+                    subtitle: futures.name,
+                    numberSize: 15,
+                    compactRow: true
+                ) {
+                    mark.buttonStyle(.borderless)
+                }
+            }
+        } else {
+            Text("—")
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(DS.textSecondaryReadable)
         }
     }
 
