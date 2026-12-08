@@ -207,6 +207,7 @@ _TASK_DEFAULT_MODEL: dict[str, str] = {
     "fun_scout_sets": CLAUDE_SONNET_MODEL,
     "guess_daily_writer": STRONGEST_MODEL,
     "guess_daily_second_look": STRONGEST_MODEL,
+    "guess_rodeo_writer": STRONGEST_MODEL,
 }
 
 

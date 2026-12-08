@@ -126,7 +126,7 @@ describe("/guess — the page opens the link's own set", () => {
   });
 
   it("no link gets the newest set", async () => {
-    await open("");
+    await open("?mode=together");
     expect(byId("earlier-players")).toBeNull();
     expect(byId("set-note")).toBeNull();
     expect(document.body.textContent).toContain(`Numbers as of ${LATEST_PACK.asOf}`);
@@ -139,7 +139,7 @@ describe("/guess — the page opens the link's own set", () => {
   });
 
   it("follows the address when the group in it changes without a reload", async () => {
-    await open("");
+    await open("?mode=together");
     await act(async () => {
       window.history.replaceState(null, "", `/guess${linkFor(GUESS_PACK_C1, "Cy")}`);
       window.dispatchEvent(new HashChangeEvent("hashchange"));
@@ -172,7 +172,7 @@ describe("/guess — a game in progress, one per set", () => {
 
 describe("/guess — taps and drags on a phone", () => {
   it("the whole game treats two quick taps as two taps, never a zoom", async () => {
-    await open("");
+    await open("?mode=together");
     expect(byId("guess-root")?.className).toContain("touch-manipulation");
     expect(byId("guess-root")?.contains(byId("name-input"))).toBe(true);
   });

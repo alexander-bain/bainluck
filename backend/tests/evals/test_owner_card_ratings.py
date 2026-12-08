@@ -147,7 +147,10 @@ def test_owner_agreement_counts_good_as_yes_and_only_tapped_reasons_as_no():
     assert report["can_be_reasoned"].judge_matches == 1
     assert report["worth_guessing"].judge_matches == 2
     assert report["clear_on_one_read"].judge_matches == 2
-    assert "| can_be_reasoned | 2 | 1 (50.0%) | No |" in render_owner_agreement(report)
+    assert (
+        "| can_be_reasoned | 2 | 0/1 (0.0%) | 1/1 (100.0%) | No |"
+        in render_owner_agreement(report)
+    )
 
 
 def test_owner_agreement_trust_requires_twenty_comparisons_and_ninety_percent():
@@ -161,8 +164,9 @@ def test_owner_agreement_trust_requires_twenty_comparisons_and_ninety_percent():
     joined = [row["h"] for row in rows[:20]]
     report = agreement_with_owner(answers, ratings=ratings, joined=joined)
     assert report[key].trusted
-    assert "| worth_guessing | 20 | 18 (90.0%) | Yes |" in render_owner_agreement(
-        report
+    assert (
+        "| worth_guessing | 20 | 0/0 (no comparison) | 18/20 (90.0%) | Yes |"
+        in render_owner_agreement(report)
     )
     assert not agreement_with_owner(answers, ratings=ratings, joined=joined[:-1])[
         key

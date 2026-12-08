@@ -79,6 +79,7 @@ import {
   loadCardVote,
   mergeGroupPlayers,
   readerSafeBoardError,
+  reportGuessBoardName,
   renameGroupEntry,
   saveCardVote,
   submitCardRating,
@@ -93,7 +94,9 @@ import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, uniqueName } fro
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
+import CardRatingBar from "./CardRatingBar";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
+import ScoreCurveCard from "./ScoreCurveCard";
 import {
   trackGuessBoardOpen,
   trackGuessDailyPrompt,
@@ -116,10 +119,12 @@ import {
   loadGame,
   loadLastPlayerName,
   loadOrCreateDeviceDefaultPlayerName,
+  loadReportedBoardEntryIds,
   pickAvailableDefaultBoardName,
   saveBetCheckAnswer,
   saveGame,
   saveLastPlayerName,
+  saveReportedBoardEntryId,
   type Phase,
   type SavedGame,
 } from "@/lib/guess/storage";
@@ -298,7 +303,106 @@ interface BoardRow {
 }
 
 /** The board that is always there: every player's points, and our estimate of their chance to win. */
-function Board({ rows }: { rows: BoardRow[] }) {
+function buildChartData(pack: GamePack, people: PlayerEntry[], board: PlayerEntry[], playedCount: number) {
+  const clamped = Math.max(0, Math.min(pack.cards.length, playedCount));
+  const charted = standings(pack, board, clamped).slice(0, CHART_LINES).map((s) => s.entry);
+  const colorOf = (entry: PlayerEntry) => {
+    if (entry.from === "house") return HOUSE_LINE;
+    const i = people.findIndex((p) => p.name === entry.name);
+    return LINES[(i < 0 ? 0 : i) % LINES.length];
+  };
+  const pointSeries: ChartSeries[] = charted.map((entry) => {
+    const by = pointsByCard(pack, entry).slice(0, clamped);
+    const running = [0];
+    by.forEach((p) => running.push(running[running.length - 1] + p));
+    return { name: entry.name, values: running, color: colorOf(entry), dashed: entry.from === "house" };
+  });
+  const history = winChanceHistory(pack, board, clamped);
+  const chanceSeries: ChartSeries[] = charted.map((entry) => {
+    const at = board.findIndex((b) => b.name === entry.name);
+    return { name: entry.name, values: history.map((h) => (h[at] ?? 0) * 100), color: colorOf(entry), dashed: entry.from === "house" };
+  });
+  const topPoints = Math.max(20, ...pointSeries.map((s) => s.values[s.values.length - 1] ?? 0));
+  return { pointSeries, chanceSeries, topPoints };
+}
+
+function GameChartsPair({
+  pointSeries,
+  chanceSeries,
+  topPoints,
+  roundAt,
+  showChance,
+}: {
+  pointSeries: ChartSeries[];
+  chanceSeries: ChartSeries[];
+  topPoints: number;
+  roundAt: number;
+  showChance: boolean;
+}) {
+  return (
+    <>
+      <LineChart title="Points, card by card" series={pointSeries} yMax={topPoints} yLabel={(v) => String(Math.round(v))} roundAt={roundAt} />
+      {showChance && (
+        <LineChart
+          title="Chance of winning, card by card"
+          note="Our estimate after each card, from the cards played so far."
+          series={chanceSeries}
+          yMax={100}
+          yLabel={(v) => `${Math.round(v)}%`}
+          roundAt={roundAt}
+        />
+      )}
+    </>
+  );
+}
+
+function GameBoardWithGraphs({
+  rows,
+  pack,
+  people,
+  board,
+  done,
+  canToggle,
+  open,
+  onToggle,
+}: {
+  rows: BoardRow[];
+  pack: GamePack;
+  people: PlayerEntry[];
+  board: PlayerEntry[];
+  done: number;
+  canToggle: boolean;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const chartData = canToggle && open ? buildChartData(pack, people, board, done) : null;
+  return (
+    <>
+      <Board rows={rows} onToggleGraphs={canToggle ? onToggle : undefined} graphsOpen={open} />
+      {chartData && (
+        <div className="space-y-2" data-testid="board-graphs-panel">
+          <GameChartsPair
+            pointSeries={chartData.pointSeries}
+            chanceSeries={chartData.chanceSeries}
+            topPoints={chartData.topPoints}
+            roundAt={pack.perRound}
+            showChance={board.length > 1}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
+function Board({
+  rows,
+  onToggleGraphs,
+  graphsOpen,
+}: {
+  rows: BoardRow[];
+  onToggleGraphs?: () => void;
+  graphsOpen?: boolean;
+}) {
   if (rows.length === 0) return null;
   return (
     <ol
@@ -306,24 +410,47 @@ function Board({ rows }: { rows: BoardRow[] }) {
       data-testid="board"
       aria-label="The board"
     >
-      {rows.map((row) => (
-        <li
-          key={row.name}
-          className={`flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3 ${
-            row.turn ? "border-text-primary" : "border-surface-border"
-          }`}
-          data-turn={row.turn ? "yes" : undefined}
-        >
-          <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
-          <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
-          <span className="text-sm font-black tabular-nums text-text-primary">{row.points}</span>
-          {row.chance !== null && (
-            <span className="whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary">
-              {percent(row.chance)} to win
-            </span>
-          )}
-        </li>
-      ))}
+      {rows.map((row, idx) => {
+        const chipContent = (
+          <>
+            <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
+            <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
+            <span className="text-sm font-black tabular-nums text-text-primary">{row.points}</span>
+            {row.chance !== null && (
+              <span className="whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary">
+                {percent(row.chance)} to win
+              </span>
+            )}
+          </>
+        );
+        const pillClass = `flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3 ${
+          row.turn ? "border-text-primary" : "border-surface-border"
+        }`;
+        if (onToggleGraphs) {
+          return (
+            <li key={row.name} className="shrink-0" data-turn={row.turn ? "yes" : undefined}>
+              <button
+                type="button"
+                onClick={onToggleGraphs}
+                aria-expanded={Boolean(graphsOpen)}
+                data-testid={idx === 0 ? "board-chip-toggle" : `board-chip-${idx}`}
+                className={`${pillClass} cursor-pointer transition-transform active:scale-95`}
+              >
+                {chipContent}
+              </button>
+            </li>
+          );
+        }
+        return (
+          <li
+            key={row.name}
+            className={pillClass}
+            data-turn={row.turn ? "yes" : undefined}
+          >
+            {chipContent}
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -536,8 +663,77 @@ function AdminHideConfirmStrip({
   );
 }
 
+interface BoardReportTarget {
+  board: "group" | "public";
+  entryId: number;
+  nickname: string;
+}
+
+interface BoardReportProps {
+  reportedEntryIds: Set<number>;
+  confirmTarget: BoardReportTarget | null;
+  busy: boolean;
+  error: string | null;
+  onRequestReport: (target: BoardReportTarget) => void;
+  onConfirmReport: () => void;
+  onCancelReport: () => void;
+}
+
+function BoardReportConfirmStrip({
+  target,
+  busy,
+  error,
+  onConfirm,
+  onCancel,
+}: {
+  target: BoardReportTarget;
+  busy: boolean;
+  error: string | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div
+      className="mt-2 rounded-2xl border-2 border-surface-border bg-surface-elevated p-3"
+      data-testid="board-report-confirm"
+      role="region"
+      aria-label={`Report ${target.nickname}`}
+    >
+      <p className="text-sm font-bold text-text-primary">
+        Report {target.nickname} for review?
+      </p>
+      {error && (
+        <p className="mt-1 text-xs font-semibold text-text-primary" role="alert" data-testid="board-report-error">
+          {error}
+        </p>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="min-h-[44px] rounded-xl bg-text-primary px-4 text-xs font-black text-white disabled:opacity-50"
+          disabled={busy}
+          onClick={onConfirm}
+          data-testid="board-report-confirm-yes"
+        >
+          {busy ? "Sending…" : "Report name"}
+        </button>
+        <button
+          type="button"
+          className="min-h-[44px] rounded-xl border border-surface-border bg-surface-card px-4 text-xs font-bold text-text-primary disabled:opacity-50"
+          disabled={busy}
+          onClick={onCancel}
+          data-testid="board-report-confirm-cancel"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
 interface StepRow {
   entryId: number | null;
+  isMine: boolean;
   name: string;
   dot: string;
   /** True for someone whose game came in the link. */
@@ -559,14 +755,17 @@ function StepTable({
   rows,
   shown,
   adminModeration,
+  boardReport,
 }: {
   pack: GamePack;
   rows: StepRow[];
   shown: number;
   adminModeration?: BoardAdminModerationProps;
+  boardReport?: BoardReportProps;
 }) {
   const steps = pack.steps.slice(0, shown);
   const confirmHere = adminModeration?.confirmTarget?.board === "group" ? adminModeration.confirmTarget : null;
+  const reportConfirmHere = boardReport?.confirmTarget?.board === "group" ? boardReport.confirmTarget : null;
   return (
     <div className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 overflow-x-auto" data-testid="step-table">
       {confirmHere && adminModeration && (
@@ -577,6 +776,17 @@ function StepTable({
             error={adminModeration.error}
             onConfirm={adminModeration.onConfirmHide}
             onCancel={adminModeration.onCancelHide}
+          />
+        </div>
+      )}
+      {reportConfirmHere && boardReport && (
+        <div className="mb-2">
+          <BoardReportConfirmStrip
+            target={reportConfirmHere}
+            busy={boardReport.busy}
+            error={boardReport.error}
+            onConfirm={boardReport.onConfirmReport}
+            onCancel={boardReport.onCancelReport}
           />
         </div>
       )}
@@ -615,6 +825,33 @@ function StepTable({
                   </span>
                 )}
                 {row.chance !== null && <span className="block pl-4 text-xs tabular-nums text-text-secondary">{percent(row.chance)} to win</span>}
+                {boardReport && row.entryId !== null && !row.isMine && (
+                  boardReport.reportedEntryIds.has(row.entryId) ? (
+                    <p
+                      className="mt-1 pl-4 text-xs font-semibold text-text-secondary-strong"
+                      role="status"
+                      data-testid={`group-reported-${row.entryId}`}
+                    >
+                      Reported. Thank you.
+                    </p>
+                  ) : (
+                    <button
+                      type="button"
+                      className="mt-1 ml-2 inline-flex min-h-[44px] min-w-[44px] items-center rounded-xl px-2 text-xs font-bold text-text-secondary-strong hover:text-text-primary active:scale-95"
+                      aria-label={`Report ${row.name}`}
+                      onClick={() =>
+                        boardReport.onRequestReport({
+                          board: "group",
+                          entryId: row.entryId as number,
+                          nickname: row.name,
+                        })
+                      }
+                      data-testid={`group-report-${row.entryId}`}
+                    >
+                      Report
+                    </button>
+                  )
+                )}
                 {adminModeration && row.entryId !== null && (
                   <button
                     type="button"
@@ -790,6 +1027,7 @@ function PublicBoardPanel({
   onPageChange,
   onRetry,
   adminModeration,
+  boardReport,
 }: {
   pack: GamePack;
   isToday: boolean;
@@ -802,6 +1040,7 @@ function PublicBoardPanel({
   onPageChange: (nextPage: number) => void;
   onRetry: () => void;
   adminModeration?: BoardAdminModerationProps;
+  boardReport?: BoardReportProps;
 }) {
   const stepNames = pack.steps.map((s) => s.name);
   const dayLabel = formatDayLabel(pack.id);
@@ -810,6 +1049,7 @@ function PublicBoardPanel({
   const readyBoard =
     board && typeof board.total_count === "number" && Array.isArray(board.entries) ? board : null;
   const confirmHere = adminModeration?.confirmTarget?.board === "public" ? adminModeration.confirmTarget : null;
+  const reportConfirmHere = boardReport?.confirmTarget?.board === "public" ? boardReport.confirmTarget : null;
   const multiHere = herePlayerCount > 1 || myEntryIds.size > 1;
   const myRankedEntries = useMemo(() => {
     if (!readyBoard) return [];
@@ -834,6 +1074,40 @@ function PublicBoardPanel({
     }
     return null;
   }, [readyBoard, multiHere, myRankedEntries]);
+  const visibleBoardRows = useMemo(() => {
+    if (!readyBoard) return [];
+    const items: Array<
+      | { kind: "human"; entry: PublicBoardResponse["entries"][number] }
+      | { kind: "pure_luck"; entry: NonNullable<PublicBoardResponse["pure_luck"]> }
+    > = [];
+    const pureLuck = readyBoard.pure_luck ?? null;
+    const entries = readyBoard.entries;
+    const isLastPage = readyBoard.page >= readyBoard.total_pages;
+    const includePureLuck = Boolean(
+      pureLuck &&
+        (entries.length === 0
+          ? readyBoard.page === 1
+          : (readyBoard.page === 1 || pureLuck.rank >= entries[0].rank) &&
+            (isLastPage || pureLuck.rank <= entries[entries.length - 1].rank)),
+    );
+    let inserted = false;
+    for (const entry of entries) {
+      if (
+        includePureLuck &&
+        !inserted &&
+        pureLuck &&
+        entry.points < pureLuck.points
+      ) {
+        items.push({ kind: "pure_luck", entry: pureLuck });
+        inserted = true;
+      }
+      items.push({ kind: "human", entry });
+    }
+    if (includePureLuck && !inserted && pureLuck) {
+      items.push({ kind: "pure_luck", entry: pureLuck });
+    }
+    return items;
+  }, [readyBoard]);
   return (
     <section className="rounded-3xl border-2 border-surface-border bg-surface-card p-2.5 sm:p-4 space-y-2.5" data-testid="public-board">
       <div className="flex items-baseline justify-between gap-2">
@@ -852,6 +1126,16 @@ function PublicBoardPanel({
           error={adminModeration.error}
           onConfirm={adminModeration.onConfirmHide}
           onCancel={adminModeration.onCancelHide}
+        />
+      )}
+
+      {reportConfirmHere && boardReport && (
+        <BoardReportConfirmStrip
+          target={reportConfirmHere}
+          busy={boardReport.busy}
+          error={boardReport.error}
+          onConfirm={boardReport.onConfirmReport}
+          onCancel={boardReport.onCancelReport}
         />
       )}
 
@@ -879,13 +1163,13 @@ function PublicBoardPanel({
         </p>
       )}
 
-      {readyBoard && readyBoard.entries.length === 0 && (
+      {readyBoard && readyBoard.entries.length === 0 && !readyBoard.pure_luck && (
         <p className="text-sm text-text-secondary" data-testid="public-board-empty">
           No finished games saved on {dayPossessive} public board yet.
         </p>
       )}
 
-      {readyBoard && readyBoard.entries.length > 0 && (
+      {readyBoard && (readyBoard.entries.length > 0 || Boolean(readyBoard.pure_luck)) && (
         <div className="overflow-x-auto" data-testid="public-board-scroll">
           <table className="w-full text-left" data-testid="public-board-table">
             <thead>
@@ -901,7 +1185,47 @@ function PublicBoardPanel({
               </tr>
             </thead>
             <tbody>
-              {readyBoard.entries.map((entry) => {
+              {visibleBoardRows.map((row) => {
+                if (row.kind === "pure_luck") {
+                  const pl = row.entry;
+                  return (
+                    <tr
+                      key="public-board-pure-luck"
+                      data-testid="public-board-pure-luck-row"
+                      className="border-t border-surface-border align-middle bg-surface-elevated/60"
+                    >
+                      <td
+                        className="py-1.5 pr-1 text-xs font-black tabular-nums text-text-secondary"
+                        data-testid="public-board-pure-luck-rank"
+                      />
+                      <td className="py-1.5 pr-1">
+                        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span className="min-w-0 break-words text-xs min-[390px]:text-sm font-bold leading-tight text-text-primary">
+                            {pl.nickname}
+                          </span>
+                          <span
+                            data-testid="public-board-pure-luck-pill"
+                            className="shrink-0 rounded-full border border-surface-border bg-surface-card px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-text-secondary"
+                          >
+                            Random
+                          </span>
+                        </span>
+                      </td>
+                      {stepNames.map((stepName, sIdx) => (
+                        <td
+                          key={`pure-luck:${stepName}`}
+                          className="py-1.5 pl-1 text-right text-xs font-bold whitespace-nowrap tabular-nums text-text-secondary"
+                        >
+                          {pl.step_labels?.[sIdx] ?? String(pl.step_points?.[sIdx] ?? 0)}
+                        </td>
+                      ))}
+                      <td className="py-1.5 pl-1 text-right text-xs min-[390px]:text-sm font-black tabular-nums text-text-primary">
+                        {pl.points}
+                      </td>
+                    </tr>
+                  );
+                }
+                const entry = row.entry;
                 const isPrimary = primaryEntryId !== null && entry.entry_id === primaryEntryId;
                 const isMine = myEntryIds.has(entry.entry_id);
                 return (
@@ -929,6 +1253,33 @@ function PublicBoardPanel({
                           </span>
                         )}
                       </span>
+                      {boardReport && !isMine && (
+                        boardReport.reportedEntryIds.has(entry.entry_id) ? (
+                          <p
+                            className="mt-1 text-xs font-semibold text-text-secondary-strong"
+                            role="status"
+                            data-testid={`public-reported-${entry.entry_id}`}
+                          >
+                            Reported. Thank you.
+                          </p>
+                        ) : (
+                          <button
+                            type="button"
+                            className="mt-1 -ml-2 inline-flex min-h-[44px] min-w-[44px] items-center rounded-xl px-2 text-xs font-bold text-text-secondary-strong hover:text-text-primary active:scale-95"
+                            aria-label={`Report ${entry.nickname}`}
+                            onClick={() =>
+                              boardReport.onRequestReport({
+                                board: "public",
+                                entryId: entry.entry_id,
+                                nickname: entry.nickname,
+                              })
+                            }
+                            data-testid={`public-report-${entry.entry_id}`}
+                          >
+                            Report
+                          </button>
+                        )
+                      )}
                       {adminModeration && (
                         <button
                           type="button"
@@ -1188,6 +1539,12 @@ export default function ChanceGame({
   const [hideBusy, setHideBusy] = useState(false);
   const [unhideBusyId, setUnhideBusyId] = useState<number | null>(null);
   const [moderationError, setModerationError] = useState<string | null>(null);
+  const [reportedEntryIds, setReportedEntryIds] = useState<number[]>(() =>
+    isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id),
+  );
+  const [pendingReport, setPendingReport] = useState<BoardReportTarget | null>(null);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
   const [cardVotes, setCardVotes] = useState<Record<string, CardRatingVote>>({});
   const [returnConfig, setReturnConfig] = useState<ReturnForecastResponse>(() => defaultReturnForecastConfig(pack.id));
   const [localReturnState, setLocalReturnState] = useState<LocalReturnResolution>({
@@ -1222,6 +1579,11 @@ export default function ChanceGame({
   const auth = useOptionalAuthContext();
   const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask">("hidden");
   const [betCheckAnswer, setBetCheckAnswer] = useState<"yes" | "no" | null>(null);
+  const [boardGraphsOpen, setBoardGraphsOpen] = useState(false);
+
+  useEffect(() => {
+    setBoardGraphsOpen(false);
+  }, [game.index]);
 
   const handleBetCheck = useCallback((answer: "yes" | "no") => {
     saveBetCheckAnswer(answer);
@@ -1574,6 +1936,11 @@ export default function ChanceGame({
           : isMeUnnamed && boardEntryId
             ? boardEntryId
             : (s.entry.entryId ?? savedEntryIds[s.entry.name.trim().toLowerCase()] ?? null);
+      const isMine =
+        s.entry.from === "here" ||
+        (resolvedId !== null &&
+          ((isMeUnnamed && boardEntryId === resolvedId) ||
+            game.here.some((p) => (savedEntryIds[p.name.trim().toLowerCase()] ?? p.entryId) === resolvedId)));
       const isEarlier = s.entry.from === "link" || s.entry.from === "server";
       const isSender = Boolean(
         isEarlier &&
@@ -1582,6 +1949,7 @@ export default function ChanceGame({
       );
       return {
         entryId: resolvedId,
+        isMine,
         name: displayName,
         dot: s.entry.from === "house" ? HOUSE_DOT : dotOf(s.entry.name),
         earlier: isEarlier,
@@ -1592,7 +1960,7 @@ export default function ChanceGame({
         chance: chanceOf.get(s.entry.name) ?? null,
       };
     });
-  }, [pack, board, done, dotOf, rows, savedEntryIds, boardNickname, boardEntryId, linkSenderName]);
+  }, [pack, board, done, dotOf, rows, savedEntryIds, game.here, boardNickname, boardEntryId, linkSenderName]);
 
   const line: RoastLine | null = useMemo(() => {
     if (game.phase !== "reveal") return null;
@@ -1816,11 +2184,6 @@ export default function ChanceGame({
   }, [draft, card, draftAt, pack, game.turn, game.here.length, game.index, isLegacyPack]);
 
   const voteKey = useCallback((cardId: string, target: CardRatingTarget) => `${pack.id}:${cardId}:${target}`, [pack.id]);
-
-  const currentCardVote = useMemo<CardRatingVote | null>(() => {
-    const k = voteKey(card.id, "card");
-    return cardVotes[k] ?? loadCardVote(pack.id, card.id, "card");
-  }, [card.id, cardVotes, pack.id, voteKey]);
 
   const submitRating = useCallback(
     (cardId: string, target: CardRatingTarget, vote: CardRatingVote) => {
@@ -2139,6 +2502,35 @@ export default function ChanceGame({
     [adminToken, groupCode, loadBoard, refreshAdminHidden],
   );
 
+  useEffect(() => {
+    setReportedEntryIds(isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id));
+    setPendingReport(null);
+    setReportError(null);
+  }, [pack.id, isLegacyPack]);
+
+  const reportedEntryIdSet = useMemo(() => new Set(reportedEntryIds), [reportedEntryIds]);
+
+  const handleConfirmReport = useCallback(async () => {
+    if (!pendingReport) return;
+    setReportBusy(true);
+    setReportError(null);
+    try {
+      await reportGuessBoardName({
+        day: pack.id,
+        board: pendingReport.board,
+        entryId: pendingReport.entryId,
+        groupCode: pendingReport.board === "group" ? groupCode : null,
+      });
+      const updated = saveReportedBoardEntryId(pack.id, pendingReport.entryId);
+      setReportedEntryIds(updated);
+      setPendingReport(null);
+    } catch (err) {
+      setReportError(readerSafeBoardError(err, "Could not send that report right now. Try again."));
+    } finally {
+      setReportBusy(false);
+    }
+  }, [pendingReport, pack.id, groupCode]);
+
   // If the stored board already contains this phone's identical answers, no add button is needed.
   useEffect(() => {
     if (isLegacyPack || !pendingJoinBoard || !groupCode || storedEntries.length === 0) return;
@@ -2313,6 +2705,28 @@ export default function ChanceGame({
           }
         : undefined,
     [adminToken, pendingHide, hideBusy, moderationError, handleConfirmHide],
+  );
+
+  const boardReport = useMemo<BoardReportProps | undefined>(
+    () =>
+      !isLegacyPack
+        ? {
+            reportedEntryIds: reportedEntryIdSet,
+            confirmTarget: pendingReport,
+            busy: reportBusy,
+            error: reportError,
+            onRequestReport: (target) => {
+              setReportError(null);
+              setPendingReport(target);
+            },
+            onConfirmReport: () => void handleConfirmReport(),
+            onCancelReport: () => {
+              setPendingReport(null);
+              setReportError(null);
+            },
+          }
+        : undefined,
+    [isLegacyPack, reportedEntryIdSet, pendingReport, reportBusy, reportError, handleConfirmReport],
   );
 
   // ---- screens -------------------------------------------------------------
@@ -2558,6 +2972,7 @@ export default function ChanceGame({
                         onPageChange={(nextPage) => setPublicPage(nextPage)}
                         onRetry={() => setPublicRefreshTick((t) => t + 1)}
                         adminModeration={boardAdminModeration}
+                        boardReport={boardReport}
                       />
                       {adminToken && (
                         <AdminHiddenPanel
@@ -2689,23 +3104,45 @@ export default function ChanceGame({
               }}
             />
           )}
-          <Board rows={rows} />
+          <GameBoardWithGraphs
+            rows={rows}
+            pack={pack}
+            people={people}
+            board={board}
+            done={done}
+            canToggle={game.index > 0}
+            open={boardGraphsOpen}
+            onToggle={() => setBoardGraphsOpen((open) => !open)}
+          />
           <CardProgressMarks
             pack={pack}
             guesses={game.here[0]?.guesses ?? []}
             currentIndex={game.index}
             currentPlayed={false}
-            stepLabel={`${pack.steps[step].name} · ${game.index + 1} of ${total}`}
+            stepLabel={`${game.index + 1} of ${total}`}
           />
-          {game.index === 0 && betCheckAnswer !== null && (
-            <p
-              className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 text-base font-bold text-text-primary"
-              data-testid="bet-check-reply"
+          {game.index === 0 && (
+            <div
+              className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 space-y-1"
+              data-testid="card1-intro-box"
             >
-              {betCheckAnswer === "yes"
-                ? "Nope. Nothing to bet, nothing to buy."
-                : "Right. Nothing to bet, nothing to buy."}
-            </p>
+              {betCheckAnswer !== null && (
+                <p
+                  className="text-base font-bold text-text-primary"
+                  data-testid="bet-check-reply"
+                >
+                  {betCheckAnswer === "yes"
+                    ? "Nope. Nothing to bet, nothing to buy."
+                    : "Right. Nothing to bet, nothing to buy."}
+                </p>
+              )}
+              <p
+                className="text-sm font-normal text-text-primary"
+                data-testid="pure-luck-intro"
+              >
+                You&apos;re up against Pure Luck, which guesses at random. Beat it.
+              </p>
+            </div>
           )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
             {game.index === 0 && game.here.length >= 2 && (
@@ -2784,13 +3221,22 @@ export default function ChanceGame({
               }}
             />
           )}
-          <Board rows={rows} />
+          <GameBoardWithGraphs
+            rows={rows}
+            pack={pack}
+            people={people}
+            board={board}
+            done={done}
+            canToggle={game.index > 0}
+            open={boardGraphsOpen}
+            onToggle={() => setBoardGraphsOpen((open) => !open)}
+          />
           <CardProgressMarks
             pack={pack}
             guesses={game.here[0]?.guesses ?? []}
             currentIndex={game.index}
             currentPlayed={true}
-            stepLabel={`${pack.steps[step].name} · ${game.index + 1} of ${total}`}
+            stepLabel={`${game.index + 1} of ${total}`}
           />
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
             {cardHead(true)}
@@ -2822,33 +3268,7 @@ export default function ChanceGame({
             <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
               {nextWord}
             </button>
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5" data-testid="card-rating-bar">
-              <span className="text-xs font-bold text-text-primary">Was this a good card?</span>
-              <div className="flex items-center gap-1.5">
-                {(["up", "down"] as const).map((vote) => {
-                  const selected = currentCardVote === vote;
-                  const locked = currentCardVote !== null;
-                  return (
-                    <button
-                      key={vote}
-                      type="button"
-                      disabled={locked}
-                      aria-pressed={selected}
-                      aria-label={vote === "up" ? "Thumbs up card" : "Thumbs down card"}
-                      data-testid={`rate-card-${vote}`}
-                      onClick={() => submitRating(card.id, "card", vote)}
-                      className={`min-h-[34px] rounded-lg border px-2.5 text-xs font-bold transition ${
-                        selected
-                          ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
-                          : "border-surface-border bg-surface-card text-text-primary disabled:opacity-50"
-                      }`}
-                    >
-                      {vote === "up" ? "👍" : "👎"}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {line && (
               <div>
                 <div className="mb-1.5 text-center text-sm font-bold text-text-primary">How was that line?</div>
@@ -2897,7 +3317,6 @@ export default function ChanceGame({
   }
 
   if (game.phase === "round") {
-    const steps = pack.steps.length;
     const last = game.index + 1 >= total;
     const cardsLeft = Math.max(0, total - (game.index + 1));
     const info = pack.steps[step];
@@ -2919,12 +3338,22 @@ export default function ChanceGame({
           : `${info.name} is done. ${cardsLeft} cards to go.`;
     const stepSummaryTotals =
       game.here.length === 1 && myRunningTotal !== null
-        ? `Your total ${myRunningTotal}, Pure Luck ${coinRunningTotal}.`
+        ? last
+          ? myRunningTotal > coinRunningTotal
+            ? `You beat Pure Luck, ${myRunningTotal} to ${coinRunningTotal}.`
+            : myRunningTotal < coinRunningTotal
+              ? `Pure Luck beat you, ${coinRunningTotal} to ${myRunningTotal}.`
+              : `You and Pure Luck tied at ${myRunningTotal}.`
+          : myRunningTotal > coinRunningTotal
+            ? `You lead Pure Luck, ${myRunningTotal} to ${coinRunningTotal}.`
+            : myRunningTotal < coinRunningTotal
+              ? `Pure Luck leads you, ${coinRunningTotal} to ${myRunningTotal}.`
+              : `You and Pure Luck are level at ${myRunningTotal}.`
         : null;
     return (
       <div className="min-h-[calc(100svh-5rem)] px-1 pb-4" data-testid="step-end-screen">
         <div className="mx-auto max-w-md space-y-4" data-testid="step-end" data-step={step + 1}>
-          <Header pack={pack} right={`Step ${step + 1} of ${steps}`} />
+          <Header pack={pack} right="" />
           {boardError && (
             <BoardErrorBanner
               message={boardError}
@@ -2939,7 +3368,7 @@ export default function ChanceGame({
             guesses={game.here[0]?.guesses ?? []}
             currentIndex={game.index}
             currentPlayed={true}
-            stepLabel={`${info.name} · ${game.index + 1} of ${total}`}
+            stepLabel={`${game.index + 1} of ${total}`}
             progressTestId="marks-progress"
           />
           <div>
@@ -2960,6 +3389,20 @@ export default function ChanceGame({
               {formatNextRoundInstruction(pack.steps[step + 1])}
             </p>
           )}
+          {!last && (() => {
+            const chartData = buildChartData(pack, people, board, game.index + 1);
+            return (
+              <div className="space-y-3" data-testid="step-end-graphs">
+                <GameChartsPair
+                  pointSeries={chartData.pointSeries}
+                  chanceSeries={chartData.chanceSeries}
+                  topPoints={chartData.topPoints}
+                  roundAt={pack.perRound}
+                  showChance={board.length > 1}
+                />
+              </div>
+            );
+          })()}
           {!isLegacyPack && effectiveReturnStage === "first_session" && (
             <ReturnForecastCard
               forecast={liveReturnForecast}
@@ -2992,24 +3435,7 @@ export default function ChanceGame({
           (solo && Boolean(publicBoard.me && publicBoard.me.rank > 1))),
     );
 
-  const charted = final.slice(0, CHART_LINES).map((s) => s.entry);
-  const colorOf = (entry: PlayerEntry) => {
-    if (entry.from === "house") return HOUSE_LINE;
-    const i = people.findIndex((p) => p.name === entry.name);
-    return LINES[(i < 0 ? 0 : i) % LINES.length];
-  };
-  const pointSeries: ChartSeries[] = charted.map((entry) => {
-    const by = pointsByCard(pack, entry);
-    const running = [0];
-    by.forEach((p) => running.push(running[running.length - 1] + p));
-    return { name: entry.name, values: running, color: colorOf(entry), dashed: entry.from === "house" };
-  });
-  const history = winChanceHistory(pack, board, total);
-  const chanceSeries: ChartSeries[] = charted.map((entry) => {
-    const at = board.findIndex((b) => b.name === entry.name);
-    return { name: entry.name, values: history.map((h) => (h[at] ?? 0) * 100), color: colorOf(entry), dashed: entry.from === "house" };
-  });
-  const topPoints = Math.max(20, ...pointSeries.map((s) => s.values[s.values.length - 1]));
+  const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, people, board, total);
 
   const challengeScore = me
     ? totalPoints(pack, me)
@@ -3215,6 +3641,7 @@ export default function ChanceGame({
           rows={stepRows}
           shown={pack.steps.length}
           adminModeration={boardAdminModeration}
+          boardReport={boardReport}
         />
 
         {!isLegacyPack && isUnnamedSolo && boardNickname && groupCode && boardEntryId && boardEntryKey && (
@@ -3266,19 +3693,27 @@ export default function ChanceGame({
         )}
 
         {!isLegacyPack && (
-          <PublicBoardPanel
-            pack={pack}
-            isToday={isToday}
-            board={publicBoard}
-            loading={publicBoardLoading}
-            error={publicBoardError}
-            myEntryIds={myEntryIds}
-            primaryEntryId={primaryEntryId}
-            herePlayerCount={game.here.length}
-            onPageChange={(nextPage) => setPublicPage(nextPage)}
-            onRetry={() => setPublicRefreshTick((t) => t + 1)}
-            adminModeration={boardAdminModeration}
-          />
+          <>
+            <ScoreCurveCard
+              scoreCurve={publicBoard?.score_curve}
+              playerScore={challengeScore}
+              excludedOwnScore={publicBoard?.me?.points ?? null}
+            />
+            <PublicBoardPanel
+              pack={pack}
+              isToday={isToday}
+              board={publicBoard}
+              loading={publicBoardLoading}
+              error={publicBoardError}
+              myEntryIds={myEntryIds}
+              primaryEntryId={primaryEntryId}
+              herePlayerCount={game.here.length}
+              onPageChange={(nextPage) => setPublicPage(nextPage)}
+              onRetry={() => setPublicRefreshTick((t) => t + 1)}
+              adminModeration={boardAdminModeration}
+              boardReport={boardReport}
+            />
+          </>
         )}
 
         {!isLegacyPack && adminToken && (
@@ -3418,17 +3853,13 @@ export default function ChanceGame({
           </section>
         )}
 
-        <LineChart title="Points, card by card" series={pointSeries} yMax={topPoints} yLabel={(v) => String(Math.round(v))} roundAt={pack.perRound} />
-        {board.length > 1 && (
-          <LineChart
-            title="Chance of winning, card by card"
-            note="Our estimate after each card, from the cards played so far."
-            series={chanceSeries}
-            yMax={100}
-            yLabel={(v) => `${Math.round(v)}%`}
-            roundAt={pack.perRound}
-          />
-        )}
+        <GameChartsPair
+          pointSeries={pointSeries}
+          chanceSeries={chanceSeries}
+          topPoints={topPoints}
+          roundAt={pack.perRound}
+          showChance={board.length > 1}
+        />
 
         <section className={PANEL} data-testid="good-cards">
           <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
@@ -3440,14 +3871,19 @@ export default function ChanceGame({
                   key={c.id}
                   type="button"
                   aria-pressed={on}
-                  onClick={() =>
+                  data-testid={`good-card-${c.id}`}
+                  onClick={() => {
+                    const nextOn = !on;
+                    if (nextOn) {
+                      submitRating(c.id, "card", "up");
+                    }
                     setGame((g) => ({
                       ...g,
                       here: g.here.map((p, idx) =>
-                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? !v : v)) } : p,
+                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? nextOn : v)) } : p,
                       ),
-                    }))
-                  }
+                    }));
+                  }}
                   className={`min-h-[44px] rounded-2xl border-2 px-3 text-left text-sm font-bold active:scale-95 ${
                     on ? "border-text-primary bg-text-primary text-white" : "border-surface-border bg-surface-card text-text-primary"
                   }`}

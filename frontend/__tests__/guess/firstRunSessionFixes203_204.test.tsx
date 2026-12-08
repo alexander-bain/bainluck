@@ -241,7 +241,7 @@ describe("first recorded session fixes (613: A, Call 203, Call 204)", () => {
     expect(host.querySelector("button")?.getAttribute("aria-label")).toBe("User menu");
   });
 
-  it("2b (Call 203): /guess/start offers 'Already have an account? Sign in.' below Free/No account when signed out and opens Apple & Google options", async () => {
+  it("2b (Call 214, updates Call 203): /guess/start hides sign-in when browser has never finished a game, and shows 'Already have an account? Sign in.' after a finished game", async () => {
     await act(async () => {
       root?.render(<StartPage />);
     });
@@ -250,8 +250,24 @@ describe("first recorded session fixes (613: A, Call 203, Call 204)", () => {
     const freeLine = Array.from(host.querySelectorAll("p")).find((p) =>
       p.textContent?.includes("Free. No account. A new set every day."),
     );
-    const prompt = host.querySelector('[data-testid="start-existing-account-sign-in"]') as HTMLButtonElement | null;
     expect(freeLine).toBeTruthy();
+    expect(host.querySelector('[data-testid="start-existing-account-sign-in"]')).toBeNull();
+
+    // Unmount, record a finished Daily in browser storage, and re-mount.
+    await act(async () => {
+      root?.unmount();
+    });
+    window.localStorage.setItem(
+      "bainluck_guess_v1:2025-11-14",
+      JSON.stringify({ packId: "2025-11-14", phase: "results", index: 14, turn: 0, here: [], link: [] }),
+    );
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<StartPage />);
+    });
+    await flushUi();
+
+    const prompt = host.querySelector('[data-testid="start-existing-account-sign-in"]') as HTMLButtonElement | null;
     expect(prompt).toBeTruthy();
     expect(prompt?.textContent).toBe("Already have an account? Sign in.");
     expect(host.innerHTML.indexOf("Free. No account. A new set every day.")).toBeLessThan(

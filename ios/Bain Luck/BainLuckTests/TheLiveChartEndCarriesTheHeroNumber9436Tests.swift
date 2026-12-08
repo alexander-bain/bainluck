@@ -528,6 +528,7 @@ final class TheLiveChartEndCarriesTheHeroNumber9436Tests: XCTestCase {
                 refreshStreaming: true, liveUpdateStatus: .live, liveEdge: feed.edge,
                 preloadedHistory: feed.history ?? history, liveFrames: feed.frames)
             .frame(width: 390)
+            .background(Color.white)
             .environment(\.chartScrubSurfaces, false)
             .environment(\.colorScheme, .light)
             // A bare hosting controller is not an active scene, and the glide
@@ -568,15 +569,25 @@ final class TheLiveChartEndCarriesTheHeroNumber9436Tests: XCTestCase {
             let scene = try XCTUnwrap(usableScene(),
                 "Motion capture requires a foreground window scene; connected scenes: \(sceneStates)")
             previousKeyWindow = scene.windows.first { $0.isKeyWindow }
-            host = hostForMeasurement(view)
+            host = hostForMeasurement(
+                view
+                    .background(Color.white)
+                    .environment(\.colorScheme, .light)
+            )
+            host.overrideUserInterfaceStyle = .light
+            host.view.backgroundColor = .white
             host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 360)
             window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = .light
+            window.backgroundColor = .white
+            window.windowLevel = .alert + 1
             window.frame = host.view.frame
             window.rootViewController = host
             window.makeKeyAndVisible()
         }
         func close() {
             window.isHidden = true
+            window.rootViewController = nil
             previousKeyWindow?.makeKey()
         }
         func shot(afterScreenUpdates: Bool = true, scale: CGFloat? = nil) -> UIImage {
@@ -1007,13 +1018,28 @@ final class TheLiveChartEndCarriesTheHeroNumber9436Tests: XCTestCase {
         return nil
     }
 
+    private func waitForMarkerColumn(_ hosted: Hosted, timeout: TimeInterval = 2.0) async throws -> (column: Int, image: UIImage) {
+        let deadline = CACurrentMediaTime() + timeout
+        while true {
+            let image = hosted.shot(scale: 1)
+            if let col = markerColumn(image) {
+                return (col, image)
+            }
+            if CACurrentMediaTime() >= deadline {
+                let col = try XCTUnwrap(markerColumn(image), "Expected rendered marker dot within \(timeout)s")
+                return (col, image)
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     func testAnAcceptedAppendGlidesTheDotAlongTheLineAndSettles() async throws {
         let feed = Feed(frames: frames([0.49, 0.55, 0.78]),
                         edge: LiveEdgeReading(homeProbability: 0.78, homeLabel: "78%"))
         let hosted = try await Hosted(FedChart(feed: feed, history: try history()))
         defer { hosted.close() }
         try await Task.sleep(for: .milliseconds(600))
-        let before = try XCTUnwrap(markerColumn(hosted.shot(scale: 1)))
+        let before = try await waitForMarkerColumn(hosted).column
         let unchanged = hosted.shot(afterScreenUpdates: false, scale: 1)
 
         // One accepted frame a minute later, at 60% — hero and chart together.
@@ -1022,7 +1048,7 @@ final class TheLiveChartEndCarriesTheHeroNumber9436Tests: XCTestCase {
         feed.edge = LiveEdgeReading(homeProbability: 0.60, homeLabel: "60%")
         let (columns, stamps, starts, undrawn) = try await sampleGlide(hosted, unchanged: unchanged)
         let sampledLast = try XCTUnwrap(columns.last)
-        let settled = try XCTUnwrap(markerColumn(hosted.shot(scale: 1)))
+        let settled = try await waitForMarkerColumn(hosted).column
         XCTAssertEqual(sampledLast, settled, "Sampling must reach the independently captured final endpoint")
         print("#9436 glide tip columns: before=\(before) undrawn=\(undrawn) frames=\(columns)")
 
@@ -1055,18 +1081,16 @@ final class TheLiveChartEndCarriesTheHeroNumber9436Tests: XCTestCase {
         let hosted = try await Hosted(FedChart(feed: feed, history: try history()))
         defer { hosted.close() }
         try await Task.sleep(for: .milliseconds(600))
-        let beforeImage = hosted.shot(scale: 1)
+        let (before, beforeImage) = try await waitForMarkerColumn(hosted)
         recordMotionFrame(beforeImage, name: "pin-before")
-        let before = try XCTUnwrap(markerColumn(beforeImage))
         let unchanged = hosted.shot(afterScreenUpdates: false, scale: 1)
 
         feed.history = try pinnedHistory(pinAt: 16, 0.58)
         feed.edge = LiveEdgeReading(homeProbability: 0.58, homeLabel: "58%")
         let (columns, stamps, starts, undrawn) = try await sampleGlide(hosted, unchanged: unchanged)
         let sampledLast = try XCTUnwrap(columns.last)
-        let finalImage = hosted.shot(scale: 1)
+        let (settled, finalImage) = try await waitForMarkerColumn(hosted)
         recordMotionFrame(finalImage, name: "pin-final")
-        let settled = try XCTUnwrap(markerColumn(finalImage))
         XCTAssertEqual(sampledLast, settled, "Sampling must reach the independently captured final endpoint")
         print("#9436 pin-replacement tip columns: before=\(before) undrawn=\(undrawn) frames=\(columns)")
 

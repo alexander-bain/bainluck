@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Protocol, TypedDict
+from typing import Any, NotRequired, Protocol, TypedDict
 
 from app.utils.guess_daily import resolve_card_from_markets
 from app.utils.guess_rodeo_rules import is_dealable, statement_faults
@@ -29,12 +30,22 @@ MARKET_FIELDS = (
     "name",
     "description",
     "rules",
+    "rules_line",
+    "rules_text",
+    "rules_primary",
+    "rules_secondary",
     "commence_time",
     "resolution_date",
     "end_date",
     "close_time",
 )
 STATEMENT_KINDS = {"side", "four", "chance"}
+_ORDINAL_OUTCOME = re.compile(r"^(?:2nd|3rd|second|third)(?: place)?$", re.IGNORECASE)
+_ORDINAL_FINISH = re.compile(
+    r"\b(?:finish(?:es|ed|ing)?|places?|placed|ranked)\s+(?:in\s+)?(?:2nd|3rd|second|third)\b",
+    re.IGNORECASE,
+)
+_THRESHOLD_NUMBER = re.compile(r"\d[\d,.]*")
 
 
 class JudgeClient(Protocol):
@@ -48,7 +59,7 @@ class InvalidJudgeResponse(ValueError):
 
 @dataclass(frozen=True)
 class Answer:
-    yes: bool
+    yes: bool | None
     reason: str
 
 
@@ -58,6 +69,8 @@ class JudgeRubric:
     questions: Mapping[str, Mapping[str, str]]
     fixed_checks: Mapping[str, Mapping[str, str]]
     prompt: str
+    allow_not_judged: bool = False
+    reported_only: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -102,13 +115,17 @@ class CardScore:
             return True
         if self.answers is None:
             return None
-        return all(self.answers[key].yes for key in counted_questions)
+        verdicts = [self.answers[key].yes for key in counted_questions]
+        if False in verdicts:
+            return False
+        return None if None in verdicts else True
 
 
 class PassRate(TypedDict):
     yes: int
     answered: int
     percent: float | None
+    total: NotRequired[int]
 
 
 @dataclass(frozen=True)
@@ -121,18 +138,18 @@ class SetScore:
     pass_rates: Mapping[str, PassRate]
 
 
-def load_judge_rubric() -> JudgeRubric:
+def load_judge_rubric(data_dir: Path = GUESS_DATA) -> JudgeRubric:
     """Load the two shared files once for a set, or once for a whole night."""
     rubric = json.loads(
-        (GUESS_DATA / "card_quality_rubric.json").read_text(encoding="utf-8")
+        (data_dir / "card_quality_rubric.json").read_text(encoding="utf-8")
     )
     return JudgeRubric(
         version=rubric["version"],
         questions={question["id"]: question for question in rubric["questions"]},
         fixed_checks={check["id"]: check for check in rubric["fixed_checks"]},
-        prompt=(GUESS_DATA / "card_quality_judge_prompt.txt").read_text(
-            encoding="utf-8"
-        ),
+        prompt=(data_dir / "card_quality_judge_prompt.txt").read_text(encoding="utf-8"),
+        allow_not_judged=rubric.get("allow_not_judged", False),
+        reported_only=frozenset(rubric.get("reported_only", ())),
     )
 
 
@@ -144,27 +161,40 @@ def _market_evidence(detail: Mapping[str, Any]) -> dict[str, Any]:
     return {
         **_fields(detail, MARKET_FIELDS),
         "outcomes": [
-            _fields(outcome, ("name", "rendered_percent", "last_updated"))
+            _fields(
+                outcome,
+                (
+                    "name",
+                    "rendered_percent",
+                    "last_updated",
+                    "close_time",
+                    "rules",
+                    "rules_text",
+                ),
+            )
             for outcome in detail.get("outcomes") or ()
             if isinstance(outcome, Mapping)
         ],
     }
 
 
-def _parse_answers(raw: object, questions: Mapping[str, Any]) -> dict[str, Answer]:
-    if not isinstance(raw, Mapping) or raw.keys() != questions.keys():
+def _parse_answers(raw: object, rubric: JudgeRubric) -> dict[str, Answer]:
+    if not isinstance(raw, Mapping) or raw.keys() != rubric.questions.keys():
         raise InvalidJudgeResponse("Expected an answer to every rubric question")
     answers = {}
-    for key in questions:
+    for key in rubric.questions:
         row = raw[key]
         if not isinstance(row, Mapping) or set(row) != {"yes", "reason"}:
             raise InvalidJudgeResponse("Expected yes and reason")
         if (
-            not isinstance(row["yes"], bool)
+            (
+                not isinstance(row["yes"], bool)
+                and not (row["yes"] is None and rubric.allow_not_judged)
+            )
             or not isinstance(row["reason"], str)
             or not row["reason"].strip()
         ):
-            raise InvalidJudgeResponse("Expected a boolean and a reason")
+            raise InvalidJudgeResponse("Expected a rubric verdict and a reason")
         answers[key] = Answer(row["yes"], row["reason"].strip())
     return answers
 
@@ -178,11 +208,21 @@ def judge_card(
     """Judge one example, including a gold case with caller-supplied dated evidence."""
     rubric = rubric or load_judge_rubric()
     payload = _fields(
-        example, ("day", "as_of", "step", "resolved_answer", "markets", "facts")
+        example,
+        (
+            "day",
+            "as_of",
+            "step",
+            "resolved_answer",
+            "markets",
+            "facts",
+            "writer_inputs",
+            "machine_written",
+        ),
     )
     payload["card"] = _fields(example["card"], CARD_FIELDS)
     payload["questions"] = rubric.questions
-    return _parse_answers(client.judge(rubric.prompt, payload), rubric.questions)
+    return _parse_answers(client.judge(rubric.prompt, payload), rubric)
 
 
 def _written_example(
@@ -194,6 +234,7 @@ def _written_example(
     market_ids: Sequence[int],
     market_details: Mapping[int, Mapping[str, Any]],
     facts: Sequence[Mapping[str, str]],
+    writer_inputs: Mapping[str, Any] | None,
 ) -> tuple[dict[str, Any], Mapping[str, Any] | None, tuple[int, ...]]:
     try:
         resolved = resolve_card_from_markets(
@@ -222,6 +263,9 @@ def _written_example(
                 if market_id not in missing
             },
             "facts": facts,
+            "machine_written": str(card.get("id") or "").startswith("w_")
+            or writer_inputs is not None,
+            "writer_inputs": writer_inputs,
         },
         resolved_card,
         missing,
@@ -238,6 +282,7 @@ def judge_written_card(
     market_details: Mapping[int, Mapping[str, Any]],
     rubric: JudgeRubric,
     facts: Sequence[Mapping[str, str]] = (),
+    writer_inputs: Mapping[str, Any] | None = None,
 ) -> dict[str, Answer]:
     """Judge a mechanically valid candidate before the writer fills the set."""
     from app.utils.guess_daily_writer import _referenced_market_ids
@@ -252,10 +297,56 @@ def judge_written_card(
         market_ids=_referenced_market_ids(card),
         market_details=market_details,
         facts=facts,
+        writer_inputs=writer_inputs,
     )
     if missing or resolved is None:
         raise ValueError("The judge needs current market evidence and an answer")
     return judge_card(client, example, rubric=rubric)
+
+
+def _not_a_ladder_rung(
+    card: Mapping[str, Any], markets: Mapping[str, Mapping[str, Any]]
+) -> bool | None:
+    from app.utils.guess_daily_writer import (
+        _DISALLOWED_CONTESTANT_PLACE_RE,
+        _THRESHOLD_MARKER_RE,
+        _is_ladder_slice_claim,
+    )
+
+    source = card.get("source")
+    targets = [source] if isinstance(source, Mapping) else card.get("options") or ()
+    complete = bool(targets)
+    for target in targets:
+        if not isinstance(target, Mapping):
+            complete = False
+            continue
+        market = markets.get(str(target.get("market_id", card.get("market_id"))))
+        outcome = str(target.get("outcome_name") or "").strip()
+        if market is None or not outcome:
+            complete = False
+            continue
+        title = str(market.get("name") or "")
+        if (
+            _ORDINAL_OUTCOME.fullmatch(outcome)
+            or _ORDINAL_FINISH.search(title)
+            or _DISALLOWED_CONTESTANT_PLACE_RE.search(f"{title} {outcome}")
+            or _is_ladder_slice_claim(market, outcome)
+        ):
+            return False
+        if _THRESHOLD_MARKER_RE.search(outcome):
+            siblings = {
+                tuple(
+                    number.replace(",", "")
+                    for number in _THRESHOLD_NUMBER.findall(name)
+                )
+                for row in market.get("outcomes", ())
+                if (name := str(row.get("name") or "")).strip()
+                and _THRESHOLD_MARKER_RE.search(name)
+            }
+            siblings.discard(())
+            if len(siblings) > 1:
+                return False
+    return True if complete else None
 
 
 def _fixed_checks(
@@ -263,8 +354,11 @@ def _fixed_checks(
     resolved: Mapping[str, Any] | None,
     markets: Mapping[str, Mapping[str, Any]],
     unique_subject: bool,
+    rubric: JudgeRubric,
 ) -> dict[str, bool | None]:
     checks: dict[str, bool | None] = {"unique_subject": unique_subject}
+    if "not_a_ladder_rung" in rubric.fixed_checks:
+        checks["not_a_ladder_rung"] = _not_a_ladder_rung(card, markets)
     kind = card.get("kind")
     if kind in STATEMENT_KINDS:
         raw_source = card.get("source")
@@ -285,14 +379,19 @@ def _fixed_checks(
     return checks
 
 
-def _rate(values: Iterable[bool | None]) -> PassRate:
+def pass_rate(yes: int, answered: int, *, total: int | None = None) -> PassRate:
+    percent = 100 * yes / answered if answered else None
+    if total is not None:
+        if 5 * answered < 4 * total:
+            percent = None
+        return {"yes": yes, "answered": answered, "percent": percent, "total": total}
+    return {"yes": yes, "answered": answered, "percent": percent}
+
+
+def _rate(values: Iterable[bool | None], *, total: int | None = None) -> PassRate:
     answered = [value for value in values if value is not None]
     yes = sum(answered)
-    return {
-        "yes": yes,
-        "answered": len(answered),
-        "percent": 100 * yes / len(answered) if answered else None,
-    }
+    return pass_rate(yes, len(answered), total=total)
 
 
 def score_day(
@@ -306,6 +405,7 @@ def score_day(
     played_fingerprints: Iterable[str] = (),
     allowed_candidate_outcomes: Mapping[int, set[str]] | None = None,
     facts_by_card: Mapping[str, Sequence[Mapping[str, str]]] | None = None,
+    writer_inputs_by_card: Mapping[str, Mapping[str, Any]] | None = None,
     rubric: JudgeRubric | None = None,
     prejudged: Mapping[str, Mapping[str, Answer]] | None = None,
 ) -> SetScore:
@@ -334,7 +434,11 @@ def score_day(
     known_answers = prejudged or {}
     calibrated = calibration or {}
     counted = tuple(
-        key for key in questions if key in calibrated and calibrated[key].trusted
+        key
+        for key in questions
+        if key not in rubric.reported_only
+        and key in calibrated
+        and calibrated[key].trusted
     )
     seen_fingerprints = set(played_fingerprints)
     seen_markets: set[int] = set()
@@ -342,6 +446,7 @@ def score_day(
     results: list[CardScore] = []
     day_seed = day.isoformat()
     facts = facts_by_card or {}
+    writer_inputs = writer_inputs_by_card or {}
 
     for step in STEP_DESIRED_KINDS:
         for position, template in enumerate(steps[step], start=1):
@@ -392,9 +497,10 @@ def score_day(
                 market_ids=market_ids,
                 market_details=market_details,
                 facts=facts.get(card_id, ()),
+                writer_inputs=writer_inputs.get(card_id),
             )
             fixed_checks = _fixed_checks(
-                card, resolved, example["markets"], unique_subject
+                card, resolved, example["markets"], unique_subject, rubric
             )
             try:
                 # A judge still rates a refused card without seeing the refusal.
@@ -430,6 +536,7 @@ def score_day(
         pass_rates[key] = _rate(card.fixed_checks.get(key) for card in results)
     for key in questions:
         pass_rates[key] = _rate(
-            card.answers[key].yes if card.answers else None for card in results
+            (card.answers[key].yes if card.answers else None for card in results),
+            total=len(results) if rubric.allow_not_judged else None,
         )
     return SetScore(day, rubric.version, counted, tuple(results), percent, pass_rates)

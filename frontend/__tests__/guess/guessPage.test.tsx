@@ -105,13 +105,14 @@ describe("/guess — the page", () => {
     }
   });
 
-  it("reaches only /api/guess endpoints and touches no accounts, websockets, or external URLs", () => {
+  it("reaches only /api/guess endpoints (plus anonymous bug reports) and touches no accounts, websockets, or external URLs", () => {
     for (const file of [...PAGE_FILES, ...LIB_FILES]) {
       const code = stripComments(read(file));
       expect({ file, badProto: /XMLHttpRequest|sendBeacon|WebSocket/.test(code) }).toEqual({ file, badProto: false });
       const apiMatches = Array.from(code.matchAll(/\/api\/[a-zA-Z0-9_/-]*/g), (m) => m[0]);
       for (const route of apiMatches) {
-        expect(route.startsWith("/api/guess/")).toBe(true);
+        // #15010 (Decision 666: A): board-name reports reuse the existing anonymous bug-report route.
+        expect(route.startsWith("/api/guess/") || route === "/api/feedback/bug-report").toBe(true);
       }
       expect({ file, externalUrl: /https?:\/\/(?!localhost)/.test(code) }).toEqual({ file, externalUrl: false });
     }

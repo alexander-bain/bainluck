@@ -31,6 +31,10 @@ from app.utils.guess_daily_writer import (
     load_candidate_markets_for_writer,
     write_guess_daily_day,
 )
+from app.utils.guess_rodeo_rules import (
+    RODEO_MAX_NEW_CARDS_PER_RUN,
+    RODEO_MAX_PER_TOPIC,
+)
 
 try:
     from celery.exceptions import SoftTimeLimitExceeded
@@ -400,17 +404,32 @@ async def run_refresh_guess_rodeo_cards(
     *,
     now_utc: Optional[datetime] = None,
     client: Any = None,
-    max_per_topic: int = 50,
-    max_new_cards: int = 40,
+    max_per_topic: int = RODEO_MAX_PER_TOPIC,
+    max_new_cards: int = RODEO_MAX_NEW_CARDS_PER_RUN,
 ) -> dict[str, Any]:
     """Refresh Stage 2 Rodeo cards table from open Discover-profiled markets (#14919, 671: A)."""
-    from app.services.llm import _get_client
+    from app.services.llm_models import MODELS, resolve_model
     from app.utils.guess_rodeo_bank import refresh_guess_rodeo_cards_bank
 
     now = now_utc or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    resolved_client = client if client is not None else _get_client()
+    if client is not None:
+        resolved_client = client
+    else:
+        provider = MODELS[resolve_model("guess_rodeo_writer")].provider
+        if provider == "anthropic":
+            from app.utils.guess_daily_writer import build_writer_anthropic_client
+
+            try:
+                resolved_client = build_writer_anthropic_client()
+            except Exception as exc:
+                logger.warning("Rodeo card writer Anthropic client unavailable: %s", exc)
+                resolved_client = None
+        else:
+            from app.services.llm import _get_client
+
+            resolved_client = _get_client()
 
     async with get_task_session() as db:
         return await refresh_guess_rodeo_cards_bank(
