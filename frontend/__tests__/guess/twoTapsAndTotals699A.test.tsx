@@ -232,7 +232,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     const card = host.querySelector('[data-testid="card"]');
     const reply = host.querySelector('[data-testid="bet-check-reply"]');
     expect(card).not.toBeNull();
-    expect(reply?.textContent).toBe("Right. Nothing to bet, nothing to buy.");
+    expect(reply?.textContent).toBe("Right: nothing to bet, nothing to buy. You just guess.");
     expect((reply!.compareDocumentPosition(card!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
 
     // Lock in card 1 -> reply disappears, funnel steps recorded

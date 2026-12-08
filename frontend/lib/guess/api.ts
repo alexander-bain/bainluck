@@ -14,6 +14,7 @@ export interface DailyEditionResponse {
   is_today?: boolean;
   edition_code: string;
   frozen_at: string;
+  bet_check_yes_pct?: number | null;
   pack: GamePack;
 }
 
