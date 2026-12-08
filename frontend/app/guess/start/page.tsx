@@ -82,7 +82,7 @@ export default function StartPage() {
     setPlayedToday(hasPlayedTodayGame());
   }, []);
 
-  const showMore = playedToday;
+  const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
 
   return (
     <div className="px-1 pb-8">
