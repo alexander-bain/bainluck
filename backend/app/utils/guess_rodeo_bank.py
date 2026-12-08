@@ -774,9 +774,22 @@ async def refresh_guess_rodeo_cards_bank(
     seen_groups: set[str] = set()
     seen_canonical_keys: set[str] = set()
     upserted = 0
+    reactivated = 0
     stock_cards_synced = 0
     new_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
     unreached_kept_topics: dict[int, str] = {}
+
+    def _kept_existing_count(target_topic: str) -> int:
+        return by_topic[target_topic] + sum(
+            1 for kt in unreached_kept_topics.values() if kt == target_topic
+        )
+
+    def _new_slot_candidates_count(target_topic: str) -> int:
+        return sum(
+            1
+            for cand in new_by_topic[target_topic]
+            if cand.get("existing_id") not in unreached_kept_topics
+        )
 
     for stock_cand in resolved_stock_cards:
         raw_mid = stock_cand.get("market_id")
@@ -881,6 +894,8 @@ async def refresh_guess_rodeo_cards_bank(
                 existing.tags = tags
                 if copy_changed:
                     existing.version = int(existing.version or 1) + 1
+                if not existing.active:
+                    reactivated += 1
                 existing.active = True
                 existing.updated_at = now
                 upserted += 1
@@ -966,7 +981,27 @@ async def refresh_guess_rodeo_cards_bank(
             if existing_tags.get("rejected_faults") or existing_tags.get("skip_reason"):
                 continue
             has_proposer_mark = bool(existing_tags.get("proposer_version"))
-            if _is_daily_stock_row(existing) or has_proposer_mark:
+            is_daily_stock = _is_daily_stock_row(existing)
+            if not is_daily_stock and (
+                owner_card_rating_for_statement(existing.prompt) == "good"
+            ):
+                # Call 232: owner-rated "good" machine cards stay completely untouched
+                # (kept, switched back on if inactive, never queued, never rewritten).
+                if _kept_existing_count(topic) >= max_per_topic:
+                    continue
+                if group_key:
+                    seen_groups.add(group_key)
+                if canonical_key:
+                    seen_canonical_keys.add(canonical_key)
+                keep_pairs.add(pair)
+                by_topic[topic] += 1
+                if not existing.active:
+                    existing.active = True
+                    existing.updated_at = now
+                    reactivated += 1
+                    upserted += 1
+                continue
+            if is_daily_stock or has_proposer_mark:
                 if (
                     statement_faults(
                         existing.prompt,
@@ -985,7 +1020,7 @@ async def refresh_guess_rodeo_cards_bank(
                     )
                 ):
                     continue
-                if by_topic[topic] >= max_per_topic:
+                if _kept_existing_count(topic) >= max_per_topic:
                     continue
                 if group_key:
                     seen_groups.add(group_key)
@@ -1004,6 +1039,8 @@ async def refresh_guess_rodeo_cards_bank(
                     or existing.tags != synced_tags
                 ):
                     # Statement wording stays write-once; only active/topic/tags sync.
+                    if not existing.active:
+                        reactivated += 1
                     existing.topic = topic
                     existing.tags = synced_tags
                     existing.active = True
@@ -1011,34 +1048,50 @@ async def refresh_guess_rodeo_cards_bank(
                     upserted += 1
                 continue
 
-            # Pre-proposer machine row: re-propose once in place through the Call 179
-            # proposer and door instead of leaving legacy wording permanently locked in.
-            if by_topic[topic] + len(new_by_topic[topic]) >= max_per_topic:
-                continue
-            if group_key:
-                seen_groups.add(group_key)
-            if canonical_key:
-                seen_canonical_keys.add(canonical_key)
-            if (
-                existing.active
-                and not statement_faults(
-                    existing.prompt,
-                    existing.sub,
-                    market_name=str(market.name or ""),
-                    outcome_name=str(selected.name or ""),
-                )
-                and not statement_market_faults(
-                    existing.prompt,
-                    market_name=str(market.name or ""),
-                    outcome_name=str(selected.name or ""),
-                    resolution_date=getattr(market, "resolution_date", None),
-                    event_commence_time=ev_commence,
-                    edition_year=ed_year,
-                    is_cumulative_date_ladder=is_cum_ladder,
-                )
-            ):
+            # Pre-proposer machine row: keep fault-free rows (switching inactive ones back
+            # on) regardless of how full new_by_topic already is, while queuing them for an
+            # in-place Call 179 re-proposal if budget allows. Faulty rows stay out of
+            # keep_pairs so they deactivate if not re-proposed.
+            is_fault_free = not statement_faults(
+                existing.prompt,
+                existing.sub,
+                market_name=str(market.name or ""),
+                outcome_name=str(selected.name or ""),
+            ) and not statement_market_faults(
+                existing.prompt,
+                market_name=str(market.name or ""),
+                outcome_name=str(selected.name or ""),
+                resolution_date=getattr(market, "resolution_date", None),
+                event_commence_time=ev_commence,
+                edition_year=ed_year,
+                is_cumulative_date_ladder=is_cum_ladder,
+            )
+            if is_fault_free:
+                if _kept_existing_count(topic) >= max_per_topic:
+                    continue
+                if group_key:
+                    seen_groups.add(group_key)
+                if canonical_key:
+                    seen_canonical_keys.add(canonical_key)
                 keep_pairs.add(pair)
                 unreached_kept_topics[int(existing.id)] = topic
+                if not existing.active:
+                    existing.active = True
+                    existing.topic = topic
+                    existing.tags = tags
+                    existing.updated_at = now
+                    reactivated += 1
+                    upserted += 1
+            else:
+                if (
+                    _kept_existing_count(topic) + _new_slot_candidates_count(topic)
+                    >= max_per_topic
+                ):
+                    continue
+                if group_key:
+                    seen_groups.add(group_key)
+                if canonical_key:
+                    seen_canonical_keys.add(canonical_key)
             new_by_topic[topic].append(
                 {
                     "existing_id": int(existing.id),
@@ -1056,7 +1109,10 @@ async def refresh_guess_rodeo_cards_bank(
             )
             continue
 
-        if by_topic[topic] + len(new_by_topic[topic]) >= max_per_topic:
+        if (
+            _kept_existing_count(topic) + _new_slot_candidates_count(topic)
+            >= max_per_topic
+        ):
             continue
         if group_key:
             seen_groups.add(group_key)
@@ -1087,20 +1143,33 @@ async def refresh_guess_rodeo_cards_bank(
     # Close the read/maintenance transaction BEFORE calling any LLM.
     await db.commit()
 
-    # Round-robin across the 4 topics so a bounded 40-card batch advances every topic.
+    # Round-robin across the 4 topics so a bounded batch advances every topic.
     new_queue: list[dict[str, Any]] = []
     topic_cursors = {t: 0 for t in RODEO_TOPICS}
+    queued_new_slots = {t: 0 for t in RODEO_TOPICS}
     while len(new_queue) < max_new_cards:
         progressed = False
         for topic in RODEO_TOPICS:
             idx = topic_cursors[topic]
             bucket = new_by_topic[topic]
-            if idx < len(bucket) and (by_topic[topic] < max_per_topic):
-                new_queue.append(bucket[idx])
-                topic_cursors[topic] = idx + 1
+            while idx < len(bucket):
+                cand = bucket[idx]
+                idx += 1
+                needs_new_slot = cand.get("existing_id") not in unreached_kept_topics
+                if (
+                    needs_new_slot
+                    and _kept_existing_count(topic) + queued_new_slots[topic]
+                    >= max_per_topic
+                ):
+                    continue
+                if needs_new_slot:
+                    queued_new_slots[topic] += 1
+                new_queue.append(cand)
                 progressed = True
-                if len(new_queue) >= max_new_cards:
-                    break
+                break
+            topic_cursors[topic] = idx
+            if len(new_queue) >= max_new_cards:
+                break
         if not progressed:
             break
 
@@ -1306,6 +1375,7 @@ async def refresh_guess_rodeo_cards_bank(
         "markets_scanned": len(markets),
         "cards_active": cards_active,
         "cards_upserted": upserted,
+        "cards_reactivated": reactivated,
         "cards_written_new": cards_written_new,
         "stock_cards_synced": stock_cards_synced,
         "cards_deactivated": deactivated,
