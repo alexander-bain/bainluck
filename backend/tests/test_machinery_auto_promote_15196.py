@@ -94,7 +94,7 @@ def _make_machinery_card_bundle(
 
 def test_call_239_each_of_six_checks_is_red_capable_and_counted(caplog: pytest.LogCaptureFixture) -> None:
     reset_machinery_gate_refusal_counts()
-    now = datetime(2026, 12, 8, 20, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2024, 6, 15, 20, 0, 0, tzinfo=timezone.utc)
     fresh_iso = (now - timedelta(hours=2)).isoformat()
     stale_iso = (now - timedelta(hours=30)).isoformat()
 
@@ -327,10 +327,10 @@ async def test_kill_persists_member_sets_and_blocks_comeback_under_new_slug_and_
                     "kill",
                     {
                         "grouping_id": "roundup:machinery-original-killed",
-                        "review_day": "2026-12-08",
+                        "review_day": "2024-06-15",
                         "member_ids": [7101, 7102, 7103],
                     },
-                    datetime(2026, 12, 8, 18, 0, tzinfo=timezone.utc),
+                    datetime(2024, 6, 15, 18, 0, tzinfo=timezone.utc),
                 )
             ]
             return SimpleNamespace(all=lambda: rows)
