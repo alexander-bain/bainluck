@@ -96,6 +96,15 @@ import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
 import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "./FirstScreenHero";
+
+/**
+ * Sticky class for the active card's pinned answer button so it clears both
+ * the mobile tab bar (57px + safe area) and any active privacy consent banner
+ * (`--consent-banner-height`), settling cleanly when the banner is dismissed
+ * without shifting surrounding elements (#15155).
+ */
+export const GAME_STICKY_CTA_CLASS =
+  "sticky bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+8px)] z-40 mt-3 md:bottom-4";
 import CardRatingBar from "./CardRatingBar";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
@@ -406,6 +415,7 @@ function Board({
   graphsOpen?: boolean;
 }) {
   if (rows.length === 0) return null;
+  const twoUp = rows.length === 2;
   return (
     <ol
       className="sticky top-14 z-40 -mx-1 flex flex-wrap gap-1.5 bg-surface-deep px-1 py-1.5"
@@ -413,7 +423,22 @@ function Board({
       aria-label="The board"
     >
       {rows.map((row, idx) => {
-        const chipContent = (
+        const chipContent = twoUp ? (
+          <>
+            <span className="flex w-full items-center justify-between gap-1.5">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
+                <span className="truncate text-sm font-bold text-text-primary">{row.name}</span>
+              </span>
+              <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
+            </span>
+            {row.chance !== null && (
+              <span className="whitespace-nowrap pl-4 text-xs font-bold tabular-nums text-text-secondary">
+                {percent(row.chance)} to win
+              </span>
+            )}
+          </>
+        ) : (
           <>
             <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
             <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
@@ -425,18 +450,23 @@ function Board({
             )}
           </>
         );
-        const pillClass = `flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3 ${
-          row.turn ? "border-text-primary" : "border-surface-border"
-        }`;
+        const chipBase = twoUp
+          ? "flex min-h-[44px] flex-col items-start justify-center gap-0.5 rounded-2xl border-2 bg-surface-card px-2.5 py-1.5 text-left"
+          : "flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3";
+        const borderTone = row.turn ? "border-text-primary" : "border-surface-border";
         if (onToggleGraphs) {
           return (
-            <li key={row.name} className="shrink-0" data-turn={row.turn ? "yes" : undefined}>
+            <li
+              key={row.name}
+              className={twoUp ? "flex-1 basis-0 min-w-0" : "shrink-0"}
+              data-turn={row.turn ? "yes" : undefined}
+            >
               <button
                 type="button"
                 onClick={onToggleGraphs}
                 aria-expanded={Boolean(graphsOpen)}
                 data-testid={idx === 0 ? "board-chip-toggle" : `board-chip-${idx}`}
-                className={`${pillClass} cursor-pointer transition-transform active:scale-95`}
+                className={`${chipBase} ${twoUp ? "w-full " : ""}${borderTone} cursor-pointer transition-transform active:scale-95`}
               >
                 {chipContent}
               </button>
@@ -446,7 +476,7 @@ function Board({
         return (
           <li
             key={row.name}
-            className={pillClass}
+            className={`${chipBase} ${twoUp ? "flex-1 basis-0 min-w-0 " : ""}${borderTone}`}
             data-turn={row.turn ? "yes" : undefined}
           >
             {chipContent}
@@ -3162,7 +3192,7 @@ export default function ChanceGame({
             {cardHead(false)}
             <CardFace key={`${card.id}:${game.turn}`} card={card} value={draft} onChange={setDraft} />
           </section>
-          <div className="sticky bottom-20 z-30 mt-3 md:bottom-4">
+          <div className={GAME_STICKY_CTA_CLASS} data-testid="lock-button-sticky">
             <button
               type="button"
               className={`${PRIMARY} flex items-center justify-center gap-2 shadow-lg`}
@@ -3217,7 +3247,7 @@ export default function ChanceGame({
         )
       : "";
     return (
-      <div className="px-1 pb-4">
+      <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
         <div className="mx-auto max-w-md space-y-2">
           {boardError && (
             <BoardErrorBanner
@@ -3272,9 +3302,11 @@ export default function ChanceGame({
                 {line.text}
               </p>
             )}
-            <button type="button" className={PRIMARY} onClick={() => next(0)} data-testid="next-button">
-              {nextWord}
-            </button>
+            <div className={GAME_STICKY_CTA_CLASS} data-testid="next-button-sticky">
+              <button type="button" className={`${PRIMARY} shadow-lg`} onClick={() => next(0)} data-testid="next-button">
+                {nextWord}
+              </button>
+            </div>
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
             {line && (
               <div>
@@ -3388,9 +3420,11 @@ export default function ChanceGame({
               </p>
             )}
           </div>
-          <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
-            {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
-          </button>
+          <div className={GAME_STICKY_CTA_CLASS} data-testid="round-button-sticky">
+            <button type="button" className={`${PRIMARY} shadow-lg`} onClick={leaveRound} data-testid="round-button">
+              {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
+            </button>
+          </div>
           {!last && (
             <p className="-mt-2 text-center text-sm text-text-secondary" data-testid="next-round-instruction">
               {formatNextRoundInstruction(pack.steps[step + 1])}

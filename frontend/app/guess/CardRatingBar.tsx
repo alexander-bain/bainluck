@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   CARD_DOWN_REASONS,
@@ -12,6 +12,7 @@ import {
   type CardDownReason,
   type CardVote,
 } from "@/lib/guess/api";
+import { scrollExpandedChoicesIntoView } from "@/lib/guess/revealIntoView";
 
 export default function CardRatingBar({
   day,
@@ -24,6 +25,8 @@ export default function CardRatingBar({
 }) {
   const [votes, setVotes] = useState<Record<string, CardVote>>({});
   const [reasons, setReasons] = useState<Record<string, CardDownReason>>({});
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollRef = useRef(false);
 
   const key = `${day}:${cardId}`;
 
@@ -42,6 +45,9 @@ export default function CardRatingBar({
     (vote: CardVote) => {
       if (currentVote !== null) return;
       saveCardVote(day, cardId, "card", vote);
+      if (vote === "down") {
+        pendingScrollRef.current = true;
+      }
       setVotes((prev) => ({ ...prev, [key]: vote }));
       if (!skipNetwork) {
         void submitCardRating({ day, cardId, target: "card", vote }).catch(() => {});
@@ -62,10 +68,26 @@ export default function CardRatingBar({
     [cardId, currentReason, currentVote, day, key, skipNetwork],
   );
 
+  useEffect(() => {
+    if (!pendingScrollRef.current || currentVote !== "down" || currentReason !== null) return;
+    pendingScrollRef.current = false;
+    const node = barRef.current;
+    if (!node) return;
+    if (typeof requestAnimationFrame === "function") {
+      const rafId = requestAnimationFrame(() => {
+        scrollExpandedChoicesIntoView(node);
+      });
+      return () => cancelAnimationFrame(rafId);
+    }
+    scrollExpandedChoicesIntoView(node);
+    return undefined;
+  }, [currentReason, currentVote]);
+
   if (currentVote === "down" && currentReason !== null) {
     return (
       <div
-        className="flex min-h-[34px] items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5"
+        ref={barRef}
+        className="flex min-h-[44px] items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5"
         data-testid="card-rating-bar"
       >
         <span className="text-xs font-bold text-text-secondary" data-testid="card-down-thanks">
@@ -78,18 +100,19 @@ export default function CardRatingBar({
   if (currentVote === "down") {
     return (
       <div
+        ref={barRef}
         className="flex flex-col gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-2"
         data-testid="card-rating-bar"
       >
         <span className="text-xs font-bold text-text-primary">Was this a good card?</span>
-        <div className="flex flex-wrap gap-1.5" data-testid="card-down-reasons">
+        <div className="grid grid-cols-2 gap-1.5" data-testid="card-down-reasons">
           {CARD_DOWN_REASONS.map((r) => (
             <button
               key={r.code}
               type="button"
               data-testid={`rate-card-down-reason-${r.code}`}
               onClick={() => handleReason(r.code)}
-              className="min-h-[44px] rounded-lg border border-surface-border bg-surface-card px-3 py-2 text-xs font-bold text-text-primary transition active:scale-95"
+              className="min-h-[44px] rounded-lg border border-surface-border bg-surface-card px-2.5 py-2 text-center text-xs font-bold leading-tight text-text-primary transition active:scale-95"
             >
               {r.label}
             </button>
@@ -101,6 +124,7 @@ export default function CardRatingBar({
 
   return (
     <div
+      ref={barRef}
       className="flex items-center justify-between gap-2 rounded-xl border border-surface-border bg-surface-elevated px-3 py-1.5"
       data-testid="card-rating-bar"
     >
@@ -118,7 +142,7 @@ export default function CardRatingBar({
               aria-label={vote === "up" ? "Thumbs up card" : "Thumbs down card"}
               data-testid={`rate-card-${vote}`}
               onClick={() => handleVote(vote)}
-              className={`min-h-[34px] rounded-lg border px-2.5 text-xs font-bold transition ${
+              className={`min-h-[44px] min-w-[44px] rounded-lg border px-2.5 text-sm font-bold transition ${
                 selected
                   ? "border-accent-brand bg-accent-brand/10 text-accent-brand"
                   : "border-surface-border bg-surface-card text-text-primary disabled:opacity-50"

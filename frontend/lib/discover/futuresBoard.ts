@@ -48,6 +48,7 @@ import { leaderFirst, leaderFirstSlice, printsAPercent } from "./leaderOrder";
 import { numericalScaleOrderIndices } from "@/lib/numericalScaleOrder";
 import { renderedRaceBoardPercents } from "@/lib/renderedPercent";
 import { formatProbabilityPercent } from "@/lib/probabilityDisplay";
+import type { FilmPosterArt } from "@/lib/discover/filmPosterArt";
 import type { FeedFuturesData } from "@/lib/types";
 
 /** One row of `discover_card.distribution_outcomes` as a card renders it. */
@@ -59,6 +60,8 @@ export type FuturesBoardRow = {
   /** #10374 — the row's calendar day (`YYYY-MM-DD`) on a date board; `null` on
    *  its "No release by…" residual. Absent on every other board. */
   date?: string | null;
+  /** Vetted TMDB poster art attached by server (#15083). */
+  art?: FilmPosterArt | null;
 };
 
 export type FuturesBoard = {

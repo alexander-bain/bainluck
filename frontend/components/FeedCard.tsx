@@ -33,6 +33,7 @@ import PersonalizedBadge from "./PersonalizedBadge";
 import EntityImage from "./EntityImage";
 import TournamentCard from "./TournamentCard";
 import { PinButton } from "./PinButton";
+import { FilmPosterThumb } from "./discover/FilmPosterThumb";
 import { isNonSportsCategory, isInternationalSport, flagUrl, espnTeamLogoByName } from "@/lib/images";
 import { useAnalyticsContext } from "@/components/Analytics";
 import { feedContextSnippet, feedItemHasRenderableContent, resolvesLabel, formatConceptMovement, conceptDomainLabel, stripCardTitleHead, stripResolutionWindowClause } from "@/components/discover/utils";
@@ -1816,6 +1817,12 @@ function FuturesFeedCard({
               const leads = boardRanks[i] === 1;
               return (
                 <div key={`${row.label}-${i}`} className="flex items-center gap-2">
+                  <FilmPosterThumb
+                    art={row.art}
+                    widthClass="w-6"
+                    heightClass="h-9"
+                    testId="feed-board-row-poster"
+                  />
                   <span
                     title={row.label}
                     className={`text-[11px] flex-1 min-w-0 truncate ${leads ? "font-semibold text-text-primary" : "text-text-secondary"}`}

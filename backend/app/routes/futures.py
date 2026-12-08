@@ -5628,6 +5628,11 @@ async def get_futures_market(
     # #10165: the game this board is the Polymarket container OF, so the page can
     # send the reader to the game instead of drawing the container as a field.
     detail["container_of_event_id"] = await _game_container_of_event_id(db, market)
+    # #14658: for a single-date `container_member`, carry its parent `field`
+    # ladder's id and name so the website links directly without an extra fetch.
+    parent_ladder = await _container_member_parent_ladder(db, market)
+    if parent_ladder is not None:
+        detail["parent_ladder"] = parent_ladder
     if legacy_market is not None:
         # Preserve old page addresses and give search and Discover the same
         # field when they link to Kalshi. Polymarket supplies only its Out rows.
@@ -5668,6 +5673,35 @@ async def get_futures_market(
     ):
         detail["outcome_prices_are_independent"] = True
     return detail
+
+
+async def _container_member_parent_ladder(
+    db: AsyncSession, market: FuturesMarket
+) -> dict | None:
+    """Return ``{"id": int, "name": str}`` for a ``container_member``'s parent
+    ``field`` ladder sharing ``group_id``, else ``None`` (#14658).
+    """
+    group_id = getattr(market, "group_id", None)
+    if getattr(market, "market_type", None) != "container_member" or not group_id:
+        return None
+    stmt = (
+        select(FuturesMarket.id, FuturesMarket.name)
+        .where(
+            FuturesMarket.group_id == group_id,
+            FuturesMarket.market_type == "field",
+            FuturesMarket.id != market.id,
+            FuturesMarket.status != "cancelled",
+        )
+        .order_by(
+            case((FuturesMarket.status == "open", 0), else_=1),
+            FuturesMarket.id.asc(),
+        )
+        .limit(1)
+    )
+    row = (await db.execute(stmt)).first()
+    if row is None:
+        return None
+    return {"id": int(row[0]), "name": str(row[1])}
 
 
 async def _game_container_of_event_id(

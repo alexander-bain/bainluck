@@ -1,5 +1,5 @@
 {
-  "version": "guess-card-quality/v3",
+  "version": "guess-card-quality/v4",
   "questions": [
     {
       "id": "keeps_the_guess",
@@ -15,37 +15,43 @@
     },
     {
       "id": "familiar_subject",
-      "question": "Would a casual fan recognize the subject by the name on the card?",
+      "answer_type": "fan_count",
+      "question": "Of 100 casual fans, how many would recognize the subject by the name on the card?",
       "definition": "Use the familiar name of a person, team, title, show, game, or other widely known subject.",
       "refusal_reason": "A casual fan would have to look up the subject or its name."
     },
     {
       "id": "subject_has_a_cue",
-      "question": "Does the card identify each subject with a distinct name and a plain cue such as its team, sport, work, show or role?",
+      "answer_type": "fan_count",
+      "question": "Of 100 casual fans, how many would identify each subject from its name and a plain cue such as its team, sport, work, show or role?",
       "definition": "Read the card alone. Each subject needs a name and enough context to tell what it is.",
       "refusal_reason": "A subject lacks a distinct name or a plain cue."
     },
     {
       "id": "can_be_reasoned",
-      "question": "Could a casual player reason their way to a guess?",
+      "answer_type": "fan_count",
+      "question": "Of 100 casual fans, how many could use the card to reason their way to a guess?",
       "definition": "A threshold the player can picture gives them a way to reason. A single slice of a count ladder, or a virtually certain answer, leaves little to work out.",
       "refusal_reason": "The player has no reasonable way to work toward a guess."
     },
     {
       "id": "worth_guessing",
-      "question": "Would a casual fan care how this turns out?",
+      "answer_type": "fan_count",
+      "question": "Of 100 casual fans, how many would care how this turns out?",
       "definition": "Choose a result a casual fan would care about. Esports, a contestant's finishing place and a dry economic release fail this check.",
       "refusal_reason": "The outcome gives a casual fan too little reason to care."
     },
     {
       "id": "number_has_a_stake",
-      "question": "If the guess turns on a number, does the card say why that number matters, or is it a number a casual fan has a feel for?",
-      "definition": "Read the card alone. Mark it not judged if the guess does not turn on a number.",
+      "answer_type": "fan_count",
+      "question": "Of 100 casual fans, how many would see why the number at the heart of the guess matters or have a feel for it?",
+      "definition": "Read the card alone. Use 100 when the guess does not depend on a number. Otherwise assess whether the card gives a stake or uses a familiar number.",
       "refusal_reason": "The number gives the player no clear stakes or point of reference."
     },
     {
       "id": "clear_on_one_read",
-      "question": "Is the card understood on one read?",
+      "answer_type": "fan_count",
+      "question": "Of 100 casual fans, how many would understand what to guess on one read?",
       "definition": "The statement, choices, and context make one clear task in plain words. A player can tell what is being guessed without rereading.",
       "refusal_reason": "The wording or framing takes another read to understand."
     },

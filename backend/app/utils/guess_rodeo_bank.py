@@ -949,6 +949,18 @@ async def refresh_guess_rodeo_cards_bank(
         pair = (int(row.market_id), int(row.outcome_id))
         if pair in keep_pairs:
             continue
+        event = (
+            events_by_id.get(int(market.event_id))
+            if getattr(market, "event_id", None) is not None
+            else None
+        )
+        set_committed_value(market, "event", event)
+        if _market_is_live_or_settling_soon(
+            market, event, now=now, buffer=RODEO_NEXT_RUN_WINDOW
+        ):
+            drop_reason_by_pair[pair] = "live_or_settling_soon"
+            owner_good_kept_market_ids.add(int(row.market_id))
+            continue
         group_key = (market.group_id or "").strip()
         canonical_key = (getattr(market, "canonical_market_key", None) or "").strip()
         if group_key:
@@ -995,7 +1007,7 @@ async def refresh_guess_rodeo_cards_bank(
         if _market_is_live_or_settling_soon(
             market, event, now=now, buffer=RODEO_NEXT_RUN_WINDOW
         ):
-            drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            drop_reason_by_market_id[mid] = "live_or_settling_soon"
             continue
 
         outcome_names = [out.name for out in outcomes]
@@ -1222,6 +1234,7 @@ async def refresh_guess_rodeo_cards_bank(
         "group_or_key_taken": 0,
         "not_scanned": 0,
         "no_dealable_outcome": 0,
+        "live_or_settling_soon": 0,
         "topic_full": 0,
         "market_not_open": 0,
     }

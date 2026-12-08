@@ -11,7 +11,8 @@ The judge receives one card, its resolved answer, the market record, and the
 questions. Include the title, named outcome, close time and rules in the record.
 Use `writer_inputs_by_card` to pass the saved inputs to each machine-written card.
 The `judge(prompt, payload)` method returns the decoded JSON object described by
-`card_quality_judge_prompt.txt`. It uses `null` for Not judged. The writer's door,
+`card_quality_judge_prompt.txt`. Rubric v4 uses `fan_count` for the six numerical
+questions and `yes` for the rule questions, with `null` for Not judged. The writer's door,
 statement form, slider bounds, repeated subjects and ladder rungs are checked
 in code.
 The `unique_subject` fixed check detects repeated exact proper names of two
@@ -20,11 +21,12 @@ check. The writer's set-level judge handles wider subject and league overlap.
 
 The set number is the percentage of all fifteen cards that pass the fixed
 checks and every trusted judge question. The writer's door is a separate yield
-report with its refusal reasons. Each result lists the counted questions
-and the pass rate, yes count and answer count for every question, including
-ones that still need calibration. Rubric v3 prints the share of cards judged for
-each question and requires at least 80% coverage to print the question's pass
-rate. Suitability is a report-only question. With an empty counted list the
+report with its refusal reasons. Each result lists the counted questions and
+the pass rate, yes count and answer count for the rule questions, including
+ones that still need calibration. A rule question requires at least 80% judged
+coverage to print its pass rate. Fan counts appear with the individual card
+answers and get their passing lines in the agreement run. Suitability is
+a report-only question. With an empty counted list the
 number covers the fixed checks. When a counted answer or a market snapshot is missing, the
 other cards still get their results and the set has no number. Use
 `render_score` to print the set number and the full breakdown.
@@ -151,6 +153,15 @@ preserves the 160 hash-only rows from Call 189.
 `gold.json` records the archived card IDs joined by statement hash. The join
 uses the primary cards from the pinned hand-written days, the Dec 5 and
 retired Dec 7 writer cards, and the Rodeo bank at `39812bdd18`.
+
+In the v4 agreement report, the passing line is the smallest fan count that
+passes after fitting on the tuning labels. The fit catches as many marks as it
+can while keeping at least nine of every ten Good cards. Ties favor keeping
+more Good cards, then the lower line. Each held-out result uses the fitted line.
+A cue is compared with `subject` marks and a number's stakes with `boring`
+marks. A card with no number essential to its guess gets 100 on the stakes
+question. The whole-card count uses the four taste questions and includes
+any archived rating marked down, even when it carries a different reason.
 
 The set log carries its statement hashes. The scoreboard prints **owner good**
 first when at least ten cards match a rating, followed by the rates and counts
