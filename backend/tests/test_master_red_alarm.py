@@ -566,12 +566,12 @@ def test_post_ci_alarm_steps_cannot_be_blocked_by_other_helpers():
 
 
 def test_bug_report_triage_roster_target_guard_and_line_format(tmp_path):
-    """Automatic bug-report triage uses current roster, targets open <=2400 #14725, and posts actionable lines."""
+    """Automatic bug-report triage uses current roster, targets open <=2400 #15141, and posts actionable lines."""
     import json
     import shutil
     import subprocess
 
-    assert NOW_LINES_ISSUE_FILE.read_text(encoding="utf-8").strip() == "14725"
+    assert NOW_LINES_ISSUE_FILE.read_text(encoding="utf-8").strip() == "15141"
     triage_wf = yaml.safe_load(TRIAGE_WORKFLOW.read_text(encoding="utf-8"))
     prompt = triage_wf["jobs"]["triage"]["steps"][1]["with"]["prompt"]
     script = triage_wf["jobs"]["triage"]["steps"][-1]["with"]["script"]
