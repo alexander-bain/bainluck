@@ -414,6 +414,15 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
             _ = followManager.toggle(firstTarget)
         }
 
+        let emptyGroup = DailyGameGroupBoardResponse12619(day: "2026-12-03", editionCode: "4M", groupCode: "slice1test", entries: [])
+        let emptyPublic = DailyGamePublicBoardResponse12619(day: "2026-12-03", editionCode: "4M", totalCount: 0, page: 1, pageSize: 20, totalPages: 1, entries: [], me: nil)
+        let makeGroupVM = { DailyGameGroupBoardViewModel12619(loader: { _, _ in emptyGroup }, submitter: { _, _ in emptyGroup }) }
+        let makePublicVM = { DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in emptyPublic }) }
+        let suiteName = "DailyGameSlice1.Board.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
         // 1: Default Light 390pt — Result + Back tomorrow? + Challenge first (no server forecast)
         do {
             let vm = DailyGameViewModel12619(runClockLoop: false)
@@ -426,8 +435,15 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 postResultAsk: .challenge
             )
             let h = mountHarness(
-                NavigationStack { DailyGameView12619(vm: vm) }
-                    .environment(\.followManager295A, followManager)
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        groupBoardVM: makeGroupVM(),
+                        groupStore: DailyGameGroupStore12619(defaults: defaults),
+                        publicBoardVM: makePublicVM()
+                    )
+                }
+                .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
             let ocr = try ocrStrings(img)
@@ -456,8 +472,15 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 postResultAsk: .follows
             )
             let h = mountHarness(
-                NavigationStack { DailyGameView12619(vm: vm) }
-                    .environment(\.followManager295A, followManager)
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        groupBoardVM: makeGroupVM(),
+                        groupStore: DailyGameGroupStore12619(defaults: defaults),
+                        publicBoardVM: makePublicVM()
+                    )
+                }
+                .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
             let ocr = try ocrStrings(img)
@@ -483,8 +506,15 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 postResultAsk: .reminder
             )
             let h = mountHarness(
-                NavigationStack { DailyGameView12619(vm: vm) }
-                    .environment(\.followManager295A, followManager)
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        groupBoardVM: makeGroupVM(),
+                        groupStore: DailyGameGroupStore12619(defaults: defaults),
+                        publicBoardVM: makePublicVM()
+                    )
+                }
+                .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
             let ocr = try ocrStrings(img)
@@ -513,8 +543,16 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 postResultAsk: .account
             )
             let h = mountHarness(
-                NavigationStack { DailyGameView12619(vm: vm, isSignedIn: false) }
-                    .environment(\.followManager295A, followManager)
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        isSignedIn: false,
+                        groupBoardVM: makeGroupVM(),
+                        groupStore: DailyGameGroupStore12619(defaults: defaults),
+                        publicBoardVM: makePublicVM()
+                    )
+                }
+                .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
             let ocr = try ocrStrings(img)
@@ -538,8 +576,15 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 postResultAsk: .challenge
             )
             let h = mountHarness(
-                NavigationStack { DailyGameView12619(vm: vm) }
-                    .environment(\.followManager295A, followManager),
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        groupBoardVM: makeGroupVM(),
+                        groupStore: DailyGameGroupStore12619(defaults: defaults),
+                        publicBoardVM: makePublicVM()
+                    )
+                }
+                .environment(\.followManager295A, followManager),
                 dynamicType: .accessibility5,
                 width: 390,
                 height: 2100

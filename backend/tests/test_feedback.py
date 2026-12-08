@@ -132,3 +132,28 @@ async def test_submit_bug_report_stores_authenticated_user_email_without_notific
     assert len(background_tasks.tasks) == 1
     assert db.report.user_id == 123
     assert db.report.user_email == "filer@example.com"
+    assert db.report.app_state == {"notify_on_fix": False}
+
+
+@pytest.mark.asyncio
+async def test_submit_bug_report_stores_notify_on_fix_true_and_omitted():
+    db_on = _FakeDB()
+    req = SimpleNamespace(headers={"x-session-id": "s-on"})
+    await submit_bug_report(
+        body=BugReportSubmission(description="Bug A", notify_on_fix=True, app_state={"platform": "iOS"}),
+        request=req,
+        db=db_on,
+        user=SimpleNamespace(id=124, email="on@example.com"),
+        background_tasks=BackgroundTasks(),
+    )
+    assert db_on.report.app_state == {"platform": "iOS", "notify_on_fix": True}
+
+    db_legacy = _FakeDB()
+    await submit_bug_report(
+        body=BugReportSubmission(description="Bug B", app_state={"platform": "Web"}),
+        request=req,
+        db=db_legacy,
+        user=SimpleNamespace(id=125, email="legacy@example.com"),
+        background_tasks=BackgroundTasks(),
+    )
+    assert db_legacy.report.app_state == {"platform": "Web"}

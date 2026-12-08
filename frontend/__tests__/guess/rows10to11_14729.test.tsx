@@ -315,17 +315,12 @@ describe("#14729 rows 10 and 11 — phone share sheet (652: A) and pre-card-1 be
       invokeClick(findByTestId(host, "bet-check-no")!);
     });
     await flushUi();
+    expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
+    expect(findByTestId(host, "card")).toBeDefined();
     expect(findByTestId(host, "bet-check-reply")?.textContent).toBe(
       "Right. Nothing to bet, nothing to buy.",
     );
     expect(postedSteps).toContain("bet_check_no");
-
-    await act(async () => {
-      invokeClick(findByTestId(host, "bet-check-begin")!);
-    });
-    await flushUi();
-    expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
-    expect(findByTestId(host, "card")).toBeDefined();
   });
 
   it("row 10 (phone state with group): includes the board sentence only when the shared link carries a group", async () => {

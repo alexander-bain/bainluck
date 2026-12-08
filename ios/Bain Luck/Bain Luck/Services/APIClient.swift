@@ -402,6 +402,7 @@ actor APIClient {
         session suppliedSession: URLSession? = nil,
         rateLimitSleep: (@Sendable (TimeInterval) async throws -> Void)? = nil
     ) {
+        ProductionNetworkBlockerURLProtocol15087.installIfRunningUnderXCTest()
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60
@@ -2178,6 +2179,26 @@ actor APIClient {
         } catch {
             throw APIError.decodingError(underlying: error)
         }
+    }
+
+    /// Fetches the three live examples for the Play first screen (`GET /api/guess/examples`, `695: A`).
+    /// Returns an empty array unless the server provides three valid `{percent, clause}` entries.
+    func fetchGuessFirstScreenExamples() async throws -> [GuessFirstScreenExample14966] {
+        guard let url = URL(string: baseURL + "/api/guess/examples") else { throw APIError.invalidURL }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await performReadWithSingleRateLimitRetry(request)
+        } catch {
+            throw APIError.networkError(underlying: error)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw APIError.httpError(statusCode: http.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        return GuessFirstScreenExample14966.decodeExamples(from: data)
     }
 
     /// Records a single thumbs vote (`up` / `down`) for a revealed Daily card (`POST /api/guess/rate`, `#15018`).

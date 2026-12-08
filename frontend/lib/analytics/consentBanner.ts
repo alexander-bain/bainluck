@@ -50,6 +50,26 @@ export function isGuessLandingPath(pathname: string | null | undefined): boolean
   return pathname === '/guess' || (typeof pathname === 'string' && pathname.startsWith('/guess/'));
 }
 
+/**
+ * Ruling 279: A + Decision 613: A — navigating between two `/guess` routes
+ * (e.g. `/guess/start` -> `/guess`) is still the game's first-run arrival and
+ * keeps the deferred consent banner held until the player's first result.
+ * Leaving for any other route (or arriving on a shared set and opening any
+ * second page) releases the deferred banner.
+ */
+export function shouldReleaseDeferredBannerOnRouteChange(
+  initialPathname: string | null | undefined,
+  nextPathname: string | null | undefined,
+): boolean {
+  if (!initialPathname || !nextPathname || initialPathname === nextPathname) {
+    return false;
+  }
+  if (isGuessLandingPath(initialPathname) && isGuessLandingPath(nextPathname)) {
+    return false;
+  }
+  return true;
+}
+
 export interface ConsentBannerSchedulerDeps {
   /** Read the current choice; `null` means undecided. */
   getConsent: () => ConsentLevel;

@@ -1,0 +1,195 @@
+import Combine
+import Foundation
+
+/// Which daily-game standings board a name report came from (`#15010`, Decision `666: A`).
+nonisolated enum DailyGameBoardReportKind15010: String, Sendable, Equatable {
+    case publicBoard = "public"
+    case group = "group"
+}
+
+/// Pure payload builder matching web PR `#15012` (`reportGuessBoardName`):
+/// sends day, board (`public` or `group` + valid `group_code`), and `entry_id` to
+/// `POST /api/feedback/bug-report`, without requiring an account or including reporter answers.
+nonisolated enum DailyGameBoardReportPayload15010 {
+    static func isReportableRow(
+        isCurrentPlayer: Bool,
+        entryId: Int,
+        nickname: String
+    ) -> Bool {
+        guard !isCurrentPlayer, entryId > 0 else { return false }
+        return nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "pure luck"
+    }
+
+    static func makeSubmission(
+        day: String,
+        board: DailyGameBoardReportKind15010,
+        entryId: Int,
+        groupCode: String? = nil
+    ) -> BugReportSubmission {
+        let cleanDay = day.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanGroup: String? = {
+            guard board == .group,
+                  let groupCode,
+                  DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) else {
+                return nil
+            }
+            return groupCode
+        }()
+        var appState: [String: String] = [
+            "kind": "guess_board_name_report",
+            "surface": "ios",
+            "day": cleanDay,
+            "board": board.rawValue,
+            "entry_id": String(entryId),
+        ]
+        if let cleanGroup {
+            appState["group_code"] = cleanGroup
+        }
+
+        return BugReportSubmission(
+            description: "Reported board name",
+            screenshotBase64: nil,
+            appState: appState,
+            notifyOnFix: false
+        )
+    }
+}
+
+/// Device-local per-day storage of reported board entry IDs so a reported row stays marked
+/// `"Reported. Thank you."` across reloads on the same phone without hiding anyone's row.
+final class DailyGameBoardReportedStore15010: @unchecked Sendable {
+    static let shared = DailyGameBoardReportedStore15010()
+
+    private static let keyPrefix = "bainluck_guess_reported_v1:"
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    private static func storageKey(for day: String) -> String? {
+        let clean = day.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        return "\(keyPrefix)\(clean)"
+    }
+
+    func reportedEntryIds(for day: String) -> Set<Int> {
+        guard let key = Self.storageKey(for: day) else { return [] }
+        lock.lock()
+        let stored = defaults.array(forKey: key) as? [Int] ?? []
+        lock.unlock()
+        return Set(stored.filter { $0 > 0 })
+    }
+
+    @discardableResult
+    func markReported(day: String, entryId: Int) -> Set<Int> {
+        guard entryId > 0, let key = Self.storageKey(for: day) else {
+            return reportedEntryIds(for: day)
+        }
+        lock.lock()
+        var current = (defaults.array(forKey: key) as? [Int] ?? []).filter { $0 > 0 }
+        if !current.contains(entryId) {
+            current.append(entryId)
+            defaults.set(current, forKey: key)
+        }
+        lock.unlock()
+        return Set(current)
+    }
+}
+
+/// Coordinates the two-tap report workflow across public and group boards on iPhone.
+@MainActor
+final class DailyGameBoardReportController15010: ObservableObject {
+    enum RowState: Equatable, Sendable {
+        case idle
+        case confirming
+        case sending
+        case reported
+        case failed(String)
+    }
+
+    static let shared = DailyGameBoardReportController15010()
+
+    @Published private(set) var confirmingEntryId: Int?
+    @Published private(set) var sendingEntryIds: Set<Int> = []
+    @Published private(set) var errorByEntryId: [Int: String] = [:]
+    @Published private(set) var reportedByDay: [String: Set<Int>] = [:]
+
+    private let store: DailyGameBoardReportedStore15010
+    private let submitter: @MainActor (BugReportSubmission) async throws -> BugReportResponse
+
+    init(
+        store: DailyGameBoardReportedStore15010 = .shared,
+        submitter: (@MainActor (BugReportSubmission) async throws -> BugReportResponse)? = nil
+    ) {
+        self.store = store
+        self.submitter = submitter ?? { body in
+            try await APIClient.shared.submitBugReport(body)
+        }
+    }
+
+    func state(for entryId: Int, day: String) -> RowState {
+        let cleanDay = day.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cached = reportedByDay[cleanDay], cached.contains(entryId) {
+            return .reported
+        }
+        if store.reportedEntryIds(for: cleanDay).contains(entryId) {
+            return .reported
+        }
+        if sendingEntryIds.contains(entryId) {
+            return .sending
+        }
+        if let err = errorByEntryId[entryId] {
+            return .failed(err)
+        }
+        if confirmingEntryId == entryId {
+            return .confirming
+        }
+        return .idle
+    }
+
+    func beginConfirm(entryId: Int, day: String) {
+        guard case .idle = state(for: entryId, day: day) else { return }
+        errorByEntryId[entryId] = nil
+        confirmingEntryId = entryId
+    }
+
+    func cancelConfirm(entryId: Int) {
+        if confirmingEntryId == entryId {
+            confirmingEntryId = nil
+        }
+        errorByEntryId[entryId] = nil
+    }
+
+    func submitReport(
+        day: String,
+        board: DailyGameBoardReportKind15010,
+        groupCode: String? = nil,
+        entryId: Int
+    ) async {
+        let cleanDay = day.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard entryId > 0, !cleanDay.isEmpty, !sendingEntryIds.contains(entryId) else { return }
+
+        confirmingEntryId = nil
+        errorByEntryId[entryId] = nil
+        sendingEntryIds.insert(entryId)
+
+        let payload = DailyGameBoardReportPayload15010.makeSubmission(
+            day: cleanDay,
+            board: board,
+            entryId: entryId,
+            groupCode: groupCode
+        )
+
+        do {
+            _ = try await submitter(payload)
+            let updated = store.markReported(day: cleanDay, entryId: entryId)
+            reportedByDay[cleanDay] = updated
+        } catch {
+            errorByEntryId[entryId] = DailyGameCopy12619.boardReportError
+        }
+
+        sendingEntryIds.remove(entryId)
+    }
+}

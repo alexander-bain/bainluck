@@ -570,8 +570,11 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         gameVM.advanceAfterReveal()
         gameVM.advanceToNextStep()
 
-        // Card 2: times out (30s) with nil tap guess -> 0 pts
+        // Card 2: past 30s stays answerable (`703: A`), records elapsed step time, wrong option scores 0 pts
         gameVM.advanceClock(by: 30)
+        XCTAssertEqual(gameVM.phase, .playingCard)
+        gameVM.selectTapOption(0)
+        gameVM.lockInCurrentAnswer()
         gameVM.advanceAfterReveal()
         gameVM.advanceToNextStep()
 
@@ -961,6 +964,19 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
 
         var submitCount = 0
         var submittedNicknames: [String] = []
+        let boardSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+            submitCount += 1
+            submittedNicknames.append(submission.nickname)
+            return DailyGameGroupBoardResponse12619(
+                day: "2026-12-04",
+                editionCode: "4M",
+                groupCode: code,
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5),
+                    DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
+                ]
+            )
+        }
         let boardVM = DailyGameGroupBoardViewModel12619(
             loader: { code, _ in
                 DailyGameGroupBoardResponse12619(
@@ -973,19 +989,12 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
                     ]
                 )
             },
-            submitter: { code, submission in
-                submitCount += 1
-                submittedNicknames.append(submission.nickname)
-                return DailyGameGroupBoardResponse12619(
-                    day: "2026-12-04",
-                    editionCode: "4M",
-                    groupCode: code,
-                    entries: [
-                        DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5),
-                        DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
-                    ]
-                )
-            }
+            submitter: boardSubmitter
+        )
+        let boardAutoSender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: boardSubmitter
         )
 
         let view = NavigationStack {
@@ -995,7 +1004,8 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
                 playerName: nil,
                 groupCode: nil,
                 groupBoardVM: boardVM,
-                groupStore: store
+                groupStore: store,
+                boardAutoSender: boardAutoSender
             )
         }
         .environment(\.colorScheme, .light)

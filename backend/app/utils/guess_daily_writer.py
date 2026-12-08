@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 import importlib
 from pathlib import Path
@@ -31,7 +32,15 @@ from sqlalchemy import and_, case, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, FuturesOutcome, GuessDailyEdition
-from app.services.llm_models import estimate_cost_usd
+from app.services.llm_models import (
+    _UNSET,
+    MODELS,
+    STRONGEST_MODEL,
+    estimate_cost_usd,
+    extract_advisor_iteration_tokens,
+    resolve_model,
+    validate_effort_override,
+)
 from app.services.llm_request import JobBudget, LLMCallRefused, complete_chat_detailed
 from app.utils.guess_daily import (
     LONGEST_LINE,
@@ -52,9 +61,10 @@ WRITER_BRIEF_PATH = Path(__file__).resolve().parents[2] / "data" / "guess" / "wr
 _WRITER_BRIEF_TEXT = WRITER_BRIEF_PATH.read_text(encoding="utf-8").strip()
 
 WRITER_TASK_NAME = "guess_daily_writer"
-MAX_WRITER_CALLS_PER_NIGHT = 5
-MAX_WRITER_TOKENS_PER_NIGHT = 200_000
-MAX_WRITER_COST_USD_PER_NIGHT = 6.00
+MAX_WRITER_CALLS_PER_NIGHT = 8
+MAX_WRITER_TOKENS_PER_NIGHT = 400_000
+MAX_WRITER_COST_USD_PER_NIGHT = 12.00
+CHOOSE_MAX_OUTPUT_TOKENS = 64_000
 WRITER_MAX_OUTPUT_TOKENS = 24_000
 WRITER_STEP_MAX_OUTPUT_TOKENS: dict[str, int] = {
     "easy": 24_000,
@@ -65,8 +75,14 @@ WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS = 32_000
 WRITER_TEMPERATURE = 0.4
 MAX_CANDIDATES_PER_TOPIC = 60
 SECOND_LOOK_MAX_OUTPUT_TOKENS = 16_000
+SECOND_LOOK_EFFORT = "high"
+# Call 205 (amending Call 187): default writer calls start at high, with medium on cutoff retry;
+# max leaves the default writer path until a levels run shows it finishing within room.
+WRITER_PRIMARY_EFFORT = "high"
+WRITER_RETRY_EFFORT = "medium"
+WRITER_DEFAULT_EFFORT_ORDER: tuple[str, str] = (WRITER_PRIMARY_EFFORT, WRITER_RETRY_EFFORT)
 WRITER_ANTHROPIC_READ_TIMEOUT_SECONDS = 300.0
-WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS = 600.0
+WRITER_ANTHROPIC_TOTAL_TIMEOUT_SECONDS = 900.0
 
 
 def _anthropic_http_lib() -> Any:
@@ -1849,6 +1865,7 @@ def _build_writer_messages(
     target_step: str,
     needed_count: int,
     candidates: Sequence[Mapping[str, Any]],
+    planned_cards: Sequence[Mapping[str, Any]] = (),
     already_accepted_market_ids: Sequence[int] = (),
     already_accepted_subjects: Sequence[str] = (),
     recent_rejections: Optional[Mapping[str, int]] = None,
@@ -1900,12 +1917,15 @@ def _build_writer_messages(
     spares_remaining = int(needed_count) - primaries_remaining
     user_payload: dict[str, Any] = {
         "target_day": target_day.isoformat(),
+        "stage": "write",
         "step": target_step,
         "count_requested": int(needed_count),
         "primaries_needed": primaries_remaining,
         "spares_needed": spares_remaining,
         "candidates": list(candidates),
     }
+    if planned_cards:
+        user_payload["planned_cards"] = list(planned_cards)
     form_examples = _select_schedule_examples(target_day, target_step)
     if form_examples:
         user_payload["form_examples_do_not_reuse"] = form_examples
@@ -2155,6 +2175,33 @@ def _row_kind_label(row: Any) -> str:
     return cleaned or "other"
 
 
+CANDIDATE_LOAD_STATEMENT_TIMEOUT_MS = 15_000
+
+
+def is_candidate_load_statement_timeout(exc: BaseException) -> bool:
+    """Return True when an exception chain represents a Postgres statement timeout."""
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        cls_name = type(cur).__name__
+        if cls_name == "QueryCanceledError":
+            return True
+        if getattr(cur, "pgcode", None) == "57014" or getattr(cur, "sqlstate", None) == "57014":
+            return True
+        msg = str(cur).lower()
+        if "statement timeout" in msg or "canceling statement due to statement timeout" in msg:
+            return True
+        for attr in ("orig", "__cause__", "__context__"):
+            nxt = getattr(cur, attr, None)
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+    return False
+
+
 async def load_candidate_markets_for_writer(
     db: AsyncSession,
     *,
@@ -2179,7 +2226,7 @@ async def load_candidate_markets_for_writer(
     try:
         bind = db.get_bind() if hasattr(db, "get_bind") else None
         if bind is not None and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
-            await db.execute(text("SET LOCAL statement_timeout = '8000'"))
+            await db.execute(text(f"SET LOCAL statement_timeout = '{CANDIDATE_LOAD_STATEMENT_TIMEOUT_MS}'"))
     except Exception as exc:
         logger.warning("guess_daily_writer_pool statement_timeout_skipped err=%s", type(exc).__name__)
 
@@ -2495,6 +2542,52 @@ def _extract_response_text(resp: Any) -> str:
     return "\n".join(parts)
 
 
+def _extract_thinking_chars(resp: Any) -> int:
+    """Return total character length of any thinking blocks on an Anthropic message."""
+    total = 0
+    for block in getattr(resp, "content", None) or ():
+        if isinstance(block, Mapping):
+            btype = block.get("type")
+            ttext = block.get("thinking")
+        else:
+            btype = getattr(block, "type", None)
+            ttext = getattr(block, "thinking", None)
+        if btype == "thinking" or ttext:
+            total += len(str(ttext or ""))
+    return total
+
+
+def _log_writer_call(
+    target_day: date,
+    *,
+    stage: str,
+    step: str,
+    model: str,
+    effort: Optional[str],
+    input_tokens: int,
+    output_tokens: int,
+    thinking_chars: int,
+    answer_chars: int,
+    elapsed_seconds: float,
+    stop_reason: Optional[str],
+) -> None:
+    """Log per-call thinking vs answer breakdown, latency, and stop_reason (Call 187)."""
+    logger.info(
+        "guess_daily_writer_call day=%s stage=%s step=%s model=%s effort=%s input_tokens=%d output_tokens=%d thinking_chars=%d answer_chars=%d seconds=%.3f stop_reason=%s",
+        target_day.isoformat(),
+        stage,
+        step,
+        model,
+        effort or "none",
+        input_tokens,
+        output_tokens,
+        thinking_chars,
+        answer_chars,
+        round(max(0.0, elapsed_seconds), 3),
+        stop_reason or "unknown",
+    )
+
+
 def _extract_card_market_and_outcome_summary(card: Mapping[str, Any]) -> tuple[str, str]:
     """Return `(market_ids_str, outcome_names_str)` with zero percentages."""
     if isinstance(card.get("source"), Mapping):
@@ -2780,6 +2873,9 @@ def _run_second_look_check(
 ) -> tuple[dict[int, tuple[Optional[str], str]], tuple[int, int, Optional[float]], Optional[str]]:
     """Run the second-look model on mechanically valid cards and return per-idx verdicts."""
     messages = _build_second_look_messages(cards, market_details)
+    call_started = time.monotonic()
+    sl_model = resolve_model("guess_daily_second_look", today=call_day)
+    sl_effort = SECOND_LOOK_EFFORT if MODELS[sl_model].provider == "anthropic" else _UNSET
     try:
         chat_res = complete_chat_detailed(
             "guess_daily_second_look",
@@ -2791,6 +2887,7 @@ def _run_second_look_check(
             job_budget=budget,
             today=call_day,
             stream=True,
+            effort_override=sl_effort,
             response_format={"type": "json_object"},
         )
     except LLMCallRefused as exc:
@@ -2821,6 +2918,19 @@ def _run_second_look_check(
         cost_delta = estimate_cost_usd(chat_res.model, getattr(resp, "usage", None))
 
     raw_text = _extract_response_text(resp)
+    _log_writer_call(
+        target_day,
+        stage="second_look",
+        step=step_label,
+        model=chat_res.model,
+        effort=SECOND_LOOK_EFFORT,
+        input_tokens=p_tok,
+        output_tokens=c_tok,
+        thinking_chars=_extract_thinking_chars(resp),
+        answer_chars=len(raw_text),
+        elapsed_seconds=time.monotonic() - call_started,
+        stop_reason=_response_stop_reason(resp),
+    )
     truncated = _is_response_truncated(resp)
     payload = _extract_json_payload(raw_text)
     raw_verdicts = payload.get("verdicts") if isinstance(payload, Mapping) else None
@@ -2914,6 +3024,9 @@ def _run_day_subject_overlap_check(
         },
         {"role": "user", "content": json.dumps({"cards": items}, ensure_ascii=True, separators=(",", ":"))},
     ]
+    call_started = time.monotonic()
+    ov_model = resolve_model("guess_daily_second_look", today=call_day)
+    ov_effort = SECOND_LOOK_EFFORT if MODELS[ov_model].provider == "anthropic" else _UNSET
     try:
         chat_res = complete_chat_detailed(
             "guess_daily_second_look",
@@ -2925,6 +3038,7 @@ def _run_day_subject_overlap_check(
             job_budget=budget,
             today=call_day,
             stream=True,
+            effort_override=ov_effort,
             response_format={"type": "json_object"},
         )
     except Exception as exc:
@@ -2939,7 +3053,21 @@ def _run_day_subject_overlap_check(
         if chat_res.cost_usd is not None
         else estimate_cost_usd(chat_res.model, getattr(resp, "usage", None))
     )
-    payload = _extract_json_payload(_extract_response_text(resp))
+    raw_text = _extract_response_text(resp)
+    _log_writer_call(
+        target_day,
+        stage="day_overlap",
+        step="all",
+        model=chat_res.model,
+        effort=SECOND_LOOK_EFFORT,
+        input_tokens=p_tok,
+        output_tokens=c_tok,
+        thinking_chars=_extract_thinking_chars(resp),
+        answer_chars=len(raw_text),
+        elapsed_seconds=time.monotonic() - call_started,
+        stop_reason=_response_stop_reason(resp),
+    )
+    payload = _extract_json_payload(raw_text)
     raw_pairs = payload.get("duplicate_pairs") if isinstance(payload, Mapping) else None
     pairs: list[tuple[int, int, str]] = []
     if isinstance(raw_pairs, list):
@@ -2956,6 +3084,173 @@ def _run_day_subject_overlap_check(
     return pairs, (p_tok, c_tok, cost_delta), None
 
 
+def _coerce_plan_market_id(value: Any) -> Optional[int]:
+    """Coerce a plan entry market identifier to int, returning None when invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _plan_entry_market_ids(entry: Mapping[str, Any]) -> list[int]:
+    """Extract referenced integer market IDs from a Stage-1 plan entry."""
+    raw_values: list[Any] = []
+    raw_list = entry.get("market_ids")
+    if isinstance(raw_list, Sequence) and not isinstance(raw_list, (str, bytes)):
+        raw_values.extend(raw_list)
+    raw_values.append(entry.get("market_id"))
+    src = entry.get("source")
+    if isinstance(src, Mapping):
+        raw_values.append(src.get("market_id"))
+    for opt in entry.get("options") or ():
+        if isinstance(opt, Mapping):
+            raw_values.append(opt.get("market_id"))
+
+    deduped: list[int] = []
+    seen: set[int] = set()
+    for raw in raw_values:
+        mid = _coerce_plan_market_id(raw)
+        if mid is not None and mid not in seen:
+            seen.add(mid)
+            deduped.append(mid)
+    return deduped
+
+
+def _build_choose_messages(
+    *,
+    target_day: date,
+    candidates: Sequence[Mapping[str, Any]],
+    steps: Sequence[str] = ("easy", "medium", "hard"),
+    per_step_count: int = 7,
+    already_accepted_market_ids: Sequence[int] = (),
+    already_accepted_subjects: Sequence[str] = (),
+    recent_refused_cards: Sequence[Mapping[str, Any]] = (),
+) -> list[dict[str, str]]:
+    """Build Stage-1 `choose` prompt asking ONLY for the day's planned markets (Call 187)."""
+    step_list = [s for s in steps if s in ("easy", "medium", "hard")]
+    steps_shape = ", ".join(f'"{s}":[...]' for s in step_list)
+    system_prompt = (
+        _WRITER_BRIEF_TEXT
+        + "\n\n## Stage 1: CHOOSE ONLY — Return the day's market plan (Call 187)\n\n"
+        + f'Return compact strict JSON ONLY (no card copy, no markdown fences): {{"plan":{{{steps_shape}}}}}.\n'
+        + f"1. For each requested step ({', '.join(step_list)}), list {int(per_step_count)} planned entries (5 primaries + 2 spares).\n"
+        + '2. Entry shape: `{"kind":"side|versus|four|leader|chance","market_id":123,"outcome_name":"Yes","reason":"brief reason"}` '
+        + '(for `"versus"`, use `"market_ids":[id_a,id_b]` and `"outcome_names":[out_a,out_b]`; for `"leader"`, `"market_id":id` and 4 `"outcome_names"`).\n'
+        + "3. Choose ONLY `id`s present in `candidates`. Balance Sports / Stars / Odd stuff (>= 3 of each across the 15 primaries) and ensure ZERO repeated subjects anywhere in the day.\n"
+        + "4. Check every `end`, `q`, `desc`, `rules` now so Stage 2 (`write`) writes clean cards on these exact planned markets with zero substitutions."
+    )
+    user_payload: dict[str, Any] = {
+        "target_day": target_day.isoformat(),
+        "stage": "choose",
+        "steps_needed": {s: int(per_step_count) for s in step_list},
+        "candidates": list(candidates),
+    }
+    if already_accepted_market_ids:
+        user_payload["already_accepted_market_ids"] = sorted({int(m) for m in already_accepted_market_ids})
+    if already_accepted_subjects:
+        user_payload["already_accepted_subjects"] = sorted(
+            {str(s).strip() for s in already_accepted_subjects if str(s).strip()}
+        )
+    if recent_refused_cards:
+        user_payload["previous_refused_cards"] = list(recent_refused_cards)
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": json.dumps(user_payload, ensure_ascii=True, separators=(",", ":"))},
+    ]
+
+
+def _extract_day_plan(
+    raw_content: str,
+    *,
+    candidates_by_id: Mapping[int, Mapping[str, Any]],
+    steps: Sequence[str],
+    blocked_market_ids: set[int] | frozenset[int] = frozenset(),
+) -> dict[str, list[dict[str, Any]]]:
+    """Parse Stage-1 `{"plan": {...}}` and keep only entries referencing available pool markets."""
+    payload = _extract_json_payload(raw_content)
+    plan_src: Mapping[str, Any] = {}
+    if isinstance(payload, Mapping):
+        inner = payload.get("plan")
+        plan_src = inner if isinstance(inner, Mapping) else payload
+    used_mids: set[int] = set(blocked_market_ids)
+    extracted: dict[str, list[dict[str, Any]]] = {s: [] for s in steps}
+    for step_key in steps:
+        raw_entries = plan_src.get(step_key) if isinstance(plan_src, Mapping) else None
+        if not isinstance(raw_entries, Sequence) or isinstance(raw_entries, (str, bytes)):
+            continue
+        for raw_entry in raw_entries:
+            if not isinstance(raw_entry, Mapping):
+                continue
+            mids = _plan_entry_market_ids(raw_entry)
+            if not mids:
+                continue
+            if any(mid not in candidates_by_id or mid in used_mids for mid in mids):
+                continue
+            entry = copy.deepcopy(dict(raw_entry))
+            used_mids.update(mids)
+            extracted[step_key].append(entry)
+    return extracted
+
+
+def _planned_candidates_for_step(
+    step_plan: Sequence[Mapping[str, Any]],
+    *,
+    candidates_by_id: Mapping[int, Mapping[str, Any]],
+    accepted_market_ids: set[int],
+    blocked_market_ids: Optional[set[int]] = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return ONLY candidate stubs & plan entries belonging to `step_plan` (excluding accepted/blocked)."""
+    blocked = blocked_market_ids or set()
+    step_candidates: list[dict[str, Any]] = []
+    active_entries: list[dict[str, Any]] = []
+    seen_mids: set[int] = set()
+    for entry in step_plan:
+        mids = _plan_entry_market_ids(entry)
+        if not mids or any(mid in accepted_market_ids or mid in blocked or mid not in candidates_by_id for mid in mids):
+            continue
+        active_entries.append(dict(entry))
+        for mid in mids:
+            if mid not in seen_mids:
+                seen_mids.add(mid)
+                step_candidates.append(dict(candidates_by_id[mid]))
+    return step_candidates, active_entries
+
+
+def _extract_advisor_tool_results(resp: Any) -> list[str]:
+    """Return text payloads from any ``advisor_tool_result`` blocks in ``resp.content`` (Call 188)."""
+    notes: list[str] = []
+    for block in getattr(resp, "content", None) or ():
+        btype = block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+        if btype != "advisor_tool_result":
+            continue
+        raw = block.get("content") if isinstance(block, dict) else getattr(block, "content", None)
+        if isinstance(raw, str):
+            text_val = raw.strip()
+            if text_val:
+                notes.append(text_val)
+            continue
+        if isinstance(raw, dict):
+            txt = raw.get("text")
+            if isinstance(txt, str) and txt.strip():
+                notes.append(txt.strip())
+            continue
+        if isinstance(raw, (list, tuple)):
+            parts: list[str] = []
+            for item in raw:
+                txt = item.get("text") if isinstance(item, dict) else getattr(item, "text", None)
+                if isinstance(txt, str) and txt.strip():
+                    parts.append(txt.strip())
+            if parts:
+                notes.append("\n".join(parts))
+            continue
+        txt = getattr(raw, "text", None)
+        if isinstance(txt, str) and txt.strip():
+            notes.append(txt.strip())
+    return notes
+
+
 async def write_guess_daily_day(
     *,
     target_day: date,
@@ -2970,8 +3265,28 @@ async def write_guess_daily_day(
     max_tokens: int = MAX_WRITER_TOKENS_PER_NIGHT,
     max_cost_usd: float = MAX_WRITER_COST_USD_PER_NIGHT,
     today: Optional[date] = None,
+    fixed_plan: Optional[Mapping[str, Any]] = None,
+    model_override: Optional[str] = None,
+    effort_override: Any = _UNSET,
+    advisor_config: Optional[Mapping[str, Any]] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
-    """Call the model up to `max_calls` times (7-card step calls) under hard token/USD caps."""
+    """Two-stage daily writer: choose planned markets once, then write step cards on those markets."""
+    call_day_early = today or reference_time.date()
+    resolved_writer_model = resolve_model(
+        WRITER_TASK_NAME, today=call_day_early, model_override=model_override
+    )
+    resolved_writer_effort = (
+        MODELS[resolved_writer_model].effort
+        if effort_override is _UNSET
+        else validate_effort_override(resolved_writer_model, effort_override)
+    )
+    resolved_advisor_model: Optional[str] = None
+    if advisor_config is not None:
+        resolved_advisor_model = resolve_model(
+            WRITER_TASK_NAME,
+            today=call_day_early,
+            model_override=advisor_config.get("model") or STRONGEST_MODEL,
+        )
     validated_by_step: dict[str, list[dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
     accepted_fps: set[str] = set(played_fps.keys() if isinstance(played_fps, Mapping) else played_fps)
     accepted_market_ids: set[int] = set()
@@ -2979,10 +3294,19 @@ async def write_guess_daily_day(
     rejection_counts: dict[str, int] = {}
     refused_cards_feedback: list[dict[str, Any]] = []
     seen_refused_fb: set[tuple[str, tuple[int, ...], str]] = set()
+    refused_market_ids: set[int] = set()
+    market_refusal_counts: dict[int, int] = {}
+    twice_refused_market_ids: set[int] = set()
     day_subject_overlap_checked = False
+    spare_write_call_used = False
 
     def _record_refused_card(step_key: str, card: Mapping[str, Any], reason: str) -> None:
         mids = tuple(_referenced_market_ids(card))
+        refused_market_ids.update(mids)
+        for mid in mids:
+            market_refusal_counts[mid] = market_refusal_counts.get(mid, 0) + 1
+            if market_refusal_counts[mid] >= 2:
+                twice_refused_market_ids.add(mid)
         sig = (step_key, mids, reason)
         if sig not in seen_refused_fb:
             seen_refused_fb.add(sig)
@@ -2995,6 +3319,7 @@ async def write_guess_daily_day(
         reference_time=reference_time,
         played_fps=accepted_fps,
     )
+    candidates_by_id: dict[int, Mapping[str, Any]] = {int(c["id"]): c for c in candidates}
     allowed_candidate_outcomes: dict[int, set[str]] = {
         int(cand["id"]): {
             str(item[0])
@@ -3011,6 +3336,8 @@ async def write_guess_daily_day(
             candidate_pool_per_topic[t] += 1
 
     llm_calls = 0
+    choose_calls = 0
+    write_calls = 0
     truncated_calls = 0
     truncated_before_any_card = 0
     truncated_between_cards = 0
@@ -3023,6 +3350,9 @@ async def write_guess_daily_day(
     writer_completion_tokens = 0
     writer_total_tokens = 0
     writer_cost_usd = 0.0
+    advisor_input_tokens = 0
+    advisor_output_tokens = 0
+    advisor_notes: list[dict[str, Any]] = []
     second_look_prompt_tokens = 0
     second_look_completion_tokens = 0
     second_look_total_tokens = 0
@@ -3036,15 +3366,232 @@ async def write_guess_daily_day(
     built_day_entry: Optional[dict[str, Any]] = None
     builder_retry_step: Optional[str] = None
     truncated_steps: set[str] = set()
+    truncated_between_cards_steps: set[str] = set()
+    write_effort_stepped_down = False
+    write_high_cutoff_retry_step: Optional[str] = None
     budget = JobBudget(max_cost_usd)
     call_day = today or reference_time.date()
     step_cycle = ("easy", "medium", "hard")
+
+    def _writer_extra_kwargs(model_name: str) -> dict[str, Any]:
+        extra_kwargs: dict[str, Any] = {"response_format": {"type": "json_object"}}
+        if (
+            advisor_config is not None
+            and resolved_advisor_model is not None
+            and MODELS[model_name].provider == "anthropic"
+        ):
+            extra_kwargs["tools"] = [
+                {
+                    "type": "advisor_20260301",
+                    "name": "advisor",
+                    "model": resolved_advisor_model,
+                    "max_uses": int(advisor_config.get("max_uses", 2)),
+                    "max_tokens": int(advisor_config.get("max_tokens", 2048)),
+                }
+            ]
+            extra_kwargs["extra_headers"] = {
+                "anthropic-beta": str(
+                    advisor_config.get("beta_header") or "advisor-tool-2026-03-01"
+                )
+            }
+        return extra_kwargs
+
+    def _book_writer_chat(chat_res: Any, *, stage: str, step: str, effort: Optional[str], call_elapsed: float) -> tuple[str, Optional[str], bool]:
+        nonlocal llm_calls, writer_prompt_tokens, writer_completion_tokens, writer_total_tokens
+        nonlocal prompt_tokens, completion_tokens, total_tokens, writer_cost_usd, estimated_cost_usd, unknown_cost
+        nonlocal advisor_input_tokens, advisor_output_tokens
+        llm_calls += 1
+        resp = chat_res.response
+        p_tok, c_tok = _extract_usage_tokens(resp)
+        usage = getattr(resp, "usage", None)
+        adv_in, adv_out = extract_advisor_iteration_tokens(usage)
+        advisor_input_tokens += adv_in
+        advisor_output_tokens += adv_out
+        for note_text in _extract_advisor_tool_results(resp):
+            advisor_notes.append({"stage": stage, "step": step, "text": note_text})
+        in_with_adv = p_tok + adv_in
+        out_with_adv = c_tok + adv_out
+        writer_prompt_tokens += p_tok
+        writer_completion_tokens += c_tok
+        writer_total_tokens += p_tok + c_tok
+        prompt_tokens += in_with_adv
+        completion_tokens += out_with_adv
+        total_tokens += in_with_adv + out_with_adv
+        if chat_res.cost_usd is None:
+            cost_fallback = estimate_cost_usd(
+                chat_res.model, usage, advisor_model=resolved_advisor_model
+            )
+            if cost_fallback is None:
+                unknown_cost = True
+            else:
+                writer_cost_usd += cost_fallback
+                estimated_cost_usd += cost_fallback
+        else:
+            writer_cost_usd += chat_res.cost_usd
+            estimated_cost_usd += chat_res.cost_usd
+        content = _extract_response_text(resp)
+        stop_reason = _response_stop_reason(resp)
+        truncated = _is_response_truncated(resp)
+        _log_writer_call(
+            target_day,
+            stage=stage,
+            step=step,
+            model=chat_res.model,
+            effort=effort,
+            input_tokens=in_with_adv,
+            output_tokens=out_with_adv,
+            thinking_chars=_extract_thinking_chars(resp),
+            answer_chars=len(content),
+            elapsed_seconds=call_elapsed,
+            stop_reason=stop_reason,
+        )
+        return content, stop_reason, truncated
+
+    def _run_choose(steps_to_plan: Sequence[str], *, blocked_mids: set[int], per_step_count: int = 7) -> Optional[dict[str, list[dict[str, Any]]]]:
+        nonlocal choose_calls, truncated_calls, stopped_reason
+        if not candidates or total_tokens >= max_tokens:
+            return None
+        step_label = "all" if tuple(steps_to_plan) == step_cycle else ",".join(steps_to_plan)
+        pool_for_choose = [c for c in candidates if int(c["id"]) not in blocked_mids]
+        if not pool_for_choose:
+            stopped_reason = "no_candidate_markets"
+            return None
+        choose_msgs = _build_choose_messages(
+            target_day=target_day,
+            candidates=pool_for_choose,
+            steps=steps_to_plan,
+            per_step_count=per_step_count,
+            already_accepted_market_ids=sorted(accepted_market_ids),
+            already_accepted_subjects=sorted(accepted_subject_keys),
+            recent_refused_cards=refused_cards_feedback,
+        )
+        choose_efforts: tuple[Optional[str], ...] = (
+            WRITER_DEFAULT_EFFORT_ORDER if effort_override is _UNSET else (resolved_writer_effort,)
+        )
+        for effort_choice in choose_efforts:
+            if total_tokens >= max_tokens:
+                stopped_reason = "token_ceiling_reached"
+                return None
+            choose_room = min(CHOOSE_MAX_OUTPUT_TOKENS, max(1, max_tokens - total_tokens))
+            choose_model = resolve_model(
+                "guess_daily_writer", today=call_day, model_override=model_override
+            )
+            choose_effort = (
+                (effort_choice if effort_override is _UNSET else effort_override)
+                if MODELS[choose_model].provider == "anthropic"
+                else _UNSET
+            )
+            call_started = time.monotonic()
+            try:
+                chat_res = complete_chat_detailed(
+                    "guess_daily_writer",
+                    client,
+                    messages=choose_msgs,
+                    max_output_tokens=choose_room,
+                    temperature=WRITER_TEMPERATURE,
+                    max_retries=0,
+                    job_budget=budget,
+                    today=call_day,
+                    stream=True,
+                    model_override=model_override,
+                    effort_override=choose_effort,
+                    **_writer_extra_kwargs(choose_model),
+                )
+            except LLMCallRefused as exc:
+                err_msg = _sanitize_provider_error(exc)
+                logger.error("guess_daily_writer_refused day=%s stage=choose step=%s effort=%s err=%s", target_day.isoformat(), step_label, effort_choice, err_msg)
+                stopped_reason = f"llm_refused:{err_msg}"
+                return None
+            except Exception as exc:
+                err_msg = _sanitize_provider_error(exc)
+                logger.error("guess_daily_writer_refused day=%s stage=choose step=%s effort=%s err=%s", target_day.isoformat(), step_label, effort_choice, err_msg)
+                stopped_reason = f"provider_refused:{err_msg}"
+                return None
+            choose_calls += 1
+            content, stop_reason, truncated = _book_writer_chat(
+                chat_res,
+                stage="choose",
+                step=step_label,
+                effort=effort_choice,
+                call_elapsed=time.monotonic() - call_started,
+            )
+            extracted_plan = _extract_day_plan(
+                content,
+                candidates_by_id=candidates_by_id,
+                steps=steps_to_plan,
+                blocked_market_ids=blocked_mids,
+            )
+            has_usable_plan = any(extracted_plan.get(s) for s in steps_to_plan)
+            if total_tokens >= max_tokens:
+                if has_usable_plan:
+                    return extracted_plan
+                stopped_reason = "token_ceiling_reached"
+                return None
+            if truncated and not has_usable_plan:
+                truncated_calls += 1
+                logger.warning(
+                    "guess_daily_writer_answer_cut_off day=%s stage=choose step=%s effort=%s stop_reason=%s cutoff_kind='cut off before any plan was written'",
+                    target_day.isoformat(),
+                    step_label,
+                    effort_choice,
+                    stop_reason or "max_tokens",
+                )
+                if effort_override is _UNSET and effort_choice == WRITER_PRIMARY_EFFORT:
+                    continue
+                stopped_reason = "cut off before any plan was written"
+                return None
+            if not has_usable_plan:
+                stopped_reason = "empty_day_plan"
+                return None
+            return extracted_plan
+        return None
+
+    plan_by_step: dict[str, list[dict[str, Any]]] = {s: [] for s in step_cycle}
+    follow_up_choose_used = False
+    if fixed_plan is not None:
+        raw_fixed = fixed_plan.get("plan") if isinstance(fixed_plan.get("plan"), Mapping) else fixed_plan
+        used_fixed: set[int] = set()
+        for sk in step_cycle:
+            entries = raw_fixed.get(sk) if isinstance(raw_fixed, Mapping) else None
+            if isinstance(entries, Sequence) and not isinstance(entries, (str, bytes)):
+                for ent in entries:
+                    if not isinstance(ent, Mapping):
+                        continue
+                    mids = _plan_entry_market_ids(ent)
+                    if mids and all(mid in candidates_by_id and mid not in used_fixed for mid in mids):
+                        used_fixed.update(mids)
+                        plan_by_step[sk].append(dict(ent))
+    elif candidates:
+        initial_plan = _run_choose(step_cycle, blocked_mids=set())
+        if initial_plan is None:
+            max_calls = 0
+        else:
+            plan_by_step = initial_plan
+    else:
+        stopped_reason = "no_candidate_markets"
+        max_calls = 0
+
+    write_attempts_by_step: dict[str, int] = {s: 0 for s in step_cycle}
     for attempt_idx in range(max_calls):
         needed = {
             step_key: max(0, 7 - len(validated_by_step[step_key]))
             for step_key in step_cycle
         }
         if all(v == 0 for v in needed.values()):
+            day_entry = _assemble_day_entry(
+                validated_by_step,
+                day_pt=target_day,
+                market_details=market_details,
+                reference_time=reference_time,
+            )
+            if day_entry is not None:
+                built_day_entry = day_entry
+                break
+        spare_only_pass = (
+            all(len(validated_by_step[s]) >= 5 for s in step_cycle)
+            and builder_retry_step is None
+        )
+        if spare_only_pass and spare_write_call_used:
             day_entry = _assemble_day_entry(
                 validated_by_step,
                 day_pt=target_day,
@@ -3061,8 +3608,14 @@ async def write_guess_daily_day(
             stopped_reason = "no_candidate_markets"
             break
 
-        # Pick builder-named retry step first, then primaries (<5), then spares (<7).
-        if builder_retry_step in step_cycle:
+        blocked_for_call = refused_market_ids if spare_only_pass else twice_refused_market_ids
+
+        # Pick high-effort cutoff retry step or builder-named retry step first,
+        # then primaries (<5), then spares (<7).
+        if write_high_cutoff_retry_step in step_cycle:
+            target_step = write_high_cutoff_retry_step
+            write_high_cutoff_retry_step = None
+        elif builder_retry_step in step_cycle:
             target_step = builder_retry_step
         elif attempt_idx < len(step_cycle) and needed[step_cycle[attempt_idx]] > 0:
             target_step = step_cycle[attempt_idx]
@@ -3078,16 +3631,91 @@ async def write_guess_daily_day(
         if needed[target_step] == 0 and builder_retry_step != target_step:
             target_step = min(step_cycle, key=lambda s: len(validated_by_step[s]))
 
-        step_was_cutoff = target_step in truncated_steps
+        step_candidates, step_plan_entries = _planned_candidates_for_step(
+            plan_by_step[target_step],
+            candidates_by_id=candidates_by_id,
+            accepted_market_ids=accepted_market_ids,
+            blocked_market_ids=blocked_for_call,
+        )
+        # If this step was already attempted and still lacks 5 primaries with no remaining
+        # unaccepted planned candidates (or only previously-refused ones), allow ONE follow-up choose.
+        step_unblocked_mids = {
+            mid
+            for ent in step_plan_entries
+            for mid in _plan_entry_market_ids(ent)
+            if mid not in refused_market_ids
+        }
+        needs_more_plan = len(validated_by_step[target_step]) < 5 and (
+            not step_candidates or (write_attempts_by_step[target_step] > 0 and not step_unblocked_mids)
+        )
+        if needs_more_plan and not follow_up_choose_used and fixed_plan is None:
+            follow_up_choose_used = True
+            short_steps = [s for s in step_cycle if len(validated_by_step[s]) < 5] or [target_step]
+            already_planned_mids = {
+                mid
+                for s in step_cycle
+                for ent in plan_by_step[s]
+                for mid in _plan_entry_market_ids(ent)
+            }
+            extra_plan = _run_choose(
+                short_steps,
+                blocked_mids=accepted_market_ids | refused_market_ids | already_planned_mids,
+                per_step_count=5,
+            )
+            if extra_plan:
+                for sk in short_steps:
+                    plan_by_step[sk].extend(extra_plan.get(sk) or ())
+                step_candidates, step_plan_entries = _planned_candidates_for_step(
+                    plan_by_step[target_step],
+                    candidates_by_id=candidates_by_id,
+                    accepted_market_ids=accepted_market_ids,
+                    blocked_market_ids=blocked_for_call,
+                )
+
+        if not step_candidates:
+            other_ready = [
+                s
+                for s in step_cycle
+                if needed[s] > 0
+                and _planned_candidates_for_step(
+                    plan_by_step[s],
+                    candidates_by_id=candidates_by_id,
+                    accepted_market_ids=accepted_market_ids,
+                    blocked_market_ids=blocked_for_call,
+                )[0]
+            ]
+            if not other_ready:
+                if spare_only_pass:
+                    day_entry = _assemble_day_entry(
+                        validated_by_step,
+                        day_pt=target_day,
+                        market_details=market_details,
+                        reference_time=reference_time,
+                    )
+                    if day_entry is not None:
+                        built_day_entry = day_entry
+                break
+            target_step = max(other_ready, key=lambda s: needed[s]) if spare_only_pass else other_ready[0]
+            step_candidates, step_plan_entries = _planned_candidates_for_step(
+                plan_by_step[target_step],
+                candidates_by_id=candidates_by_id,
+                accepted_market_ids=accepted_market_ids,
+                blocked_market_ids=blocked_for_call,
+            )
+
+        if spare_only_pass:
+            spare_write_call_used = True
+
+        step_was_between_cards_cutoff = target_step in truncated_between_cards_steps
         step_existing = len(validated_by_step[target_step])
-        if step_was_cutoff or step_existing > 0:
+        if step_was_between_cards_cutoff or step_existing > 0:
             needed_count = max(1, needed[target_step])
         else:
             needed_count = max(5, needed[target_step])
 
         step_max_output_tokens = (
             WRITER_CUTOFF_RETRY_MAX_OUTPUT_TOKENS
-            if step_was_cutoff
+            if step_was_between_cards_cutoff
             else WRITER_STEP_MAX_OUTPUT_TOKENS.get(target_step, WRITER_MAX_OUTPUT_TOKENS)
         )
         remaining_token_budget = max(1, max_tokens - total_tokens)
@@ -3097,14 +3725,31 @@ async def write_guess_daily_day(
             target_day=target_day,
             target_step=target_step,
             needed_count=needed_count,
-            candidates=candidates,
+            candidates=step_candidates,
+            planned_cards=step_plan_entries,
             already_accepted_market_ids=sorted(accepted_market_ids),
             already_accepted_subjects=sorted(accepted_subject_keys),
-            recent_rejections=rejection_counts if attempt_idx > 0 else None,
-            recent_refused_cards=refused_cards_feedback if attempt_idx > 0 else (),
-            retry_missing_only=step_was_cutoff,
+            recent_rejections=rejection_counts if write_calls > 0 else None,
+            recent_refused_cards=refused_cards_feedback if write_calls > 0 else (),
+            retry_missing_only=step_was_between_cards_cutoff,
             existing_step_count=step_existing,
         )
+        write_model = resolve_model(
+            "guess_daily_writer", today=call_day, model_override=model_override
+        )
+        if effort_override is _UNSET:
+            current_write_effort: Optional[str] = (
+                WRITER_RETRY_EFFORT if (write_effort_stepped_down or spare_only_pass) else WRITER_PRIMARY_EFFORT
+            )
+            write_effort_arg = (
+                current_write_effort if MODELS[write_model].provider == "anthropic" else _UNSET
+            )
+        else:
+            current_write_effort = resolved_writer_effort
+            write_effort_arg = (
+                effort_override if MODELS[write_model].provider == "anthropic" else _UNSET
+            )
+        call_started = time.monotonic()
         try:
             chat_res = complete_chat_detailed(
                 "guess_daily_writer",
@@ -3116,7 +3761,9 @@ async def write_guess_daily_day(
                 job_budget=budget,
                 today=call_day,
                 stream=True,
-                response_format={"type": "json_object"},
+                model_override=model_override,
+                effort_override=write_effort_arg,
+                **_writer_extra_kwargs(write_model),
             )
         except LLMCallRefused as exc:
             err_msg = _sanitize_provider_error(exc)
@@ -3141,30 +3788,17 @@ async def write_guess_daily_day(
             stopped_reason = f"provider_refused:{err_msg}"
             break
 
-        llm_calls += 1
+        write_calls += 1
+        write_attempts_by_step[target_step] += 1
         resp = chat_res.response
-        p_tok, c_tok = _extract_usage_tokens(resp)
-        writer_prompt_tokens += p_tok
-        writer_completion_tokens += c_tok
-        writer_total_tokens += p_tok + c_tok
-        prompt_tokens += p_tok
-        completion_tokens += c_tok
-        total_tokens += p_tok + c_tok
-        usage = getattr(resp, "usage", None)
-        if chat_res.cost_usd is None:
-            cost_fallback = estimate_cost_usd(chat_res.model, usage)
-            if cost_fallback is None:
-                unknown_cost = True
-            else:
-                writer_cost_usd += cost_fallback
-                estimated_cost_usd += cost_fallback
-        else:
-            writer_cost_usd += chat_res.cost_usd
-            estimated_cost_usd += chat_res.cost_usd
-
-        content = _extract_response_text(resp)
-        stop_reason = _response_stop_reason(resp)
-        truncated = _is_response_truncated(resp)
+        c_tok = _extract_usage_tokens(resp)[1]
+        content, stop_reason, truncated = _book_writer_chat(
+            chat_res,
+            stage="write",
+            step=target_step,
+            effort=current_write_effort,
+            call_elapsed=time.monotonic() - call_started,
+        )
         extracted_cards = _extract_json_cards(content)
         cutoff_reason: Optional[str] = None
         if truncated:
@@ -3172,18 +3806,36 @@ async def write_guess_daily_day(
             truncated_steps.add(target_step)
             if extracted_cards:
                 truncated_between_cards += 1
+                truncated_between_cards_steps.add(target_step)
                 cutoff_reason = "cut off between cards"
+                logger.warning(
+                    "guess_daily_writer_answer_cut_off day=%s step=%s effort=%s stop_reason=%s cutoff_kind=%r output_tokens=%d",
+                    target_day.isoformat(),
+                    target_step,
+                    current_write_effort,
+                    stop_reason or "max_tokens",
+                    cutoff_reason,
+                    c_tok,
+                )
             else:
                 truncated_before_any_card += 1
                 cutoff_reason = "cut off before any card was written"
-            logger.warning(
-                "guess_daily_writer_answer_cut_off day=%s step=%s stop_reason=%s cutoff_kind=%r output_tokens=%d",
-                target_day.isoformat(),
-                target_step,
-                stop_reason or "max_tokens",
-                cutoff_reason,
-                c_tok,
-            )
+                rejection_counts[cutoff_reason] = rejection_counts.get(cutoff_reason, 0) + 1
+                logger.warning(
+                    "guess_daily_writer_answer_cut_off day=%s step=%s effort=%s stop_reason=%s cutoff_kind=%r output_tokens=%d",
+                    target_day.isoformat(),
+                    target_step,
+                    current_write_effort,
+                    stop_reason or "max_tokens",
+                    cutoff_reason,
+                    c_tok,
+                )
+                if effort_override is _UNSET and current_write_effort == WRITER_PRIMARY_EFFORT:
+                    write_effort_stepped_down = True
+                    write_high_cutoff_retry_step = target_step
+                    continue
+                stopped_reason = cutoff_reason
+                break
         cutoff_reported_this_call = False
         if truncated and not extracted_cards and cutoff_reason is not None:
             rejection_counts[cutoff_reason] = rejection_counts.get(cutoff_reason, 0) + 1
@@ -3433,7 +4085,7 @@ async def write_guess_daily_day(
             if candidate_day is not None:
                 built_day_entry = candidate_day
                 builder_retry_step = None
-                if all(len(validated_by_step[s]) >= 7 for s in step_cycle):
+                if all(len(validated_by_step[s]) >= 7 for s in step_cycle) or spare_write_call_used:
                     break
             else:
                 builder_retry_step = failure_info.get("step") or None
@@ -3511,6 +4163,16 @@ async def write_guess_daily_day(
 
     metrics = {
         "llm_calls": llm_calls,
+        "choose_calls": choose_calls,
+        "write_calls": write_calls,
+        "plan_market_ids": sorted(
+            {
+                mid
+                for sk in step_cycle
+                for ent in plan_by_step[sk]
+                for mid in _plan_entry_market_ids(ent)
+            }
+        ),
         "truncated_calls": truncated_calls,
         "second_look_calls": second_look_calls,
         "second_look_checked": second_look_checked,
@@ -3520,6 +4182,9 @@ async def write_guess_daily_day(
         "writer_prompt_tokens": writer_prompt_tokens,
         "writer_completion_tokens": writer_completion_tokens,
         "writer_total_tokens": writer_total_tokens,
+        "advisor_input_tokens": advisor_input_tokens,
+        "advisor_output_tokens": advisor_output_tokens,
+        "advisor_notes": advisor_notes,
         "writer_cost_usd": None if unknown_cost else round(writer_cost_usd, 6),
         "second_look_prompt_tokens": second_look_prompt_tokens,
         "second_look_completion_tokens": second_look_completion_tokens,

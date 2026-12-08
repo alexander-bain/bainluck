@@ -1,0 +1,154 @@
+name: Evals (Off-Prod Public Pool & Call 195 Modes)
+
+on:
+  schedule:
+    - cron: "0 16 * * 1"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Eval mode (smoke | agreement | levels)"
+        type: choice
+        options:
+          - smoke
+          - agreement
+          - levels
+        default: smoke
+      ref:
+        description: "Git ref/SHA to evaluate (defaults to workflow ref)"
+        type: string
+        default: ""
+      day:
+        description: "Optional target YYYY-MM-DD"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-pool:
+    name: Build Public Market Pool (<= 1 req / 9s)
+    if: github.event_name == 'schedule' || inputs.mode != 'agreement'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned backend dependencies
+        run: python3 -m pip install --no-cache-dir -r backend/requirements.txt
+
+      - name: Build saved public market-facts pool
+        env:
+          TARGET_DAY: ${{ inputs.day }}
+        run: |
+          args=(--mode build-pool --min-interval 9.0 --out /tmp/evals-public-pool.json)
+          if [ -n "$TARGET_DAY" ]; then
+            args+=(--day "$TARGET_DAY")
+          fi
+          python3 backend/scripts/evals/guess_daily_eval_runner.py "${args[@]}"
+
+      - name: Upload saved public pool artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-public-pool
+          path: /tmp/evals-public-pool.json
+          if-no-files-found: error
+          retention-days: 7
+
+  stage-smoke:
+    name: Stage Smoke (Real Choose + 1 Step Write, Lesson 524)
+    needs: build-pool
+    if: github.event_name == 'schedule' || inputs.mode == 'smoke'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: evals-public-pool
+          path: /tmp
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned backend dependencies
+        run: python3 -m pip install --no-cache-dir -r backend/requirements.txt
+
+      - name: Run real choose + single-step write on saved public pool
+        env:
+          EVALS_ANTHROPIC_API_KEY: ${{ secrets.EVALS_ANTHROPIC_API_KEY }}
+          TARGET_DAY: ${{ inputs.day }}
+        run: |
+          args=(--mode smoke --pool /tmp/evals-public-pool.json)
+          if [ -n "$TARGET_DAY" ]; then
+            args+=(--day "$TARGET_DAY")
+          fi
+          python3 backend/scripts/evals/guess_daily_eval_runner.py "${args[@]}"
+
+  eval-mode:
+    name: Call 195 Eval Mode (agreement | levels)
+    needs: build-pool
+    if: >-
+      !cancelled() &&
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.mode == 'agreement' || inputs.mode == 'levels') &&
+      (needs.build-pool.result == 'success' || needs.build-pool.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        if: inputs.mode == 'levels'
+        with:
+          name: evals-public-pool
+          path: /tmp
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned backend dependencies
+        run: python3 -m pip install --no-cache-dir -r backend/requirements.txt
+
+      - name: Run selected eval mode (tokens only)
+        env:
+          EVALS_ANTHROPIC_API_KEY: ${{ secrets.EVALS_ANTHROPIC_API_KEY }}
+          EVAL_MODE: ${{ inputs.mode }}
+          TARGET_DAY: ${{ inputs.day }}
+        run: |
+          args=(--mode "$EVAL_MODE" --out /tmp/evals-report.json)
+          if [ "$EVAL_MODE" = "levels" ]; then
+            args+=(--pool /tmp/evals-public-pool.json)
+          fi
+          if [ -n "$TARGET_DAY" ]; then
+            args+=(--day "$TARGET_DAY")
+          fi
+          python3 backend/scripts/evals/guess_daily_eval_runner.py "${args[@]}"
+
+      - name: Upload eval report artifact (tokens only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-report-${{ inputs.mode }}
+          path: /tmp/evals-report.json
+          if-no-files-found: error
+          retention-days: 7

@@ -291,6 +291,17 @@ final class DailyGameBoards15024Tests: XCTestCase {
         await gameVM.load()
 
         var viewSubmittedNicknames: [String] = []
+        let viewSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+            viewSubmittedNicknames.append(submission.nickname)
+            return DailyGameGroupBoardResponse12619(
+                day: "2026-12-07",
+                editionCode: "4M",
+                groupCode: code,
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5)
+                ]
+            )
+        }
         let boardVM = DailyGameGroupBoardViewModel12619(
             loader: { code, _ in
                 DailyGameGroupBoardResponse12619(
@@ -302,17 +313,12 @@ final class DailyGameBoards15024Tests: XCTestCase {
                     }
                 )
             },
-            submitter: { code, submission in
-                viewSubmittedNicknames.append(submission.nickname)
-                return DailyGameGroupBoardResponse12619(
-                    day: "2026-12-07",
-                    editionCode: "4M",
-                    groupCode: code,
-                    entries: [
-                        DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5)
-                    ]
-                )
-            }
+            submitter: viewSubmitter
+        )
+        let boardAutoSender = DailyGameBoardAutoSenderCall211(
+            store: viewStore,
+            tracker: pingTracker,
+            submitter: viewSubmitter
         )
 
         let view = NavigationStack {
@@ -322,7 +328,8 @@ final class DailyGameBoards15024Tests: XCTestCase {
                 playerName: "Alex",
                 groupCode: nil,
                 groupBoardVM: boardVM,
-                groupStore: viewStore
+                groupStore: viewStore,
+                boardAutoSender: boardAutoSender
             )
         }
         .environment(\.colorScheme, .light)

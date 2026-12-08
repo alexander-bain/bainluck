@@ -140,23 +140,29 @@ async def _client(status: str):
 @pytest.fixture
 async def finished_client():
     app, cache = await _client("completed")
-    with patch("app.main.init_db", new_callable=AsyncMock):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as ac:
-            yield ac
-    cache.clear()
+    try:
+        with patch("app.main.init_db", new_callable=AsyncMock):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as ac:
+                yield ac
+    finally:
+        app.dependency_overrides.clear()
+        cache.clear()
 
 
 @pytest.fixture
 async def live_client():
     app, cache = await _client("live")
-    with patch("app.main.init_db", new_callable=AsyncMock):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as ac:
-            yield ac
-    cache.clear()
+    try:
+        with patch("app.main.init_db", new_callable=AsyncMock):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as ac:
+                yield ac
+    finally:
+        app.dependency_overrides.clear()
+        cache.clear()
 
 
 def _script(payload) -> dict:
