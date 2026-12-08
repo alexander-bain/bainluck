@@ -133,6 +133,11 @@ final class FeedViewModel: ObservableObject {
     /// moment the view disappeared cannot start a fresh owned load after teardown.
     /// Cleared by `viewDidStart()` on (re)appearance.
     private var isStopped = false
+    /// #15184 — retain the previous events-only backfill across refreshes until the
+    /// new load's backfill answers so games beyond main's 50-item cut never blink out.
+    private var lastMainItems: [FeedItem] = []
+    private var lastMainTotal = 0
+    private var lastBackfillItems: [FeedItem] = []
 
     /// Monotonic load identity (mirrors `DiscoverViewModel`, L2-201/L2-207). Each
     /// `load()` claims the next value; a load superseded by a newer `load()`
@@ -320,8 +325,10 @@ final class FeedViewModel: ObservableObject {
         do {
             let feed = try await client.fetchSportsFeed()
             guard generation == loadGeneration else { return }
-            items = feed.items
-            total = max(feed.total, items.count)
+            lastMainItems = feed.items
+            lastMainTotal = feed.total
+            items = Self.mergeFeedItems(feed.items, withEventsFrom: lastBackfillItems)
+            total = max(lastMainTotal, items.count)
             error = nil
             refreshFailed = false
             mainAnswered = true
@@ -472,8 +479,9 @@ final class FeedViewModel: ObservableObject {
     @MainActor
     private func applyBackfill(_ backfill: FeedResponse?, start: Date) {
         if let backfill {
-            items = Self.mergeFeedItems(items, withEventsFrom: backfill.items)
-            total = max(total, items.count)
+            lastBackfillItems = backfill.items
+            items = Self.mergeFeedItems(lastMainItems, withEventsFrom: backfill.items)
+            total = max(lastMainTotal, items.count)
             liveCount = Self.tabBadgeLiveCount(items)
             emit(.eventsBackfill, start: start, count: items.count, success: true)
         } else {
