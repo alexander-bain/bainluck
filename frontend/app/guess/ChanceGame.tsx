@@ -3193,6 +3193,14 @@ export default function ChanceGame({
               </p>
             )}
           </div>
+          <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
+            {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
+          </button>
+          {!last && (
+            <p className="-mt-2 text-center text-sm text-text-secondary" data-testid="next-round-instruction">
+              {formatNextRoundInstruction(pack.steps[step + 1])}
+            </p>
+          )}
           {!last && (() => {
             const chartData = buildChartData(pack, people, board, game.index + 1);
             return (
@@ -3207,14 +3215,6 @@ export default function ChanceGame({
               </div>
             );
           })()}
-          <button type="button" className={PRIMARY} onClick={leaveRound} data-testid="round-button">
-            {last ? "See how it ended" : `On to ${pack.steps[step + 1].name}`}
-          </button>
-          {!last && (
-            <p className="-mt-2 text-center text-sm text-text-secondary" data-testid="next-round-instruction">
-              {formatNextRoundInstruction(pack.steps[step + 1])}
-            </p>
-          )}
           {!isLegacyPack && effectiveReturnStage === "first_session" && (
             <ReturnForecastCard
               forecast={liveReturnForecast}

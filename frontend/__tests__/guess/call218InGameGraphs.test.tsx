@@ -218,13 +218,19 @@ describe("Call 218 in-game and between-step graphs on website", () => {
         expect(graphs?.textContent).toContain("Chance of winning, card by card");
         expect(graphs?.textContent).toContain(expectedCardLabel);
         expect(graphs?.textContent).not.toContain("card 15");
-        // Positioned under totals and above the continue button
+        // Button and instruction come straight after totals; graphs sit under them
         const roundBtn = host.querySelector('[data-testid="round-button"]');
+        const nextInstruction = host.querySelector('[data-testid="next-round-instruction"]');
+        expect(roundBtn).not.toBeNull();
+        expect(nextInstruction).not.toBeNull();
         expect(
-          Boolean(totals!.compareDocumentPosition(graphs!) & Node.DOCUMENT_POSITION_FOLLOWING),
+          Boolean(totals!.compareDocumentPosition(roundBtn!) & Node.DOCUMENT_POSITION_FOLLOWING),
         ).toBe(true);
         expect(
-          Boolean(graphs!.compareDocumentPosition(roundBtn!) & Node.DOCUMENT_POSITION_FOLLOWING),
+          Boolean(roundBtn!.compareDocumentPosition(nextInstruction!) & Node.DOCUMENT_POSITION_FOLLOWING),
+        ).toBe(true);
+        expect(
+          Boolean(nextInstruction!.compareDocumentPosition(graphs!) & Node.DOCUMENT_POSITION_FOLLOWING),
         ).toBe(true);
       }
     };
