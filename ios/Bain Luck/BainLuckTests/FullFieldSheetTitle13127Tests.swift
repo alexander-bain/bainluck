@@ -198,5 +198,21 @@ final class FullFieldSheetTitle13127Tests: XCTestCase {
             try XCTUnwrap(darkDefault.pngData()).write(to: URL(fileURLWithPath: "\(outDir)/13127-grammys-sheet-title-dark-390.png"))
             try XCTUnwrap(lightLargest.pngData()).write(to: URL(fileURLWithPath: "\(outDir)/13127-grammys-sheet-title-largest-390.png"))
         }
+
+        let ax5 = try await captureSheetSnapshot(
+            makeSheet(),
+            scheme: .light,
+            sizeCategory: .accessibilityExtraExtraExtraLarge,
+            dynamicType: .accessibility5,
+            width: 390,
+            height: 840
+        )
+        let ax5Joined = try recognizeLines(in: ax5).joined(separator: " | ")
+        XCTAssertTrue(ax5Joined.contains("Search"), "[ax5] Expected whole 'Search' placeholder; OCR: \(ax5Joined)")
+        XCTAssertFalse(ax5Joined.contains("…") || ax5Joined.contains("..."), "[ax5] Unexpected ellipsis at AX5: \(ax5Joined)")
+        if let outDir = ProcessInfo.processInfo.environment["RENDER_13127_DIR"], !outDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+            try XCTUnwrap(ax5.pngData()).write(to: URL(fileURLWithPath: "\(outDir)/13127-grammys-sheet-title-ax5-390.png"))
+        }
     }
 }
