@@ -198,6 +198,8 @@ async def recording_feed_client(monkeypatch):
         return []
 
     monkeypatch.setattr(feed_mod, "_score_events", _recording)
+    monkeypatch.setattr(feed_mod, "_score_futures", _none)
+    monkeypatch.setattr(feed_mod, "_score_sports_mode_futures", _none)
     monkeypatch.setattr(feed_mod, "_score_golf_tournaments", _none)
     monkeypatch.setattr(feed_mod, "_score_event_concepts", _none)
 
@@ -244,7 +246,16 @@ async def test_the_route_hands_sports_mode_to_the_scorer(recording_feed_client):
     calls.clear()
     resp = await client.get(
         "/api/feed",
-        params={"limit": 50, "include_futures": "false"},
+        params={"limit": 200, "include_futures": "false"},
+        headers={"x-session-id": "t10001-backfill"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert calls == [True], f"games-only backfill reached the scorer as {calls}"
+
+    calls.clear()
+    resp = await client.get(
+        "/api/feed",
+        params={"limit": 50},
         headers={"x-session-id": "t10001-discover"},
     )
     assert resp.status_code == 200, resp.text
