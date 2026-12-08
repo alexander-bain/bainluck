@@ -12647,13 +12647,7 @@ def _format_market_detail(
                 else None
             ),
             "opening_american_odds": o.opening_american_odds,
-            "is_winner": (
-                None
-                if getattr(market, "status", None) == "open"
-                and o.is_winner is False
-                and o.resolution_source is None
-                else o.is_winner
-            ),
+            "is_winner": o.is_winner,
             # #4788/#4783: `is_winner` ALONE cannot say whether anyone graded this
             # row. The column is `boolean NULL DEFAULT false`, so an INSERT that
             # merely omits it stores an affirmative graded LOSS (CAL-P1004R) on a
@@ -12742,10 +12736,14 @@ def _format_market_detail(
     is_threshold_board = (
         _board_status == "open"
         and cumulative_outcome_ladder(
-            outcomes, dates=True, question=getattr(market, "name", None)
+            outcomes, dates=False, question=getattr(market, "name", None)
         )
         is not None
     )
+    if is_threshold_board:
+        for o in outcomes:
+            if o.get("is_winner") is False and o.get("resolution_source") is None:
+                o["is_winner"] = None
 
     # 🔴 #7274 — ONE DIVISOR RULE, OR THE CARD AND THIS PAGE PRINT TWO NUMBERS
     # FOR ONE LEG.
@@ -13421,7 +13419,7 @@ def _format_market_detail(
                 row["name"] = GRAMMY_TIE_LABEL
     if is_threshold_board:
         reordered = cumulative_outcome_ladder(
-            outcomes, dates=True, question=getattr(market, "name", None)
+            outcomes, dates=False, question=getattr(market, "name", None)
         )
         if reordered is not None:
             outcomes = [row for _, row in reordered[0]]

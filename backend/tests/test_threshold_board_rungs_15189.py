@@ -318,3 +318,52 @@ def test_non_threshold_winner_field_stays_sorted_by_probability_descending():
     )
     detail = _format_market_detail(market)
     assert [o["name"] for o in detail["outcomes"]] == ["Bravo", "Alpha", "Charlie"]
+
+
+def test_non_board_open_market_keeps_is_winner_false_unchanged():
+    now = datetime.now(timezone.utc)
+    outcomes = [
+        _make_outcome(21, "Alpha", 0.70, is_winner=False, resolution_source=None, last_updated=now),
+        _make_outcome(22, "Bravo", 0.30, is_winner=False, resolution_source=None, last_updated=now),
+    ]
+    market = _make_market(
+        990003,
+        "Who will win the trophy?",
+        outcomes,
+        mutually_exclusive=True,
+    )
+    detail = _format_market_detail(market)
+    assert [o["is_winner"] for o in detail["outcomes"]] == [False, False]
+
+
+def test_date_ladder_uses_dates_false_boundary_and_keeps_probability_order():
+    now = datetime.now(timezone.utc)
+    soon = (now + timedelta(days=30)).strftime("Before %B %d, %Y")
+    later = (now + timedelta(days=90)).strftime("Before %B %d, %Y")
+    outcomes = [
+        _make_outcome(
+            31,
+            later,
+            0.75,
+            is_winner=False,
+            resolution_source=None,
+            last_updated=now,
+        ),
+        _make_outcome(
+            32,
+            soon,
+            0.35,
+            is_winner=False,
+            resolution_source=None,
+            last_updated=now,
+        ),
+    ]
+    market = _make_market(
+        990004,
+        "When will the test satellite launch?",
+        outcomes,
+    )
+    detail = _format_market_detail(market)
+    # dates=False excludes date ladders from threshold-board normalization and ascending reorder.
+    assert [o["name"] for o in detail["outcomes"]] == [later, soon]
+    assert [o["is_winner"] for o in detail["outcomes"]] == [False, False]
