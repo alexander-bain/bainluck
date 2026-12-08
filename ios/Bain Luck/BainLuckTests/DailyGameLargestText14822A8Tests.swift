@@ -3,6 +3,9 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+#if canImport(Vision)
+import Vision
+#endif
 import XCTest
 @testable import Bain_Luck
 
@@ -424,7 +427,8 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                     DailyGameGroupBoardEntry12619(entryId: 3, nickname: "Maya", points: 135, totalTimeSeconds: 72),
                 ]
             )
-            let boardVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in board })
+            let fixedNow = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 12, minute: 55))!
+            let boardVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in board }, nowProvider: { fixedNow })
             await boardVM.load(groupCode: "crew8f2a99")
             let card = DailyGameGroupBoardCard12619(
                 vm: boardVM,
@@ -442,10 +446,124 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             )
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Group") && joined.contains("standings") && joined.contains("Sam") && joined.contains("Quinn"), "Group board entries missing: \(joined)")
-            // Tracked in #15135: DailyGameGroupBoardCard12619.swift:73 truncates timestamp at AX5.
-            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img, ignoringLinePrefixes: ["Updated "])
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
             XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in Group Board AX5: \(ellipses)")
         }
+    }
+
+    func testGroupBoardUpdatedTimestampIsWholeAndOneLineAtAX5On390WidePhone() async throws {
+        let board = DailyGameGroupBoardResponse12619(
+            day: "2026-12-04",
+            editionCode: "7Q",
+            groupCode: "crew8f2a99",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 1, nickname: "Sam", points: 175, totalTimeSeconds: 45),
+                DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 150, totalTimeSeconds: 60),
+                DailyGameGroupBoardEntry12619(entryId: 3, nickname: "Maya", points: 135, totalTimeSeconds: 72),
+            ]
+        )
+        let fixedNow = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 12, minute: 55))!
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        let expectedTime = formatter.string(from: fixedNow)
+            .replacingOccurrences(of: "\u{202F}", with: " ")
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedTimestamp = "Updated \(expectedTime)"
+
+        let boardVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in board }, nowProvider: { fixedNow })
+        await boardVM.load(groupCode: "crew8f2a99")
+        let card = DailyGameGroupBoardCard12619(
+            vm: boardVM,
+            groupCode: "crew8f2a99",
+            day: "2026-12-04",
+            currentPlayerNickname: "Sam",
+            addScoreTitle: "Add my score",
+            onAddScore: {}
+        )
+        .padding(16)
+
+        var baselineLineHeight: CGFloat = 0
+        _ = try captureResultObservations(
+            Text("Updated")
+                .font(.caption)
+                .lineLimit(1)
+                .frame(width: 358, alignment: .leading),
+            dynamicType: .accessibility5,
+            width: 390,
+            height: 300,
+            inspectAccessibility: { host in
+                baselineLineHeight = self.accessibilityElement(
+                    in: host,
+                    matchingLabel: { $0 == "Updated" }
+                )?.accessibilityFrame.height ?? 0
+            }
+        )
+
+        var refreshedFrame: CGRect = .zero
+        var hostBounds: CGRect = .zero
+        let (img, _) = try captureResultObservations(
+            card,
+            fileName: "15135-group-board-ax5-390.png",
+            dynamicType: .accessibility5,
+            width: 390,
+            height: 1100,
+            inspectAccessibility: { host in
+                hostBounds = host.view.convert(host.view.bounds, to: nil)
+                var queue: [NSObject] = [host]
+                var visited: Set<ObjectIdentifier> = [ObjectIdentifier(host)]
+                while !queue.isEmpty {
+                    let cur = queue.removeFirst()
+                    let ident = (cur as? UIAccessibilityIdentification)?.accessibilityIdentifier
+                        ?? (cur.responds(to: NSSelectorFromString("accessibilityIdentifier"))
+                            ? cur.value(forKey: "accessibilityIdentifier") as? String
+                            : nil)
+                    let label = cur.accessibilityLabel ?? ""
+                    if ident == "dailyGame12619.groupBoard.refreshedAt" || label.hasPrefix("Updated ") {
+                        refreshedFrame = cur.accessibilityFrame
+                        break
+                    }
+                    for child in self.accessibilityChildren(of: cur) where visited.insert(ObjectIdentifier(child)).inserted {
+                        queue.append(child)
+                    }
+                }
+            }
+        )
+
+        let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+        XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis on Group Board at AX5 390pt: \(ellipses)")
+
+        #if canImport(Vision)
+        let cg = try XCTUnwrap(img.cgImage)
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+        let drawnLines = (req.results ?? [])
+            .compactMap { $0.topCandidates(1).first?.string }
+            .map {
+                $0.replacingOccurrences(of: "\u{202F}", with: " ")
+                    .replacingOccurrences(of: "\u{00A0}", with: " ")
+            }
+        XCTAssertTrue(
+            drawnLines.contains(where: { $0.contains(expectedTimestamp) && !$0.contains("…") && !$0.contains("...") }),
+            "Expected whole single-line '\(expectedTimestamp)' in drawn image lines: \(drawnLines)"
+        )
+        #endif
+
+        XCTAssertGreaterThan(baselineLineHeight, 0, "Expected non-zero baseline single-line caption height")
+        XCTAssertGreaterThan(refreshedFrame.height, 0, "Missing refreshedAt accessibility frame")
+        XCTAssertLessThanOrEqual(
+            refreshedFrame.height,
+            baselineLineHeight * 1.45,
+            "Expected Updated timestamp to stay one line (height \(refreshedFrame.height) vs baseline \(baselineLineHeight))"
+        )
+        XCTAssertLessThanOrEqual(
+            refreshedFrame.maxX,
+            hostBounds.maxX + 1.0,
+            "Expected Updated timestamp to fit within 390pt host width"
+        )
     }
     #endif
 }
