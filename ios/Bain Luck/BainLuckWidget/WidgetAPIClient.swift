@@ -204,15 +204,9 @@ actor WidgetAPIClient {
                     firstPct = p0
                     secondPct = p1
                 } else {
-                    let sum = probability + secondProb
-                    if sum >= 0.99 && sum <= 1.01 {
-                        let lead = Int(((probability / sum) * 1000 / 10).rounded())
-                        firstPct = lead
-                        secondPct = 100 - lead
-                    } else {
-                        firstPct = renderedPercent(probability) ?? Int((probability * 100.0).rounded())
-                        secondPct = renderedPercent(secondProb) ?? Int((secondProb * 100.0).rounded())
-                    }
+                    let cardPcts = renderedCardPercents([probability, secondProb])
+                    firstPct = cardPcts[0] ?? Int((probability * 100.0).rounded())
+                    secondPct = cardPcts[1] ?? Int((secondProb * 100.0).rounded())
                 }
                 return WidgetDiscoverItem(
                     id: futures.id,
