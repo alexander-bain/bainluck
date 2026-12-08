@@ -2,13 +2,27 @@ import Charts
 import SwiftUI
 
 nonisolated enum DailyGameScoreCurveCopy704A {
-    static func percentileSentence(beatPercent: Int, source: String, randomGamesCount: Int) -> String {
-        let clamped = max(0, min(100, beatPercent))
+    static func percentileSentence(
+        beatPercent: Int,
+        beatByCount: Int,
+        source: String,
+        randomGamesCount: Int
+    ) -> String {
         if source == "players" {
+            let clamped = max(0, min(100, beatPercent))
             return "You beat \(clamped)% of today's players"
         }
-        let formattedRandom = max(1, randomGamesCount).formatted(.number)
-        return "You beat \(clamped)% of \(formattedRandom) random games"
+        let us = Locale(identifier: "en_US")
+        let formattedRandom = max(1, randomGamesCount).formatted(.number.locale(us))
+        let prefix = "Pure Luck played today's game \(formattedRandom) times."
+        if beatByCount <= 0 {
+            return "\(prefix) It never beat your score."
+        }
+        if beatByCount == 1 {
+            return "\(prefix) It beat your score once."
+        }
+        let formattedBeats = beatByCount.formatted(.number.locale(us))
+        return "\(prefix) It beat your score \(formattedBeats) times."
     }
 
     static func markerLabel(playerScore: Int) -> String {
@@ -29,6 +43,7 @@ nonisolated struct DailyGameScoreCurveModel704A: Equatable, Sendable {
     let playerCount: Int
     let playerScore: Int
     let beatPercent: Int
+    let strictlyAboveCount: Int
     let xMin: Int
     let xMax: Int
     let bins: [DailyGameScoreCurveBinPoint704A]
@@ -92,6 +107,10 @@ nonisolated struct DailyGameScoreCurveModel704A: Equatable, Sendable {
         let strictlyBelow = percentileCounts.reduce(0) { sum, item in
             sum + (item.key < playerScore ? item.value : 0)
         }
+        // Ruling 715: A (#15176) — strictly higher count for Pure Luck's 10,000 games (tie is not a beat).
+        let strictlyAbove = percentileCounts.reduce(0) { sum, item in
+            sum + (item.key > playerScore ? item.value : 0)
+        }
         let beatPercent = max(0, min(100, (strictlyBelow * 100) / percentileTotal))
 
         let observedMin = positive.keys.min() ?? 0
@@ -132,6 +151,7 @@ nonisolated struct DailyGameScoreCurveModel704A: Equatable, Sendable {
         let effectiveRandomTotal = max(totalCount, randomGamesCount)
         let sentence = DailyGameScoreCurveCopy704A.percentileSentence(
             beatPercent: beatPercent,
+            beatByCount: strictlyAbove,
             source: source,
             randomGamesCount: effectiveRandomTotal
         )
@@ -142,6 +162,7 @@ nonisolated struct DailyGameScoreCurveModel704A: Equatable, Sendable {
             playerCount: playerCount,
             playerScore: playerScore,
             beatPercent: beatPercent,
+            strictlyAboveCount: strictlyAbove,
             xMin: xMin,
             xMax: xMax,
             bins: rawBins,
@@ -316,7 +337,7 @@ struct DailyGameScoreCurvePlaceholderCard704A: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .leading) {
-                Text("83% of 10,000 random results shown.")
+                Text("Pure Luck played today's game 10,000 times. It beat your score 6,212 times.")
                     .font(.headline.weight(.bold))
                     .fixedSize(horizontal: false, vertical: true)
                     .hidden()
