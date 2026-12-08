@@ -34,12 +34,15 @@ _RANKED_SCORE_LINE_RE = re.compile(
 )
 _GAME_ROUTE_OR_TAB_RE = re.compile(
     r"(?:^|/)(?:guess|play|rodeo|showdown)(?:/|$|\?)"
-    r"|\b(?:play|guess|rodeo|showdown|daily[_\s-]?game|pure[_\s-]?luck|leaderboard|standings|friends?[_\s-]?board)\b",
+    r"|\b(?:play|guess|rodeo|showdown|oddly[_\s-]?fun|daily[_\s-]?game|pure[_\s-]?luck|leaderboard|standings|friends?[_\s-]?board)\b",
     re.IGNORECASE,
 )
 _GAME_TEXT_SIGNAL_RE = re.compile(
     r"(?:"
-    r"\bpure\s+luck\b"
+    r"\boddly\s+fun\b"
+    r"|\brodeo\b"
+    r"|\bshowdown\b"
+    r"|\bpure\s+luck\b"
     r"|\byou\s+vs\.?\s+pure\s+luck\b"
     r"|\bdaily\s+(?:game|guess|board|challenge|rodeo|showdown|set|slate|picks?)\b"
     r"|\b(?:leaderboard|standings)\b"
