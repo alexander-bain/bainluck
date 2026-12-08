@@ -3801,9 +3801,11 @@ export default function ChanceGame({
                           : `Pure Luck (${coinPoints}) beat you both.`;
             return (
               <div className="text-center">
-                <div className="text-5xl" aria-hidden="true">
-                  {myTotal > senderTotal ? "🏆" : myTotal === senderTotal ? "🤝" : "🪙"}
-                </div>
+                {myTotal >= senderTotal && (
+                  <div className="text-5xl" aria-hidden="true">
+                    {myTotal > senderTotal ? "🏆" : "🤝"}
+                  </div>
+                )}
                 <h2 className="mt-1 text-2xl font-black text-text-primary" data-testid="winner">
                   {vsSenderHeadline}
                 </h2>

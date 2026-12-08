@@ -136,6 +136,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
 
       if (c.relation === "ahead") {
         expect(winnerEl?.textContent).toBe(`Maya beat you, ${mayaTotal} to ${myTotal}.`);
+        expect(winnerEl?.parentElement?.textContent).not.toContain("🪙");
       } else if (c.relation === "tied") {
         expect(winnerEl?.textContent).toBe(`You and Maya tied at ${myTotal}.`);
       } else {
