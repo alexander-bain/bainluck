@@ -234,4 +234,116 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     expect(host.querySelector('[data-testid="results"] [data-testid="pure-luck-face"][data-pose="right"]')).not.toBeNull();
     expect(host.textContent).not.toContain("🪙");
   });
+
+  it("shows Pure Luck face beside totals line when a board leader is ahead and Pure Luck beats or ties the player", async () => {
+    const coin = coinEntry(GUESS_PACK);
+    const coinTotal = totalPoints(GUESS_PACK, coin);
+    const losingMe = makePlayerScore("You", false);
+    const winningMe = makePlayerScore("You", true);
+    const tiedMe = { ...emptyEntry(GUESS_PACK, "You", "here"), guesses: [...coin.guesses] };
+    expect(totalPoints(GUESS_PACK, losingMe)).toBeLessThan(coinTotal);
+    expect(totalPoints(GUESS_PACK, tiedMe)).toBe(coinTotal);
+    expect(totalPoints(GUESS_PACK, winningMe)).toBeGreaterThan(coinTotal);
+
+    const boardLeaderEntry = {
+      id: 901,
+      rank: 1,
+      nickname: "Maya",
+      points: 999,
+      step_points: [100, 100, 799],
+      step_labels: ["5/5", "5/5", "799"],
+      is_you: false,
+      submitted_at: "2025-11-15T12:00:00Z",
+    };
+
+    globalThis.fetch = jest.fn(async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("/api/guess/board")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: GUESS_PACK.id,
+            edition_code: GUESS_PACK.code,
+            steps: GUESS_PACK.steps.map((st) => ({ name: st.name })),
+            total_count: 1,
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            entries: [boardLeaderEntry],
+            pure_luck: {
+              nickname: "Pure Luck",
+              points: coinTotal,
+              step_points: [30, 15, 40],
+              step_labels: ["3/5", "1/5", "40"],
+            },
+            me: null,
+          }),
+        } as unknown as Response;
+      }
+      if (s.includes("/api/guess/return-forecast-config")) {
+        return { ok: true, status: 200, json: async () => ({ pct: null, basis: "" }) } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+    }) as typeof fetch;
+
+    root = createRoot(host);
+
+    // 1. Board leader ahead + Pure Luck beats player -> right face beside totals line
+    saveGame({
+      packId: GUESS_PACK.id,
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [losingMe],
+      link: [],
+    });
+    await act(async () => {
+      root!.render(<ChanceGame key="leader-loss" pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
+    const lossTotals = host.querySelector('[data-testid="results-totals-line"]');
+    expect(lossTotals?.textContent).toContain("Pure Luck beat you by");
+    expect(lossTotals?.parentElement?.querySelector('[data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("right");
+
+    // 2. Board leader ahead + player ties Pure Luck -> idle face beside totals line
+    saveGame({
+      packId: GUESS_PACK.id,
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [tiedMe],
+      link: [],
+    });
+    await act(async () => {
+      root!.render(<ChanceGame key="leader-tie" pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
+    const tieTotals = host.querySelector('[data-testid="results-totals-line"]');
+    expect(tieTotals?.textContent).toContain("You tied Pure Luck.");
+    expect(tieTotals?.parentElement?.querySelector('[data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("idle");
+
+    // 3. Board leader ahead + player beats Pure Luck -> no face beside totals line
+    saveGame({
+      packId: GUESS_PACK.id,
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [winningMe],
+      link: [],
+    });
+    await act(async () => {
+      root!.render(<ChanceGame key="leader-win" pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
+    const winTotals = host.querySelector('[data-testid="results-totals-line"]');
+    expect(winTotals?.textContent).toContain("You beat Pure Luck by");
+    expect(winTotals?.parentElement?.querySelector('[data-testid="pure-luck-face"]')).toBeNull();
+  });
 });

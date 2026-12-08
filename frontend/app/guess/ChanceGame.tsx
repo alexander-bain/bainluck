@@ -3911,10 +3911,19 @@ export default function ChanceGame({
                     : myTotal < coinPoints
                       ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
                       : "You tied Pure Luck.";
+                const totalsLuckPose =
+                  boardLeaderAhead && myTotal < coinPoints
+                    ? "right"
+                    : boardLeaderAhead && myTotal === coinPoints
+                      ? "idle"
+                      : null;
                 return (
-                  <p className="mt-1 text-base text-text-primary" data-testid="results-totals-line">
-                    You {myTotal}, Pure Luck {coinPoints}. {marginCopy}
-                  </p>
+                  <div className={totalsLuckPose ? "mt-1 flex items-center justify-center gap-2" : "mt-1"}>
+                    {totalsLuckPose && <PureLuckFace pose={totalsLuckPose} size={24} />}
+                    <p className="text-base text-text-primary" data-testid="results-totals-line">
+                      You {myTotal}, Pure Luck {coinPoints}. {marginCopy}
+                    </p>
+                  </div>
                 );
               })()}
             </div>

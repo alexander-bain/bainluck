@@ -31,7 +31,7 @@ A casual fan. Someone who watches the Super Bowl and the Oscars, knows Taylor Sw
 
 - Above-or-below, four-choice and slider cards carry a **statement**, in the present tense, with no question mark: "Brazil qualifies for the 2030 World Cup". Never "Will…?", "How likely…?" or "What are the odds…?".
 - A which-is-more-likely card asks exactly "Which is more likely?" and each choice is a full statement that could stand as a card by itself.
-- A pick-the-leader card asks a plain question that names the thing being won: "Which show wins the Golden Globe for best TV drama?". It never asks who the favorite is.
+- A pick-the-leader card asks which option is **most likely** (or has **the highest chance**) — never which one happens: "Which of these teams is most likely to win the 2027 cup?" (never "Which of these teams wins the 2027 cup?"). It never asks who the favorite is.
 - **Say what the market and the outcome say, and nothing else.** Keep every condition: at least, more than, before, by. Keep the deadline.
 - **Name the edition, as the market does:** "at the 2027 Oscars", "this season", "in December", "by June 30, 2027", "the 2027 World Series". A statement that leaves out its year, season or deadline reads as true forever and is refused. This is the most common fault found so far, in machine-written and hand-written cards alike.
 - Use the name people use: the Super Bowl, not the stadium; the person's well-known name.

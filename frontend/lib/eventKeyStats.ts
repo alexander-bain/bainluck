@@ -91,31 +91,6 @@ export const TAG_LABELS: Record<string, string> = {
   "ei:must_watch": "Must-Watch",
   "ei:incredible": "Incredible",
   "ei:exciting": "Exciting",
-  "stakes:elimination": "Elimination",
-  "stakes:clinch": "Clinch Scenario",
-  "stakes:playoff_race": "Playoff Race",
-  "stakes:title_defense": "Title Defense",
-  "stakes:must_win": "Must-Win",
-  "stakes:record_chase": "Record Chase",
-  "stakes:seeding": "Seeding",
-  "stakes:streak": "Streak",
-  "narrative:rivalry": "Rivalry",
-  "narrative:historic_rivalry": "Historic Rivalry",
-  "narrative:revenge_game": "Revenge Game",
-  "narrative:cinderella": "Cinderella",
-  "narrative:upset_alert": "Upset Alert",
-  "narrative:comeback": "Comeback",
-  "narrative:rematch": "Rematch",
-  "narrative:david_vs_goliath": "David vs. Goliath",
-  "narrative:farewell_tour": "Farewell Tour",
-  "narrative:winning_streak": "Winning Streak",
-  "narrative:losing_streak": "Losing Streak",
-  "narrative:debut": "Debut",
-  "narrative:return_from_injury": "Return from Injury",
-  "audience:national_interest": "National Interest",
-  "audience:crossover_appeal": "Crossover Appeal",
-  "audience:viral_potential": "Viral Potential",
-  "audience:casual_friendly": "Casual-Friendly",
   "competitive_structure:knockout": "Knockout",
   "competitive_structure:single_elimination": "Single Elimination",
   "competitive_structure:bracket": "Bracket",
@@ -131,9 +106,6 @@ export const TAG_COLORS: Record<string, string> = {
   timing: "bg-yellow-50 text-yellow-700",
   tier: "bg-blue-50 text-blue-600",
   ei: "bg-emerald-50 text-emerald-600",
-  stakes: "bg-red-50 text-red-600",
-  narrative: "bg-amber-50 text-amber-600",
-  audience: "bg-cyan-50 text-cyan-600",
   competitive_structure: "bg-indigo-50 text-indigo-600",
 };
 
@@ -144,17 +116,12 @@ const DISPLAY_TAG_NAMESPACES = new Set([
   "timing",
   "tier",
   "ei",
-  "stakes",
-  "narrative",
-  "audience",
   "competitive_structure",
 ]);
 
 /** Tags suppressed from display even when their namespace qualifies */
 const SUPPRESSED_TAGS = new Set([
   "competitive_structure:head_to_head",
-  "audience:local_interest",
-  "stakes:meaningless",
 ]);
 
 // ---------------------------------------------------------------------------

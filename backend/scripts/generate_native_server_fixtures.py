@@ -109,7 +109,7 @@ def _build_synthetic_daily_pack_and_snapshot() -> tuple[dict[str, Any], list[dic
             "ours": True,
             "topic": "Sports",
             "emoji": "☄️",
-            "prompt": "Which happens first in the synthetic slate?",
+            "prompt": "Which is more likely?",
             "short": "Comet vs Probe",
             "context": "Made-up viewing window comparison.",
             "options": [
@@ -134,7 +134,7 @@ def _build_synthetic_daily_pack_and_snapshot() -> tuple[dict[str, Any], list[dic
             "ours": True,
             "topic": "Odd stuff",
             "emoji": "⛴️",
-            "prompt": "Which synthetic milestone arrives sooner?",
+            "prompt": "Which is more likely?",
             "short": "Sail vs Coating",
             "context": "Synthetic engineering comparison.",
             "options": [
@@ -183,7 +183,7 @@ def _build_synthetic_daily_pack_and_snapshot() -> tuple[dict[str, Any], list[dic
             "kind": "leader",
             "topic": "Stars",
             "emoji": "📚",
-            "prompt": "Lead synthetic fiction imprint for autumn",
+            "prompt": "Which synthetic fiction imprint is most likely to lead autumn?",
             "short": "Fiction imprint",
             "context": "Made-up catalog order totals.",
             "market_id": base + 12,

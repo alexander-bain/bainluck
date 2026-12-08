@@ -2,7 +2,7 @@
   "version": "guess-card-gold/v1",
   "archive_before_pt": "2026-12-07",
   "hand_written": {
-    "source": "backend/data/guess/daily_schedule.json",
+    "source": "backend/scripts/evals/guess_cards/pinned_daily_schedule.json",
     "source_commit": "bb8b844e9f6ffcddc8da6e04fa83902a16d35901",
     "purpose": "Reference sets for the bar. Hand-written provenance is not a yes on every question.",
     "days": [

@@ -142,7 +142,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile.")
         XCTAssertEqual(
             DailyGameCopy12619.pureLuckCard1Intro,
-            "You're up against Pure Luck, which guesses at random. Beat it."
+            "You're up against Pure Luck, which picks at random. Beat it."
         )
         XCTAssertEqual(DailyGameCopy12619.stepRunningTotalsLine(yourTotal: 35, pureLuckTotal: 20), "You lead Pure Luck, 35 to 20.")
         XCTAssertEqual(DailyGameCopy12619.stepRunningTotalsLine(yourTotal: 20, pureLuckTotal: 35), "Pure Luck leads you, 35 to 20.")
@@ -474,7 +474,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Card 1: in play",
                     "Card 15: not played yet",
                     "Right. Nothing to bet, nothing to buy.",
-                    "You're up against Pure Luck, which guesses at random. Beat it.",
+                    "You're up against Pure Luck, which picks at random. Beat it.",
                     "Home side wins opening match"
                 ],
                 forbidden: ["Start card 1", "Card 1 of 5"]
