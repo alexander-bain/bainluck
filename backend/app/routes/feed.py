@@ -15768,6 +15768,7 @@ async def _score_sports_mode_futures(
         )
 
         member_rps_by_market = await load_board_member_rendered_percents(db, markets)
+        _mark_sf_stage("member_rendered_percents")
 
         scored_items: list[dict] = []
     for market in markets:
@@ -17653,6 +17654,7 @@ async def _score_futures(
     )
 
     member_rps_by_market = await load_board_member_rendered_percents(db, markets)
+    mark_timing("member_rendered_percents")
 
     scored_items: list[dict] = []
     # LAT-P105: the strict subset, populated only on the fused path.

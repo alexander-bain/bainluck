@@ -18,6 +18,7 @@ parent-board outcomes whenever both share the same ``group_id`` and normalized
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Iterable
 
@@ -26,6 +27,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import FuturesMarket, FuturesOutcome
 from app.utils.outcome_display import normalize_display_probs
+
+logger = logging.getLogger(__name__)
+
+CHUNK = 5000
 
 _PROBABILITY_AGREEMENT_TOLERANCE = 0.005
 
@@ -81,101 +86,112 @@ def member_yes_rendered_percent(
 async def load_board_member_rendered_percents(
     db: AsyncSession, markets: Iterable[FuturesMarket]
 ) -> dict[int, dict[int, int]]:
-    """Return ``{board_market_id: {outcome_id: rendered_percent}}`` in one query."""
-    field_markets = [
-        m
-        for m in markets
-        if getattr(m, "market_type", None) == "field"
-        and getattr(m, "group_id", None)
-        and getattr(m, "mutually_exclusive", None) is not True
-    ]
-    if not field_markets:
-        return {}
-    has_external_ids = any(
-        _normalize_member_external_id(getattr(o, "external_id", None)) is not None
-        for m in field_markets
-        for o in (getattr(m, "outcomes", None) or ())
-    )
-    if not has_external_ids:
-        return {}
-    group_ids = sorted({str(m.group_id) for m in field_markets if m.group_id})
-    stmt = (
-        select(
-            FuturesMarket.group_id,
-            FuturesMarket.id,
-            FuturesMarket.external_id,
-            FuturesOutcome.name,
-            FuturesOutcome.current_probability,
+    """Return ``{board_market_id: {outcome_id: rendered_percent}}``. Never raises."""
+    try:
+        field_markets = [
+            m
+            for m in markets
+            if getattr(m, "market_type", None) == "field"
+            and getattr(m, "group_id", None)
+            and getattr(m, "mutually_exclusive", None) is not True
+        ]
+        if not field_markets:
+            return {}
+        has_external_ids = any(
+            _normalize_member_external_id(getattr(o, "external_id", None)) is not None
+            for m in field_markets
+            for o in (getattr(m, "outcomes", None) or ())
         )
-        .join(FuturesOutcome, FuturesOutcome.market_id == FuturesMarket.id)
-        .where(
-            FuturesMarket.group_id.in_(group_ids),
-            FuturesMarket.market_type == "container_member",
-            FuturesMarket.status.in_(["open", "active"]),
-            func.lower(FuturesOutcome.name).in_(["yes", "no"]),
-        )
-    )
-    query_result = await db.execute(stmt)
-    raw_rows = list(query_result.all()) if query_result is not None else []
-    if not raw_rows:
-        return {}
-
-    members: dict[tuple[str, int], dict[str, object]] = {}
-    for group_id, member_id, ext_id, leg_name, prob in raw_rows:
-        if not group_id or member_id is None:
-            continue
-        entry = members.setdefault(
-            (str(group_id), int(member_id)),
-            {"ext": ext_id, "yes": None, "no": None},
-        )
-        leg = str(leg_name or "").strip().lower()
-        if leg in ("yes", "no"):
-            entry[leg] = prob
-
-    by_group_and_ext: dict[tuple[str, str], tuple[float, int]] = {}
-    for (group_id, _member_id), entry in members.items():
-        norm_ext = _normalize_member_external_id(entry.get("ext"))  # type: ignore[arg-type]
-        if norm_ext is None:
-            continue
-        yes_prob = entry.get("yes")
-        no_prob = entry.get("no")
-        rp = member_yes_rendered_percent(yes_prob, no_prob)  # type: ignore[arg-type]
-        if rp is None:
-            continue
-        by_group_and_ext[(group_id, norm_ext)] = (float(yes_prob), rp)  # type: ignore[arg-type]
-
-    if not by_group_and_ext:
-        return {}
-
-    result: dict[int, dict[int, int]] = {}
-    for board in field_markets:
-        gid = str(board.group_id)
-        per_outcome: dict[int, int] = {}
-        for outcome in getattr(board, "outcomes", None) or ():
-            oid = getattr(outcome, "id", None)
-            if oid is None:
-                continue
-            norm_ext = _normalize_member_external_id(
-                getattr(outcome, "external_id", None)
+        if not has_external_ids:
+            return {}
+        group_ids = sorted({str(m.group_id) for m in field_markets if m.group_id})
+        raw_rows = []
+        for start in range(0, len(group_ids), CHUNK):
+            chunk = group_ids[start : start + CHUNK]
+            stmt = (
+                select(
+                    FuturesMarket.group_id,
+                    FuturesMarket.id,
+                    FuturesMarket.external_id,
+                    FuturesOutcome.name,
+                    FuturesOutcome.current_probability,
+                )
+                .join(FuturesOutcome, FuturesOutcome.market_id == FuturesMarket.id)
+                .where(
+                    FuturesMarket.group_id.in_(chunk),
+                    FuturesMarket.market_type == "container_member",
+                    FuturesMarket.status.in_(["open", "active"]),
+                    func.lower(FuturesOutcome.name).in_(["yes", "no"]),
+                )
             )
+            query_result = await db.execute(stmt)
+            if query_result is not None:
+                raw_rows.extend(query_result.all())
+        if not raw_rows:
+            return {}
+
+        members: dict[tuple[str, int], dict[str, object]] = {}
+        for group_id, member_id, ext_id, leg_name, prob in raw_rows:
+            if not group_id or member_id is None:
+                continue
+            entry = members.setdefault(
+                (str(group_id), int(member_id)),
+                {"ext": ext_id, "yes": None, "no": None},
+            )
+            leg = str(leg_name or "").strip().lower()
+            if leg in ("yes", "no"):
+                entry[leg] = prob
+
+        by_group_and_ext: dict[tuple[str, str], tuple[float, int]] = {}
+        for (group_id, _member_id), entry in members.items():
+            norm_ext = _normalize_member_external_id(entry.get("ext"))  # type: ignore[arg-type]
             if norm_ext is None:
                 continue
-            hit = by_group_and_ext.get((gid, norm_ext))
-            if hit is None:
+            yes_prob = entry.get("yes")
+            no_prob = entry.get("no")
+            rp = member_yes_rendered_percent(yes_prob, no_prob)  # type: ignore[arg-type]
+            if rp is None:
                 continue
-            yes_prob, rp = hit
-            board_prob = getattr(outcome, "current_probability", None)
-            if board_prob is None:
-                continue
-            try:
-                board_p = float(board_prob)
-            except (TypeError, ValueError):
-                continue
-            if abs(board_p - yes_prob) < _PROBABILITY_AGREEMENT_TOLERANCE:
-                per_outcome[int(oid)] = rp
-        if per_outcome:
-            result[int(board.id)] = per_outcome
-    return result
+            by_group_and_ext[(group_id, norm_ext)] = (float(yes_prob), rp)  # type: ignore[arg-type]
+
+        if not by_group_and_ext:
+            return {}
+
+        result: dict[int, dict[int, int]] = {}
+        for board in field_markets:
+            gid = str(board.group_id)
+            per_outcome: dict[int, int] = {}
+            for outcome in getattr(board, "outcomes", None) or ():
+                oid = getattr(outcome, "id", None)
+                if oid is None:
+                    continue
+                norm_ext = _normalize_member_external_id(
+                    getattr(outcome, "external_id", None)
+                )
+                if norm_ext is None:
+                    continue
+                hit = by_group_and_ext.get((gid, norm_ext))
+                if hit is None:
+                    continue
+                yes_prob, rp = hit
+                board_prob = getattr(outcome, "current_probability", None)
+                if board_prob is None:
+                    continue
+                try:
+                    board_p = float(board_prob)
+                except (TypeError, ValueError):
+                    continue
+                if abs(board_p - yes_prob) < _PROBABILITY_AGREEMENT_TOLERANCE:
+                    per_outcome[int(oid)] = rp
+            if per_outcome:
+                result[int(board.id)] = per_outcome
+        return result
+    except Exception:
+        logger.warning(
+            "board member rendered_percent read failed; keeping raw rounding",
+            exc_info=True,
+        )
+        return {}
 
 
 def apply_board_member_rendered_percents(
