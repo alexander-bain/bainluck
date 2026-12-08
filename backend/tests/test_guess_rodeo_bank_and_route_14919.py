@@ -1955,3 +1955,138 @@ async def test_load_served_rodeo_cards_passes_edition_year_and_refuses_ungrounde
         assert served["cards"][0]["answer"] == 8
     finally:
         sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_does_not_start_call_past_soft_limit_minus_call_timeout_and_passes_timeout():
+    """Call 227 (#15160): no model call starts past soft_limit - call_timeout, and calls pass explicit timeout."""
+    now = datetime(2026, 12, 8, 14, 0, 0, tzinfo=timezone.utc)
+    soft_limit = getattr(bank_mod, "RODEO_REFRESH_SOFT_LIMIT_S", 120.0)
+    call_timeout = getattr(bank_mod, "RODEO_WRITER_CALL_TIMEOUT_S", 45.0)
+
+    # Part A: clock sits at soft_limit - call_timeout + 1 s when the writer loop begins -> no call starts.
+    db, sync_db = _make_session()
+    try:
+        for idx, topic in enumerate(("sports", "tech"), start=1):
+            _seed_market(
+                sync_db,
+                market_id=8100 + idx,
+                name=f"Will milestone {idx} resolve before deadline?",
+                probability=0.45,
+                metadata=_profile(topic),
+                last_updated=now - timedelta(minutes=5),
+            )
+
+        ticks = iter([100.0])
+        past_gate = 100.0 + (soft_limit - call_timeout + 1.0)
+
+        def _late_mono() -> float:
+            return next(ticks, past_gate)
+
+        recorded_timeouts: list[object] = []
+
+        class _RecordingCompletions:
+            def __init__(self):
+                self.calls = 0
+
+            def create(self, **kwargs):
+                self.calls += 1
+                recorded_timeouts.append(kwargs.get("timeout"))
+                return SimpleNamespace(
+                    content=[
+                        SimpleNamespace(
+                            type="text",
+                            text=json.dumps(
+                                {
+                                    "prompt": f"Outcome {self.calls} resolves cleanly",
+                                    "sub": "Settlement follows official reporting.",
+                                }
+                            ),
+                        )
+                    ],
+                    usage=SimpleNamespace(input_tokens=60, output_tokens=15),
+                )
+
+        late_cli = SimpleNamespace(messages=_RecordingCompletions())
+        summary = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=late_cli,
+            wall_budget_s=90.0,
+            monotonic=_late_mono,
+        )
+        assert summary["llm_calls"] == 0
+        assert late_cli.messages.calls == 0
+        assert summary["terminal"] == "partial"
+        assert summary["reason"] == "wall_budget:90s"
+        assert verdict_for("refresh_guess_rodeo_cards", summary).verdict == PARTIAL
+    finally:
+        sync_db.close()
+
+    # Part B: clock is under the gate -> model call runs and receives explicit timeout == call_timeout.
+    db2, sync_db2 = _make_session()
+    try:
+        _seed_market(
+            sync_db2,
+            market_id=8110,
+            name="Will milestone 10 resolve before deadline?",
+            probability=0.52,
+            metadata=_profile("sports"),
+            last_updated=now - timedelta(minutes=5),
+        )
+        ok_cli = SimpleNamespace(messages=_RecordingCompletions())
+        summary2 = await refresh_guess_rodeo_cards_bank(
+            db2,
+            now_utc=now,
+            client=ok_cli,
+            wall_budget_s=90.0,
+            monotonic=lambda: 100.0,
+        )
+        assert summary2["llm_calls"] == 1
+        assert bank_mod.RODEO_REFRESH_SOFT_LIMIT_S == 120.0
+        assert bank_mod.RODEO_WRITER_CALL_TIMEOUT_S > 0
+        assert recorded_timeouts == [bank_mod.RODEO_WRITER_CALL_TIMEOUT_S]
+    finally:
+        sync_db2.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_does_not_retry_connection_error_caused_by_soft_time_limit(monkeypatch):
+    """Call 227 (#15160): connection error caused by SoftTimeLimitExceeded is never retried."""
+    import anthropic
+    import httpx
+    from app.services import llm_request
+
+    monkeypatch.setattr(llm_request, "_sleep", lambda _s: None)
+    now = datetime(2026, 12, 8, 14, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        for idx, topic in enumerate(("sports", "tech"), start=1):
+            _seed_market(
+                sync_db,
+                market_id=8200 + idx,
+                name=f"Will milestone {idx} beat soft limit?",
+                probability=0.48,
+                metadata=_profile(topic),
+                last_updated=now - timedelta(minutes=5),
+            )
+
+        class _CausedBySoftLimitCompletions:
+            def __init__(self):
+                self.calls = 0
+
+            def create(self, **_kwargs):
+                self.calls += 1
+                req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+                raise anthropic.APIConnectionError(request=req) from SoftTimeLimitExceeded()
+
+        soft_cli = SimpleNamespace(messages=_CausedBySoftLimitCompletions())
+        summary = await refresh_guess_rodeo_cards_bank(db, now_utc=now, client=soft_cli)
+        assert soft_cli.messages.calls == 1
+        assert summary["llm_calls"] == 1
+        assert summary["llm_errors"] == 0
+        assert summary["terminal"] == "partial"
+        assert summary["reason"] == "soft_time_limit"
+        assert verdict_for("refresh_guess_rodeo_cards", summary).verdict == PARTIAL
+    finally:
+        sync_db.close()
