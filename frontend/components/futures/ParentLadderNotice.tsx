@@ -18,8 +18,8 @@ export function ParentLadderNotice({
   if (id === null || name === null) return null;
 
   return (
-    <p className="text-sm text-text-secondary" data-testid="parent-ladder-link">
-      One date of{" "}
+    <p className="text-sm text-text-primary" data-testid="parent-ladder-link">
+      Part of{" "}
       <Link
         href={`/futures/${id}`}
         className="font-semibold text-accent-brand underline underline-offset-2 hover:opacity-80"

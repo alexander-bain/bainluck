@@ -28,7 +28,7 @@ describe("#14658 single-date market page links to its parent ladder", () => {
     host = null;
   });
 
-  it("renders 'One date of <ladder name>' linking to /futures/<id> when parent_ladder is present", async () => {
+  it("renders 'Part of <board name>' with main text color linking to /futures/<id> when parent_ladder is present", async () => {
     root = createRoot(host!);
     await act(async () => {
       root!.render(
@@ -40,9 +40,12 @@ describe("#14658 single-date market page links to its parent ladder", () => {
 
     const p = host!.querySelector('[data-testid="parent-ladder-link"]');
     expect(p).not.toBeNull();
-    expect(p?.textContent).toBe("One date of Harbor ferry expanded before 2028?");
+    expect(p?.className).toContain("text-text-primary");
+    expect(p?.className).not.toContain("text-text-secondary");
+    expect(p?.textContent).toBe("Part of Harbor ferry expanded before 2028?");
     const anchor = p?.querySelector("a");
     expect(anchor?.getAttribute("href")).toBe("/futures/112868");
+    expect(anchor?.className).toContain("text-accent-brand");
   });
 
   it.each([
