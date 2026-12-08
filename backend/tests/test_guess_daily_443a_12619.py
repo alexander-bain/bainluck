@@ -88,6 +88,54 @@ def _make_detail(
     }
 
 
+@pytest.mark.parametrize(
+    ("edition", "date_key", "deadline", "playable"),
+    [
+        ("", "resolution_date", "2027-02-07T15:00:00+00:00", True),
+        ("", "end_date", "2027-02-07T15:00:00+00:00", True),
+        ("", "resolution_date", "2026-02-07T15:00:00+00:00", False),
+        (" 2026", "resolution_date", "2027-02-07T15:00:00+00:00", False),
+    ],
+)
+def test_daily_reads_the_coming_edition_of_a_yearless_market(
+    edition, date_key, deadline, playable
+):
+    now = datetime(2026, 12, 8, 14, tzinfo=timezone.utc)
+    title = f"A qualifier plays in the Australian Open{edition}"
+    detail = _make_detail(
+        1,
+        [("Yes", 0.64)],
+        name=title,
+        llm_sport_category="tennis",
+        last_updated=now.isoformat(),
+    )
+    detail[date_key] = deadline
+    template = {
+        "id": "yearless-fixture",
+        "kind": "chance",
+        "topic": "Sports",
+        "emoji": "🎾",
+        "prompt": title,
+        "short": "A qualifier plays",
+        "context": "Qualifying is held before the main event.",
+        "extras": ["🎾", "🏆"],
+        "source": {"market_id": 1, "outcome_name": "Yes"},
+        "roastHigh": "{g} is too high.",
+        "roastLow": "{g} is too low.",
+    }
+    refusals: list[str] = []
+    result = resolve_card_from_markets(
+        template, {1: detail}, now, day_seed="2026-12-08", refusal_reasons_out=refusals
+    )
+    if playable:
+        assert result is not None
+        assert result[0]["answer"] == 64
+        assert refusals == []
+    else:
+        assert result is None
+        assert refusals == ["market_not_playable:1"]
+
+
 def _fixture_schedule() -> dict:
     """In-memory synthetic schedule for tests (never leaks into checked-in data)."""
     day_27 = {

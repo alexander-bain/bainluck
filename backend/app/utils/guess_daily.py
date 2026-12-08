@@ -830,14 +830,20 @@ def _norm_outcome_name(name: Any) -> str:
 def _detail_is_open(detail: Mapping[str, Any], reference_time: datetime) -> bool:
     if detail.get("status") != "open":
         return False
-    for key in ("end_date", "resolution_date"):
-        dt = _parse_utc_datetime(detail.get(key))
-        if dt is not None and dt <= reference_time:
-            return False
-    sport_cat = detail.get("sport_category") or detail.get("llm_sport_category")
-    if is_title_implied_stale(detail.get("name"), sport_cat, reference_time) is not None:
+    end_date = _parse_utc_datetime(detail.get("end_date"))
+    resolution_date = _parse_utc_datetime(detail.get("resolution_date"))
+    if any(
+        deadline is not None and deadline <= reference_time
+        for deadline in (end_date, resolution_date)
+    ):
         return False
-    return True
+    sport_cat = detail.get("sport_category") or detail.get("llm_sport_category")
+    return is_title_implied_stale(
+        detail.get("name"),
+        sport_cat,
+        reference_time,
+        resolution_date=resolution_date or end_date,
+    ) is None
 
 
 def _read_outcome_percent(

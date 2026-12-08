@@ -202,6 +202,7 @@ class _FakeMarket:
         self.volume_24h = volume
         self.external_id = external_id
         self.outcomes = outcomes
+        self.resolution_date = None
 
 
 class _FakeScalars:

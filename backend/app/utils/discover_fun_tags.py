@@ -617,7 +617,9 @@ def check_fun_still_ahead(
         ):
             return False, f"concluded_event:{rule.id}"
 
-    if title and is_title_implied_stale(title, sport_category, now_utc):
+    if title and is_title_implied_stale(
+        title, sport_category, now_utc, resolution_date=res_utc
+    ):
         return False, "title_implied_stale"
 
     if title:
