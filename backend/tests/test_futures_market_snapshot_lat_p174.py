@@ -313,11 +313,12 @@ def test_every_market_attribute_the_scoring_loop_reads_is_on_the_snapshot():
     read = _market_attributes_read_by(_score_futures)
     assert read, "read no market attributes at all — the source scan is broken"
 
-    missing = read - set(fms.MARKET_ROW_COLUMNS) - structural
+    missing = read - set(fms.MARKET_COLUMNS) - structural
     assert not missing, (
         f"`_score_futures` reads market attribute(s) {sorted(missing)} that the "
-        "shared hydration snapshot does not carry. Add them to its loaded "
-        "or derived columns so the scoring loop can read them."
+        "shared hydration snapshot does not carry. Add them to "
+        "`futures_market_snapshot.MARKET_COLUMNS` (which also adds them to the "
+        "query's load_only) or the futures pool empties in production."
     )
 
 

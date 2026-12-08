@@ -68,8 +68,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
-from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_outcome
-
 #: Columns loaded for `FuturesMarket` on the Discover futures candidate query.
 #:
 #: ORDER IS THE WIRE FORMAT — of the FIRST part of the market row. The row is
@@ -401,7 +399,6 @@ DERIVED_MARKET_COLUMNS: tuple[str, ...] = (
     # stored price last moved. `None` = no leg has a stamp, "we do not know",
     # which the not-trading rule reads as trading (it never refuses on unknown).
     "price_changed_at",
-    "has_dated_trade_prices",
 )
 
 #: The full positional market row on the wire: loaded columns, then derived ones.
@@ -482,7 +479,7 @@ SPORT_COLUMNS: tuple[str, ...] = ("key", "name")
 # Older cache entries cannot prove that complete normalized comparison.
 # v10 (ruling 188, #11937): `price_changed_at` joins `DERIVED_MARKET_COLUMNS`,
 # so a v9 row is one value short and must never be decoded as a v10 one.
-# v11 carries the pricing basis so the feed does not rescale a dated fill.
+# v11 carries the pricing basis in the metadata of trade-backed markets.
 SNAPSHOT_SCHEMA_VERSION = 11
 
 
@@ -511,6 +508,7 @@ _SNAPSHOT_OUTCOME_SETTLEMENT_KEY = "_snapshot_outcome_settlement"
 _SNAPSHOT_METADATA_WAS_NONE_KEY = "_snapshot_metadata_was_none"
 _SNAPSHOT_OPENING_COMPLETE_KEY = "_snapshot_opening_field_complete"
 _SNAPSHOT_SETTLEMENT_COMPLETE_KEY = "_snapshot_settlement_complete"
+_SNAPSHOT_DATED_TRADE_KEY = "_snapshot_dated_trade_prices"
 _MARKET_METADATA_COLUMN_INDEX = MARKET_COLUMNS.index("market_metadata")
 
 
@@ -558,6 +556,8 @@ class FuturesMarketSnapshot(_Snapshot):
             meta = dict(raw_meta)
             settlement_map = meta.pop(_SNAPSHOT_OUTCOME_SETTLEMENT_KEY, None)
             settlement_complete = bool(meta.pop(_SNAPSHOT_SETTLEMENT_COMPLETE_KEY, False))
+            if meta.pop(_SNAPSHOT_DATED_TRADE_KEY, False):
+                self.__dict__["has_dated_trade_prices"] = True
             was_none = bool(meta.pop(_SNAPSHOT_METADATA_WAS_NONE_KEY, False))
             self.__dict__["market_metadata"] = None if (was_none and not meta) else meta
             if isinstance(settlement_map, dict):
@@ -1944,6 +1944,8 @@ def to_plain(
     set passes it and the card drops exactly what the page drops. What must
     never happen is the two collapsing into each other; see the column's note.
     """
+    from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_outcome
+
     # Keyed by column NAME and read by name below, so a derived column added to
     # the tuple without a producer here is a `KeyError` at build time rather
     # than a row of the wrong width that the validator then rejects forever.
@@ -1961,9 +1963,6 @@ def to_plain(
             market, withheld_by_market
         ),
         "price_changed_at": lambda market, outcomes: latest_price_change(outcomes),
-        "has_dated_trade_prices": lambda market, outcomes: bool(
-            dated_trade_points((withheld_by_market or {}).get(market.__dict__.get("id")))
-        ),
     }
     # Same rule, one level down (#5809): keyed by NAME so a derived outcome
     # column added to the tuple without a producer here is a `KeyError` on the
@@ -1976,6 +1975,7 @@ def to_plain(
         state = market.__dict__
         outcomes = state.get("outcomes") or []
         sport = state.get("sport")
+        withheld = (withheld_by_market or {}).get(state.get("id"), ())
         market_row = _row(market, MARKET_COLUMNS)
         settlement_by_outcome: dict[str, list[Any]] = {}
         all_settlement_loaded = bool(outcomes)
@@ -2002,6 +2002,8 @@ def to_plain(
             folded_meta[_SNAPSHOT_OUTCOME_SETTLEMENT_KEY] = settlement_by_outcome
             if all_settlement_loaded:
                 folded_meta[_SNAPSHOT_SETTLEMENT_COMPLETE_KEY] = True
+            if dated_trade_points(withheld):
+                folded_meta[_SNAPSHOT_DATED_TRADE_KEY] = True
             opening_stamps = [
                 (_instance_dict(o) or {}).get("opening_captured_at") for o in outcomes
             ]
@@ -2012,7 +2014,6 @@ def to_plain(
             )
             market_row[_MARKET_METADATA_COLUMN_INDEX] = folded_meta
         outcome_rows = []
-        withheld = (withheld_by_market or {}).get(market.__dict__.get("id"), ())
         for raw_outcome in outcomes:
             outcome = project_dated_trade_outcome(raw_outcome, withheld)
             values = _row(outcome, OUTCOME_COLUMNS)

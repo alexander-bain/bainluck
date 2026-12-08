@@ -602,12 +602,14 @@ class _TradeReadView:
 
 def project_dated_trade_outcome(outcome, screen: Collection[int] | None):
     """Put the screened number in a row that legacy formatting can read."""
-    if outcome.id not in dated_trade_points(screen):
+    trades = dated_trade_points(screen)
+    if not trades or outcome.id not in trades:
         return outcome
     from app.utils import probability_to_american
 
     probability = served_outcome_probability(outcome.id, None, screen)
-    point = dated_trade_points(screen)[outcome.id]
+    point = trades[outcome.id]
+    observed_at = point.observed_at if probability is not None and point else None
     return _TradeReadView(
         outcome,
         current_probability=probability,
@@ -618,8 +620,8 @@ def project_dated_trade_outcome(outcome, screen: Collection[int] | None):
         opening_probability=None,
         current_yes_bid=None,
         current_yes_ask=None,
-        last_updated=point.observed_at if probability is not None and point else None,
-        dated_trade_observed_at=point.observed_at if probability is not None and point else None,
+        last_updated=observed_at,
+        dated_trade_observed_at=observed_at,
     )
 
 

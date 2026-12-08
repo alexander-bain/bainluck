@@ -5457,13 +5457,13 @@ async def _withheld_price_outcome_ids(
         ids |= await _refuted_midpoint_outcome_ids(db, market)
     # Read the remaining outcomes rather than the stored rows: the gate is a
     # fact about the column a reader is actually shown. See the arm's docstring.
-    prices = trade_read.for_market(market, ids)
+    prices = trade_read.for_market(market, ids) if trades else None
     view = project_dated_trade_market(market, prices)
     ids |= _unlocated_in_broken_field_outcome_ids(view, ids) - trades.keys()
     # #8265, after every other arm for the same reason: its ceiling is read from
     # the legs a reader is actually shown.
     ids |= _unsupported_head_outcome_ids(view, ids) - trades.keys()
-    if trades:
+    if prices is not None:
         prices.update(ids)
         return prices
     return ids
@@ -10986,8 +10986,9 @@ async def get_futures_history(
         from app.utils.market_staleness import stale_observation_keys
 
         _stale_outcome_ids = stale_observation_keys(
-            (o.id, o.last_updated) for o in charted_outcomes if o.id not in trades
+            (o.id, o.last_updated) for o in charted_outcomes
         )
+        _stale_outcome_ids.difference_update(trades)
         _withheld_ids |= _stale_outcome_ids
     _no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
         market, charted_outcomes, stale_outcome_ids=_stale_outcome_ids
@@ -13062,8 +13063,9 @@ def _format_market_detail(
     stale_outcome_ids: set[int] = set()
     if _board_status == "open":
         stale_outcome_ids = stale_observation_keys(
-            (o.id, o.last_updated) for o in sorted_outcomes if o.id not in thin_midpoint_trades
+            (o.id, o.last_updated) for o in sorted_outcomes
         )
+        stale_outcome_ids.difference_update(thin_midpoint_trades)
         withheld = withheld | stale_outcome_ids
 
         # 🔴 #8011 — AND THE RULE ABOVE HAS A BLIND SPOT THAT IS EXACTLY ITS OWN
@@ -13187,11 +13189,12 @@ def _format_market_detail(
     # come back through this line deliberately.
     if _board_status in ("open", "resolved"):
         unobserved_outcome_ids = unobserved_board_keys(
-            ((o.id, o.last_updated) for o in sorted_outcomes if o.id not in thin_midpoint_trades),
+            ((o.id, o.last_updated) for o in sorted_outcomes),
             board_touched_at=board_touched_at(market),
             fleet_newest_observation=fleet_newest_observation,
             board_has_a_verdict=_board_verdict,
         )
+        unobserved_outcome_ids.difference_update(thin_midpoint_trades)
         withheld = withheld | unobserved_outcome_ids
         if getattr(market, "mutually_exclusive", None) is False:
             stale_outcome_ids.update(unobserved_outcome_ids)

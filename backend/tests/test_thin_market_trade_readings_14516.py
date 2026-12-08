@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from importlib import import_module
 from inspect import getsource
+from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -18,6 +19,7 @@ import pytest
 from fastapi import Request, Response
 
 from app.routes import feed, futures
+from app.services.polymarket_api import PolymarketAPIService
 from app.tasks import generic_market_history_fill
 from app.utils import futures_market_snapshot, futures_price_screen, request_cache
 from app.tasks.polymarket_token_topup import OUTCOME_TOKEN_METADATA_KEY
@@ -26,6 +28,7 @@ from app.utils.futures_dated_trades import (
     TRADE_OUTCOMES,
     kalshi_trades,
     merge_executions,
+    polymarket_trades,
     supported_trade_points,
     volatile_outcomes,
 )
@@ -197,6 +200,8 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age,
     )
     through_wire = futures_market_snapshot.to_plain([market], withheld)
     (card_market,) = futures_market_snapshot.from_plain(through_wire)
+    assert card_market.has_dated_trade_prices is True
+    assert "_snapshot_dated_trade_prices" not in card_market.market_metadata
     detail_rows = {row["id"]: row for row in detail["outcomes"]}
     if shown:
         source = detail_rows[1]["source_mark"]["sources"][0]
@@ -576,6 +581,36 @@ async def test_exact_polymarket_condition_uses_one_tape_and_inverts_only_its_par
     ]
 
 
+@pytest.mark.asyncio
+async def test_polymarket_client_accepts_the_captured_v2_page_and_reads_it_once():
+    # Field names, types, and pagination from Fable's sanitized Dec 8 capture.
+    # https://github.com/alexander-bain/bainluck/pull/14694#issuecomment-7531298209
+    path = Path(__file__).parent / "fixtures" / "polymarket_v2_trades_14516.json"
+    captured = json.loads(path.read_text())
+    yes, no = captured["data"]
+    calls = []
+
+    def venue(request):
+        calls.append(request)
+        assert request.url.path == "/v2/trades"
+        assert dict(request.url.params) == {"condition": yes["condition_id"], "limit": "100"}
+        return httpx.Response(200, json=captured)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(venue)) as http:
+        service = PolymarketAPIService.__new__(PolymarketAPIService)
+        service.gamma_client = http
+        rows = await service.get_market_trades(yes["condition_id"])
+    # The refresh is bounded to the first, newest page even when a cursor exists.
+    assert len(calls) == 1
+    tape = polymarket_trades(rows, yes["condition_id"], yes["token_id"], no["token_id"])
+    assert [fill.at for fill in tape] == [
+        datetime.fromtimestamp(row["timestamp"], timezone.utc) for row in captured["data"]
+    ]
+    assert [fill.probability for fill in tape] == [Decimal("0.41"), Decimal("0.4100000067")]
+    (point,) = supported_trade_points(tape)
+    assert point.observed_at == datetime.fromtimestamp(no["timestamp"], timezone.utc)
+
+
 def test_the_109296_dust_execution_is_kept_without_replacing_the_7_percent_reading():
     ticker = "KXPODCASTGUESTCALLHERDADDY-27JAN-TAY"
     until = datetime(2026, 12, 2, 11, 40, tzinfo=timezone.utc)
@@ -612,8 +647,9 @@ def test_the_109296_dust_execution_is_kept_without_replacing_the_7_percent_readi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("provider_status", [410, 429])
 async def test_failed_tape_refresh_carries_saved_executions_without_a_quote_fallback(
-    monkeypatch,
+    monkeypatch, provider_status,
 ):
     now = datetime(2026, 12, 4, 4, 19, tzinfo=timezone.utc)
     condition = "0x" + "ab" * 32
@@ -642,13 +678,13 @@ async def test_failed_tape_refresh_carries_saved_executions_without_a_quote_fall
         "size": 2.85,
     }
     url = httpx.Request("GET", "https://data-api.polymarket.com/v2/trades")
-    gone = httpx.HTTPStatusError(
-        "gone", request=url, response=httpx.Response(410, request=url)
+    error = httpx.HTTPStatusError(
+        "trade request failed", request=url, response=httpx.Response(provider_status, request=url)
     )
     unparseable = [dict(trade, token_id=None)]
     service = SimpleNamespace(
         get_prices_history=AsyncMock(return_value=[]),
-        get_market_trades=AsyncMock(side_effect=[[trade], gone, unparseable, []]),
+        get_market_trades=AsyncMock(side_effect=[[trade], error, unparseable, []]),
     )
     first = await generic_market_history_fill.build_generic_history(
         None, market, polymarket_service=service, now=now, trade_outcome_ids={1}

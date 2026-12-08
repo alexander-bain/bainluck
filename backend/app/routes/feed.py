@@ -17936,8 +17936,8 @@ async def _score_futures(
             _field_incomplete = _field_has_withheld_legs(
                 market, sorted_outcomes, stale_ids=_stale_ids
             )
-            field_complete = not _field_incomplete and not getattr(
-                market, "has_dated_trade_prices", False
+            field_complete = not _field_incomplete and not market.__dict__.get(
+                "has_dated_trade_prices", False
             )
             _had_legs = bool(sorted_outcomes)
             sorted_outcomes = _drop_withheld_price_legs(market, sorted_outcomes)
