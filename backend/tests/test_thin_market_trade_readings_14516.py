@@ -7,10 +7,8 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from importlib import import_module
-from inspect import getsource
+from functools import lru_cache
 from pathlib import Path
-from textwrap import dedent
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -385,51 +383,110 @@ async def test_an_unreadable_tape_keeps_other_markets_and_a_refill_restores_its_
         assert outcomes[marked.id]["observed_at"] == good.observed_at.isoformat()
 
 
-@pytest.mark.parametrize(
-    "module_name, reader, price_reader",
-    [
-        ("routes.futures", "browse_futures", "served_outcome_probability"),
-        ("routes.futures", "faceted_futures_search", "served_outcome_probability"),
-        ("routes.futures", "get_group", "served_outcome_probability"),
-        ("routes.futures", "_format_market_detail", "served_outcome_probability"),
-        ("routes.futures", "_withheld_price_outcome_ids", "load_thin_midpoint_trades"),
-        ("routes.feed_prices", "_market_cards", "to_plain"),
-        ("utils.futures_market_snapshot", "to_plain", "project_dated_trade_outcome"),
-        ("routes.feed", "_score_sports_mode_futures", "project_dated_trade_market"),
-        ("routes.events", "_build_search_top_outcomes", "project_dated_trade_market"),
-        ("routes.events", "_build_related_futures", "served_outcome_probability"),
-        ("routes.user", "_team_outcome_prices", "project_dated_trade_outcome"),
-        ("routes.user", "_query_team_futures", "project_dated_trade_outcome"),
-        ("routes.containers", "_hydrate_market_cards", "_format_futures_for_search"),
-        ("routes.entertainment", "_market_row", "project_dated_trade_market"),
-        ("routes.league_futures", "_serialize_outcomes", "project_dated_trade_outcome"),
-        ("routes.prop_families", "_withhold_refused_prices", "served_outcome_probability"),
-        ("utils.discover_bundles", "produce_nfl_division_roundup", "project_dated_trade_market"),
-        ("utils.container_machinery", "_load_snapshot_from_db", "_format_market_detail"),
-        ("utils.same_deadline_board", "_load_markets_from_db", "project_dated_trade_market"),
-        ("utils.sibling_family", "_load_markets_from_db", "project_dated_trade_market"),
-        ("utils.field_band", "_load_markets_from_db", "project_dated_trade_market"),
-        ("utils.field_leaders", "_load_field_leaders_from_db", "project_dated_trade_market"),
-        ("utils.register_closest", "produce_register_closest", "project_dated_trade_market"),
-        ("utils.yardstick_pair", "_load_markets_from_db", "project_dated_trade_market"),
-        ("services.midterms_collection", "load_midterms_cards", "project_dated_trade_market"),
-        ("services.paired_metric_register", "load_live_paired_metric_sets", "project_dated_trade_market"),
-        ("utils.event_awards", "AwardsEventAdapter.build_event", "project_dated_trade_market"),
-        ("utils.guess_rodeo_bank", "_market_route_outcome_percents", "_format_market_detail"),
-        ("utils.guess_rodeo_history", "_build_market_outcome_series", "dated_trade_points"),
-        ("utils.futures_price_screen", "project_dated_trade_outcome", "served_outcome_probability"),
-        ("utils.futures_price_screen", "withheld_price_outcome_ids_for_markets", "load_thin_midpoint_trades"),
-    ],
-)
+_APP_PATH = Path(__file__).resolve().parents[1] / "app"
+_SCREEN_NAMES = {"withheld_price_outcome_ids_for_markets", "_withheld_price_outcome_ids"}
+_PRICE_SCREEN_READERS = [
+    ("routes.futures", "browse_futures", "served_outcome_probability"),
+    ("routes.futures", "faceted_futures_search", "served_outcome_probability"),
+    ("routes.futures", "get_group", "served_outcome_probability"),
+    ("routes.futures", "_format_market_detail", "served_outcome_probability"),
+    ("routes.futures", "_withheld_price_outcome_ids", "load_thin_midpoint_trades"),
+    ("routes.feed_prices", "_market_cards", "to_plain"),
+    ("utils.futures_market_snapshot", "to_plain", "project_dated_trade_outcome"),
+    ("routes.feed", "_score_sports_mode_futures", "project_dated_trade_market"),
+    ("routes.events", "_build_search_top_outcomes", "project_dated_trade_market"),
+    ("routes.events", "_build_related_futures", "served_outcome_probability"),
+    ("routes.user", "_team_outcome_prices", "project_dated_trade_outcome"),
+    ("routes.user", "_query_team_futures", "project_dated_trade_outcome"),
+    ("routes.containers", "_hydrate_market_cards", "_format_futures_for_search"),
+    ("routes.entertainment", "_market_row", "project_dated_trade_market"),
+    ("routes.league_futures", "_serialize_outcomes", "project_dated_trade_outcome"),
+    ("routes.prop_families", "_withhold_refused_prices", "served_outcome_probability"),
+    ("utils.discover_bundles", "produce_nfl_division_roundup", "project_dated_trade_market"),
+    ("utils.container_machinery", "_load_snapshot_from_db", "_format_market_detail"),
+    ("utils.same_deadline_board", "_load_markets_from_db", "project_dated_trade_market"),
+    ("utils.sibling_family", "_load_markets_from_db", "project_dated_trade_market"),
+    ("utils.field_band", "_load_markets_from_db", "project_dated_trade_market"),
+    ("utils.field_leaders", "_load_field_leaders_from_db", "project_dated_trade_market"),
+    ("utils.register_closest", "produce_register_closest", "project_dated_trade_market"),
+    ("utils.yardstick_pair", "_load_markets_from_db", "project_dated_trade_market"),
+    ("services.midterms_collection", "load_midterms_cards", "project_dated_trade_market"),
+    ("services.paired_metric_register", "load_live_paired_metric_sets", "project_dated_trade_market"),
+    ("utils.event_awards", "AwardsEventAdapter.build_event", "project_dated_trade_market"),
+    ("utils.guess_rodeo_bank", "_market_route_outcome_percents", "_format_market_detail"),
+    ("utils.guess_rodeo_history", "_build_market_outcome_series", "dated_trade_points"),
+    ("utils.futures_price_screen", "project_dated_trade_outcome", "served_outcome_probability"),
+    ("utils.futures_price_screen", "withheld_price_outcome_ids_for_markets", "load_thin_midpoint_trades"),
+    ("routes.entertainment", "get_entertainment", "_market_row"),
+    ("routes.events", "_batch_search_withheld_prices", "dated_trade_points"),
+    ("routes.events", "_related_futures_withheld_ids", "project_dated_trade_market"),
+    ("routes.events", "_search_withheld_price_ids", "dated_trade_points"),
+    ("routes.feed", "_score_futures._build_market_rows", "to_plain"),
+    ("routes.futures", "_trade_supported_market_prices", "request_served_trade_refreshes"),
+    ("routes.league_futures", "_page_withheld_outcome_ids", "dated_trade_points"),
+    ("routes.user", "_query_team_futures._screen_db_miss_wave", "dated_trade_points"),
+    ("utils.futures_price_screen", "withheld_price_outcome_ids", "withheld_price_outcome_ids_for_markets"),
+    ("utils.guess_rodeo_bank", "load_served_rodeo_cards", "_market_route_outcome_percents"),
+    ("utils.guess_rodeo_bank", "refresh_guess_rodeo_cards_bank", "_market_route_outcome_percents"),
+    ("utils.guess_rodeo_history", "load_rodeo_outcome_history", "_build_market_outcome_series"),
+]
+
+
+class _ReaderCalls(ast.NodeVisitor):
+    """Keep each call with its enclosing function, including nested readers."""
+
+    def __init__(self):
+        self.scope = []
+        self.by_reader = {}
+        self.screen_names = set(_SCREEN_NAMES)
+
+    def _visit_scope(self, node):
+        self.scope.append(node.name)
+        self.generic_visit(node)
+        self.scope.pop()
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = _visit_scope
+
+    def visit_ImportFrom(self, node):
+        self.screen_names.update(
+            name.asname for name in node.names
+            if name.name in _SCREEN_NAMES and name.asname
+        )
+
+    def visit_Call(self, node):
+        if self.scope:
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name:
+                self.by_reader.setdefault(".".join(self.scope), set()).add(name)
+        self.generic_visit(node)
+
+
+@lru_cache
+def _module_reader_calls(path: Path) -> _ReaderCalls:
+    calls = _ReaderCalls()
+    calls.visit(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
+    return calls
+
+
+@pytest.mark.parametrize("module_name, reader, price_reader", _PRICE_SCREEN_READERS)
 def test_readers_take_trade_prices_through_the_shared_screen(module_name, reader, price_reader):
-    target = import_module(f"app.{module_name}")
-    for name in reader.split("."):
-        target = getattr(target, name)
-    calls = [
-        node.func for node in ast.walk(ast.parse(dedent(getsource(target))))
-        if isinstance(node, ast.Call)
-    ]
-    assert any(isinstance(fn, ast.Name) and fn.id == price_reader for fn in calls)
+    path = _APP_PATH.joinpath(*module_name.split(".")).with_suffix(".py")
+    assert price_reader in _module_reader_calls(path).by_reader[reader]
+
+
+def test_every_price_screen_caller_has_a_trade_price_guard():
+    guarded = {(module, reader) for module, reader, _ in _PRICE_SCREEN_READERS}
+    missing = []
+    for path in _APP_PATH.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        if not any(name in source for name in _SCREEN_NAMES):
+            continue
+        module = ".".join(path.relative_to(_APP_PATH).with_suffix("").parts)
+        calls = _module_reader_calls(path)
+        for reader, names in calls.by_reader.items():
+            if names & calls.screen_names and (module, reader) not in guarded:
+                missing.append(f"app.{module}.{reader}")
+    assert not missing, f"Add a dated-trade guard for these price screen callers: {sorted(missing)}"
 
 
 def test_rodeo_history_uses_execution_times_and_ignores_the_marked_quote():

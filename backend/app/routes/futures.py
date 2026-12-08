@@ -151,7 +151,6 @@ from app.utils.registered_futures_pairs import (
 )
 from app.utils.generic_market_history import (
     TRADE_EXECUTION_TIER,
-    VenuePoint,
     captures_are_coarse,
     captures_cover_cell,
 )
