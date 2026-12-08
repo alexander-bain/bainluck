@@ -16,7 +16,7 @@ nonisolated enum RodeoCopy14973 {
 
     static let guessPrompt = "What chance does the world give this?"
     static let sliderLowLabel = "1%"
-    static let sliderMidLabel = "\(RodeoRules14919.luckGuess)% coin flip"
+    static let sliderMidLabel = "\(RodeoRules14919.luckGuess)% even chance"
     static let sliderHighLabel = "99%"
     static let lockButton = "Lock it in"
     static let nextCardButton = "Next card"

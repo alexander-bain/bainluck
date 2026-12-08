@@ -151,7 +151,11 @@ struct DailyGameView12619: View {
                             headerSection(pack: pack)
                             cardProgressMarksRow(pack: pack, currentPlayed: false)
                             if let scoreboard = vm.inPlayScoreboard {
-                                inPlayScoreboardSection(pack: pack, scoreboard: scoreboard)
+                                inPlayScoreboardSection(
+                                    pack: pack,
+                                    scoreboard: scoreboard,
+                                    pureLuckPose: currentInPlayPureLuckPose(pack: pack)
+                                )
                             }
                             if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
                                 card1IntroBanner(betCheckChoice: vm.betCheckBannerChoice)
@@ -171,7 +175,11 @@ struct DailyGameView12619: View {
                             headerSection(pack: pack)
                             cardProgressMarksRow(pack: pack, currentPlayed: true)
                             if let scoreboard = vm.inPlayScoreboard {
-                                inPlayScoreboardSection(pack: pack, scoreboard: scoreboard)
+                                inPlayScoreboardSection(
+                                    pack: pack,
+                                    scoreboard: scoreboard,
+                                    pureLuckPose: currentInPlayPureLuckPose(pack: pack)
+                                )
                             }
                             cardRevealSection(card: card, pack: pack, reveal: reveal)
                         }
@@ -507,11 +515,14 @@ struct DailyGameView12619: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dailyGame12619.betCheck.reply.\(choice.rawValue)")
             }
-            Text(DailyGameCopy12619.pureLuckCard1Intro)
-                .font(.subheadline.weight(betCheckChoice == nil ? .semibold : .medium))
-                .foregroundStyle(betCheckChoice == nil ? DS.textPrimary : DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("dailyGame12619.pureLuckIntro")
+            HStack(alignment: .top, spacing: 10) {
+                PureLuckFaceView716A(pose: .idle, size: 28)
+                Text(DailyGameCopy12619.pureLuckCard1Intro)
+                    .font(.subheadline.weight(betCheckChoice == nil ? .semibold : .medium))
+                    .foregroundStyle(betCheckChoice == nil ? DS.textPrimary : DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame12619.pureLuckIntro")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -605,16 +616,35 @@ struct DailyGameView12619: View {
 
     // MARK: - In-Play Scoreboard (`#14822` Row A9 / Decision `670: A`)
 
+    private func currentInPlayPureLuckPose(pack: DailyGamePack12619) -> PureLuckPose716A {
+        switch vm.phase {
+        case .playingCard:
+            return .picking
+        case .revealedCard(let reveal):
+            return pureLuckRevealPose(pack: pack, cardIndex: reveal.cardIndex)
+        case .loading, .failed, .betCheckGate, .stepComplete, .finished:
+            return .idle
+        }
+    }
+
+    private func pureLuckRevealPose(pack: DailyGamePack12619, cardIndex: Int) -> PureLuckPose716A {
+        guard pack.cards.indices.contains(cardIndex) else { return .idle }
+        let card = pack.cards[cardIndex]
+        let luckGuess = DailyGameWinChanceA9.coinGuess(pack: pack, index: cardIndex)
+        return DailyGameScoring12619.isCardMarkRight(card, guess: luckGuess) ? .right : .wrong
+    }
+
     @ViewBuilder
     private func inPlayScoreboardSection(
         pack: DailyGamePack12619,
-        scoreboard: DailyGameInPlayScoreboardA9
+        scoreboard: DailyGameInPlayScoreboardA9,
+        pureLuckPose: PureLuckPose716A
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 showInPlayGraphsCall218.toggle()
             } label: {
-                inPlayScoreboardBar(scoreboard)
+                inPlayScoreboardBar(scoreboard, pureLuckPose: pureLuckPose)
             }
             .buttonStyle(.plain)
             .accessibilityHint("Toggles your points and win-chance graphs so far.")
@@ -632,18 +662,25 @@ struct DailyGameView12619: View {
     }
 
     @ViewBuilder
-    private func inPlayScoreboardBar(_ snapshot: DailyGameInPlayScoreboardA9) -> some View {
+    private func inPlayScoreboardBar(
+        _ snapshot: DailyGameInPlayScoreboardA9,
+        pureLuckPose: PureLuckPose716A = .picking
+    ) -> some View {
         let playerText = Text(DailyGameCopy12619.inPlayPlayerScoreText(snapshot.playerPoints))
             .font(.subheadline.weight(.heavy).monospacedDigit())
             .foregroundStyle(DS.textPrimary)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("dailyGame.inPlayScoreboard.you")
 
-        let pureLuckText = Text(DailyGameCopy12619.inPlayPureLuckScoreText(snapshot.pureLuckPoints))
-            .font(.subheadline.weight(.bold).monospacedDigit())
-            .foregroundStyle(DS.textSecondaryReadable)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("dailyGame.inPlayScoreboard.pureLuck")
+        let pureLuckText = HStack(spacing: 5) {
+            PureLuckFaceView716A(pose: pureLuckPose, size: 22)
+            Text(DailyGameCopy12619.inPlayPureLuckScoreText(snapshot.pureLuckPoints))
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("dailyGame.inPlayScoreboard.pureLuck")
 
         let chanceBadge = snapshot.winChanceLabel.map { label in
             Text(label)
@@ -1079,14 +1116,31 @@ struct DailyGameView12619: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(DS.textSecondaryReadable)
 
+            let luckPose = pureLuckRevealPose(pack: pack, cardIndex: reveal.cardIndex)
+
             if !card.tapOptions.isEmpty {
                 VStack(spacing: 6) {
-                    ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { _, opt in
-                        HStack {
+                    ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
+                        HStack(spacing: 6) {
                             Text("\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(DS.textPrimary)
                             Spacer()
+                            if reveal.coinTapIndex == idx {
+                                HStack(spacing: 4) {
+                                    PureLuckFaceView716A(pose: luckPose, size: 22)
+                                    Text(DailyGameCopy12619.inPlayPureLuckLabel)
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(DS.cardBg)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+                                .accessibilityElement(children: .combine)
+                                .accessibilityIdentifier("dailyGame12619.revealOptionPureLuckChip")
+                            }
                             Text("\(opt.percent)%")
                                 .font(.caption.weight(.bold).monospacedDigit())
                                 .foregroundStyle(DS.textPrimary)
@@ -1115,13 +1169,17 @@ struct DailyGameView12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let coinPick = reveal.coinTapIndex {
+            if card.tapOptions.isEmpty, let coinPick = reveal.coinTapIndex {
                 let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: coinPick)
-                Text(coinPick == reveal.guess
-                     ? DailyGameCopy12619.coinSamePick
-                     : "\(DailyGameCopy12619.coinCompareTitle): \(coinSummary)")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DS.textSecondaryReadable)
+                HStack(alignment: .center, spacing: 6) {
+                    PureLuckFaceView716A(pose: luckPose, size: 22)
+                    Text(coinPick == reveal.guess
+                         ? DailyGameCopy12619.coinSamePick
+                         : "\(DailyGameCopy12619.coinCompareTitle): \(coinSummary)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if vm.canAdvanceCurrentReveal {
@@ -1332,11 +1390,21 @@ struct DailyGameView12619: View {
                 Text(DailyGameCopy12619.finishedTitle)
                     .font(.title2.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
-                Text(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: vm.totalPoints, pureLuckTotal: vm.pureLuckTotalPoints))
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(DS.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
+                let finishedLuckPose: PureLuckPose716A? = {
+                    if vm.pureLuckTotalPoints > vm.totalPoints { return .right }
+                    if vm.totalPoints == vm.pureLuckTotalPoints { return .idle }
+                    return nil
+                }()
+                HStack(alignment: .center, spacing: 8) {
+                    if let finishedLuckPose {
+                        PureLuckFaceView716A(pose: finishedLuckPose, size: 24)
+                    }
+                    Text(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: vm.totalPoints, pureLuckTotal: vm.pureLuckTotalPoints))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
+                }
                 Text(DailyGameCopy12619.scoreRatioLabel(points: vm.totalPoints, maxPoints: vm.maxPossiblePoints))
                     .font(.system(size: finishedScoreFontSize, weight: .heavy).monospacedDigit())
                     .foregroundStyle(DS.textPrimary)

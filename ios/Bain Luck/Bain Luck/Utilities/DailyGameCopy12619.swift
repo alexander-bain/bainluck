@@ -158,7 +158,7 @@ enum DailyGameCopy12619 {
             : "\(stepName): \(scoreText)."
     }
 
-    static let pureLuckCard1Intro = "You're up against Pure Luck, which guesses at random. Beat it."
+    static let pureLuckCard1Intro = "You're up against Pure Luck, which picks at random. Beat it."
 
     static func stepRunningTotalsLine(yourTotal: Int, pureLuckTotal: Int) -> String {
         if yourTotal > pureLuckTotal {

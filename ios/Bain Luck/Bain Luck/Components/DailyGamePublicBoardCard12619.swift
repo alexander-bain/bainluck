@@ -281,6 +281,7 @@ struct DailyGamePublicBoardCard12619: View {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
+                        PureLuckFaceView716A(pose: .idle, size: 22)
                         Text(pureLuck.nickname)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DS.textPrimary)
@@ -295,6 +296,7 @@ struct DailyGamePublicBoardCard12619: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 HStack(alignment: .center, spacing: 8) {
+                    PureLuckFaceView716A(pose: .idle, size: 22)
                     Text(pureLuck.nickname)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DS.textPrimary)
