@@ -10,6 +10,7 @@ import {
   machineryCardOpenLabel,
 } from "@/components/collections/MachinerySectionRenderer";
 import { buildRoundupCardModel, compactStripDateLabel } from "@/lib/discover/roundupCard";
+import { verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
 import type { FeedItem, FeedRoundupContract, FeedThemeCollectionRef } from "@/lib/types";
 import { BundleActionBar } from "../BundleActionBar";
 import {
@@ -254,9 +255,12 @@ export function RoundupCard({
         </div>
       ) : (
         <div className="grid gap-[14px]" data-testid="roundup-rows">
-          {model.rows.map((row) => (
-            <RoundupRow key={row.marketId} row={row} nowMs={now} />
-          ))}
+          {(() => {
+            const anyPoster = model.rows.some((r) => Boolean(verifiedFilmPosterUrl(r.posterArt)));
+            return model.rows.map((row) => (
+              <RoundupRow key={row.marketId} row={row} nowMs={now} reservePosterSlot={anyPoster} />
+            ));
+          })()}
         </div>
       )}
       {model.countLine ? (
