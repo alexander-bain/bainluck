@@ -98,7 +98,7 @@ export default function StartPage() {
         </div>
 
         <Link
-          href="/guess"
+          href={playedToday ? "/guess" : "/guess?from=start"}
           className={PRIMARY}
           onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
           data-testid="start-today"
