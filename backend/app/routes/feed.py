@@ -15762,6 +15762,13 @@ async def _score_sports_mode_futures(
         # #11493: and the open-field legs the venue has graded out — the twin read.
         graded_out_legs = await graded_out_leg_ids_by_market(db, markets)
         _mark_sf_stage("out_legs")
+        from app.utils.container_member_rendered_percent import (
+            apply_board_member_rendered_percents,
+            load_board_member_rendered_percents,
+        )
+
+        member_rps_by_market = await load_board_member_rendered_percents(db, markets)
+        _mark_sf_stage("member_rendered_percents")
 
         scored_items: list[dict] = []
     for market in markets:
@@ -16266,6 +16273,9 @@ async def _score_sports_mode_futures(
         mark_futures_card_rows(market, top_outcomes_data)
         _full_field_rendered = bool(top_outcomes_data) and all(
             o.get("rendered_percent") is not None for o in top_outcomes_data
+        )
+        apply_board_member_rendered_percents(
+            top_outcomes_data, member_rps_by_market.get(market.id)
         )
         # #2088 criterion 3: the printed percents and the reason they may not total
         # 100. AFTER the scale, so the rule is applied to the displayed basis.
@@ -17638,6 +17648,13 @@ async def _score_futures(
             _interestingness_cache = None
             _interestingness_blend_weight = 0.0
     mark_timing("interestingness_cache")
+    from app.utils.container_member_rendered_percent import (
+        apply_board_member_rendered_percents,
+        load_board_member_rendered_percents,
+    )
+
+    member_rps_by_market = await load_board_member_rendered_percents(db, markets)
+    mark_timing("member_rendered_percents")
 
     scored_items: list[dict] = []
     # LAT-P105: the strict subset, populated only on the fused path.
@@ -18289,6 +18306,9 @@ async def _score_futures(
             mark_futures_card_rows(market, top_outcomes_data)
             _full_field_rendered = bool(top_outcomes_data) and all(
                 o.get("rendered_percent") is not None for o in top_outcomes_data
+            )
+            apply_board_member_rendered_percents(
+                top_outcomes_data, member_rps_by_market.get(market.id)
             )
             # #2088 criterion 3: the printed percents and the reason they may not
             # total 100. AFTER the scale, so the rule sees the displayed basis.
