@@ -93,7 +93,7 @@ def _board_market(
         open_interest=5000.0,
         updated_at=now,
         commence_time=None,
-        resolution_date=datetime(2028, 12, 31, tzinfo=timezone.utc),
+        resolution_date=None,
         created_at=now,
         resolved_at=None,
         llm_league=None,
@@ -112,12 +112,12 @@ class TestContainerMemberRenderedPercent15165:
 
     @pytest.mark.asyncio
     async def test_loads_matching_member_rendered_percent_for_field_board(self):
-        matched = _outcome(101, "December 31, 2027", 0.795, external_id="0xabc123")
+        matched = _outcome(101, "Milestone Alpha", 0.795, external_id="0xabc123")
         matched_suffix = _outcome(
-            102, "June 30, 2027", 0.765, external_id="0xdef456_yes"
+            102, "Milestone Beta", 0.765, external_id="0xdef456_yes"
         )
-        unmatched = _outcome(103, "December 31, 2026", 0.295, external_id="0x999")
-        stale = _outcome(104, "March 31, 2027", 0.505, external_id="0xstale")
+        unmatched = _outcome(103, "Milestone Gamma", 0.295, external_id="0x999")
+        stale = _outcome(104, "Milestone Delta", 0.505, external_id="0xstale")
         board = _board_market(
             outcomes=[matched, matched_suffix, unmatched, stale]
         )
@@ -139,10 +139,10 @@ class TestContainerMemberRenderedPercent15165:
         assert rps_by_market == {999101: {101: 79, 102: 76}}
 
         rows = [
-            {"id": 101, "name": "December 31, 2027", "probability": 0.795},
-            {"id": 102, "name": "June 30, 2027", "probability": 0.765},
-            {"id": 103, "name": "December 31, 2026", "probability": 0.295},
-            {"id": 104, "name": "March 31, 2027", "probability": 0.505},
+            {"id": 101, "name": "Milestone Alpha", "probability": 0.795},
+            {"id": 102, "name": "Milestone Beta", "probability": 0.765},
+            {"id": 103, "name": "Milestone Gamma", "probability": 0.295},
+            {"id": 104, "name": "Milestone Delta", "probability": 0.505},
             # Pre-populated mutually-exclusive row must not be overwritten.
             {"id": 101, "name": "Pre-allocated", "probability": 0.795, "rendered_percent": 80},
         ]
@@ -170,9 +170,9 @@ class TestContainerMemberRenderedPercent15165:
 
     def test_apply_card_percents_preserves_member_rendered_percent(self):
         top_outcomes_data = [
-            {"id": 101, "name": "December 31, 2027", "probability": 0.795},
-            {"id": 102, "name": "December 31, 2026", "probability": 0.295},
-            {"id": 103, "name": "June 30, 2026", "probability": 0.105},
+            {"id": 101, "name": "Milestone Alpha", "probability": 0.795},
+            {"id": 102, "name": "Milestone Gamma", "probability": 0.295},
+            {"id": 103, "name": "Milestone Epsilon", "probability": 0.105},
         ]
         apply_board_member_rendered_percents(top_outcomes_data, {101: 79})
         _apply_card_percents(
@@ -186,8 +186,8 @@ class TestContainerMemberRenderedPercent15165:
 
     @pytest.mark.asyncio
     async def test_get_futures_market_preserves_independence_and_attaches_member_percent(self):
-        matched = _outcome(101, "December 31, 2027", 0.795, external_id="0xabc123")
-        other = _outcome(102, "December 31, 2026", 0.295, external_id="0xdef456")
+        matched = _outcome(101, "Milestone Alpha", 0.795, external_id="0xabc123")
+        other = _outcome(102, "Milestone Gamma", 0.295, external_id="0xdef456")
         board = _board_market(market_id=999101, outcomes=[matched, other])
 
         first_call = SimpleNamespace(scalar_one_or_none=lambda: board)
