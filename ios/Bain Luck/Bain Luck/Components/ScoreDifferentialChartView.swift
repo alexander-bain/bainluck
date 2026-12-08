@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import Charts
 
@@ -55,6 +56,8 @@ struct ScoreDifferentialChartView: View {
     /// chart above needs it: to size the time axis, and to place the period chips
     /// in chart space rather than plot space.
     @State private var plotWidth: CGFloat = 0
+    @StateObject private var periodMarkerCache = ScoreDiffPeriodMarkerCache14993()
+    var onPeriodMarkersBuiltForTesting: (() -> Void)? = nil
 
     /// #3430 — the two ends of one differential axis. If both read the same, a
     /// curve above the midline says nothing about who is ahead, so the pair
@@ -720,11 +723,66 @@ struct ScoreDifferentialChartView: View {
         let label: String
     }
 
+    private final class ScoreDiffPeriodMarkerCache14993: ObservableObject {
+        private var lastHistory: EventHistoryResponse?
+        private var lastSportKey: String?
+        private var lastMinDate: Date?
+        private var lastMaxDate: Date?
+        private var cached: [ScoreDiffPeriodMarker] = []
+
+        func markers(
+            history: EventHistoryResponse,
+            sportKey: String?,
+            minDate: Date,
+            maxDate: Date,
+            build: () -> [ScoreDiffPeriodMarker],
+            onBuild: (() -> Void)?
+        ) -> [ScoreDiffPeriodMarker] {
+            if lastHistory == history,
+               lastSportKey == sportKey,
+               lastMinDate == minDate,
+               lastMaxDate == maxDate {
+                return cached
+            }
+            let built = build()
+            onBuild?()
+            lastHistory = history
+            lastSportKey = sportKey
+            lastMinDate = minDate
+            lastMaxDate = maxDate
+            cached = built
+            return built
+        }
+    }
+
     private func extractScoreDiffPeriodMarkers(dataPoints: [DiffPoint]) -> [ScoreDiffPeriodMarker] {
         // Use game start as floor (period markers may precede first score data)
         let minDate = gameStartDate ?? dataPoints.first?.date ?? Date.distantPast
         let maxDate = gameEndDate ?? dataPoints.last?.date ?? Date.distantFuture
 
+        return periodMarkerCache.markers(
+            history: history,
+            sportKey: sportKey,
+            minDate: minDate,
+            maxDate: maxDate,
+            build: {
+                Self.computeScoreDiffPeriodMarkers(
+                    history: history,
+                    sportKey: sportKey,
+                    minDate: minDate,
+                    maxDate: maxDate
+                )
+            },
+            onBuild: onPeriodMarkersBuiltForTesting
+        )
+    }
+
+    private static func computeScoreDiffPeriodMarkers(
+        history: EventHistoryResponse,
+        sportKey: String?,
+        minDate: Date,
+        maxDate: Date
+    ) -> [ScoreDiffPeriodMarker] {
         var seenLabels: Set<String> = []
         var markers: [ScoreDiffPeriodMarker] = []
 
@@ -733,7 +791,7 @@ struct ScoreDifferentialChartView: View {
             guard let period = pt.period, !period.isEmpty,
                   let date = pt.timestamp.asDate,
                   date >= minDate, date <= maxDate else { continue }
-            let label = normalizePeriodLabel(period)
+            let label = PeriodLabel.normalize(period, sport: sportKey)
             guard !label.isEmpty, !seenLabels.contains(label) else { continue }
             seenLabels.insert(label)
             markers.append(ScoreDiffPeriodMarker(date: date, label: label))

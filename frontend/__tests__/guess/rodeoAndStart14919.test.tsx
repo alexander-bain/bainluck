@@ -352,7 +352,7 @@ describe("what a first visit prints", () => {
     );
     expect(text).toContain("Nothing to bet, nothing to buy.");
     expect(text).not.toContain("Just a fun quiz.");
-    expect(html).toContain('href="/guess"');
+    expect(html).toContain('href="/guess?from=start"');
     // 674: A: nothing else is offered to a new visitor, and nothing is tucked behind a control.
     expect(html).not.toContain('data-testid="start-open-more"');
     expect(text).not.toContain("Other ways to play");
