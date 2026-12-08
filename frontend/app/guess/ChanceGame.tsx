@@ -406,6 +406,7 @@ function Board({
   graphsOpen?: boolean;
 }) {
   if (rows.length === 0) return null;
+  const twoUp = rows.length === 2;
   return (
     <ol
       className="sticky top-14 z-40 -mx-1 flex flex-wrap gap-1.5 bg-surface-deep px-1 py-1.5"
@@ -413,7 +414,22 @@ function Board({
       aria-label="The board"
     >
       {rows.map((row, idx) => {
-        const chipContent = (
+        const chipContent = twoUp ? (
+          <>
+            <span className="flex w-full items-center justify-between gap-1.5">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
+                <span className="truncate text-sm font-bold text-text-primary">{row.name}</span>
+              </span>
+              <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
+            </span>
+            {row.chance !== null && (
+              <span className="whitespace-nowrap pl-4 text-xs font-bold tabular-nums text-text-secondary">
+                {percent(row.chance)} to win
+              </span>
+            )}
+          </>
+        ) : (
           <>
             <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
             <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
@@ -425,18 +441,23 @@ function Board({
             )}
           </>
         );
-        const pillClass = `flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3 ${
-          row.turn ? "border-text-primary" : "border-surface-border"
-        }`;
+        const chipBase = twoUp
+          ? "flex min-h-[44px] flex-col items-start justify-center gap-0.5 rounded-2xl border-2 bg-surface-card px-2.5 py-1.5 text-left"
+          : "flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3";
+        const borderTone = row.turn ? "border-text-primary" : "border-surface-border";
         if (onToggleGraphs) {
           return (
-            <li key={row.name} className="shrink-0" data-turn={row.turn ? "yes" : undefined}>
+            <li
+              key={row.name}
+              className={twoUp ? "flex-1 basis-0 min-w-0" : "shrink-0"}
+              data-turn={row.turn ? "yes" : undefined}
+            >
               <button
                 type="button"
                 onClick={onToggleGraphs}
                 aria-expanded={Boolean(graphsOpen)}
                 data-testid={idx === 0 ? "board-chip-toggle" : `board-chip-${idx}`}
-                className={`${pillClass} cursor-pointer transition-transform active:scale-95`}
+                className={`${chipBase} ${twoUp ? "w-full " : ""}${borderTone} cursor-pointer transition-transform active:scale-95`}
               >
                 {chipContent}
               </button>
@@ -446,7 +467,7 @@ function Board({
         return (
           <li
             key={row.name}
-            className={pillClass}
+            className={`${chipBase} ${twoUp ? "flex-1 basis-0 min-w-0 " : ""}${borderTone}`}
             data-turn={row.turn ? "yes" : undefined}
           >
             {chipContent}
