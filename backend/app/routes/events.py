@@ -1090,6 +1090,61 @@ def _search_same_question_folded_ids(
     return folded
 
 
+def _search_ladder_member_folded_ids(markets: Sequence) -> set[int]:
+    """Ids of ``container_member`` dates whose parent ``field`` ladder (same ``group_id``)
+    appears in ``markets`` (#14658).
+    """
+    ladder_group_ids = {
+        getattr(m, "group_id", None)
+        for m in markets
+        if getattr(m, "market_type", None) == "field" and getattr(m, "group_id", None)
+    }
+    if not ladder_group_ids:
+        return set()
+    return {
+        m.id
+        for m in markets
+        if getattr(m, "market_type", None) == "container_member"
+        and getattr(m, "group_id", None) in ladder_group_ids
+    }
+
+
+def _select_search_futures_page_with_ladder_fold(
+    surviving_futures: list, page_size: int = 10
+) -> tuple[list, set[int]]:
+    """Slice ``surviving_futures`` to ``page_size`` while folding out any
+    ``container_member`` date whose parent ``field`` ladder (same ``group_id``)
+    is in the same page (#14658).
+
+    Returns ``(page_markets, pool_folded_ids)``:
+    - ``page_markets`` drops dates whose parent ladder lands on the page (so a
+      ladder below the page never folds a date off the page while remaining
+      absent itself).
+    - ``pool_folded_ids`` drops dates whose parent ladder appears anywhere in
+      ``surviving_futures`` so ``futures_families`` does not re-list them.
+    """
+    pool_folded_ids = _search_ladder_member_folded_ids(surviving_futures)
+    candidate_page = [
+        m for m in surviving_futures if m.id not in pool_folded_ids
+    ][:page_size]
+    page_ladder_group_ids = {
+        getattr(m, "group_id", None)
+        for m in candidate_page
+        if getattr(m, "market_type", None) == "field" and getattr(m, "group_id", None)
+    }
+    if not page_ladder_group_ids:
+        return surviving_futures[:page_size], pool_folded_ids
+    page_markets = [
+        m
+        for m in surviving_futures
+        if not (
+            getattr(m, "market_type", None) == "container_member"
+            and getattr(m, "group_id", None) in page_ladder_group_ids
+        )
+    ][:page_size]
+    return page_markets, pool_folded_ids
+
+
 def _search_same_question_as_a_kept_card(market, withheld, kept: list) -> bool:
     """#8851's per-row decision: True if a better-ranked row from another venue,
     already in `kept`, asks this row's question. Otherwise the row is appended to
@@ -14914,8 +14969,18 @@ async def search_events(
     _same_question_folded_ids = _search_same_question_folded_ids(
         futures_markets, _withheld_by_market
     )
-    futures_markets = [
+    _surviving_futures = [
         m for m in futures_markets if m.id not in _same_question_folded_ids
+    ]
+    # #14658: fold container_member single-date markets when their same-group
+    # `field` ladder is listed in the same results (filter-then-slice).
+    _ladder_page, _ladder_member_folded_ids = (
+        _select_search_futures_page_with_ladder_fold(
+            _surviving_futures, page_size=_SEARCH_FUTURES_PAGE
+        )
+    )
+    futures_markets = [
+        m for m in _ladder_page
     ][:_SEARCH_FUTURES_PAGE]  # flat list (unchanged shape)
 
     # UX-P259/#2579: the tournament a player can win is reachable by their name.
@@ -15362,6 +15427,7 @@ async def search_events(
             and m.id not in _container_parent_ids
             and not _answers_a_served_game_card(m, _served_event_ids)  # #8734
             and m.id not in _same_question_folded_ids  # #8851
+            and m.id not in _ladder_member_folded_ids  # #14658
         ],
         expanded,
         lambda m: _formatted_by_id[m.id],
