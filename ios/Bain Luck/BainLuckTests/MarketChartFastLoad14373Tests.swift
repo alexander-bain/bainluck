@@ -331,21 +331,80 @@ final class MarketChartFastLoad14373Tests: XCTestCase {
         let defaults = UserDefaults(suiteName: "MarketChartFastLoad14373.\(UUID().uuidString)")!
         let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
 
-        // 4A. Loading card centers spinner inside 390pt card (never floating on the left margin).
+        // 4A. Loading card centers spinner inside 390pt card (never floating on the left margin),
+        // with injected stand-in fetchers holding the load open so it never depends on production network.
+        let refNow = ISO8601DateFormatter().date(from: "2026-12-03T03:15:00Z")!
+        let presentation = FuturesAtlasPresentation11666.build(
+            market: market,
+            selectedOutcomeId: nil,
+            now: refNow
+        )
+        let headlineRows = FuturesAtlasPresentation11666.firstScreenHeadlineRows192A(for: presentation.body)
+        let allFieldLabel = FuturesAtlasPresentation11666.allFieldLinkLabel192A(
+            market: market,
+            body: presentation.body
+        )
+        let holdTimelineOpen: EvolutionChartView.TimelineFetcher = { _, _, _, _, _, _ in
+            try await Task.sleep(nanoseconds: 60_000_000_000)
+            throw CancellationError()
+        }
+        let holdHistoryOpen: EvolutionChartView.HistoryFetcher = { _, _, _, _, _ in
+            try await Task.sleep(nanoseconds: 60_000_000_000)
+            throw CancellationError()
+        }
+        ProductionNetworkBlockerURLProtocol15087.resetRecordedBlockedRequests()
         let loadingRoot = NavigationStack {
             ScrollView {
-                FuturesAtlasPageView11666(
-                    market: market,
-                    marketId: 108326,
-                    shareMessage: "Share",
-                    onShare: {},
-                    golfTournamentStart: nil,
-                    golfTournamentEnd: nil,
-                    chartRefreshToken: 0,
-                    representation: .source,
-                    preloadedTimeline: nil,
-                    referenceNow: ISO8601DateFormatter().date(from: "2026-12-03T03:15:00Z")!
-                )
+                VStack(alignment: .leading, spacing: 12) {
+                    FuturesAtlasHeadlineCard192A(
+                        market: market,
+                        header: presentation.header,
+                        headlineRows: headlineRows,
+                        allFieldLabel: allFieldLabel,
+                        isNumericallyOrdered: presentation.body.shape.isNumericallyOrdered,
+                        timelineOutcomes: nil,
+                        onOpenDetails: {},
+                        onOpenFullField: {},
+                        foldedNames: presentation.body.foldedNames
+                    )
+                    EvolutionChartView(
+                        marketId: 108326,
+                        hours: 168,
+                        height: EvolutionChartView.defaultFirstScreenHeight192A,
+                        refreshToken: 0,
+                        representation: .source,
+                        expectation: FuturesAtlasPresentation11666.chartExpectation(
+                            market: market,
+                            presentation: presentation,
+                            representation: .source
+                        ),
+                        withheldCurrentOutcomeIds: FuturesAtlasPresentation11666.withheldCurrentOutcomeIds(
+                            presentation: presentation
+                        ),
+                        firstScreenCompact192A: true,
+                        chartTitle192A: FuturesAtlasPresentation11666.chartCardTitle192A(
+                            market: market,
+                            shape: presentation.body.shape
+                        ),
+                        headlineContenderNames: headlineRows.map(\.name),
+                        footerCaption192A: FuturesAtlasPresentation11666.chartFooterCaption192A(
+                            market: market,
+                            shape: presentation.body.shape
+                        ),
+                        allFieldButtonLabel: allFieldLabel,
+                        onOpenAllField: allFieldLabel != nil ? {} : nil,
+                        preloadedTimeline: nil,
+                        referenceNow: refNow,
+                        firstScreenOutcomeLimit192A: FuturesAtlasPresentation11666.firstScreenTimelineTop192A(
+                            market: market,
+                            headlineRows: headlineRows
+                        ),
+                        timelineFetcher: holdTimelineOpen,
+                        historyFetcher: holdHistoryOpen
+                    )
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
             }
             .navigationTitle("Market Details")
             .navigationBarTitleDisplayMode(.inline)
@@ -370,6 +429,12 @@ final class MarketChartFastLoad14373Tests: XCTestCase {
             try loadingImg.pngData()?.write(to: outDir.appendingPathComponent("after-14373-loading-large-light-390.png"))
         }
         loadingHarness.tearDown()
+        XCTAssertFalse(
+            ProductionNetworkBlockerURLProtocol15087.recordedBlockedRequests.contains {
+                $0.urlString.contains("/api/futures/108326/")
+            },
+            "Loading chart state test must use stand-in fetchers rather than hitting production /api/futures/108326/"
+        )
 
         // 4B. Loaded card with 10-outcome presidential timeline renders cleanly at .large & .xxxLarge Light & Dark.
         let timelineJSON = """
