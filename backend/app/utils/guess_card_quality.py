@@ -61,6 +61,12 @@ class InvalidJudgeResponse(ValueError):
 class Answer:
     yes: bool | None
     reason: str
+    fan_count: int | None = None
+
+    def as_record(self) -> dict[str, str | bool | int | None]:
+        if self.fan_count is not None:
+            return {"fan_count": self.fan_count, "reason": self.reason}
+        return {"yes": self.yes, "reason": self.reason}
 
 
 @dataclass(frozen=True)
@@ -178,12 +184,35 @@ def _market_evidence(detail: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def uses_fan_count(question: Mapping[str, str]) -> bool:
+    return question.get("answer_type") == "fan_count"
+
+
+def parse_fan_count_answer(row: object) -> Answer:
+    if not isinstance(row, Mapping) or set(row) != {"fan_count", "reason"}:
+        raise InvalidJudgeResponse("Expected fan_count and reason")
+    count, reason = row["fan_count"], row["reason"]
+    if (
+        type(count) is not int
+        or not 0 <= count <= 100
+        or not isinstance(reason, str)
+        or not reason.strip()
+    ):
+        raise InvalidJudgeResponse(
+            "Expected a whole fan count from 0 to 100 and a reason"
+        )
+    return Answer(None, reason.strip(), count)
+
+
 def _parse_answers(raw: object, rubric: JudgeRubric) -> dict[str, Answer]:
     if not isinstance(raw, Mapping) or raw.keys() != rubric.questions.keys():
         raise InvalidJudgeResponse("Expected an answer to every rubric question")
     answers = {}
-    for key in rubric.questions:
+    for key, question in rubric.questions.items():
         row = raw[key]
+        if uses_fan_count(question):
+            answers[key] = parse_fan_count_answer(row)
+            continue
         if not isinstance(row, Mapping) or set(row) != {"yes", "reason"}:
             raise InvalidJudgeResponse("Expected yes and reason")
         if (
@@ -431,11 +460,14 @@ def score_day(
 
     rubric = rubric or load_judge_rubric()
     questions = rubric.questions
+    binary_questions = tuple(
+        key for key, question in questions.items() if not uses_fan_count(question)
+    )
     known_answers = prejudged or {}
     calibrated = calibration or {}
     counted = tuple(
         key
-        for key in questions
+        for key in binary_questions
         if key not in rubric.reported_only
         and key in calibrated
         and calibrated[key].trusted
@@ -534,7 +566,7 @@ def score_day(
     pass_rates = {"writer_door": _rate(card.fixed_failure is None for card in results)}
     for key in rubric.fixed_checks:
         pass_rates[key] = _rate(card.fixed_checks.get(key) for card in results)
-    for key in questions:
+    for key in binary_questions:
         pass_rates[key] = _rate(
             (card.answers[key].yes if card.answers else None for card in results),
             total=len(results) if rubric.allow_not_judged else None,

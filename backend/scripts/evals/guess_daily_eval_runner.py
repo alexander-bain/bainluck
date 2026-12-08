@@ -60,10 +60,13 @@ from app.utils import guess_daily_writer as gw  # noqa: E402
 from app.utils.guess_card_quality import (  # noqa: E402
     CARD_FIELDS,
     load_judge_rubric,
+    parse_fan_count_answer,
     score_day,
+    uses_fan_count,
 )
 from app.utils.guess_daily import PT_TZ  # noqa: E402
 from scripts.evals.guess_card_quality import load_gold, load_hand_written_days  # noqa: E402
+from scripts.evals.owner_card_ratings import TASTE_REASONS  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -98,13 +101,16 @@ _AGREEMENT_OWNER_GOLD_QUESTIONS: tuple[str, ...] = (
     "worth_guessing",
     "clear_on_one_read",
 )
-_OWNER_WHY_TO_QUESTION: dict[str, str] = {
-    "subject": "familiar_subject",
-    "hard": "can_be_reasoned",
-    "boring": "worth_guessing",
-    "confusing": "clear_on_one_read",
-    "obvious": "keeps_the_guess",
+_OWNER_DIAGNOSTIC_REASONS = {
+    "subject_has_a_cue": "subject",
+    "number_has_a_stake": "boring",
 }
+_OWNER_REASON_BY_QUESTION = {
+    **TASTE_REASONS,
+    **_OWNER_DIAGNOSTIC_REASONS,
+    "keeps_the_guess": "obvious",
+}
+JudgeValue = bool | int | None
 _STARS_HINTS = (
     "entertainment",
     "oscar",
@@ -740,18 +746,19 @@ class AnthropicCardJudgeClient:
     def _call_raw(self, prompt: str, payload: Mapping[str, Any]) -> object:
         if self.calls >= self.max_calls:
             raise RuntimeError("eval_judge_call_cap_reached")
-        if self.total_tokens >= self.max_tokens:
+        messages = [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=True, separators=(",", ":"))},
+        ]
+        room = self.max_tokens - self.total_tokens - prompt_tokens_upper_bound(messages)
+        if room <= 0:
             raise RuntimeError("eval_judge_token_cap_reached")
-        room = min(self.max_output_tokens, max(1, self.max_tokens - self.total_tokens))
         t0 = time.monotonic()
         res = complete_chat_detailed(
             "guess_daily_second_look",
             self.client,
-            messages=[
-                {"role": "system", "content": prompt},
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=True, separators=(",", ":"))},
-            ],
-            max_output_tokens=room,
+            messages=messages,
+            max_output_tokens=min(self.max_output_tokens, room),
             temperature=0.0,
             max_retries=1,
             job_budget=self._budget,
@@ -794,8 +801,8 @@ class AnthropicCardJudgeClient:
         card_id: str = "",
         step: str = "side",
         day: str = "",
-    ) -> dict[str, Optional[bool]]:
-        """Judge one archived card allowing ``True`` / ``False`` / ``None`` (``Not judged``)."""
+    ) -> dict[str, JudgeValue]:
+        """Judge one archived card using the answer type of each question."""
         payload = self.build_agreement_payload(
             card=card,
             questions=questions,
@@ -805,11 +812,14 @@ class AnthropicCardJudgeClient:
         )
         raw = self._call_raw(rubric_prompt, payload)
         inner = raw.get("answers") if isinstance(raw, Mapping) and isinstance(raw.get("answers"), Mapping) else raw
-        parsed: dict[str, Optional[bool]] = {}
+        parsed: dict[str, JudgeValue] = {}
         if not isinstance(inner, Mapping):
-            return parsed
-        for qid in questions:
+            inner = {}
+        for qid, question in questions.items():
             val = inner.get(qid)
+            if uses_fan_count(question):
+                parsed[qid] = parse_fan_count_answer(val).fan_count
+                continue
             if isinstance(val, bool):
                 parsed[qid] = val
                 continue
@@ -964,6 +974,8 @@ def _load_archived_cards_by_hash(
 
 def _tally_question_agreement(
     pairs: Sequence[tuple[bool, Optional[bool]]],
+    *,
+    counts_only: bool = False,
 ) -> dict[str, Any]:
     """Compute fail-recall, pass-specificity, and judged share for one `(expected, actual)` slice."""
     gold_fail = sum(1 for exp, _ in pairs if exp is False)
@@ -977,21 +989,27 @@ def _tally_question_agreement(
     agreed_fail = sum(1 for act in judged_fail if act is False)
     agreed_pass = sum(1 for act in judged_pass if act is True)
 
+    counts = {
+        "total": total,
+        "judged": judged,
+        "not_judged": not_judged,
+        "gold_fail": gold_fail,
+        "judged_fail": len(judged_fail),
+        "agreed_fail": agreed_fail,
+        "gold_pass": gold_pass,
+        "judged_pass": len(judged_pass),
+        "agreed_pass": agreed_pass,
+    }
+    if counts_only:
+        return counts
+
     judged_share = (judged / total) if total else 0.0
     fail_recall = (agreed_fail / len(judged_fail)) if (judged_fail and judged_share >= _JUDGED_RATE_THRESHOLD) else None
     pass_spec = (agreed_pass / len(judged_pass)) if (judged_pass and judged_share >= _JUDGED_RATE_THRESHOLD) else None
     return {
-        "total": total,
-        "judged": judged,
-        "not_judged": not_judged,
+        **counts,
         "judged_share": round(judged_share, 4),
-        "gold_fail": gold_fail,
-        "judged_fail": len(judged_fail),
-        "agreed_fail": agreed_fail,
         "fail_recall": round(fail_recall, 4) if fail_recall is not None else None,
-        "gold_pass": gold_pass,
-        "judged_pass": len(judged_pass),
-        "agreed_pass": agreed_pass,
         "pass_specificity": round(pass_spec, 4) if pass_spec is not None else None,
     }
 
@@ -1006,10 +1024,46 @@ def _owner_row_expected_labels(row: Mapping[str, Any], questions: Sequence[str])
         }
     verdict = str(row.get("v") or "").strip().lower()
     why_codes = {str(w).strip().lower() for w in (row.get("why") or ()) if str(w).strip()}
-    failed_qs = {_OWNER_WHY_TO_QUESTION[w] for w in why_codes if w in _OWNER_WHY_TO_QUESTION}
-    if verdict == "good" or (not verdict and not failed_qs):
+    if verdict == "good" or (not verdict and not why_codes.intersection(_OWNER_REASON_BY_QUESTION.values())):
         return {q: True for q in questions}
-    return {q: False for q in questions if q in failed_qs}
+    return {q: False for q in questions if _OWNER_REASON_BY_QUESTION.get(q) in why_codes}
+
+
+def _fit_taste_line(pairs: Sequence[tuple[bool, JudgeValue]]) -> int | None:
+    """Fit a minimum passing fan count on the tuning labels."""
+    good = [score for label, score in pairs if label]
+    marked = [score for label, score in pairs if not label and type(score) is int]
+    if not good or not marked:
+        return None
+
+    best = None
+    for line in range(101):
+        kept = sum(type(score) is int and score >= line for score in good)
+        if 10 * kept >= 9 * len(good):
+            caught = sum(score < line for score in marked)
+            # Preserve more good cards on a tie, then use the lowest line.
+            candidate = (caught, kept, -line)
+            if best is None or candidate > best:
+                best = candidate
+    return -best[2] if best is not None else None
+
+
+def _judge_passes(answer: JudgeValue, line: int | None) -> bool | None:
+    if type(answer) is int:
+        return answer >= line if line is not None else None
+    return answer
+
+
+def _whole_card_verdict(
+    answers: Mapping[str, JudgeValue], lines: Mapping[str, int | None]
+) -> bool | None:
+    verdicts = [
+        _judge_passes(answers.get(question), lines.get(question))
+        for question in _AGREEMENT_OWNER_GOLD_QUESTIONS
+    ]
+    if False in verdicts:
+        return False
+    return None if None in verdicts else True
 
 
 def _collect_checker_entries(
@@ -1164,6 +1218,14 @@ def _fmt_agreement_cell(stats: Mapping[str, Any]) -> str:
     return f"fail_recall={fail_txt} pass_spec={pass_txt} judged={stats['judged']}/{stats['total']} ({judged_pct})"
 
 
+def _fmt_agreement_counts(stats: Mapping[str, Any]) -> str:
+    return (
+        f"marks_caught={stats['agreed_fail']}/{stats['gold_fail']} "
+        f"good_kept={stats['agreed_pass']}/{stats['gold_pass']} "
+        f"judged={stats['judged']}/{stats['total']}"
+    )
+
+
 def run_agreement_mode(
     *,
     client: Any = None,
@@ -1175,7 +1237,7 @@ def run_agreement_mode(
     max_calls: Optional[int] = None,
     max_tokens: Optional[int] = None,
 ) -> tuple[int, dict[str, Any], str]:
-    """Judge archived owner-rated cards (0-9 tuning, a-f held out) & Checker cases (Call 195)."""
+    """Judge the archived owner ratings (0-9 tuning, a-f held out) and Checker cases."""
     anth_client = client if client is not None else _build_anthropic_client()
     if anth_client is None:
         return 1, {}, _MISSING_EVAL_KEY_MSG
@@ -1205,7 +1267,14 @@ def run_agreement_mode(
     owner_questions = [q for q in _AGREEMENT_OWNER_GOLD_QUESTIONS if q in rubric.questions]
     if not owner_questions:
         owner_questions = list(rubric.questions.keys())[:4]
-    owner_q_map = {q: rubric.questions[q] for q in owner_questions if q in rubric.questions}
+    owner_questions.extend(
+        q
+        for q in _OWNER_DIAGNOSTIC_REASONS
+        if q in rubric.questions and uses_fan_count(rubric.questions[q])
+    )
+    owner_q_map = {q: rubric.questions[q] for q in owner_questions}
+    numeric_questions = tuple(q for q in owner_questions if uses_fan_count(owner_q_map[q]))
+    count_mode = bool(numeric_questions)
 
     seen_hashes: set[str] = set()
     owner_work: list[dict[str, Any]] = []
@@ -1222,7 +1291,9 @@ def run_agreement_mode(
             continue
         seen_hashes.add(h)
         expected = _owner_row_expected_labels(row, owner_questions)
-        if not expected:
+        verdict = str(row.get("v") or "").strip().lower()
+        is_good = verdict == "good" if verdict in {"good", "meh", "bad"} else None
+        if not expected and not (count_mode and is_good is not None):
             continue
         owner_work.append(
             {
@@ -1234,6 +1305,7 @@ def run_agreement_mode(
                 "markets": (),
                 "day": str(row.get("day") or ""),
                 "expected": expected,
+                "is_good": is_good,
             }
         )
 
@@ -1310,9 +1382,8 @@ def run_agreement_mode(
     )
 
     try:
-        tuning_pairs: dict[str, list[tuple[bool, Optional[bool]]]] = {q: [] for q in owner_questions}
-        held_out_pairs: dict[str, list[tuple[bool, Optional[bool]]]] = {q: [] for q in owner_questions}
-        checker_pairs: dict[str, list[tuple[bool, Optional[bool]]]] = {q: [] for q in checker_questions}
+        owner_answers: dict[str, dict[str, JudgeValue]] = {}
+        checker_pairs: dict[str, list[tuple[bool, JudgeValue]]] = {q: [] for q in checker_questions}
         owner_judged_cards = 0
         checker_judged_cards = 0
         owner_attempted = 0
@@ -1338,12 +1409,6 @@ def run_agreement_mode(
                     day=item["day"],
                 )
             except Exception as exc:
-                if not preflight_checked:
-                    fail_line = (
-                        f"eval_judge_preflight_failed mode=agreement "
-                        f"stop_reason={type(exc).__name__} input_tokens=0 output_tokens=0"
-                    )
-                    return 1, {"mode": "agreement", "preflight_failed": True, "calls": judge_adapter.calls}, fail_line
                 err_txt = str(exc)
                 if "call_cap" in err_txt:
                     stopped_which = "call_cap"
@@ -1354,11 +1419,29 @@ def run_agreement_mode(
                 if isinstance(exc, LLMCallRefused):
                     stopped_which = exc.__class__.__name__
                     break
+                if not preflight_checked:
+                    fail_line = (
+                        f"eval_judge_preflight_failed mode=agreement "
+                        f"stop_reason={judge_adapter.last_stop_reason} "
+                        f"input_tokens={judge_adapter.last_input_tokens} "
+                        f"output_tokens={judge_adapter.last_output_tokens}"
+                    )
+                    return 1, {
+                        "mode": "agreement",
+                        "preflight_failed": True,
+                        "calls": judge_adapter.calls,
+                        "input_tokens": judge_adapter.last_input_tokens,
+                        "output_tokens": judge_adapter.last_output_tokens,
+                    }, fail_line
                 if item["kind"] == "owner":
                     owner_errors += 1
                 else:
                     checker_errors += 1
-                logger.warning("eval_agreement_error kind=%s id=%s err=%s", item["kind"], item["id"], type(exc).__name__)
+                logger.warning(
+                    "eval_agreement_error kind=%s err=%s",
+                    item["kind"],
+                    type(exc).__name__,
+                )
                 continue
 
             if not preflight_checked:
@@ -1385,10 +1468,7 @@ def run_agreement_mode(
 
             if item["kind"] == "owner":
                 owner_judged_cards += 1
-                bucket = tuning_pairs if (item["h"][0] in "0123456789") else held_out_pairs
-                for q in owner_questions:
-                    if q in item["expected"]:
-                        bucket[q].append((item["expected"][q], ans.get(q)))
+                owner_answers[item["h"]] = ans
             else:
                 checker_judged_cards += 1
                 for q, exp_val in item["expected"].items():
@@ -1402,17 +1482,50 @@ def run_agreement_mode(
         if judge_adapter.calls == 0 and judge_errors == 0 and stopped_which is None:
             return 1, {"calls": 0, "judge_errors": 0}, "eval_agreement calls=0 (failed closed)"
 
+        tuning_pairs: dict[str, list[tuple[bool, JudgeValue]]] = {q: [] for q in owner_questions}
+        held_out_pairs: dict[str, list[tuple[bool, JudgeValue]]] = {q: [] for q in owner_questions}
+        held_out_cards = []
+        for item in owner_work:
+            h = item["h"]
+            answers = owner_answers.get(h)
+            if answers is None and not count_mode:
+                continue
+            answers = answers or {}
+            tuning = h[0] in "0123456789"
+            bucket = tuning_pairs if tuning else held_out_pairs
+            for q, expected in item["expected"].items():
+                bucket[q].append((expected, answers.get(q)))
+            if not tuning and item["is_good"] is not None:
+                held_out_cards.append((item["is_good"], answers))
+
+        thresholds = {q: _fit_taste_line(tuning_pairs[q]) for q in numeric_questions}
+
+        def tally(q: str, pairs: Sequence[tuple[bool, JudgeValue]]) -> dict[str, Any]:
+            line = thresholds.get(q)
+            return _tally_question_agreement(
+                [(label, _judge_passes(answer, line)) for label, answer in pairs],
+                counts_only=count_mode,
+            )
+
         judge_model_used = judge_adapter.resolved_model()
-        owner_tuning_report = {q: _tally_question_agreement(tuning_pairs[q]) for q in owner_questions}
-        owner_held_out_report = {q: _tally_question_agreement(held_out_pairs[q]) for q in owner_questions}
-        checker_report = {q: _tally_question_agreement(checker_pairs[q]) for q in checker_questions}
+        owner_tuning_report = {q: tally(q, tuning_pairs[q]) for q in owner_questions}
+        owner_held_out_report = {q: tally(q, held_out_pairs[q]) for q in owner_questions}
+        checker_report = {q: tally(q, checker_pairs[q]) for q in checker_questions}
+        whole_card = (
+            _tally_question_agreement(
+                [(good, _whole_card_verdict(answers, thresholds)) for good, answers in held_out_cards],
+                counts_only=True,
+            )
+            if count_mode
+            else None
+        )
         all_rows = (
             list(owner_tuning_report.values())
             + list(owner_held_out_report.values())
             + list(checker_report.values())
         )
         any_row_reached_80 = any(
-            row["total"] > 0 and row["judged_share"] >= _JUDGED_RATE_THRESHOLD for row in all_rows
+            row["total"] > 0 and 5 * row["judged"] >= 4 * row["total"] for row in all_rows
         )
 
         report = {
@@ -1435,26 +1548,50 @@ def run_agreement_mode(
             "calls": judge_adapter.calls,
             "input_tokens": judge_adapter.input_tokens,
             "output_tokens": judge_adapter.output_tokens,
-            "seconds": round(judge_adapter.elapsed_seconds, 3),
             "owner_tuning": owner_tuning_report,
             "owner_held_out": owner_held_out_report,
             "checker": checker_report,
         }
+        if count_mode:
+            report["owner_thresholds"] = thresholds
+            report["owner_whole_card"] = whole_card
+        else:
+            report["seconds"] = round(judge_adapter.elapsed_seconds, 3)
         lines = [
             f"guess_eval_agreement rubric={rubric.version} judge={judge_model_used}:{judge_adapter.effort} "
             f"rodeo_commit={_PINNED_RODEO_ARCHIVE_COMMIT[:10] if rodeo_path is None else 'custom'} "
             f"max_calls={effective_max_calls} max_tokens={effective_max_tokens} "
             f"planned={cards_planned} attempted={cards_attempted} owner_cards={owner_judged_cards} "
             f"checker_cards={checker_judged_cards} judge_errors={judge_errors} calls={report['calls']} "
-            f"input_tokens={report['input_tokens']} output_tokens={report['output_tokens']} seconds={report['seconds']:.3f}"
+            f"input_tokens={report['input_tokens']} output_tokens={report['output_tokens']}"
         ]
+        if not count_mode:
+            lines[0] += f" seconds={report['seconds']:.3f}"
         for q in owner_questions:
+            if count_mode:
+                reason = _OWNER_DIAGNOSTIC_REASONS.get(q)
+                reason_text = f" reason={reason}" if reason else ""
+                line = thresholds.get(q)
+                line_text = "unavailable" if line is None else str(line)
+                lines.append(
+                    f"  owner[{q}] line={line_text}{reason_text} "
+                    f"tuning: {_fmt_agreement_counts(owner_tuning_report[q])} | "
+                    f"held_out: {_fmt_agreement_counts(owner_held_out_report[q])}"
+                )
+                continue
             lines.append(
                 f"  owner[{q}] tuning: {_fmt_agreement_cell(report['owner_tuning'][q])} | "
                 f"held_out: {_fmt_agreement_cell(report['owner_held_out'][q])}"
             )
+        if whole_card is not None:
+            lines.append(f"  owner[whole_card] held_out: {_fmt_agreement_counts(whole_card)}")
         for q in checker_questions:
-            lines.append(f"  checker[{q}]: {_fmt_agreement_cell(report['checker'][q])}")
+            row = checker_report[q]
+            if count_mode and 5 * row["judged"] < 4 * row["total"]:
+                reading = f"suppressed judged={row['judged']}/{row['total']}"
+            else:
+                reading = _fmt_agreement_counts(row) if count_mode else _fmt_agreement_cell(row)
+            lines.append(f"  checker[{q}]: {reading}")
         if stopped_which is not None:
             lines.append(f"stopped={stopped_which} judged={judged_done} of {cards_planned}")
             return 1, report, "\n".join(lines)

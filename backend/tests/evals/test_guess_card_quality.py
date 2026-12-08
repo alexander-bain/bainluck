@@ -12,6 +12,7 @@ from app.utils.guess_card_quality import (
     Answer,
     judge_written_card,
     load_judge_rubric,
+    uses_fan_count,
 )
 from app.utils.guess_card_quality_reports import (
     build_weekly_brief_payload,
@@ -114,8 +115,13 @@ class StandIn:
         index = len(self.calls)
         self.calls.append((prompt, payload))
         answers = {
-            key: {"yes": key != self.no.get(index), "reason": "A fixture judgment."}
-            for key in payload["questions"]
+            key: (
+                {"fan_count": 0 if key == self.no.get(index) else 100}
+                if uses_fan_count(question)
+                else {"yes": key != self.no.get(index)}
+            )
+            | {"reason": "A fixture judgment."}
+            for key, question in payload["questions"].items()
         }
         if index in self.abstain:
             answers[self.abstain[index]] = {
@@ -157,7 +163,7 @@ def test_scores_the_whole_set_with_card_words_and_dated_evidence(example_day):
     )
 
     assert result.percent == 100
-    assert result.rubric_version == "guess-card-quality/v3"
+    assert result.rubric_version == "guess-card-quality/v4"
     assert len(result.cards) == len(judge.calls) == 15
     assert all(card.passes(result.counted_questions) for card in result.cards)
     prompt, payload = judge.calls[0]
@@ -173,11 +179,15 @@ def test_scores_the_whole_set_with_card_words_and_dated_evidence(example_day):
     assert "fixture_provenance" not in payload["card"]
     assert set(result.cards[0].answers) == set(payload["questions"])
     assert all(
-        set(question) == {"id", "question", "definition", "refusal_reason"}
+        set(question)
+        == {"id", "question", "definition", "refusal_reason"}
+        | ({"answer_type"} if uses_fan_count(question) else set())
         for question in payload["questions"].values()
     )
     assert "statement_form" not in payload["questions"]
     assert len(payload["questions"]) == 12
+    assert result.cards[0].answers["familiar_subject"].fan_count == 100
+    assert "familiar_subject" not in result.pass_rates
     assert {
         "names_the_edition",
         "can_be_reasoned",
@@ -578,6 +588,10 @@ def test_reports_keep_answers_reasons_and_incomplete_sets(
     assert student[-1].startswith("guess_card_eval_set ")
     card_row = json.loads(student[0].split(" ", 1)[1])
     assert card_row["answers"]["keeps_the_guess"] == {"yes": False, "reason": reason}
+    assert card_row["answers"]["clear_on_one_read"] == {
+        "fan_count": 100,
+        "reason": "A fixture judgment.",
+    }
     assert (card_row["set_name"], card_row["day"], card_row["card_id"]) == (
         "student",
         DAY.isoformat(),
@@ -622,7 +636,24 @@ def test_reader_refuses_conflicting_reruns_and_bad_counts(example_day):
 
 
 @pytest.fixture
-def paired_nights(example_day):
+def binary_rubric():
+    rubric = load_judge_rubric()
+    return replace(
+        rubric,
+        version="guess-card-quality/v3",
+        questions={
+            key: {
+                field: value
+                for field, value in question.items()
+                if field != "answer_type"
+            }
+            for key, question in rubric.questions.items()
+        },
+    )
+
+
+@pytest.fixture
+def paired_nights(example_day, binary_rubric):
     calibration = {"facts_true_that_day": TRUSTED}
     lines = []
     for offset in range(3):
@@ -636,7 +667,12 @@ def paired_nights(example_day):
             ("student", student_no, "base"),
             ("student_candidate", candidate_no, "candidate"),
         ):
-            scored = score(example_day, StandIn(no=refusals), calibration=calibration)
+            scored = score(
+                example_day,
+                StandIn(no=refusals),
+                calibration=calibration,
+                rubric=binary_rubric,
+            )
             night = replace(scored, day=DAY + timedelta(days=offset))
             lines.extend(score_log_lines(name, night, brief_revision=revision))
     return read_set_reports(lines)
@@ -644,11 +680,12 @@ def paired_nights(example_day):
 
 def test_promotion_compares_the_fluctuating_question_over_all_three_nights(
     paired_nights,
+    binary_rubric,
 ):
     student, candidate = paired_nights[:2]
     key = "keeps_the_guess"
     assert student.pass_rates[key]["yes"] > candidate.pass_rates[key]["yes"]
-    assert should_promote_candidate(reversed(paired_nights))
+    assert should_promote_candidate(reversed(paired_nights), rubric=binary_rubric)
 
     last = paired_nights[-1]
     # One more giveaway would leave the counted score higher each night,
@@ -657,7 +694,7 @@ def test_promotion_compares_the_fluctuating_question_over_all_three_nights(
         key: {"yes": 14, "answered": 15, "percent": 100 * 14 / 15}
     }
     assert not should_promote_candidate(
-        [*paired_nights[:-1], replace(last, pass_rates=rates)]
+        [*paired_nights[:-1], replace(last, pass_rates=rates)], rubric=binary_rubric
     )
 
 
@@ -673,7 +710,9 @@ def test_promotion_compares_the_fluctuating_question_over_all_three_nights(
         "missing answer",
     ),
 )
-def test_promotion_requires_three_comparable_complete_nights(paired_nights, fault):
+def test_promotion_requires_three_comparable_complete_nights(
+    paired_nights, fault, binary_rubric
+):
     last = paired_nights[-1]
     if fault == "tie":
         paired_nights[-1] = replace(last, percent=paired_nights[-2].percent)
@@ -695,11 +734,11 @@ def test_promotion_requires_three_comparable_complete_nights(paired_nights, faul
         }
         paired_nights[-1] = replace(last, pass_rates=rates)
 
-    assert not should_promote_candidate(paired_nights)
+    assert not should_promote_candidate(paired_nights, rubric=binary_rubric)
 
 
 def test_weekly_prompt_has_only_the_weeks_student_failures(example_day, tmp_path):
-    failed = score(example_day, StandIn(no={0: "worth_guessing"}))
+    failed = score(example_day, StandIn(no={0: "keeps_the_guess"}))
     passed = score(example_day, StandIn())
     entry, markets = example_day
     without_first = {key: value for key, value in markets.items() if key != 1}
@@ -735,7 +774,7 @@ def test_weekly_prompt_has_only_the_weeks_student_failures(example_day, tmp_path
     (card,) = payload["failed_cards"]
     assert card["card"]["prompt"] == "Juniper wins the cup"
     assert card["card_id"] == "made-up-1"
-    assert card["judge_reasons"] == {"worth_guessing": "A fixture judgment."}
+    assert card["judge_reasons"] == {"keeps_the_guess": "A fixture judgment."}
 
 
 @pytest.fixture

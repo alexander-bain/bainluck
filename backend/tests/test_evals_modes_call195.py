@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 import json
 from pathlib import Path
@@ -24,6 +25,7 @@ from app.services.llm_request import (
     complete_chat_detailed,
     set_ledger,
 )
+from app.utils.guess_card_quality import uses_fan_count
 from app.utils.guess_daily_writer import write_guess_daily_day
 from tests.test_guess_daily_writer_14482 import (
     _market_details_for_sample,
@@ -43,6 +45,20 @@ def _isolated_ledger():
     set_ledger(MemoryBudgetLedger())
     yield
     set_ledger(None)
+
+
+@pytest.fixture
+def binary_agreement(monkeypatch):
+    rubric = runner.load_judge_rubric()
+    binary = replace(
+        rubric,
+        version="guess-card-quality/v3",
+        questions={
+            key: {field: value for field, value in question.items() if field != "answer_type"}
+            for key, question in rubric.questions.items()
+        },
+    )
+    monkeypatch.setattr(runner, "load_judge_rubric", lambda: binary)
 
 
 async def test_call188_advisor_iterations_cost_and_tool_result_captured():
@@ -162,7 +178,7 @@ async def test_call188_advisor_iterations_cost_and_tool_result_captured():
     assert "Write advice for easy: name the edition." in notes_txt
 
 
-def test_agreement_mode_splits_0_9_tuning_a_f_held_out_and_fails_closed(tmp_path, monkeypatch):
+def test_agreement_mode_splits_0_9_tuning_a_f_held_out_and_fails_closed(tmp_path, monkeypatch, binary_agreement):
     monkeypatch.delenv(runner.EVALS_ANTHROPIC_API_KEY_ENV, raising=False)
     rc_missing, _, _ = runner.run_agreement_mode()
     assert rc_missing == 1
@@ -267,7 +283,7 @@ def test_agreement_mode_splits_0_9_tuning_a_f_held_out_and_fails_closed(tmp_path
     assert report["checker"]["familiar_subject"]["agreed_pass"] == 1
 
 
-def test_agreement_mode_builder_b_inputs_good_vs_meh_checker_labels_and_pinned_rodeo(tmp_path):
+def test_agreement_mode_builder_b_inputs_good_vs_meh_checker_labels_and_pinned_rodeo(tmp_path, binary_agreement):
     archived, by_day_id = runner._load_archived_card_indexes({})
     # Pinned commit 39812bdd18 rodeoBank.ts cards are indexed without needing working-tree rodeoPath.
     assert any(rec.get("day") == "rodeo" for rec in archived.values())
@@ -408,7 +424,11 @@ def test_levels_mode_runs_five_levels_without_db_or_cost(monkeypatch):
             ]
             blocks = [SimpleNamespace(type="text", text=json.dumps({"verdicts": verdicts}))]
         elif "questions" in up:
-            ans = {q: {"yes": True, "reason": "Clean card"} for q in up["questions"]}
+            ans = {
+                q: ({"fan_count": 100} if uses_fan_count(question) else {"yes": True})
+                | {"reason": "Clean card"}
+                for q, question in up["questions"].items()
+            }
             blocks = [SimpleNamespace(type="text", text=json.dumps(ans))]
         elif up.get("stage") == "choose":
             blocks = []
@@ -494,7 +514,7 @@ def test_advisor_pre_call_hold_refuses_when_budget_covers_executor_only():
     assert called == []
 
 
-def test_agreement_mode_counts_judge_errors_apart_and_fails_over_ten_percent(tmp_path):
+def test_agreement_mode_counts_judge_errors_apart_and_fails_over_ten_percent(tmp_path, binary_agreement):
     ratings_file = tmp_path / "r.json"
     ratings_file.write_text(
         json.dumps(
@@ -689,7 +709,7 @@ def test_eval_run_ledger_overrides_ambient_env_stops_and_restores(monkeypatch):
     assert os.environ[llm_request.CARD_WRITER_BUDGET_ENV] == "9999.0"
 
 
-def test_agreement_dynamic_sizing_stops_fail_closed_and_preflight_checks(tmp_path):
+def test_agreement_dynamic_sizing_stops_fail_closed_and_preflight_checks(tmp_path, binary_agreement):
     ratings_file = tmp_path / "r2.json"
     rows_data = [
         {
