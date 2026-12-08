@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthContext } from "@/components/AuthProvider";
-import { searchTeamsByLocation, searchTeams, submitOnboarding, fetchUserPreferences } from "@/lib/api";
+import { searchTeamsByLocation, searchTeams, submitOnboarding, fetchUserPreferences, addFavorite, removeFavorite } from "@/lib/api";
 import { SPORT_CATEGORIES, getLeagueDisplay, getEmojiForLeague } from "@/lib/sportCategories";
 import type { TeamSearchResult, OnboardingSubmission, UserFavoriteItem } from "@/lib/types";
 import { usePageTracking, useScrollDepth, useEngagementTime, useAnalytics } from "@/hooks";
@@ -354,7 +354,6 @@ export default function OnboardingPage() {
   const addFollowTeam = (team: TeamSearchResult) => {
     if (followTeams.some((t) => t.id === team.id)) return;
 
-    followNote.trigger();
     setFollowTeams((prev) => [
       ...prev,
       {
@@ -367,10 +366,31 @@ export default function OnboardingPage() {
     ]);
     setFollowQuery("");
     setFollowResults([]);
+
+    void Promise.resolve(
+      typeof addFavorite === "function"
+        ? addFavorite(team.id, "follow")
+        : undefined,
+    )
+      .then(() => {
+        followNote.trigger();
+      })
+      .catch(() => {
+        setFollowTeams((prev) => prev.filter((t) => t.id !== team.id));
+      });
   };
 
   const removeFollowTeam = (teamId: number) => {
+    const removed = followTeams.find((t) => t.id === teamId);
     setFollowTeams((prev) => prev.filter((t) => t.id !== teamId));
+    if (typeof removeFavorite !== "function") return;
+    void Promise.resolve(removeFavorite(teamId, "follow")).catch(() => {
+      if (removed) {
+        setFollowTeams((prev) =>
+          prev.some((t) => t.id === removed.id) ? prev : [...prev, removed],
+        );
+      }
+    });
   };
 
   // =========================================================================
