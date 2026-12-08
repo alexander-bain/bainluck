@@ -64,7 +64,7 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
 
     /// Proposed Strip 7 morning notification copy (zero ruled words).
     nonisolated static func notificationContent(streak: Int) -> (title: String, body: String) {
-        let title = "Today's 15 cards are ready"
+        let title = "Oddly Fun is ready"
         let body = streak > 0
             ? "Keep your \(streak)-day streak going."
             : "See what the world thinks today."

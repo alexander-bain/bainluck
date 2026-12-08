@@ -84,6 +84,7 @@ struct ChecklistThumbnail364A: View {
 struct FirstRunChecklistView364A: View {
     let content: FirstRunChecklistContent364A
     @Binding var state: FirstRunChecklistState364A
+    var entryPoint: String = "first_launch"
     var onSkipOrFinish: () -> Void = {}
     var onOpenRow: (FirstRunChecklistRowID364A) -> Void = { _ in }
 
@@ -159,6 +160,14 @@ struct FirstRunChecklistView364A: View {
         .scrollBounceBehavior(.basedOnSize)
     }
 
+    private var isOpenedFromPreferences: Bool {
+        entryPoint == "preferences" || entryPoint == "settings"
+    }
+
+    private var showsTopBarExitButton: Bool {
+        isOpenedFromPreferences || state.completedCount < state.totalCount
+    }
+
     private var topBar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
@@ -173,7 +182,7 @@ struct FirstRunChecklistView364A: View {
                     brandWordmark
                         .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 6)
-                    if state.completedCount < state.totalCount {
+                    if showsTopBarExitButton {
                         skipButton
                     }
                 }
@@ -196,7 +205,7 @@ struct FirstRunChecklistView364A: View {
                 if state.completedCount > 0 {
                     progressBadgeView
                 }
-                if state.completedCount < state.totalCount {
+                if showsTopBarExitButton {
                     skipButton
                 }
             }
@@ -218,7 +227,7 @@ struct FirstRunChecklistView364A: View {
         if state.completedCount > 0 {
             progressBadgeView
         }
-        if state.completedCount < state.totalCount {
+        if showsTopBarExitButton {
             skipButton
         }
     }
@@ -235,17 +244,19 @@ struct FirstRunChecklistView364A: View {
     }
 
     private var skipButton: some View {
-        Button("Skip", action: onSkipOrFinish)
+        let title = isOpenedFromPreferences ? "Done" : "Skip"
+        let identifier = isOpenedFromPreferences ? "checklist364A.doneButton" : "checklist364A.skipButton"
+        return Button(title, action: onSkipOrFinish)
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(DS.textSecondaryReadable)
+            .foregroundStyle(isOpenedFromPreferences ? DS.blueReadable : DS.textSecondaryReadable)
             .padding(.horizontal, 14)
             .frame(minHeight: 34)
             .background(DS.cardBg, in: Capsule())
             .overlay(Capsule().stroke(DS.border, lineWidth: 1))
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("Skip")
-            .accessibilityIdentifier("checklist364A.skipButton")
+            .accessibilityLabel(title)
+            .accessibilityIdentifier(identifier)
     }
 
     private var headerBlock: some View {
@@ -273,7 +284,7 @@ struct FirstRunChecklistView364A: View {
         let syncPreview = FirstRunChecklistRowPreview364A(
             subtitle: syncLit ? "Sign in to sync across devices" : "Follow something first",
             percentText: nil,
-            imageUrl: syncLit ? (content.followRowPreview?.imageUrl ?? content.setsRowPreview?.imageUrl) : nil,
+            imageUrl: nil,
             sfSymbol: "laptopcomputer.and.iphone",
             accentHex: "#005CC2"
         )
@@ -482,10 +493,13 @@ struct FirstRunChecklistView364A: View {
     }
 
     private var doneFooter: some View {
-        VStack(spacing: 0) {
+        let buttonText = isOpenedFromPreferences ? "Back to Preferences" : "Go to Discover \u{2192}"
+        let accessLabel = isOpenedFromPreferences ? "Back to Preferences" : "Go to Discover"
+        let accessId = isOpenedFromPreferences ? "checklist364A.backToPreferencesButton" : "checklist364A.goToDiscoverButton"
+        return VStack(spacing: 0) {
             Divider()
             Button(action: onSkipOrFinish) {
-                Text("Go to Discover \u{2192}")
+                Text(buttonText)
                     .font(.headline)
                     .foregroundStyle(solidButtonForeground)
                     .multilineTextAlignment(.center)
@@ -496,8 +510,8 @@ struct FirstRunChecklistView364A: View {
                     .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Go to Discover")
-            .accessibilityIdentifier("checklist364A.goToDiscoverButton")
+            .accessibilityLabel(accessLabel)
+            .accessibilityIdentifier(accessId)
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             .checklistReadableColumn364A(alignment: .center, maxWidth: columnMaxWidth)
@@ -936,41 +950,13 @@ struct FirstRunFollowStepView364A: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Teams, cities, schools, or just type what you like \u{2014} everything you follow lives in My Stuff.")
+                    Text("Teams, cities, schools, or just type what you like. Everything you follow lives in My Stuff.")
                         .font(.subheadline)
                         .foregroundStyle(DS.textSecondaryReadable)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if !picturedPickedItems.isEmpty {
-                        FirstRunPickedChipFlow212A(spacing: 8) {
-                            ForEach(picturedPickedItems) { picked in
-                                Button {
-                                    vm.toggleSuggestion(picked, followManager: followManager)
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        ChecklistThumbnail364A(
-                                            urlString: picked.logoUrl,
-                                            sfSymbol: FirstRunCard212A.sfSymbol(forCategory: picked.affinityCategory ?? picked.sportOrCategoryLabel, isSports: picked.sportKey != nil),
-                                            accentHex: picked.primaryColorHex ?? "#005CC2",
-                                            size: 20
-                                        )
-                                        Text(picked.chipDisplayText)
-                                            .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(solidButtonForeground)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        Image(systemName: "xmark")
-                                            .font(.caption2.weight(.bold))
-                                            .foregroundStyle(solidButtonForeground.opacity(0.8))
-                                            .accessibilityHidden(true)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(DS.textPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Remove \(picked.chipDisplayText)")
-                            }
-                        }
+                    if trimmedQuery.isEmpty && !picturedPickedItems.isEmpty {
+                        pickedChipsSection
                     }
 
                     HStack(spacing: 8) {
@@ -1148,6 +1134,53 @@ struct FirstRunFollowStepView364A: View {
                         }
                         .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+
+                        if vm.searchPartiallyFailed {
+                            Group {
+                                if dynamicTypeSize.isAccessibilitySize {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Text("Couldn't load all results.")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DS.textPrimary)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Button("Try again") {
+                                            Task { await vm.performTypeahead(query: vm.searchQuery) }
+                                        }
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DS.blueReadable)
+                                        .frame(minHeight: 44, alignment: .leading)
+                                        .buttonStyle(.plain)
+                                    }
+                                } else {
+                                    HStack(spacing: 12) {
+                                        Text("Couldn't load all results.")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DS.textPrimary)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 8)
+                                        Button("Try again") {
+                                            Task { await vm.performTypeahead(query: vm.searchQuery) }
+                                        }
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DS.blueReadable)
+                                        .frame(minHeight: 44)
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+                            .accessibilityIdentifier("checklist364A.follow.partialFailedState")
+                            .noteReviewPromptTrouble12304()
+                        }
+                    }
+
+                    if !trimmedQuery.isEmpty && !picturedPickedItems.isEmpty {
+                        pickedChipsSection
                     }
                 }
                 .padding(16)
@@ -1175,6 +1208,41 @@ struct FirstRunFollowStepView364A: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
+    }
+
+    private var pickedChipsSection: some View {
+        FirstRunPickedChipFlow212A(spacing: 8) {
+            ForEach(picturedPickedItems) { picked in
+                Button {
+                    vm.toggleSuggestion(picked, followManager: followManager)
+                } label: {
+                    HStack(spacing: 6) {
+                        ChecklistThumbnail364A(
+                            urlString: picked.logoUrl,
+                            sfSymbol: FirstRunCard212A.sfSymbol(
+                                forCategory: picked.affinityCategory ?? picked.sportOrCategoryLabel,
+                                isSports: picked.sportKey != nil
+                            ),
+                            accentHex: picked.primaryColorHex ?? "#005CC2",
+                            size: 20
+                        )
+                        Text(picked.chipDisplayText)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(solidButtonForeground)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(solidButtonForeground.opacity(0.8))
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(DS.textPrimary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(picked.chipDisplayText)")
+            }
+        }
     }
 
     @ViewBuilder

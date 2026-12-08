@@ -24,6 +24,8 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         static let localAnswersData = "bl_12619_local_answers_json"
         static let betCheckAnswered = "bl_12619_bet_check_answered"
         static let playedDaysHistoryPT = "bl_12619_played_days_pt"
+        static let backTomorrowDayPT = "bl_12619_back_tomorrow_day_pt"
+        static let backTomorrowChoice = "bl_12619_back_tomorrow_choice"
     }
 
     typealias PayloadSender = @Sendable (
@@ -106,6 +108,30 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         }
         return defaults.string(forKey: StorageKey.localAnswersDayPT) == dayPT
             && defaults.data(forKey: StorageKey.localAnswersData) != nil
+    }
+
+    /// True once this device has finished or recorded playing at least one Daily game (`Call 214`).
+    func hasFinishedAnyGame() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if let history = defaults.stringArray(forKey: StorageKey.playedDaysHistoryPT),
+           history.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            return true
+        }
+        if let localDay = defaults.string(forKey: StorageKey.localAnswersDayPT),
+           !localDay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           defaults.data(forKey: StorageKey.localAnswersData) != nil {
+            return true
+        }
+        if let playedToday = defaults.string(forKey: StorageKey.playedTodayDayPT),
+           !playedToday.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        if let firstDay = defaults.string(forKey: StorageKey.firstPlayedDayPT),
+           !firstDay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return false
     }
 
     /// Stored first-played Pacific calendar day (`YYYY-MM-DD`), if any.
@@ -203,6 +229,22 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         lock.unlock()
     }
 
+    func saveBackTomorrowChoice(_ choice: DailyGameBackTomorrowChoice12619, for dayPT: String) {
+        lock.lock()
+        defaults.set(dayPT, forKey: StorageKey.backTomorrowDayPT)
+        defaults.set(choice.rawValue, forKey: StorageKey.backTomorrowChoice)
+        lock.unlock()
+    }
+
+    func loadBackTomorrowChoice(for dayPT: String) -> DailyGameBackTomorrowChoice12619? {
+        lock.lock()
+        let storedDay = defaults.string(forKey: StorageKey.backTomorrowDayPT)
+        let raw = defaults.string(forKey: StorageKey.backTomorrowChoice)
+        lock.unlock()
+        guard storedDay == dayPT, let raw else { return nil }
+        return DailyGameBackTomorrowChoice12619(rawValue: raw)
+    }
+
     /// Current consecutive Pacific-day streak ending today (`referenceDayPT`) or still active from yesterday.
     func currentStreak(on referenceDayPT: String = DailyGameBadge625A.pacificDayString()) -> Int {
         lock.lock()
@@ -269,6 +311,8 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         defaults.removeObject(forKey: StorageKey.localAnswersData)
         defaults.removeObject(forKey: StorageKey.betCheckAnswered)
         defaults.removeObject(forKey: StorageKey.playedDaysHistoryPT)
+        defaults.removeObject(forKey: StorageKey.backTomorrowDayPT)
+        defaults.removeObject(forKey: StorageKey.backTomorrowChoice)
         lock.unlock()
     }
 }

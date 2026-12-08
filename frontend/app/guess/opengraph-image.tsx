@@ -9,7 +9,7 @@ import { fetchPackForMetadata, pickPreviewSubjects } from "@/lib/guess/sharePrev
 import { unfurlImageOptions } from "@/lib/unfurlImageCache";
 
 export const runtime = "edge";
-export const alt = "Guess the Chance — 15 cards on Bain Luck. No betting.";
+export const alt = "Oddly Fun: 15 cards on Bain Luck. No betting.";
 export const size = { width: GUESS_IMAGE_WIDTH, height: GUESS_IMAGE_HEIGHT };
 export const contentType = "image/png";
 

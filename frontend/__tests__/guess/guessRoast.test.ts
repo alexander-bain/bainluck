@@ -331,4 +331,22 @@ describe("/guess — playing alone, and the lines about the whole table", () => 
       "Ann matched the world to the point. Check Ann for notes.",
     );
   });
+
+  it("fails closed to null on unknown tokens, unmatched braces, or empty output (#14809)", () => {
+    expect(fillLine("{n} missed {unknown}.", ["Ann"], { g: 80 })).toBeNull();
+    expect(fillLine("{n} missed {g", ["Ann"], { g: 80 })).toBeNull();
+    expect(fillLine("{n} missed g}", ["Ann"], { g: 80 })).toBeNull();
+    expect(fillLine("{n} missed {}", ["Ann"], { g: 80 })).toBeNull();
+    expect(fillLine("   ", ["Ann"])).toBeNull();
+
+    const brokenCard: ChanceCard = { ...mid, roastHigh: "{n} said {g} — {missing}" };
+    const brokenPack: GamePack = { ...pack, cards: pack.cards.map((c, i) => (i === MID ? brokenCard : c)) };
+    const far = person("Ann", { [MID]: mid.answer + 30 }, brokenPack);
+    expect(roastFor(brokenPack, MID, [far], null, false)).toBeNull();
+
+    const strayBraceCard: ChanceCard = { ...mid, roastLow: "{n} went too low {g" };
+    const strayPack: GamePack = { ...pack, cards: pack.cards.map((c, i) => (i === MID ? strayBraceCard : c)) };
+    const lowPlayer = person("Ann", { [MID]: mid.answer - 30 }, strayPack);
+    expect(roastFor(strayPack, MID, [lowPlayer], null, false)).toBeNull();
+  });
 });

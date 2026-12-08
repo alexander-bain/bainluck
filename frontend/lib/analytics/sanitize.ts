@@ -123,6 +123,14 @@ const EVENT_NAME_REGISTRY: Record<AnalyticsEventName, true> = {
   guess_board_open: true,
   guess_link_share: true,
   guess_daily_prompt: true,
+  guess_start_door_tap: true,
+  guess_sign_in_gate_shown: true,
+  guess_sign_in_gate_tap: true,
+  guess_rodeo_card_lock: true,
+  guess_rodeo_run_end: true,
+  guess_rodeo_start_over: true,
+  guess_showdown_start: true,
+  guess_showdown_finish: true,
 };
 
 /**
@@ -378,6 +386,17 @@ export const ALLOWED_PARAM_KEYS: ReadonlySet<string> = new Set<string>([
   'share_surface',
   'prompt_topic',
   'prompt_answer',
+  // Unlisted /guess/start, /guess/rodeo, /guess/showdown (#14919, #14984) — zero typed text.
+  'door',
+  'game',
+  'played_today',
+  'topic',
+  'miss',
+  'is_safe',
+  'run_length',
+  'cards_played',
+  'handicap',
+  'pure_luck_won',
 ]);
 
 /**

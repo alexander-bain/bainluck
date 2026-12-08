@@ -157,6 +157,11 @@ EVENT_CHILD_DISPOSITIONS: dict[str, Disposition] = {
     # step not authorised by "go 2927", and `substance_tables()` is evaluated
     # against rows that do not exist yet.
     "event_participants": "SUBSTANCE",
+    # Added 2026-12-06 (#14919, guess_rodeo_card_kinds_14919) when `guess_rodeo_cards`
+    # gained a nullable `event_id` FK (`ON DELETE CASCADE`) for Tonight's Games cards.
+    # Treated as SUBSTANCE so an event backing a curated Rodeo card is withheld rather
+    # than silently cascaded away during duplicate cleanup.
+    "guess_rodeo_cards": "SUBSTANCE",
 }
 
 #: Polymorphic references with no database FK. Not derivable — enumerated, and the
@@ -184,6 +189,9 @@ CASCADING_CHILD_TABLES: frozenset[str] = frozenset(
         # and nowhere else, so a deletion that removed it without saying so is
         # precisely the unreviewed effect this set exists to prevent.
         "event_participants",
+        # `ON DELETE CASCADE` in `guess_rodeo_card_kinds_14919` (#14919). Named here for
+        # R4's silent half so any parent deletion names curated Rodeo cards it touches.
+        "guess_rodeo_cards",
     }
 )
 

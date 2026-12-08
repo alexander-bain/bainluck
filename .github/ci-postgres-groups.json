@@ -14,7 +14,10 @@
     "Matchup last-meeting typeahead contract (real Postgres)",
     "Search settled-recency contract (real Postgres)",
     "Search split-terms sink (real Postgres)",
-    "Search club-schedule date order (real Postgres)",
+    "Search club-schedule date order (real Postgres)"
+  ],
+  "shared-2": [
+    "#10717 shared 2 \u2014 provision pg_trgm on the fresh database",
     "Search finished games newest-day first over the card leader (real Postgres)",
     "Search today's final right behind the next game (real Postgres)",
     "mnf / monday night football finds Monday night's NFL game (real Postgres)",
@@ -186,6 +189,9 @@
     "#10661 a held Kalshi game no longer holds the games after it (real Postgres)",
     "#10090 a live quote is written beside a slow non-live transaction (real Postgres)",
     "#10090 a live game's prop publishes while an unrelated future is locked (real Postgres)",
+    "#14829 skipped-lock sibling rerank tracking and quiet-book convergence (real Postgres)",
+    "#14977 Rodeo bank refresh and served load eager-load sport (real Postgres)",
+    "#676 scheduled Daily overrides writer/fallback edition when empty (real Postgres)",
     "#4079 numeric movement acceptance \u2014 provision the disposable database",
     "#4079 the served movement NUMBERS are dated or unavailable (real Postgres)",
     "#7284 chart-route real-session guard \u2014 provision the disposable database",
@@ -195,7 +201,9 @@
     "#8000 supported venue history survives display selection",
     "#7547 the phone's selected range keeps the venue's genuine turns",
     "#7548 trade-print refusal \u2014 provision the disposable Postgres + Redis",
-    "#7548 a ~$45 trade print is not a championship probability",
+    "#7548 a ~$45 trade print is not a championship probability"
+  ],
+  "isolated-2": [
     "#7594 canonical ownership \u2014 provision the disposable database",
     "#7594 the take-back cannot empty a fixture, and the beat takes back the twin (real Postgres)",
     "#7617 delay contract \u2014 provision the disposable database",
@@ -248,7 +256,9 @@
     "#14164 exact-copy futures snapshot dedup (real Postgres)",
     "#14002 Order #3 futures_chart_cache equivalence, guards and ceilings (real Postgres)",
     "#14324 search trending entities resolver uses indexed SQL (real Postgres)",
-    "#14564 nightly return forecast and morning grade survive missing optional tables (real Postgres)"
+    "#14564 nightly return forecast and morning grade survive missing optional tables (real Postgres)",
+    "#14919 Rodeo 30-day history and reveal chart loader (real Postgres)",
+    "#15024 signed-in game sync idempotency, Rule 2 carry-in, and isolation (real Postgres)"
   ],
   "shared-suffix": [
     "#10024 'dodgers world series' reaches the World Series board, not No results (real Postgres)",
@@ -321,6 +331,11 @@
     "#10090 a held PM quote returning to its stored price is published, held or just released (real Postgres)",
     "#10090 a brief hold on a PM prop or standalone price never costs a whole retry period (real Postgres)",
     "#10090 a lock-held KALSHI price row stamps the received quote; a restart cannot undo it (real Postgres)",
+    "#12252 shared tail 2 \u2014 upload this attempt's 55-A retries for the flake sentinel"
+  ],
+  "shared-tail-3": [
+    "#55-A shared tail 3 \u2014 provision the pinned retry-once plugin",
+    "#10703 shared tail 3 \u2014 provision pg_trgm on the fresh database",
     "#1927 a negative rank term never excludes, at the route (real Postgres)",
     "#1927 swipes rank and never hide a sport, at the route (real Postgres)",
     "#6919 a settled book closes the market row, both key spaces (real Postgres)",
@@ -338,6 +353,6 @@
     "'oscars' lists no fighter named Oscar as a game, on the page or the dropdown (real Postgres)",
     "#9897 'chicago' puts Sunday's Bears game with the week's games (real Postgres)",
     "#9940 'new york' leads with this week's games, not the city-twice ones (real Postgres)",
-    "#12252 shared tail 2 \u2014 upload this attempt's 55-A retries for the flake sentinel"
+    "#12252 shared tail 3 \u2014 upload this attempt's 55-A retries for the flake sentinel"
   ]
 }

@@ -11,7 +11,8 @@ jest.mock("@/hooks", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
-import GuessPage from "@/app/guess/page";
+import GuessPage from "@/app/guess/GuessPageClient";
+import { ALL_COPY_BANS, findBannedCopy } from "@/lib/copyBans";
 import {
   cleanDailyNickname,
   formatOrdinal,
@@ -63,7 +64,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
 
   beforeEach(() => {
     window.localStorage.clear();
-    window.history.replaceState(null, "", "/guess");
+    window.history.replaceState(null, "", "/guess?mode=together");
     window.scrollTo = jest.fn();
     host = document.createElement("div");
     document.body.appendChild(host);
@@ -147,7 +148,11 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
 
     const input = host.querySelector('[data-testid="name-input"]') as HTMLInputElement;
     const notice = host.querySelector('[data-testid="name-board-notice"]');
-    expect(notice?.textContent).toContain("public board");
+    expect(notice?.textContent).toBe(
+      "A nickname is fine. Add more names to pass one phone around.",
+    );
+    expect(notice?.textContent).not.toContain("No name needed.");
+    expect(notice?.textContent).not.toContain("Add one to be on");
     expect(notice?.textContent).not.toContain("30 days");
     expect(notice?.textContent).toContain("nickname is fine");
 
@@ -182,6 +187,46 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
 
     const banner = host.querySelector('[data-testid="fallback-edition-banner"]');
     expect(banner?.textContent).toContain("No new cards today. Here is the latest set.");
+  });
+
+  it("shows a failed card read under the site header and lets the player retry", async () => {
+    jest.useFakeTimers();
+    const fetchPack = jest.fn()
+      .mockImplementationOnce((_url: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("Read aborted")), { once: true });
+        }),
+      )
+      .mockResolvedValue(mockJsonResponse(200, {
+        day: DAILY_PACK.id,
+        today_day: DAILY_PACK.id,
+        is_today: true,
+        edition_code: DAILY_PACK.code,
+        pack: DAILY_PACK,
+      }));
+    globalThis.fetch = fetchPack;
+
+    try {
+      await act(async () => {
+        root?.render(<><header>Bain Luck</header><GuessPage /></>);
+      });
+      expect(host.querySelector('[data-testid="edition-loading"]')).not.toBeNull();
+
+      await act(async () => { await jest.advanceTimersByTimeAsync(8000); });
+      expect(host.querySelector("header")?.textContent).toBe("Bain Luck");
+      const notice = host.querySelector('[data-testid="fallback-edition-banner"]');
+      expect(notice?.textContent).toContain("We couldn't load today's cards.");
+      expect(findBannedCopy(notice?.textContent ?? "", ALL_COPY_BANS)).toEqual([]);
+      const retry = notice?.querySelector("button");
+      expect(retry?.textContent).toBe("Try live cards again");
+
+      await act(async () => { retry?.click(); });
+      expect(fetchPack.mock.calls.filter(([url]) => String(url).includes("/api/guess/today"))).toHaveLength(2);
+      expect(host.querySelector('[data-testid="fallback-edition-banner"]')).toBeNull();
+      expect(host.querySelector('[data-testid="name-input"]')).not.toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("shows permanent missing-day copy without '30 days' when ?day= returns 404", async () => {

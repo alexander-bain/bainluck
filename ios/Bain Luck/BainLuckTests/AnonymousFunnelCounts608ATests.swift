@@ -35,6 +35,9 @@ final class AnonymousFunnelCounts608ATests: XCTestCase {
             "invite_sent",
             "opened_next_day",
             "opened_within_week",
+            "d1_back_yes",
+            "d1_back_maybe",
+            "d1_back_no",
         ]
         XCTAssertEqual(Set(AnonymousFunnelStep608A.allCases.map(\.rawValue)), expected)
         XCTAssertEqual(AnonymousFunnelCounts608A.appDoor, "S")
@@ -42,6 +45,34 @@ final class AnonymousFunnelCounts608ATests: XCTestCase {
             AnonymousFunnelCounts608A.endpointURL.absoluteString,
             "https://api.bainluck.com/api/funnel/count"
         )
+
+        let fixedNow = ISO8601DateFormatter().date(from: "2026-12-05T18:00:00Z")!
+        for (choice, expectedRaw) in [
+            (DailyGameBackTomorrowChoice12619.yes, "d1_back_yes"),
+            (.maybe, "d1_back_maybe"),
+            (.no, "d1_back_no"),
+        ] {
+            let defaultsSuite = "BackTomorrowStep.\(UUID().uuidString)"
+            let d = UserDefaults(suiteName: defaultsSuite)!
+            d.removePersistentDomain(forName: defaultsSuite)
+            defer { d.removePersistentDomain(forName: defaultsSuite) }
+            var seenSteps: [String] = []
+            let svc = AnonymousFunnelCounts608A(
+                defaults: d,
+                now: { fixedNow },
+                appVersionProvider: { "1.1.0" },
+                deliveryAllowed: { true },
+                sender: { body, _, completion in
+                    if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                       let step = obj["step"] as? String {
+                        seenSteps.append(step)
+                    }
+                    completion(true)
+                }
+            )
+            svc.recordBackTomorrowChoice(choice)
+            XCTAssertEqual(seenSteps, [expectedRaw])
+        }
     }
 
     func testSingleAndBatchedPayloadsCarryOnlyClosedAllowedKeysAndNeverForbiddenFields() throws {

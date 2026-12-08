@@ -12,16 +12,21 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
     }
 
     @Published private(set) var state: LoadState = .idle
+    @Published private(set) var isRefreshing: Bool = false
+    @Published private(set) var lastRefreshedAt: Date?
+    @Published private(set) var refreshError: String?
     @Published private(set) var isSubmitting: Bool = false
     @Published private(set) var submissionError: String?
     @Published private(set) var lastSubmitWasNameRefusal: Bool = false
 
     private let loader: @Sendable (String, String?) async throws -> DailyGameGroupBoardResponse12619
     private let submitter: @Sendable (String, DailyGameGroupEntrySubmission12619) async throws -> DailyGameGroupBoardResponse12619
+    private let nowProvider: @Sendable () -> Date
 
     init(
         loader: (@Sendable (String, String?) async throws -> DailyGameGroupBoardResponse12619)? = nil,
-        submitter: (@Sendable (String, DailyGameGroupEntrySubmission12619) async throws -> DailyGameGroupBoardResponse12619)? = nil
+        submitter: (@Sendable (String, DailyGameGroupEntrySubmission12619) async throws -> DailyGameGroupBoardResponse12619)? = nil,
+        nowProvider: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.loader = loader ?? { groupCode, day in
             try await APIClient.shared.fetchDailyGameGroupBoard12619(groupCode: groupCode, day: day)
@@ -29,6 +34,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         self.submitter = submitter ?? { groupCode, submission in
             try await APIClient.shared.submitDailyGameGroupEntry12619(groupCode: groupCode, submission: submission)
         }
+        self.nowProvider = nowProvider
     }
 
     var rankedRows: [DailyGameGroupBoardLogic12619.RankedRow] {
@@ -43,20 +49,28 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             state = .failed("That group link looks invalid.")
             return
         }
+        refreshError = nil
         let hasExistingBoardForGroup: Bool = {
             if case .loaded(let existing) = state, existing.groupCode == groupCode {
                 return true
             }
             return false
         }()
-        if !hasExistingBoardForGroup {
+        if hasExistingBoardForGroup {
+            isRefreshing = true
+        } else {
             state = .loading
         }
+        defer { isRefreshing = false }
         do {
             let board = try await loader(groupCode, day)
             state = .loaded(board)
+            lastRefreshedAt = nowProvider()
+            refreshError = nil
         } catch {
-            if !hasExistingBoardForGroup {
+            if hasExistingBoardForGroup {
+                refreshError = "Could not refresh the board right now."
+            } else {
                 state = .failed("Could not load this group's board right now.")
             }
         }
@@ -135,6 +149,7 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         store.saveKeptGroupCode(groupCode)
         if store.hasSubmitted(groupCode: groupCode, dayPT: dayPT) {
             store.saveBoardName(cleanedName)
+            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT, nickname: cleanedName)
             submissionError = nil
             return (true, false)
         }
@@ -149,13 +164,77 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         )
         if ok {
             store.saveBoardName(cleanedName)
-            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT)
+            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT, nickname: cleanedName)
             return (true, false)
         }
         if !lastSubmitWasNameRefusal {
             store.saveBoardName(cleanedName)
         }
         return (false, lastSubmitWasNameRefusal)
+    }
+
+    /// Automatically posts today's finished Daily score with no user tap (`#15024` promise 2).
+    /// Call 186: resolves ONLY `explicit boardName -> stable device "Player XXXX"` (never an
+    /// unconfirmed account given name) and retries once with a fresh `"Player XXXX"` on a `409`.
+    @discardableResult
+    func autoAddFinishedScore(
+        dayPT: String,
+        answers: [Int],
+        stepTimes: [Int],
+        incomingGroupCode: String?,
+        store: DailyGameGroupStore12619,
+        codeGenerator: () -> String = DailyGameGroupBoardLogic12619.generateGroupCode,
+        playerNumberGenerator: () -> Int = { Int.random(in: 1000...9999) }
+    ) async -> (groupCode: String, nickname: String, posted: Bool) {
+        if let incomingGroupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(incomingGroupCode) {
+            store.saveKeptGroupCode(incomingGroupCode)
+        }
+        let code = (incomingGroupCode.flatMap { DailyGameGroupBoardLogic12619.isValidGroupCode($0) ? $0 : nil })
+            ?? store.ensureKeptGroupCode(generator: codeGenerator)
+
+        if store.hasSubmitted(groupCode: code, dayPT: dayPT) {
+            let existingNickname = store.submittedNickname(groupCode: code, dayPT: dayPT)
+                ?? store.effectiveBoardName(generator: playerNumberGenerator)
+            if case .idle = state {
+                await load(groupCode: code, day: dayPT)
+            } else if case .loaded(let loaded) = state, loaded.groupCode != code {
+                await load(groupCode: code, day: dayPT)
+            }
+            return (code, existingNickname, true)
+        }
+
+        let usingGeneratedDefault = (store.boardName == nil)
+        var nickname = store.effectiveBoardName(generator: playerNumberGenerator)
+
+        var ok = await submit(
+            groupCode: code,
+            submission: DailyGameGroupEntrySubmission12619(
+                day: dayPT,
+                nickname: nickname,
+                answers: answers,
+                stepTimes: stepTimes
+            )
+        )
+        if !ok && lastSubmitWasNameRefusal && usingGeneratedDefault {
+            nickname = store.regenerateDefaultPlayerName(
+                excluding: nickname,
+                generator: playerNumberGenerator
+            )
+            ok = await submit(
+                groupCode: code,
+                submission: DailyGameGroupEntrySubmission12619(
+                    day: dayPT,
+                    nickname: nickname,
+                    answers: answers,
+                    stepTimes: stepTimes
+                )
+            )
+        }
+        if ok {
+            store.recordSubmitted(groupCode: code, dayPT: dayPT, nickname: nickname)
+            return (code, nickname, true)
+        }
+        return (code, nickname, false)
     }
 
     func clearSubmissionError() {

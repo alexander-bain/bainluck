@@ -22,11 +22,19 @@
  * run in CI, which compiles no Swift.
  *
  * THREE COPIES OF ONE RULE, on purpose and pinned as such: the server's
- * `_SCORING_RACE_RE` (`backend/app/routes/events.py`), the web's
- * `isScoringRaceMarket` (`frontend/lib/otherMarketGroups.ts`), and Swift's
+ * `_SCORING_RACE_RE` (`backend/app/utils/game_market_classification.py`), the
+ * web's `isScoringRaceMarket` (`frontend/lib/otherMarketGroups.ts`), and Swift's
  * `SpecialEventMarketsView.isScoringRaceMarket`. Three surfaces answer the same
- * question and the pattern has to be one pattern; the last test below asserts
- * the three source texts carry it identically.
+ * question and the pattern has to be one pattern; a test below asserts the
+ * three source texts carry it identically.
+ *
+ * THE SERVER'S COPY MOVED (#14798). It lived in `backend/app/routes/events.py`
+ * until the classifier was lifted into its own module, and this file kept
+ * reading the route. Nothing on that pull request ran this suite (a server-only
+ * change skips the website's tests), so the stale path first failed on master,
+ * on the release run. The route now imports the predicate, and the test after
+ * the three-copies one pins that: the route asks the module and holds no fourth
+ * copy that could drift.
  */
 
 import { readFileSync, existsSync } from "fs";
@@ -35,7 +43,8 @@ import { join } from "path";
 const REPO = join(__dirname, "../../..");
 const VIEW = join(REPO, "ios/Bain Luck/Bain Luck/Components/SpecialEventMarketsView.swift");
 const WEB = join(REPO, "frontend/lib/otherMarketGroups.ts");
-const SERVER = join(REPO, "backend/app/routes/events.py");
+const SERVER = join(REPO, "backend/app/utils/game_market_classification.py");
+const ROUTE = join(REPO, "backend/app/routes/events.py");
 
 /**
  * The pattern, as it must appear in all three. Written once here and matched
@@ -52,7 +61,8 @@ function stripSwiftComments(source: string): string {
 }
 
 // A path typo would otherwise read as a clean pass.
-const present = existsSync(VIEW) && existsSync(WEB) && existsSync(SERVER);
+const present =
+  existsSync(VIEW) && existsSync(WEB) && existsSync(SERVER) && existsSync(ROUTE);
 const d = present ? describe : describe.skip;
 
 d("a two-sided scoring race stays visible on iOS", () => {
@@ -108,7 +118,24 @@ d("a two-sided scoring race stays visible on iOS", () => {
   });
 
   /**
-   * The control for the test above: it would pass just as happily if
+   * #14798 moved the server's copy out of the route file. Two things have to
+   * stay true for "three copies" to stay three: the route still asks the
+   * module's predicate (or the game-markets answer stops sorting races out of
+   * player props), and the route holds no copy of its own.
+   */
+  it("the route asks the module that owns the rule and keeps no fourth copy", () => {
+    const route = readFileSync(ROUTE, "utf8");
+    const importBlock =
+      /from app\.utils\.game_market_classification import \(([\s\S]*?)\)/.exec(route);
+
+    expect(importBlock).not.toBeNull();
+    expect(importBlock![1]).toMatch(/\b_is_scoring_race_market\b/);
+    expect(route).toMatch(/\b_is_scoring_race_market\(/);
+    expect(route).not.toContain(PATTERN_BODY);
+  });
+
+  /**
+   * The control for the three-copies test: it would pass just as happily if
    * `PATTERN_BODY` were a string none of them contained… no, it would not —
    * but it WOULD pass if the pattern were something trivially common. Assert
    * the pattern is the discriminating one by running it against the two names

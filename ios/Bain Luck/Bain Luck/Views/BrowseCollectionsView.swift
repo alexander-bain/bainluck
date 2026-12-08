@@ -512,6 +512,7 @@ private struct BrowseSetRow402A: View {
         .contextMenu {
             CollectionContextMenuItems(
                 slug: setItem.slug,
+                shareSentence: formatMarketShareFallback656A(setItem.title),
                 onShare: {
                     ShareInstrumentation.recordShareOpened(
                         itemType: "collection",

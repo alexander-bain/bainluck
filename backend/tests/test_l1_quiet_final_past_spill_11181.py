@@ -94,8 +94,8 @@ async def test_quiet_final_past_backlog_and_spill_survives_handoff(monkeypatch):
 @pytest.mark.asyncio
 async def test_the_rig_reaches_redis_without_a_socket(monkeypatch, request):
     """#11485: the ledger's Redis calls must not resolve a hostname under the
-    0.25 s waits above. A refresh on this rig builds a Redis client; it looks
-    nothing up."""
+    0.25 s waits above. Exercise the same startup claim as the stream worker
+    so the unbound fixture still probes the Redis transport."""
     import socket
     from app.tasks import redis_state
 
@@ -111,6 +111,7 @@ async def test_the_rig_reaches_redis_without_a_socket(monkeypatch, request):
     built, rigged = [], redis_state.get_async_redis_client
     monkeypatch.setattr(redis_state, "get_async_redis_client",
                         lambda: built.append(1) or rigged())
+    await r.claim_preview_display()
     await r.refresh([1], flush_started=1000)
     await r.drain_history()
     assert [f["source_value"] for f in frames] == [0.40]

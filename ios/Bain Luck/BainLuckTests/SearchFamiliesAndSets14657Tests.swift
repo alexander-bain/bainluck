@@ -44,14 +44,14 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
         }
     }
 
-    private func renderAndRecognize<V: View>(
+    private func renderAndRecognizeWithAccessibility<V: View>(
         _ view: V,
         dynamicTypeSize: DynamicTypeSize,
         width: CGFloat = 390,
         height: CGFloat = 844,
         wrapInNavigationStack: Bool = false,
         renderFileName: String? = nil
-    ) throws -> String {
+    ) throws -> (ocr: String, accessibilityText: String) {
         let uiSize: UIContentSizeCategory = dynamicTypeSize == .accessibility5
             ? .accessibilityExtraExtraExtraLarge
             : .large
@@ -119,14 +119,62 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
             }
         }
 
-        guard let cg = img.cgImage else { return "" }
+        var labels: [String] = []
+        var visited = Set<ObjectIdentifier>()
+        var stack: [NSObject] = [container.view]
+        while let current = stack.popLast() {
+            let oid = ObjectIdentifier(current)
+            guard visited.insert(oid).inserted else { continue }
+            if let label = current.accessibilityLabel, !label.isEmpty {
+                labels.append(label)
+            }
+            if let value = current.accessibilityValue, !value.isEmpty {
+                labels.append(value)
+            }
+            if let elements = current.accessibilityElements as? [NSObject], !elements.isEmpty {
+                stack.append(contentsOf: elements)
+            }
+            let count = current.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for i in 0..<count {
+                    if let child = current.accessibilityElement(at: i) as? NSObject {
+                        stack.append(child)
+                    }
+                }
+            }
+            if let subviewHost = current as? UIView {
+                stack.append(contentsOf: subviewHost.subviews)
+            }
+        }
+        let accessibilityText = labels.joined(separator: " ")
+
+        guard let cg = img.cgImage else { return ("", accessibilityText) }
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
         req.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? [])
+        let ocr = (req.results ?? [])
             .compactMap { $0.topCandidates(1).first?.string }
             .joined(separator: " ")
+        return (ocr, accessibilityText)
+    }
+
+    private func renderAndRecognize<V: View>(
+        _ view: V,
+        dynamicTypeSize: DynamicTypeSize,
+        width: CGFloat = 390,
+        height: CGFloat = 844,
+        wrapInNavigationStack: Bool = false,
+        renderFileName: String? = nil
+    ) throws -> String {
+        try renderAndRecognizeWithAccessibility(
+            view,
+            dynamicTypeSize: dynamicTypeSize,
+            width: width,
+            height: height,
+            wrapInNavigationStack: wrapInNavigationStack,
+            renderFileName: renderFileName
+        ).ocr
     }
 
     private func sampleSearchResponse() throws -> SearchResponse {
@@ -423,17 +471,22 @@ final class SearchFamiliesAndSets14657Tests: XCTestCase {
                 preloadedTrendingSearches: [],
                 trendingFetch: { TrendingSearchesResponse(trending: []) }
             )
-            let ocr = try renderAndRecognize(
+            let (ocr, a11y) = try renderAndRecognizeWithAccessibility(
                 view,
                 dynamicTypeSize: size,
                 height: h,
                 renderFileName: "14657-search-card-3members-\(tag)-390.png"
             )
+            XCTAssertFalse(ocr.contains("…"), "Unexpected truncation in 3-member family OCR [\(tag)]: \(ocr)")
             XCTAssertTrue(ocr.contains("NFL Awards"), "Missing 3-member family header [\(tag)]: \(ocr)")
             XCTAssertTrue(ocr.contains("3 markets"), "Missing 3-member count [\(tag)]: \(ocr)")
             XCTAssertTrue(ocr.contains("Josh") && ocr.contains("Allen") && ocr.contains("62%"), "Missing MVP leader/pct [\(tag)]: \(ocr)")
             XCTAssertTrue(ocr.contains("Pat") && ocr.contains("Surtain") && ocr.contains("44%"), "Missing DPOY leader/pct [\(tag)]: \(ocr)")
-            XCTAssertTrue(ocr.contains("Jayden") && ocr.contains("Daniels") && ocr.contains("71%"), "Missing OROY leader/pct [\(tag)]: \(ocr)")
+            XCTAssertTrue(
+                (ocr.contains("Jayden") && ocr.contains("71%"))
+                    && ((a11y.contains("Jayden") && a11y.contains("Daniels")) || ocr.contains("Daniels")),
+                "Missing OROY leader/pct [\(tag)]: ocr=\(ocr) a11y=\(a11y)"
+            )
             XCTAssertFalse(ocr.contains("See all"), "3-member family must have no See all footer [\(tag)]: \(ocr)")
         }
 

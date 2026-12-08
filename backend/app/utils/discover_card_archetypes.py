@@ -12,6 +12,11 @@ import re
 from datetime import date, datetime
 from typing import Any
 
+from app.utils.film_poster_art import (
+    _extract_year,
+    is_film_distribution_market,
+    lookup_film_poster_art,
+)
 from app.utils.graded_card import rendered_percent
 from app.utils.market_grouping import extract_threshold
 from app.utils.market_staleness import whole_name_date
@@ -792,31 +797,48 @@ def _has_recent_movement(outcomes: list[dict[str, Any]]) -> bool:
     return False
 
 
-def _distribution_outcomes(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _distribution_outcomes(
+    outcomes: list[dict[str, Any]],
+    *,
+    market_name: str | None = None,
+    category: str | None = None,
+    resolution_date: Any = None,
+) -> list[dict[str, Any]]:
+    attach_film_art = is_film_distribution_market(market_name, category)
+    film_year = (
+        (_extract_year(market_name) or _extract_year(resolution_date))
+        if attach_film_art
+        else None
+    )
     rows: list[dict[str, Any]] = []
     for outcome in outcomes[:8]:
         label = _clean_text(outcome.get("name") or outcome.get("label"))
         if not label:
             continue
-        rows.append(
-            {
-                "label": label,
-                **(
-                    {"source_mark": outcome["source_mark"]}
-                    if "source_mark" in outcome else {}
-                ),
-                "probability": (
-                    outcome.get("probability")
-                    if outcome.get("probability") is not None
-                    else outcome.get("current_probability")
-                ),
-                "movement": (
-                    outcome.get("movement")
-                    if outcome.get("movement") is not None
-                    else outcome.get("probability_change_24h")
-                ),
-            }
-        )
+        row: dict[str, Any] = {
+            "label": label,
+            **(
+                {"source_mark": outcome["source_mark"]}
+                if "source_mark" in outcome else {}
+            ),
+            "probability": (
+                outcome.get("probability")
+                if outcome.get("probability") is not None
+                else outcome.get("current_probability")
+            ),
+            "movement": (
+                outcome.get("movement")
+                if outcome.get("movement") is not None
+                else outcome.get("probability_change_24h")
+            ),
+        }
+        if isinstance(outcome.get("art"), dict):
+            row["art"] = outcome["art"]
+        elif attach_film_art:
+            art = lookup_film_poster_art(label, year=film_year)
+            if art is not None:
+                row["art"] = art
+        rows.append(row)
     return rows
 
 
@@ -1065,7 +1087,12 @@ def classify_discover_card_archetype(
         # SURVIVED that filter.
         ladder_already_refused=ladder_treatment_refused,
     )
-    distribution_outcomes = _distribution_outcomes(outcome_rows)
+    distribution_outcomes = _distribution_outcomes(
+        outcome_rows,
+        market_name=market_name,
+        category=category,
+        resolution_date=resolution_date,
+    )
     # #10374 — served alongside, never instead: the rows keep probability order
     # (which four survive is still the leader-first cut) and each date row says
     # its day, so the card lists the drawn rows earliest-first. Additive on

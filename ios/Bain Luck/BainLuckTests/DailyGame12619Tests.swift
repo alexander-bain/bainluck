@@ -2,13 +2,18 @@ import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
 
 @MainActor
 final class DailyGame12619Tests: XCTestCase {
+    #if canImport(UIKit)
+    override class func setUp() {
+        super.setUp()
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+    }
+    #endif
 
     private func repoRoot(filePath: StaticString = #filePath) -> URL {
         // .../ios/Bain Luck/BainLuckTests/DailyGame12619Tests.swift -> repo root
@@ -166,10 +171,10 @@ final class DailyGame12619Tests: XCTestCase {
         )
         await vm.load(restoreSavedCompletion: false)
 
-        // Card 1: lock quickly (2s elapsed -> 28s remaining) vs slow answer on card 3 (29s elapsed -> 1s remaining)
-        XCTAssertEqual(vm.secondsRemaining, 30)
+        // Card 1: lock quickly (2s elapsed) vs slow answer past 30s (45s elapsed -> still answerable under 703: A)
+        XCTAssertEqual(vm.cardElapsedSeconds, 0)
         vm.advanceClock(by: 2)
-        XCTAssertEqual(vm.secondsRemaining, 28)
+        XCTAssertEqual(vm.cardElapsedSeconds, 2)
         vm.selectTapOption(0) // correct on Sharks (<50)
         vm.lockInCurrentAnswer()
         guard case .revealedCard(let revealFast) = vm.phase else {
@@ -177,30 +182,35 @@ final class DailyGame12619Tests: XCTestCase {
         }
         XCTAssertEqual(revealFast.points, 10)
         XCTAssertFalse(revealFast.timedOut)
+        XCTAssertEqual(vm.stepTimes[0], 2)
         XCTAssertFalse(vm.isPlayedToday)
         vm.advanceAfterReveal()
 
-        // Card 2: expire 30s clock with NO selection -> locks nil at 0 pts
-        vm.advanceClock(by: 30)
-        XCTAssertEqual(vm.secondsRemaining, 0)
-        guard case .revealedCard(let revealTimedOut) = vm.phase else {
-            return XCTFail("Expected auto-reveal when 30s clock hits 0")
+        // Card 2: leaving card open past 30s keeps it in .playingCard and still answerable (`703: A`)
+        vm.advanceClock(by: 45)
+        XCTAssertEqual(vm.phase, .playingCard, "703: A must never auto-lock at 30s")
+        XCTAssertEqual(vm.cardElapsedSeconds, 45)
+        vm.selectTapOption(0) // wrong pick (49ers 31% vs Warriors 62%) -> 0 pts
+        vm.lockInCurrentAnswer()
+        guard case .revealedCard(let revealPastThirty) = vm.phase else {
+            return XCTFail("Expected card past 30s to remain answerable")
         }
-        XCTAssertTrue(revealTimedOut.timedOut)
-        XCTAssertNil(revealTimedOut.guess)
-        XCTAssertEqual(revealTimedOut.points, 0)
+        XCTAssertFalse(revealPastThirty.timedOut)
+        XCTAssertEqual(revealPastThirty.points, 0)
+        XCTAssertEqual(vm.stepTimes[0], 47)
         XCTAssertFalse(vm.isPlayedToday)
         vm.advanceAfterReveal()
 
-        // Card 3: slow answer (1s remaining) earns exact same 10 pts (zero speed bonus)
+        // Card 3: slow answer (29s elapsed) earns exact same 10 pts (zero speed bonus)
         vm.advanceClock(by: 29)
-        XCTAssertEqual(vm.secondsRemaining, 1)
+        XCTAssertEqual(vm.cardElapsedSeconds, 29)
         vm.selectTapOption(0)
         vm.lockInCurrentAnswer()
         guard case .revealedCard(let revealSlow) = vm.phase else {
             return XCTFail("Expected revealedCard after slow lock-in")
         }
         XCTAssertEqual(revealSlow.points, revealFast.points, "Speed must earn zero bonus under 570: A")
+        XCTAssertEqual(vm.stepTimes[0], 76)
         XCTAssertFalse(vm.isPlayedToday)
         vm.advanceAfterReveal()
 
@@ -218,16 +228,19 @@ final class DailyGame12619Tests: XCTestCase {
         vm.advanceAfterReveal()
         XCTAssertEqual(vm.phase, .stepComplete(0))
 
-        // Hard card slider draft (50%) locks in automatically where it stands at 0:00
+        // Hard card slider draft (50%) stays open past 30s and submits player's lock-in + elapsed time
         vm.seedForTesting(edition, startAtIndex: 10, answers: Array(repeating: 0, count: 10), phase: .playingCard)
         XCTAssertEqual(vm.draftGuess, 50)
-        vm.advanceClock(by: 30)
-        guard case .revealedCard(let sliderTimeout) = vm.phase else {
-            return XCTFail("Expected slider reveal at 0:00")
+        vm.advanceClock(by: 35)
+        XCTAssertEqual(vm.phase, .playingCard, "703: A slider must stay open past 30s")
+        vm.lockInCurrentAnswer()
+        guard case .revealedCard(let sliderAfterThirtyFive) = vm.phase else {
+            return XCTFail("Expected slider reveal on lock-in past 30s")
         }
-        XCTAssertTrue(sliderTimeout.timedOut)
-        XCTAssertEqual(sliderTimeout.guess, 50)
-        XCTAssertEqual(sliderTimeout.points, 6) // 20 - |50 - 64| = 6
+        XCTAssertFalse(sliderAfterThirtyFive.timedOut)
+        XCTAssertEqual(sliderAfterThirtyFive.guess, 50)
+        XCTAssertEqual(sliderAfterThirtyFive.points, 6) // 20 - |50 - 64| = 6
+        XCTAssertEqual(vm.submissionStepTimes[2], 35)
     }
 
     // MARK: - 569: A Day-N Return Ping
@@ -330,6 +343,7 @@ final class DailyGame12619Tests: XCTestCase {
         width: CGFloat = 390,
         height: CGFloat = 844
     ) -> Harness12619 {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let style: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
         let host = UIHostingController(
             rootView: view
@@ -354,15 +368,6 @@ final class DailyGame12619Tests: XCTestCase {
         return Harness12619(host: host, window: window, bounds: bounds)
     }
 
-    private func ocrStrings(_ image: UIImage) throws -> [String] {
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        let cg = try XCTUnwrap(image.cgImage)
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-    }
-
     private func renderOutDir() -> URL? {
         guard let dir = ProcessInfo.processInfo.environment["DAILY_GAME_12619_RENDER_DIR"],
               !dir.isEmpty else {
@@ -374,6 +379,8 @@ final class DailyGame12619Tests: XCTestCase {
     }
 
     func testCaptures390ptLightDarkCardSliderAndFinishedRenders() async throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        try? await Task.sleep(nanoseconds: 200_000_000)
         let edition = try makeEdition()
         let outDir = renderOutDir()
 
@@ -387,11 +394,15 @@ final class DailyGame12619Tests: XCTestCase {
             vm.selectTapOption(0)
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) }, scheme: scheme)
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             XCTAssertTrue(ocr.contains { $0.contains("Sharks") }, "Missing card prompt in \(fileName): \(ocr)")
-            XCTAssertTrue(ocr.contains { $0.contains("0:23") }, "Missing 30s countdown in \(fileName): \(ocr)")
+            XCTAssertFalse(
+                ocr.contains { $0.contains("30s card clock") || $0.contains("0:23") || $0.contains("locks at 0:00") },
+                "Countdown clock must be removed under 703: A in \(fileName): \(ocr)"
+            )
             XCTAssertTrue(ocr.contains { $0.contains("Lock in") }, "Missing Lock in CTA in \(fileName): \(ocr)")
-            XCTAssertFalse(ocr.contains { $0.contains("…") }, "Unexpected truncation in \(fileName): \(ocr)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected truncation in \(fileName): \(ellipses)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent(fileName)) }
             h.tearDown()
         }
@@ -409,7 +420,7 @@ final class DailyGame12619Tests: XCTestCase {
             vm.updateSliderGuess(62)
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) }, scheme: .light)
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             XCTAssertTrue(ocr.contains { $0.contains("62%") }, "Missing slider percentage: \(ocr)")
             XCTAssertTrue(ocr.contains { $0.contains("Played today") }, "Missing Played today pill after Easy: \(ocr)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-pr1-slider-light-390.png")) }
@@ -418,12 +429,33 @@ final class DailyGame12619Tests: XCTestCase {
 
         // 4: Finished summary (Light 390pt)
         do {
+            let suiteName = "DailyGame12619Tests.Finished.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let board = DailyGameGroupBoardResponse12619(day: "2026-12-03", editionCode: "4M", groupCode: "grp12619", entries: [])
+            let pubBoard = DailyGamePublicBoardResponse12619(day: "2026-12-03", editionCode: "4M", totalCount: 0, page: 1, pageSize: 20, totalPages: 1, entries: [], me: nil)
+            let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in board }, submitter: { _, _ in board })
+            let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoard })
+            let store = DailyGameGroupStore12619(defaults: defaults)
+
             let vm = DailyGameViewModel12619(runClockLoop: false)
             let completeAnswers: [Int?] = [0, 1, 0, 0, 1, 1, 0, 2, 0, 1, 64, 38, 70, 77, 81]
             vm.seedForTesting(edition, startAtIndex: 14, answers: completeAnswers, phase: .finished)
-            let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) }, scheme: .light)
+            let h = mountHarness(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        groupBoardVM: groupVM,
+                        groupStore: store,
+                        publicBoardVM: pubVM
+                    )
+                },
+                scheme: .light
+            )
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             XCTAssertTrue(ocr.contains { $0.contains("Today's Result") }, "Missing finished headline: \(ocr)")
             XCTAssertTrue(ocr.contains { $0.contains("Played today") }, "Missing Played today pill: \(ocr)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-pr1-finished-light-390.png")) }

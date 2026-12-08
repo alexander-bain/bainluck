@@ -1109,6 +1109,57 @@ export interface AnalyticsEventMap {
   guess_link_share: GuessLinkShareParams;
   // Daily game /guess rotating post-result check-in (#12619 Item 2, 471: A)
   guess_daily_prompt: GuessDailyPromptParams;
+
+  // Unlisted /guess/start, /guess/rodeo, /guess/showdown (#14919, #14984)
+  guess_start_door_tap: GuessStartDoorTapParams;
+  guess_sign_in_gate_shown: GuessSignInGateShownParams;
+  guess_sign_in_gate_tap: GuessSignInGateTapParams;
+  guess_rodeo_card_lock: GuessRodeoCardLockParams;
+  guess_rodeo_run_end: GuessRodeoRunEndParams;
+  guess_rodeo_start_over: GuessRodeoStartOverParams;
+  guess_showdown_start: GuessShowdownStartParams;
+  guess_showdown_finish: GuessShowdownFinishParams;
+}
+
+export interface GuessStartDoorTapParams {
+  door: 'today' | 'rodeo' | 'showdown' | 'together';
+  played_today: boolean;
+}
+
+export interface GuessSignInGateShownParams {
+  game: 'rodeo' | 'showdown';
+}
+
+export interface GuessSignInGateTapParams {
+  game: 'rodeo' | 'showdown';
+  action: 'apple' | 'google' | 'daily';
+}
+
+export interface GuessRodeoCardLockParams {
+  topic: string;
+  miss: number;
+  is_safe: boolean;
+  run_length: number;
+}
+
+export interface GuessRodeoRunEndParams {
+  run_length: number;
+  cards_played: number;
+  handicap: number;
+}
+
+export interface GuessRodeoStartOverParams {
+  cards_played: number;
+  run_length: number;
+}
+
+export interface GuessShowdownStartParams {
+  player_count: number;
+}
+
+export interface GuessShowdownFinishParams {
+  player_count: number;
+  pure_luck_won: boolean;
 }
 
 export interface GuessDailyPromptParams {

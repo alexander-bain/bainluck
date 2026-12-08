@@ -7,7 +7,11 @@ struct MainTabView: View {
     @Environment(\.followManager295A) private var followManager
     @Environment(\.gameAlertsPrompt295A) private var alertsPrompt
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var columnVisibility = NavigationSplitViewVisibility.automatic
+    @State private var columnVisibility: NavigationSplitViewVisibility
+
+    init(initialColumnVisibility: NavigationSplitViewVisibility = .automatic) {
+        _columnVisibility = State(initialValue: initialColumnVisibility)
+    }
     @State private var didApplyLaunchLanding295A = false
     @ObservedObject private var dailyLabelingStore14562 = DailyLabelingStore14562.shared
 
@@ -71,7 +75,7 @@ struct MainTabView: View {
             if ReleaseSurfaces.dailyGameEnabled {
                 DailyGameTabHost12619()
                     .tabItem {
-                        Label("Play", systemImage: "percent")
+                        Label("Play", systemImage: "target")
                     }
                     .tag(AppTab.play)
                     .badge(
@@ -112,7 +116,12 @@ struct MainTabView: View {
     /// Wraps `selectedTab` as optional for `List(selection:)` compatibility.
     private var tabSelection: Binding<AppTab?> {
         Binding(
-            get: { MacMainWindow10878.highlightedSidebarTab(for: navCoordinator.selectedTab) },
+            get: {
+                MacMainWindow10878.highlightedSidebarTab(
+                    for: navCoordinator.selectedTab,
+                    dailyGameEnabled: navCoordinator.dailyGameEnabledForTabRouting
+                )
+            },
             set: { newTab in
                 guard let tab = newTab else { return }
                 DispatchQueue.main.async { navCoordinator.selectedTab = tab }
@@ -142,6 +151,27 @@ struct MainTabView: View {
 
                     Label("Discover", systemImage: "safari")
                         .tag(AppTab.discover)
+
+                    if navCoordinator.dailyGameEnabledForTabRouting {
+                        HStack {
+                            Label("Play", systemImage: "target")
+                            Spacer()
+                            if let playBadge = DailyGameBadge625A.playTabBadgeText(
+                                dailyGameEnabled: navCoordinator.dailyGameEnabledForTabRouting,
+                                isPlayedToday: navCoordinator.isDailyGamePlayedToday625A
+                            ) {
+                                Text(playBadge)
+                                    .font(.caption2)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.accentColor)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .tag(AppTab.play)
+                    }
 
                     HStack {
                         Label("Sports", systemImage: "rectangle.stack.fill")
@@ -194,7 +224,7 @@ struct MainTabView: View {
             case .discover:
                 DiscoverView()
             case .play:
-                if ReleaseSurfaces.dailyGameEnabled {
+                if navCoordinator.dailyGameEnabledForTabRouting {
                     DailyGameTabHost12619()
                 } else {
                     DiscoverView()

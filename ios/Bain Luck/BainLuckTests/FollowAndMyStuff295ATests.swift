@@ -294,9 +294,12 @@ final class FollowAndMyStuff295ATests: XCTestCase {
             MyStuffLandingRule295A.orderedTabs,
             [.myStuff, .discover, .feed, .leagues, .search]
         )
+        let expectedMacTabs: [AppTab] = ReleaseSurfaces.dailyGameEnabled
+            ? [.myStuff, .discover, .play, .feed, .leagues, .search]
+            : [.myStuff, .discover, .feed, .leagues, .search]
         XCTAssertEqual(
             MacMainWindow10878.destinations.map(\.tab),
-            [.myStuff, .discover, .feed, .leagues, .search]
+            expectedMacTabs
         )
 
         // Nothing followed or pinned -> Discover

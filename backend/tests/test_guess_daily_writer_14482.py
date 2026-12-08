@@ -18,7 +18,7 @@ from app.models.models import GuessDailyEdition, GuessGroupEntry
 from app.routes import guess as guess_routes
 from app.services import llm_request
 from app.services.database import get_db_rw
-from app.services.llm_models import CLAUDE_SONNET_MODEL, LEGACY_MODEL, default_model_for_task
+from app.services.llm_models import STRONGEST_MODEL, default_model_for_task
 from app.services.llm_request import MemoryBudgetLedger, set_ledger
 from app.tasks import guess_daily as guess_tasks
 from app.utils import guess_daily as gd_mod
@@ -344,20 +344,69 @@ def _market_details_for_sample(now: datetime, base_mid: int = 900000) -> dict[in
     return details
 
 
+def _plan_from_cards(
+    cards_payload: list[dict], candidates: list[dict] | tuple[dict, ...] = ()
+) -> dict[str, list[dict]]:
+    """Build a valid Stage-1 plan mapping scripted cards/candidates to their step slots."""
+    plan: dict[str, list[dict]] = {"easy": [], "medium": [], "hard": []}
+    cand_ids = {int(c["id"]) for c in candidates if c.get("id") is not None}
+    used_mids: set[int] = set()
+    for card in cards_payload:
+        kind = str(card.get("kind") or "side")
+        step = "easy" if kind in ("side", "versus") else ("medium" if kind in ("four", "leader") else "hard")
+        if kind == "versus":
+            mids = [
+                int(o["market_id"])
+                for o in (card.get("options") or ())
+                if isinstance(o, dict) and o.get("market_id") is not None
+            ]
+            if mids and (not cand_ids or all(m in cand_ids for m in mids)) and not any(m in used_mids for m in mids):
+                used_mids.update(mids)
+                plan[step].append({"kind": kind, "market_ids": mids, "outcome_names": ["Yes", "Yes"], "reason": "test"})
+        else:
+            mid = None
+            oname = "Yes"
+            if isinstance(card.get("source"), dict) and card["source"].get("market_id") is not None:
+                mid = int(card["source"]["market_id"])
+                oname = str(card["source"].get("outcome_name") or "Yes")
+            elif card.get("market_id") is not None:
+                mid = int(card["market_id"])
+            if mid is not None and (not cand_ids or mid in cand_ids) and mid not in used_mids:
+                used_mids.add(mid)
+                plan[step].append({"kind": kind, "market_id": mid, "outcome_name": oname, "reason": "test"})
+    for cand in candidates:
+        mid = cand.get("id")
+        if mid is not None and int(mid) not in used_mids:
+            if not plan["easy"]:
+                used_mids.add(int(mid))
+                plan["easy"].append({"kind": "side", "market_id": int(mid), "outcome_name": "Yes", "reason": "fallback"})
+    return plan
+
+
 def _fake_openai_client(cards_payload: list[dict], *, p_tok: int = 1200, c_tok: int = 1800):
     calls: list[dict] = []
+
+    def _reply_text(kwargs: dict) -> str:
+        user_msg = (kwargs.get("messages") or [{}])[-1].get("content") or "{}"
+        try:
+            payload = json.loads(user_msg)
+        except Exception:
+            payload = {}
+        if isinstance(payload, dict) and payload.get("stage") == "choose":
+            return json.dumps({"plan": _plan_from_cards(cards_payload, payload.get("candidates") or ())})
+        return json.dumps({"cards": cards_payload})
 
     def _msg_create(**kwargs):
         calls.append(kwargs)
         return SimpleNamespace(
-            content=[SimpleNamespace(text=json.dumps({"cards": cards_payload}))],
+            content=[SimpleNamespace(text=_reply_text(kwargs))],
             usage=SimpleNamespace(input_tokens=p_tok, output_tokens=c_tok),
         )
 
     def _chat_create(**kwargs):
         calls.append(kwargs)
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"cards": cards_payload})))],
+            choices=[SimpleNamespace(message=SimpleNamespace(content=_reply_text(kwargs)))],
             usage=SimpleNamespace(prompt_tokens=p_tok, completion_tokens=c_tok),
         )
 
@@ -440,13 +489,17 @@ def test_validation_guards_hold_both_directions():
     )
     assert r_roast == ["roast_ends_on_world_says"]
 
-    # 5. Overly generic roast with no card subject word refused
-    generic_roast = dict(chance_card, roastLow="{n} said {g}%. Way off the mark.")
+    # 5. Roast without keyword overlap now passes code door (specificity checked by second look); missing placeholder fails
+    no_keyword_roast = dict(chance_card, roastLow="{n} said {g}%. Already engraved the trophy.")
+    assert validate_written_card(
+        no_keyword_roast, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=[]
+    )
+    missing_ph_roast = dict(chance_card, roastLow="Way off the mark.")
     r_gen: list[str] = []
     assert not validate_written_card(
-        generic_roast, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=r_gen
+        missing_ph_roast, expected_step="hard", market_details=details, reference_time=now, day_seed="2026-12-06", played_fps=set(), reasons_out=r_gen
     )
-    assert r_gen == ["roast_too_general"]
+    assert r_gen == ["roast_missing_placeholder"]
 
 
 @pytest.mark.asyncio
@@ -688,8 +741,8 @@ def test_task_verdict_enforces_write_guess_daily_cards():
     assert verdict_for("write_guess_daily_cards", {"terminal": "failed", "reason": "no_cards"}).verdict == FAILED
 
 
-def test_truth_grounding_end_date_and_outcome_words_and_sonnet_default():
-    assert default_model_for_task("guess_daily_writer") == CLAUDE_SONNET_MODEL
+def test_truth_grounding_end_date_and_outcome_words_and_strongest_default():
+    assert default_model_for_task("guess_daily_writer") == STRONGEST_MODEL
     now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
     details = _market_details_for_sample(now)
     details[900001] = _detail_for(
@@ -832,9 +885,18 @@ async def test_truncated_json_salvage_step_calls_retry_feedback_and_no_idle_db_s
         {"cards": cards[10:15]},
     ]
 
+    write_calls: list[dict] = []
+
     def _msg_create(**kwargs):
-        idx = len(calls)
         calls.append(kwargs)
+        user_payload = json.loads(kwargs["messages"][-1]["content"])
+        if user_payload.get("stage") == "choose":
+            return SimpleNamespace(
+                content=[SimpleNamespace(text=json.dumps({"plan": _plan_from_cards(cards, user_payload.get("candidates") or ())}))],
+                usage=SimpleNamespace(input_tokens=600, output_tokens=400),
+            )
+        idx = len(write_calls)
+        write_calls.append(kwargs)
         payload = responses[idx] if idx < len(responses) else {"cards": []}
         return SimpleNamespace(
             content=[SimpleNamespace(text=json.dumps(payload))],
@@ -853,13 +915,14 @@ async def test_truncated_json_salvage_step_calls_retry_feedback_and_no_idle_db_s
         today=date(2026, 12, 5),
     )
     assert day_entry is not None
-    # Calls 1..3 write easy/medium/hard primaries (5 each); remaining calls ask for spares.
-    assert metrics["llm_calls"] == MAX_WRITER_CALLS_PER_NIGHT
+    # Calls 1..3 write easy/medium/hard primaries (5 each across all 15 planned markets).
+    assert metrics["write_calls"] == 3
+    assert metrics["choose_calls"] == 1
     assert metrics["cards_written"] == 15
     assert sum(metrics["cards_per_topic"].values()) == 15
     assert sum(metrics["candidate_pool_per_topic"].values()) == len(details)
     assert metrics["rejections"].get("deadline_unverified_no_end_date") == 1
-    second_user_payload = json.loads(calls[1]["messages"][-1]["content"])
+    second_user_payload = json.loads(write_calls[1]["messages"][-1]["content"])
     assert second_user_payload["step"] == "medium"
     assert second_user_payload["previous_rejection_reasons"]["deadline_unverified_no_end_date"] == 1
     assert 900001 in second_user_payload["already_accepted_market_ids"]
@@ -965,7 +1028,7 @@ async def test_chance_roast_logging_emits_roast_high_low_without_percent(caplog)
 
 @pytest.mark.asyncio
 async def test_second_look_grounding_check_budget_and_error_handling(caplog, monkeypatch):
-    assert default_model_for_task("guess_daily_second_look") == LEGACY_MODEL
+    assert default_model_for_task("guess_daily_second_look") == STRONGEST_MODEL
     now = datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc)
     details = _market_details_for_sample(now)
     cards = _sample_written_cards()
@@ -984,12 +1047,12 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
             ]
         }
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
-            usage=SimpleNamespace(prompt_tokens=200, completion_tokens=50),
+            content=[SimpleNamespace(type="text", text=json.dumps(payload))],
+            usage=SimpleNamespace(input_tokens=200, output_tokens=50),
         )
 
     second_look_client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=_sl_ok_and_reject))
+        messages=SimpleNamespace(create=_sl_ok_and_reject)
     )
     with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
         day_entry, metrics = await write_guess_daily_day(
@@ -1005,8 +1068,8 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
         )
     assert day_entry is None
     assert len(sl_calls) == 1
-    assert sl_calls[0]["model"] == LEGACY_MODEL
-    serialized_messages = json.dumps(sl_calls[0]["messages"])
+    assert sl_calls[0]["model"] == STRONGEST_MODEL
+    serialized_messages = json.dumps({"system": sl_calls[0].get("system", ""), "messages": sl_calls[0]["messages"]})
     assert "%" not in serialized_messages
     assert "0.72" not in serialized_messages and "0.68" not in serialized_messages
     user_payload = json.loads(sl_calls[0]["messages"][-1]["content"])
@@ -1021,7 +1084,7 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
     assert metrics["second_look_errors"] == 0
     assert metrics["rejections"].get("second_look_mismatch") == 1
     assert metrics["cards_written"] == 1
-    assert metrics["total_tokens"] == 400 + 600 + 200 + 50
+    assert metrics["total_tokens"] == 2 * (400 + 600) + 200 + 50
     card_logs = [rec.getMessage() for rec in caplog.records if "guess_daily_writer_card" in rec.getMessage()]
     assert any("market_id=900002" in line and "status=refused" in line and "reason=second_look_mismatch" in line for line in card_logs)
 
@@ -1030,10 +1093,10 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
     writer_client_err = _fake_openai_client([cards[0]], p_tok=400, c_tok=600)
 
     def _sl_boom(**kwargs):
-        raise RuntimeError("openai upstream 503")
+        raise RuntimeError("anthropic upstream 503")
 
     failing_sl_client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=_sl_boom))
+        messages=SimpleNamespace(create=_sl_boom)
     )
     with caplog.at_level("ERROR", logger="app.utils.guess_daily_writer"):
         day_entry_err, metrics_err = await write_guess_daily_day(
@@ -1074,7 +1137,7 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
         "load_candidate_markets_for_writer",
         AsyncMock(return_value=([{"id": 900001, "t": "Sports"}], details)),
     )
-    monkeypatch.setattr("app.services.llm._get_client", lambda: None)
+    monkeypatch.setattr("app.utils.guess_daily_writer.build_writer_anthropic_client", lambda: None)
 
     writer_client_full = _fake_openai_client(cards)
     with caplog.at_level("ERROR", logger="app.utils.guess_daily_writer"):
@@ -1092,7 +1155,7 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
         for rec in caplog.records
     )
 
-    # 4. run_write_guess_daily_cards builds & forwards second_look_client via _get_client
+    # 4. run_write_guess_daily_cards builds & forwards second_look_client via build_scout_anthropic_client
     captured_kwargs: dict = {}
 
     class _DummyDb:
@@ -1116,7 +1179,7 @@ async def test_second_look_grounding_check_budget_and_error_handling(caplog, mon
 
     monkeypatch.setattr(guess_tasks, "write_guess_daily_day", _capture_write)
     sentinel_sl_client = object()
-    monkeypatch.setattr("app.services.llm._get_client", lambda: sentinel_sl_client)
+    monkeypatch.setattr("app.utils.guess_daily_writer.build_writer_anthropic_client", lambda: sentinel_sl_client)
 
     res = await guess_tasks.run_write_guess_daily_cards(
         now_utc=now,
@@ -1139,14 +1202,22 @@ async def test_truncated_answer_reports_answer_cut_off_not_bad_cards(caplog, mon
         "short": "Boston finishes top two",
         "source": {"market_id": 900001, "outcome_name": "Yes"},
     }
-    truncated_anthropic_client = SimpleNamespace(
-        messages=SimpleNamespace(
-            create=lambda **kwargs: SimpleNamespace(
-                stop_reason="max_tokens",
-                content=[SimpleNamespace(type="text", text=json.dumps({"cards": [truncated_card]}))],
-                usage=SimpleNamespace(input_tokens=2000, output_tokens=6000),
+    def _trunc_anth_create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        if up.get("stage") == "choose":
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[SimpleNamespace(type="text", text=json.dumps({"plan": _plan_from_cards([], up.get("candidates") or ())}))],
+                usage=SimpleNamespace(input_tokens=400, output_tokens=200),
             )
+        return SimpleNamespace(
+            stop_reason="max_tokens",
+            content=[SimpleNamespace(type="text", text=json.dumps({"cards": [truncated_card]}))],
+            usage=SimpleNamespace(input_tokens=2000, output_tokens=6000),
         )
+
+    truncated_anthropic_client = SimpleNamespace(
+        messages=SimpleNamespace(create=_trunc_anth_create)
     )
     with caplog.at_level("WARNING", logger="app.utils.guess_daily_writer"):
         day_entry, metrics = await write_guess_daily_day(
@@ -1161,28 +1232,38 @@ async def test_truncated_answer_reports_answer_cut_off_not_bad_cards(caplog, mon
         )
     assert day_entry is None
     assert metrics["truncated_calls"] == 1
-    assert metrics["stopped_reason"] == "answer cut off"
-    assert metrics["rejections"].get("answer cut off") == 1
+    assert metrics["stopped_reason"] == "cut off between cards"
+    assert metrics["rejections"].get("cut off between cards") == 1
     assert "missing_copy_field" not in metrics["rejections"]
     assert "invalid_kind" not in metrics["rejections"]
     assert any("guess_daily_writer_answer_cut_off" in rec.getMessage() for rec in caplog.records)
 
-    # Truncated OpenAI response with no salvageable complete card also records "answer cut off"
+    # Truncated OpenAI response with no salvageable complete card records "cut off before any card was written"
     monkeypatch.setenv("LLM_MODEL_GUESS_DAILY_WRITER", "gpt-4o-mini")
-    truncated_openai_client = SimpleNamespace(
-        chat=SimpleNamespace(
-            completions=SimpleNamespace(
-                create=lambda **kwargs: SimpleNamespace(
-                    choices=[
-                        SimpleNamespace(
-                            finish_reason="length",
-                            message=SimpleNamespace(content='{"cards":[{"kind":"side"'),
-                        )
-                    ],
-                    usage=SimpleNamespace(prompt_tokens=2000, completion_tokens=6000),
-                )
+    def _trunc_oa_create(**kwargs):
+        up = json.loads(kwargs["messages"][-1]["content"])
+        if up.get("stage") == "choose":
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="stop",
+                        message=SimpleNamespace(content=json.dumps({"plan": _plan_from_cards([], up.get("candidates") or ())})),
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=400, completion_tokens=200),
             )
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    finish_reason="length",
+                    message=SimpleNamespace(content='{"cards":[{"kind":"side"'),
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=2000, completion_tokens=6000),
         )
+
+    truncated_openai_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=_trunc_oa_create))
     )
     caplog.clear()
     day_entry_oa, metrics_oa = await write_guess_daily_day(
@@ -1197,8 +1278,8 @@ async def test_truncated_answer_reports_answer_cut_off_not_bad_cards(caplog, mon
     )
     assert day_entry_oa is None
     assert metrics_oa["truncated_calls"] == 1
-    assert metrics_oa["stopped_reason"] == "answer cut off"
-    assert metrics_oa["rejections"].get("answer cut off") == 1
+    assert metrics_oa["stopped_reason"] == "cut off before any card was written"
+    assert metrics_oa["rejections"].get("cut off before any card was written") == 1
 
 
 def test_writer_prompt_names_all_required_schema_fields():
@@ -1223,9 +1304,9 @@ def test_writer_token_ceiling_matches_ruling_610a_and_call_132():
         MAX_WRITER_TOKENS_PER_NIGHT,
     )
 
-    assert MAX_WRITER_TOKENS_PER_NIGHT == 48_000
-    assert MAX_WRITER_COST_USD_PER_NIGHT == 1.00
-    assert MAX_WRITER_CALLS_PER_NIGHT == 5
+    assert MAX_WRITER_TOKENS_PER_NIGHT == 400_000
+    assert MAX_WRITER_COST_USD_PER_NIGHT == 12.00
+    assert MAX_WRITER_CALLS_PER_NIGHT == 8
 
 
 @pytest.mark.asyncio
@@ -1381,7 +1462,7 @@ async def test_pool_filter_blocks_dec3_eight_refusal_shapes_before_model():
         today=now.date(),
     )
     sent_payload = json.loads(mixed_client.calls[0]["messages"][-1]["content"])
-    assert [c["id"] for c in sent_payload["candidates"]] == [57574250, 900001]
+    assert sorted(c["id"] for c in sent_payload["candidates"]) == [900001, 57574250]
     assert metrics_mixed["rejections"].get("outcome_not_found:57574250:25 bps increase") == 1
 
 
@@ -1410,11 +1491,11 @@ async def test_writer_prompt_requests_five_plus_two_spares_and_records_tokens_ap
 
     def _sl_create(**kwargs):
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"verdicts": [{"idx": 0, "ok": True, "reason": "ok"}]})))],
-            usage=SimpleNamespace(prompt_tokens=180, completion_tokens=45),
+            content=[SimpleNamespace(type="text", text=json.dumps({"verdicts": [{"idx": 0, "ok": True, "reason": "ok"}]}))],
+            usage=SimpleNamespace(input_tokens=180, output_tokens=45),
         )
 
-    sl_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_sl_create)))
+    sl_client = SimpleNamespace(messages=SimpleNamespace(create=_sl_create))
     with caplog.at_level("INFO", logger="app.utils.guess_daily_writer"):
         _entry, metrics = await write_guess_daily_day(
             target_day=date(2026, 12, 6),
@@ -1427,17 +1508,17 @@ async def test_writer_prompt_requests_five_plus_two_spares_and_records_tokens_ap
             max_calls=1,
             today=date(2026, 12, 5),
         )
-    assert metrics["writer_prompt_tokens"] == 410
-    assert metrics["writer_completion_tokens"] == 615
-    assert metrics["writer_total_tokens"] == 1025
+    assert metrics["writer_prompt_tokens"] == 820
+    assert metrics["writer_completion_tokens"] == 1230
+    assert metrics["writer_total_tokens"] == 2050
     assert metrics["second_look_prompt_tokens"] == 180
     assert metrics["second_look_completion_tokens"] == 45
     assert metrics["second_look_total_tokens"] == 225
-    assert metrics["total_tokens"] == 1250
+    assert metrics["total_tokens"] == 2275
     assert isinstance(metrics["writer_cost_usd"], float) and metrics["writer_cost_usd"] > 0
     assert isinstance(metrics["second_look_cost_usd"], float) and metrics["second_look_cost_usd"] > 0
     assert abs((metrics["writer_cost_usd"] + metrics["second_look_cost_usd"]) - metrics["estimated_cost_usd"]) < 1e-5
-    assert any("guess_daily_writer_tokens" in rec.getMessage() and "writer_total_tokens=1025" in rec.getMessage() and "second_look_total_tokens=225" in rec.getMessage() for rec in caplog.records)
+    assert any("guess_daily_writer_tokens" in rec.getMessage() and "writer_total_tokens=2050" in rec.getMessage() and "second_look_total_tokens=225" in rec.getMessage() for rec in caplog.records)
 
 
 def test_server_places_leader_and_versus_winner_regardless_of_written_order():
@@ -1569,18 +1650,19 @@ async def test_writer_loop_tries_pack_builder_after_each_call_and_retries_named_
     clustered_fours = []
     cands = []
     topics = ("Sports", "Stars", "Odd stuff")
-    for idx in range(5):
+    low_labels = ("Cobalt", "Helium", "Krypton", "Nickel", "Quartz")
+    for idx, label in enumerate(low_labels):
         mid = base + 100 + idx
-        details[mid] = _detail_for(mid, [("Yes", 0.06), ("No", 0.94)], stamp=stamp, name=f"Clustered low {idx}")
-        cands.append({"id": mid, "t": topics[idx % 3], "q": f"Clustered low {idx}", "end": None, "o": [["Yes", 6], ["No", 94]]})
+        details[mid] = _detail_for(mid, [("Yes", 0.06), ("No", 0.94)], stamp=stamp, name=f"Will {label} reach top four?")
+        cands.append({"id": mid, "t": topics[idx % 3], "q": f"Will {label} reach top four?", "end": None, "o": [["Yes", 6], ["No", 94]]})
         clustered_fours.append(
             {
                 "kind": "four",
                 "topic": topics[idx % 3],
                 "emoji": "🎯",
                 "extras": ["📊", "⚡"],
-                "prompt": f"Clustered market {idx} finishes top four",
-                "short": f"Clustered market {idx}",
+                "prompt": f"{label} finishes top four this quarter",
+                "short": f"{label} top four",
                 "context": "Low chance milestone.",
                 "source": {"market_id": mid, "outcome_name": "Yes"},
             }
@@ -1609,6 +1691,11 @@ async def test_writer_loop_tries_pack_builder_after_each_call_and_retries_named_
 
     def _msg_create(**kwargs):
         payload = json.loads(kwargs["messages"][-1]["content"])
+        if payload.get("stage") == "choose":
+            return SimpleNamespace(
+                content=[SimpleNamespace(text=json.dumps({"plan": _plan_from_cards(sample, payload.get("candidates") or ())}))],
+                usage=SimpleNamespace(input_tokens=500, output_tokens=400),
+            )
         seen_payloads.append(payload)
         step = payload["step"]
         if len(seen_payloads) == 2 and step == "medium":
@@ -1648,8 +1735,13 @@ async def test_writer_loop_tries_pack_builder_after_each_call_and_retries_named_
 
     def _cap_create(**kwargs):
         nonlocal seen_cap_calls
-        seen_cap_calls += 1
         payload = json.loads(kwargs["messages"][-1]["content"])
+        if payload.get("stage") == "choose":
+            return SimpleNamespace(
+                content=[SimpleNamespace(text=json.dumps({"plan": _plan_from_cards(sample, payload.get("candidates") or ())}))],
+                usage=SimpleNamespace(input_tokens=600, output_tokens=600),
+            )
+        seen_cap_calls += 1
         step = payload["step"]
         batch = easy_batch if step == "easy" else (good_medium_batch if step == "medium" else hard_batch)
         return SimpleNamespace(
@@ -1667,7 +1759,7 @@ async def test_writer_loop_tries_pack_builder_after_each_call_and_retries_named_
         client=cap_client,
         second_look_enabled=False,
         max_calls=5,
-        max_tokens=3600,  # 3 calls * 1200 = 3600 -> packs built cleanly at call 3 before spare call!
+        max_tokens=4800,  # 1 choose + 3 write calls * 1200 = 4800 -> packs built cleanly before spare call!
         today=date(2026, 12, 5),
     )
     assert day_cap is not None
@@ -1696,8 +1788,16 @@ async def test_failed_night_reports_not_measured_instead_of_zero_and_one(monkeyp
     assert metrics["our_cards_count"] == "not measured"
     assert metrics["plain_restatement_share"] == "not measured"
 
+    class _DummyDb:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
     monkeypatch.setattr("app.services.llm_models.resolve_model", lambda *args, **kwargs: "gpt-4o-mini")
     monkeypatch.setattr("app.services.llm._get_client", lambda: None)
+    monkeypatch.setattr(guess_tasks, "get_task_session", lambda: _DummyDb())
     task_res = await guess_tasks.run_write_guess_daily_cards(now_utc=now)
     assert task_res["terminal"] == "failed"
     assert task_res["our_cards_count"] == "not measured"

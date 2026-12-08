@@ -762,13 +762,21 @@ def test_call148_refuses_internal_only_with_validate_even_if_game_off(rig):
     assert not rig.built()
 
 
-def _write_upload_export_shims(rig, *, plist_daily_game: bool | None, build_number: str):
-    """Install shims for xcodebuild (creating .xcarchive + 1MB+ .ipa) and xcrun (altool)."""
+def _write_upload_export_shims(
+    rig,
+    *,
+    plist_daily_game: bool | None,
+    build_number: str,
+    short_version: str = "1.0.10",
+    mac_exit_code: int = 0,
+):
+    """Install shims for xcodebuild (creating .xcarchive + 1MB+ .ipa), xcrun (altool),
+    and the sibling native-mac-upload.sh companion."""
     import plistlib
     import zipfile
 
     app_plist_bytes = plistlib.dumps({
-        "CFBundleShortVersionString": "1.0.10",
+        "CFBundleShortVersionString": short_version,
         "CFBundleVersion": build_number,
         **({"BLDailyGameEnabled": plist_daily_game} if plist_daily_game is not None else {}),
     })
@@ -799,6 +807,17 @@ def _write_upload_export_shims(rig, *, plist_daily_game: bool | None, build_numb
         "exit 0\n"
     )
     (rig.bin / "xcrun").chmod(0o755)
+
+    mac_sentinel = rig.root / "mac-upload-was-called"
+    mac_shim = rig.script.parent / "native-mac-upload.sh"
+    mac_shim.write_text(
+        "#!/bin/bash\n"
+        f'echo "$@" >> "{mac_sentinel}"\n'
+        + ('echo "UPLOAD: PASS — macOS build delivered (shim)"\n' if mac_exit_code == 0 else 'echo "FAIL: simulated macOS failure"\n')
+        + f"exit {mac_exit_code}\n"
+    )
+    mac_shim.chmod(0o755)
+    rig.mac_sentinel = mac_sentinel
 
 
 def test_call148_exported_ipa_game_on_refused_without_internal_only(rig):
@@ -869,6 +888,169 @@ def test_call148_upload_writes_record_for_internal_and_game_off_builds(rig):
     assert data["builds"]["8"]["internal_only"] is True
     assert data["builds"]["9"]["daily_game_enabled"] is False
     assert data["builds"]["9"]["internal_only"] is False
+
+
+def test_call148_owner_line_game_release_refuses_wrong_values_and_combination(rig):
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 10;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    for bad in ("1.0.10", "1.1", "1.2.0", ""):
+        rc, out = rig.run("--dry-run", "--owner-line-game-release", bad)
+        assert rc == 2, f"{bad!r}: {out}"
+        assert "--owner-line-game-release only accepts '1.1.0'" in out, out
+        assert not rig.built()
+
+    rc_missing, out_missing = rig.run("--dry-run", "--owner-line-game-release")
+    assert rc_missing == 2, out_missing
+    assert "--owner-line-game-release requires '1.1.0'" in out_missing, out_missing
+    assert not rig.built()
+
+    rc_combo, out_combo = rig.run(
+        "--dry-run", "--internal-only", "--owner-line-game-release", "1.1.0"
+    )
+    assert rc_combo == 2, out_combo
+    assert "cannot be combined with --internal-only" in out_combo, out_combo
+    assert not rig.built()
+
+
+def test_call148_owner_line_game_release_refuses_game_on_without_flag(rig):
+    key_file = rig.root / "AuthKey_K.p8"
+    key_file.write_text("dummy-key")
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6003;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    _write_upload_export_shims(rig, plist_daily_game=True, build_number="6003", short_version="1.1.0")
+    rc, out = rig.run(
+        "--upload",
+        "--reuse-archive",
+        "--build",
+        "6003",
+        env_extra={"ASC_KEY_ID": "K", "ASC_ISSUER_ID": "I", "ASC_KEY_PATH": str(key_file)},
+    )
+    assert rc == 2, out
+    assert "Call 148 blocks non-internal builds" in out, out
+    assert not rig.built()
+
+
+def test_call148_owner_line_game_release_refuses_non_1_1_0_ipa(rig):
+    key_file = rig.root / "AuthKey_K.p8"
+    key_file.write_text("dummy-key")
+    rec_path = rig.root / "call148-record.json"
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6003;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    for bad_ver in ("1.0.10", "1.1", "1.1.1"):
+        _write_upload_export_shims(
+            rig, plist_daily_game=True, build_number="6003", short_version=bad_ver
+        )
+        env = dict(os.environ)
+        env["PATH"] = f"{rig.bin}:{env['PATH']}"
+        env["NATIVE_EXPORT_OPTIONS"] = str(rig.options)
+        env["NATIVE_PROFILE_DIR"] = str(rig.profiles)
+        env["NATIVE_UPLOAD_ARCHIVE"] = str(rig.root / "archive.xcarchive")
+        env["NATIVE_UPLOAD_EXPORT_DIR"] = str(rig.root / "export")
+        env["NATIVE_UPLOAD_LOG_DIR"] = str(rig.root)
+        env["HOME"] = str(rig.root / "fakehome")
+        env["ASC_KEY_ID"] = "K1234"
+        env["ASC_ISSUER_ID"] = "I1234"
+        env["ASC_KEY_PATH"] = str(key_file)
+        env["NATIVE_CALL148_RECORD_PATH"] = str(rec_path)
+        p = subprocess.run(
+            [
+                "bash",
+                str(rig.script),
+                "--upload",
+                "--reuse-archive",
+                "--owner-line-game-release",
+                "1.1.0",
+                "--build",
+                "6003",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=env,
+        )
+        out = p.stdout + p.stderr
+        assert p.returncode == 1, out
+        assert f"CFBundleShortVersionString={bad_ver}, expected '1.1.0'" in out, out
+        assert "This upload carries the daily game." not in out, out
+        assert not rec_path.exists()
+
+
+def test_call148_owner_line_game_release_upload_records_and_keeps_external_blocked(rig):
+    import importlib.util
+    import json
+
+    key_file = rig.root / "AuthKey_K.p8"
+    key_file.write_text("dummy-key")
+    rec_path = rig.root / "call148-record.json"
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6003;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    _write_upload_export_shims(
+        rig, plist_daily_game=True, build_number="6003", short_version="1.1.0"
+    )
+    env = dict(os.environ)
+    env["PATH"] = f"{rig.bin}:{env['PATH']}"
+    env["NATIVE_EXPORT_OPTIONS"] = str(rig.options)
+    env["NATIVE_PROFILE_DIR"] = str(rig.profiles)
+    env["NATIVE_UPLOAD_ARCHIVE"] = str(rig.root / "archive.xcarchive")
+    env["NATIVE_UPLOAD_EXPORT_DIR"] = str(rig.root / "export")
+    env["NATIVE_UPLOAD_LOG_DIR"] = str(rig.root)
+    env["HOME"] = str(rig.root / "fakehome")
+    env["ASC_KEY_ID"] = "K1234"
+    env["ASC_ISSUER_ID"] = "I1234"
+    env["ASC_KEY_PATH"] = str(key_file)
+    env["NATIVE_CALL148_RECORD_PATH"] = str(rec_path)
+
+    p = subprocess.run(
+        [
+            "bash",
+            str(rig.script),
+            "--upload",
+            "--reuse-archive",
+            "--owner-line-game-release",
+            "1.1.0",
+            "--build",
+            "6003",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    out = p.stdout + p.stderr
+    assert p.returncode == 0, out
+    assert "This upload carries the daily game. It runs only on the owner's own line." in out, out
+
+    data = json.loads(rec_path.read_text())
+    entry = data["builds"]["6003"]
+    assert entry["daily_game_enabled"] is True
+    assert entry["internal_only"] is False
+    assert entry["owner_line_game_release"] == "1.1.0"
+    assert isinstance(entry["owner_line_game_release_at"], str) and entry["owner_line_game_release_at"]
+
+    repo_root = Path(__file__).resolve().parents[2]
+    readiness_spec = importlib.util.spec_from_file_location(
+        "asc_readiness", repo_root / "tools" / "asc-submission-readiness.py"
+    )
+    readiness = importlib.util.module_from_spec(readiness_spec)
+    readiness_spec.loader.exec_module(readiness)
+    assert readiness.call148_game_gate("6003", str(rec_path), app_version="1.1.0")[0] is True
+    assert readiness.call148_game_gate("6003", str(rec_path), app_version="1.1")[0] is False
+    assert readiness.call148_game_gate("6003", str(rec_path), app_version="1.0.10")[0] is False
+    assert readiness.call148_game_gate("6003", str(rec_path), app_version=None)[0] is False
+
+    install_spec = importlib.util.spec_from_file_location(
+        "asc_installability", repo_root / "tools" / "asc-testflight-installability.py"
+    )
+    installability = importlib.util.module_from_spec(install_spec)
+    install_spec.loader.exec_module(installability)
+    ext_gap = installability.call148_external_group_gap(
+        "6003", ["External Bain Luck Testers"], str(rec_path)
+    )
+    assert ext_gap is not None and "Call 148 BLOCKED" in ext_gap, ext_gap
 
 
 # ── manual signing & App Clip profile-map checks (#13051) ────────────────────
@@ -1082,3 +1264,165 @@ def test_archive_links_borrowed_spm_into_archive_derived_data(rig, tmp_path_fact
     sentinel = rig.sentinel.read_text()
     assert f"-derivedDataPath {archive_dd}" in sentinel, sentinel
     assert f"-clonedSourcePackagesDirPath {best}" in sentinel, sentinel
+
+
+# ── Call 201: iOS then macOS from the same commit, version, and build number ─
+
+
+def test_call201_dry_run_plan_covers_both_ios_and_macos_from_same_commit(rig):
+    """--dry-run prints the full iOS + macOS plan from the exact same repo commit,
+    marketing version, and build number without archiving, signing, or uploading."""
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6004;\n\t\tMARKETING_VERSION = 1.1.0;\n\t\tBL_DAILY_GAME_ENABLED = NO;\n"
+    )
+    _gitify(rig.root)
+    head_sha = subprocess.check_output(
+        ["git", "-C", str(rig.root), "rev-parse", "HEAD"], text=True
+    ).strip()
+    mac_sentinel = rig.root / "mac-upload-was-called"
+    mac_shim = rig.script.parent / "native-mac-upload.sh"
+    mac_shim.write_text(f'#!/bin/bash\necho "$@" >> "{mac_sentinel}"\nexit 0\n')
+    mac_shim.chmod(0o755)
+
+    rc, out = rig.run("--dry-run", "--build", "6005")
+    assert rc == 0, out
+    assert "DRY RUN: PASS" in out, out
+    assert f"commit={head_sha}" in out, out
+    assert "version=1.1.0 build=6005" in out, out
+    assert "generic/platform=iOS" in out, out
+    assert "-t ios" in out, out
+    assert "generic/platform=macOS" in out, out
+    assert "ExportOptions-MacAppStore.plist" in out, out
+    assert "-t osx" in out, out
+    assert f"--repo '{rig.root}' --build '6005' --marketing-version '1.1.0'" in out, out
+    assert not rig.built(), "dry-run must not invoke xcodebuild"
+    assert not mac_sentinel.exists(), "dry-run must not invoke native-mac-upload.sh"
+
+
+def _run_rig_without_rewriting_shims(rig, *args, env_extra=None):
+    env = dict(os.environ)
+    env["PATH"] = f"{rig.bin}:{env['PATH']}"
+    env["NATIVE_EXPORT_OPTIONS"] = str(rig.options)
+    env["NATIVE_PROFILE_DIR"] = str(rig.profiles)
+    env["NATIVE_UPLOAD_ARCHIVE"] = str(rig.root / "archive.xcarchive")
+    env["NATIVE_UPLOAD_EXPORT_DIR"] = str(rig.root / "export")
+    env["NATIVE_UPLOAD_LOG_DIR"] = str(rig.root)
+    for v in ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_PATH"):
+        env.pop(v, None)
+    if env_extra:
+        env.update(env_extra)
+    p = subprocess.run(
+        ["bash", str(rig.script), *args],
+        capture_output=True, text=True, timeout=120, env=env,
+    )
+    return p.returncode, p.stdout + p.stderr
+
+
+def test_call201_upload_runs_macos_after_ios_with_same_commit_version_and_build(rig):
+    import json
+
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6004;\n\t\tMARKETING_VERSION = 1.1.0;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    _gitify(rig.root)
+    head_sha = subprocess.check_output(
+        ["git", "-C", str(rig.root), "rev-parse", "HEAD"], text=True
+    ).strip()
+    key_file = rig.root / "AuthKey_K.p8"
+    key_file.write_text("dummy-key")
+    rec_path = rig.root / "call148-record.json"
+    _write_upload_export_shims(
+        rig, plist_daily_game=True, build_number="6005", short_version="1.1.0", mac_exit_code=0
+    )
+
+    rc, out = _run_rig_without_rewriting_shims(
+        rig,
+        "--upload",
+        "--reuse-archive",
+        "--internal-only",
+        "--build",
+        "6005",
+        env_extra={
+            "HOME": str(rig.root / "fakehome"),
+            "ASC_KEY_ID": "K1234",
+            "ASC_ISSUER_ID": "I1234",
+            "ASC_KEY_PATH": str(key_file),
+            "NATIVE_CALL148_RECORD_PATH": str(rec_path),
+        },
+    )
+    assert rc == 0, out
+    ios_pos = out.index("UPLOAD: PASS — build 6005 delivered.")
+    mac_pos = out.index(f"running macOS companion (--upload, {head_sha}, 1.1.0 (6005))")
+    assert ios_pos < mac_pos, out
+    mac_args = rig.mac_sentinel.read_text().strip()
+    assert mac_args == f"--upload --repo {rig.root} --build 6005 --marketing-version 1.1.0 --reuse-archive", mac_args
+    assert json.loads(rec_path.read_text())["builds"]["6005"]["sha"] == head_sha
+
+
+def test_call201_macos_failure_names_half_exits_nonzero_and_keeps_ios_upload_standing(rig):
+    import json
+
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6004;\n\t\tMARKETING_VERSION = 1.1.0;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    _gitify(rig.root)
+    key_file = rig.root / "AuthKey_K.p8"
+    key_file.write_text("dummy-key")
+    rec_path = rig.root / "call148-record.json"
+    _write_upload_export_shims(
+        rig, plist_daily_game=True, build_number="6005", short_version="1.1.0", mac_exit_code=7
+    )
+
+    rc, out = _run_rig_without_rewriting_shims(
+        rig,
+        "--upload",
+        "--reuse-archive",
+        "--internal-only",
+        "--build",
+        "6005",
+        env_extra={
+            "HOME": str(rig.root / "fakehome"),
+            "ASC_KEY_ID": "K1234",
+            "ASC_ISSUER_ID": "I1234",
+            "ASC_KEY_PATH": str(key_file),
+            "NATIVE_CALL148_RECORD_PATH": str(rec_path),
+        },
+    )
+    assert rc == 7, out
+    assert "UPLOAD: PASS — build 6005 delivered." in out, out
+    assert "FAIL: macOS half failed (exit 7); iOS upload for build 6005 already succeeded and stands." in out, out
+    assert json.loads(rec_path.read_text())["builds"]["6005"]["internal_only"] is True
+
+
+def test_call201_ios_failure_does_not_run_macos_half(rig):
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6004;\n\t\tMARKETING_VERSION = 1.1.0;\n\t\tBL_DAILY_GAME_ENABLED = NO;\n"
+    )
+    _gitify(rig.root)
+    mac_sentinel = rig.root / "mac-upload-was-called"
+    mac_shim = rig.script.parent / "native-mac-upload.sh"
+    mac_shim.write_text(f'#!/bin/bash\necho "$@" >> "{mac_sentinel}"\nexit 0\n')
+    mac_shim.chmod(0o755)
+
+    # Default xcodebuild shim produces no archive, so iOS archive fails with exit 1.
+    rc, out = rig.run("--archive", "--build", "6005")
+    assert rc == 1, out
+    assert "ARCHIVE: FAIL" in out, out
+    assert not mac_sentinel.exists(), "macOS companion must not run if iOS fails"
+
+
+def test_call201_macos_only_skips_ios_and_enforces_call148(rig):
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6004;\n\t\tMARKETING_VERSION = 1.1.0;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    rc_blocked, out_blocked = rig.run("--macos-only", "--dry-run", "--build", "6004")
+    assert rc_blocked == 2, out_blocked
+    assert "Call 148 blocks non-internal builds" in out_blocked, out_blocked
+
+    rc_dry, out_dry = rig.run(
+        "--macos-only", "--dry-run", "--owner-line-game-release", "1.1.0", "--build", "6004"
+    )
+    assert rc_dry == 0, out_dry
+    assert "generic/platform=macOS" in out_dry, out_dry
+    assert "generic/platform=iOS" not in out_dry, out_dry
+    assert not rig.built()

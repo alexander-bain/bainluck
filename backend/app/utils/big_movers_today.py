@@ -30,6 +30,7 @@ from app.utils.candidate_editorial_copy import (
     plain_market_subject,
 )
 from app.utils.container_presentation import market_destination
+from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
 from app.utils.roundup_containers import (
     RoundupMembers,
     RoundupProducer,
@@ -328,12 +329,29 @@ def select_big_movers_today(
         best_by_family.values(),
         key=lambda c: (-abs(c.delta), -c.abs_delta_pts, c.market_id),
     )
-    shown = ordered[: max(2, int(max_card_rows))]
+    max_rows = max(2, int(max_card_rows))
+    repaired_movers, repaired_hit = repair_lopsided_group(
+        ordered[:max_rows],
+        fallback_pool=ordered[max_rows:],
+        traits=ALL_CALL_217_TRAITS,
+        min_members=max(2, int(min_members)),
+        target_count=max_rows,
+        id_fn=lambda c: c.market_id,
+    )
+    if repaired_movers is None:
+        assert repaired_hit is not None
+        return RoundupRefusal(
+            [("lopsided_group_unrepairable", repaired_hit.trait, repaired_hit.key)]
+        )
+    shown = repaired_movers
     top = shown[0]
     top_now_pct = int(round(top.probability * 100))
     verb = "jumped" if top.signed_delta_pts > 0 else "dropped"
 
-    card_title = _assert_clean_copy("Today's biggest moves")
+    if repaired_hit is not None:
+        card_title = _assert_clean_copy(f"Big {repaired_hit.display_name} movers today")
+    else:
+        card_title = _assert_clean_copy("Today's biggest moves")
     context_line = _assert_clean_copy(
         f"{top.display_label} {verb} {top.abs_delta_pts} points to {top_now_pct}%."
     )

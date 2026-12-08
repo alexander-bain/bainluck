@@ -24,6 +24,18 @@ nonisolated struct MyStuffMarketItem295A: Identifiable, Sendable {
     let changePoints: Int?
     let movementNote: String?
     let sourceMark: SourceMark?
+    var isTeamSubject: Bool = false
+
+    /// Draw a team crest on a My Stuff market row only when the row has an explicit crest URL
+    /// or represents a team with a known crest (#14350 — never draw fake team initials for non-team rows).
+    var showsTeamLogo: Bool {
+        if let trimmed = logoUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            return true
+        }
+        guard isTeamSubject else { return false }
+        let candidate = subjectName ?? outcomeLabel
+        return espnTeamLogoURL(for: candidate) != nil
+    }
 }
 
 nonisolated struct MyStuffMovedEntry295A: Identifiable, Sendable {
@@ -619,7 +631,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                         probability: rawMarket.probability,
                         changePoints: move.points,
                         movementNote: move.text,
-                        sourceMark: rawMarket.sourceMark
+                        sourceMark: rawMarket.sourceMark,
+                        isTeamSubject: rawMarket.isTeamSubject
                     )
                 }
                 appendMarket(item)
@@ -688,7 +701,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                             probability: prob,
                             changePoints: move?.points,
                             movementNote: move?.text,
-                            sourceMark: item.sourceMark
+                            sourceMark: item.sourceMark,
+                            isTeamSubject: item.matchedTeam != nil
                         )
                     )
                 }
@@ -1577,13 +1591,14 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                             marketId: champMarketId,
                             marketTitle: "\(grid.name) · \(mover.column.replacingOccurrences(of: "_", with: " ").capitalized)",
                             outcomeLabel: mover.name,
-                            subjectName: grid.name,
+                            subjectName: mover.name,
                             logoUrl: mover.logoUrl,
                             primaryColor: mover.primaryColor,
                             probability: prob,
                             changePoints: move.points,
                             movementNote: move.text,
-                            sourceMark: nil
+                            sourceMark: nil,
+                            isTeamSubject: true
                         )
                     )
                 }
@@ -1650,7 +1665,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                         probability: prob,
                         changePoints: nil,
                         movementNote: nil,
-                        sourceMark: entry.sourceMark
+                        sourceMark: entry.sourceMark,
+                        isTeamSubject: true
                     )
                 )
             }
@@ -1668,7 +1684,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                         probability: prob,
                         changePoints: nil,
                         movementNote: nil,
-                        sourceMark: f.sourceMark
+                        sourceMark: f.sourceMark,
+                        isTeamSubject: true
                     )
                 )
             }
@@ -1788,12 +1805,13 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                                 marketTitle: cleanMarketTitle(detail.name),
                                 outcomeLabel: lead.name,
                                 subjectName: subject.name,
-                                logoUrl: subject.logoUrl ?? detail.imageUrl,
+                                logoUrl: subject.logoUrl,
                                 primaryColor: subject.primaryColor,
                                 probability: prob,
                                 changePoints: move?.points,
                                 movementNote: move?.text,
-                                sourceMark: nil
+                                sourceMark: nil,
+                                isTeamSubject: false
                             )
                         )
                     }

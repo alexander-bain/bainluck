@@ -1,0 +1,1680 @@
+"""Stage 2 Rodeo bank maintenance and live-serve query logic (#14919, 671: A).
+
+Separates:
+1. ``refresh_guess_rodeo_cards_bank`` — background-only task that retires stale,
+   started, settling-soon, or off-contract cards and writes new cards (max 40
+   per run, one small LLM call per new card with the DB transaction closed
+   before each call, up to 50 active cards per topic).
+2. ``load_served_rodeo_cards`` — read-only route loader that reads every served
+   card's integer percent from the SAME market-detail code as ``GET /api/futures/{id}``
+   and enforces event-start / resolution-date retirement at serve time.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+import json
+import logging
+import math
+from pathlib import Path
+import re
+import time
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import set_committed_value
+
+from app.models.models import (
+    Event,
+    FuturesMarket,
+    FuturesOutcome,
+    GuessDailyEdition,
+    GuessRodeoCard,
+)
+from app.services.llm_request import complete_chat_detailed
+from app.utils.discover_llm_view import get_discover_llm_view
+from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
+from app.utils.graded_card import rendered_percent as graded_rendered_percent
+from app.utils.guess_daily import MAX_OUTCOME_AGE, PT_TZ, SCHEDULE_PATH, _is_draft_edition
+from app.utils.guess_daily_writer import _extract_response_text
+from app.utils.guess_rodeo_rules import (
+    RODEO_MAX_NEW_CARDS_PER_RUN,
+    RODEO_MAX_PERCENT,
+    RODEO_MAX_PER_TOPIC,
+    RODEO_MIN_LIVE_CARDS,
+    RODEO_MIN_PERCENT,
+    RODEO_MIN_PER_TOPIC,
+    RODEO_STATEMENT_MAX_CHARS,
+    RODEO_SUB_MAX_CHARS,
+    RODEO_TOPICS,
+    ground_rodeo_sub,
+    is_dealable,
+    is_disallowed_rodeo_subject,
+    machine_sub_faults,
+    rodeo_sub_label_faults,
+    rodeo_topic,
+    statement_faults,
+    statement_market_faults,
+)
+from app.utils.ladder_monotonicity import cumulative_outcome_ladder
+from app.utils.owner_card_ratings import owner_card_rating_for_statement
+
+logger = logging.getLogger(__name__)
+
+RODEO_REFRESH_WALL_BUDGET_S: float = 90.0
+RODEO_NEXT_RUN_WINDOW: timedelta = timedelta(hours=2)
+RODEO_WRITER_MAX_OUTPUT_TOKENS: int = 4096
+DAILY_STOCK_TAG_SOURCE = "daily_stock"
+DEFAULT_MACHINE_CARD_SOURCE = "machine"
+PROPOSER_VERSION = 1
+#: Named switch gating machine-written Rodeo cards on GET /api/guess/rodeo/cards (#14919).
+#: Remains False until machine cards pass Call 175 / Call 177 Checker clearance.
+RODEO_MACHINE_CARDS_CLEARED: bool = False
+
+
+def _is_daily_stock_row(row: GuessRodeoCard) -> bool:
+    return str((row.tags or {}).get("source") or "") == DAILY_STOCK_TAG_SOURCE
+
+
+async def _upsert_proposed_card(
+    db: AsyncSession,
+    *,
+    existing_id: Any,
+    unreached_kept_topics: dict[int, str],
+    market_id: int,
+    outcome_id: int,
+    prompt: str,
+    sub: str,
+    topic: str,
+    tags: dict[str, Any],
+    active: bool,
+    now: datetime,
+) -> None:
+    """Update a pre-proposer row in place or insert a new proposer row."""
+    if existing_id is not None:
+        unreached_kept_topics.pop(int(existing_id), None)
+        target_row = await db.scalar(
+            select(GuessRodeoCard).where(GuessRodeoCard.id == int(existing_id))
+        )
+        if target_row is not None:
+            target_row.prompt = prompt
+            target_row.sub = sub
+            target_row.topic = topic
+            target_row.tags = tags
+            target_row.active = active
+            target_row.version = int(target_row.version or 1) + 1
+            target_row.updated_at = now
+            return
+    db.add(
+        GuessRodeoCard(
+            market_id=market_id,
+            outcome_id=outcome_id,
+            prompt=prompt,
+            sub=sub,
+            topic=topic,
+            tags=tags,
+            active=active,
+            version=1,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+
+_TRAILING_PERIOD_ABBREV_RE = re.compile(r"\b(?:U\.S|U\.K|D\.C|St|Dr|Mr|Ms)\.$", re.I)
+_SPACE_AND_TECH_STOCK_RE = re.compile(
+    r"\b(?:moon|nasa|space|mars|orbit|rocket|starship|falcon|ai|openai|anthropic|llm|fusion|tech|robot|apple|iphone|computer|chip)\b",
+    re.I,
+)
+
+
+class RodeoBankUnavailableError(RuntimeError):
+    """Raised when no valid live Rodeo cards can be served cleanly."""
+
+
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _strip_trailing_period(text: str) -> str:
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if cleaned.endswith(".") and not _TRAILING_PERIOD_ABBREV_RE.search(cleaned):
+        return cleaned[:-1].rstrip()
+    return cleaned
+
+
+def _market_is_live_or_settling_soon(
+    market: FuturesMarket,
+    event: Optional[Event],
+    *,
+    now: datetime,
+    buffer: timedelta,
+) -> bool:
+    """True when a game is already under way (from Event) or settles within ``buffer``.
+
+    Always reads ``Event.commence_time`` / ``Event.status`` when ``market.event_id``
+    is set (gotcha #14: ``FuturesMarket.commence_time`` on game props can lag hours
+    past kickoff).
+    """
+    if getattr(market, "event_id", None) is not None:
+        if event is None:
+            return True
+        if str(getattr(event, "status", "") or "").strip().lower() != "scheduled":
+            return True
+        ev_commence = _as_utc(getattr(event, "commence_time", None))
+        if ev_commence is None or ev_commence <= now + buffer:
+            return True
+
+    res_dt = _as_utc(getattr(market, "resolution_date", None))
+    if res_dt is not None and res_dt <= now + buffer:
+        return True
+
+    if str(getattr(market, "group_type", "") or "").strip().lower() == "game":
+        # Gotcha #14: never trust FuturesMarket.commence_time when event_id is absent.
+        if getattr(market, "event_id", None) is None:
+            return True
+
+    return False
+
+
+def _market_row_whole_percent(
+    row: Mapping[str, Any],
+    *,
+    withheld_ids: set[int],
+    lone_id: Any,
+) -> Optional[int]:
+    """Whole percent for one market-route outcome row, matching ``formatProbabilityPercent`` (#14962).
+
+    Uses ``row["rendered_percent"]`` when computed by the market route, and falls back to
+    ``graded_card.rendered_percent(probability)`` when omitted on one-outcome or partial
+    boards unless withheld, lone-quote-withheld, ``kalshi_no_bid``, unpriced, or ``<1%`` / ``>99%``.
+    """
+    oid = row.get("id")
+    if oid is None or oid == lone_id or int(oid) in withheld_ids:
+        return None
+    if row.get("kalshi_no_bid"):
+        return None
+
+    rp = row.get("rendered_percent")
+    if isinstance(rp, int) and not isinstance(rp, bool):
+        return int(rp)
+
+    raw_prob = row.get("probability")
+    if raw_prob is None or isinstance(raw_prob, bool):
+        return None
+    try:
+        prob = float(raw_prob)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(prob):
+        return None
+
+    pct = graded_rendered_percent(prob)
+    if not isinstance(pct, int) or isinstance(pct, bool):
+        return None
+    if pct <= 0 and prob > 0.0:
+        return None
+    if pct >= 100 and prob < 1.0:
+        return None
+    return int(pct)
+
+
+def _market_route_outcome_percents(
+    market: FuturesMarket,
+    outcomes: Sequence[FuturesOutcome],
+    *,
+    now: datetime,
+    extra_withheld_ids: Optional[set[int]] = None,
+) -> dict[int, int]:
+    """Compute displayed integer percents using the market route's exact code (#14919, #14962).
+
+    Withholds stale legs, withheld-price screen legs, lone quotes on 3+ outcome
+    boards, ``kalshi_no_bid`` legs, scaled/complement ties, and ``<1%`` / ``>99%``.
+    """
+    if not outcomes:
+        return {}
+
+    from app.routes.futures import _format_market_detail  # noqa: PLC0415
+
+    stale_or_unpriced_ids: set[int] = set()
+    for out in outcomes:
+        updated = _as_utc(getattr(out, "last_updated", None))
+        raw_prob = getattr(out, "current_probability", None)
+        if updated is None or (now - updated) > MAX_OUTCOME_AGE or raw_prob is None:
+            stale_or_unpriced_ids.add(int(out.id))
+
+    withheld_ids = stale_or_unpriced_ids | {
+        int(oid) for oid in (extra_withheld_ids or ())
+    }
+
+    set_committed_value(market, "outcomes", list(outcomes))
+    detail = _format_market_detail(
+        market,
+        unsupported_price_outcome_ids=withheld_ids,
+        # Using now can only withhold more (never less) and matches MAX_OUTCOME_AGE above.
+        fleet_newest_observation=now,
+    )
+    lone_id = detail.get("lone_quote_withheld_outcome_id")
+    percents: dict[int, int] = {}
+    for row in detail.get("outcomes") or ():
+        pct = _market_row_whole_percent(
+            row, withheld_ids=withheld_ids, lone_id=lone_id
+        )
+        if pct is not None and is_dealable(pct):
+            percents[int(row["id"])] = pct
+    return percents
+
+
+def _select_market_outcome(
+    market: FuturesMarket,
+    outcomes: list[FuturesOutcome],
+    *,
+    now: datetime,
+    extra_withheld_ids: Optional[set[int]] = None,
+) -> Optional[tuple[FuturesOutcome, int]]:
+    """Pick the dealable outcome and its market-route percent without inverting Yes/No."""
+    percents = _market_route_outcome_percents(
+        market, outcomes, now=now, extra_withheld_ids=extra_withheld_ids
+    )
+    if not percents:
+        return None
+
+    by_lower_name = {
+        str(out.name or "").strip().lower(): out for out in outcomes
+    }
+    if "yes" in by_lower_name and "no" in by_lower_name:
+        yes_out = by_lower_name["yes"]
+        pct = percents.get(int(yes_out.id))
+        if pct is None:
+            return None
+        return yes_out, pct
+
+    for out in outcomes:
+        pct = percents.get(int(out.id))
+        if pct is not None:
+            return out, pct
+    return None
+
+
+def _market_edition_year(market: FuturesMarket, *, now: datetime) -> Optional[str]:
+    """Return the verified anchor year for `odds_api` rows when fresh (#14992)."""
+    if (getattr(market, "source", "") or "").lower() != "odds_api":
+        return None
+    try:
+        from app.utils.futures_verified_title import read_odds_api_anchor  # noqa: PLC0415
+
+        anchor_read = read_odds_api_anchor(
+            getattr(market, "market_metadata", None),
+            getattr(market, "external_id", None),
+            now,
+        )
+        if isinstance(anchor_read, tuple):
+            return str(anchor_read[0].year)
+    except Exception:
+        return None
+    return None
+
+
+def _is_cumulative_date_ladder(
+    market: FuturesMarket, outcomes: Sequence[FuturesOutcome]
+) -> bool:
+    return bool(
+        cumulative_outcome_ladder(
+            [{"name": str(o.name or "")} for o in outcomes],
+            dates=True,
+            question=str(market.name or ""),
+        )
+    )
+
+
+def _describe_market_kind(
+    *,
+    market: FuturesMarket,
+    outcome_name: str,
+    event: Optional[Event],
+    is_cum_ladder: bool,
+) -> str:
+    mname = str(market.name or "")
+    combined = f"{mname} {outcome_name}".lower()
+    if re.search(r"\bnominees?\b|\bnominated\b", mname, re.I) and not re.search(
+        r"\bwins?\b|\bwinner\b", mname, re.I
+    ):
+        return "nomination market (state only being nominated, NEVER winning)"
+    if is_cum_ladder:
+        return "cumulative date rung (outcome is a 'by <date>' deadline, NEVER 'on <date>')"
+    if re.search(r"\b(?:at\s+least|before|by)\b|\b\d+\+\b", combined, re.I):
+        return "threshold or deadline rung (preserve exact 'at least', 'before', or 'by' word)"
+    if event is not None or str(getattr(market, "group_type", "") or "").lower() == "game":
+        return "single game on a date (do not add playoff/final/championship unless named)"
+    return "season, award, or dated futures market"
+
+
+def _card_tags_from_profile(profile: dict[str, Any]) -> dict[str, Any]:
+    tags: dict[str, Any] = {}
+    for key in ("subtopic", "archetype", "audience_scope"):
+        val = profile.get(key)
+        if isinstance(val, str) and val.strip():
+            tags[key] = val.strip()[:60]
+    entities = profile.get("entities")
+    if isinstance(entities, list) and entities:
+        clean_entities = [str(e).strip()[:60] for e in entities if str(e).strip()][:5]
+        if clean_entities:
+            tags["entities"] = clean_entities
+    return tags
+
+
+def _load_daily_stock_chance_cards(
+    schedule_path: Path = SCHEDULE_PATH,
+    *,
+    today_pt: Optional[date] = None,
+) -> list[dict[str, Any]]:
+    """Load unique Daily ``kind == 'chance'`` stock templates from ``daily_schedule.json`` (#15001).
+
+    Only schedule days strictly before ``today_pt`` contribute to the Rodeo stock so
+    cards from today or upcoming scheduled days are never surfaced before they finish.
+    """
+    if not schedule_path.exists():
+        return []
+    try:
+        payload = json.loads(schedule_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not load daily_schedule.json (%s): %s", schedule_path, exc)
+        return []
+
+    days = payload.get("days") if isinstance(payload, Mapping) else None
+    if not isinstance(days, Mapping):
+        return []
+
+    cutoff_day = today_pt if today_pt is not None else datetime.now(PT_TZ).date()
+    seen_keys: set[tuple[int, str]] = set()
+    entries: list[dict[str, Any]] = []
+    for day_key, day_obj in sorted(days.items()):
+        try:
+            day_date = date.fromisoformat(str(day_key).strip())
+        except ValueError:
+            continue
+        if day_date >= cutoff_day:
+            continue
+        if not isinstance(day_obj, Mapping):
+            continue
+        for bucket in ("step_cards", "spares"):
+            by_step = day_obj.get(bucket)
+            if not isinstance(by_step, Mapping):
+                continue
+            for step in ("easy", "medium", "hard"):
+                cards = by_step.get(step)
+                if not isinstance(cards, Sequence) or isinstance(cards, (str, bytes)):
+                    continue
+                for card in cards:
+                    if not isinstance(card, Mapping) or card.get("kind") != "chance":
+                        continue
+                    src = card.get("source")
+                    if not isinstance(src, Mapping):
+                        continue
+                    mid = src.get("market_id")
+                    oname = str(src.get("outcome_name") or "").strip()
+                    if isinstance(mid, bool) or not isinstance(mid, int) or not oname:
+                        continue
+                    key = (int(mid), oname.lower())
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    entries.append(
+                        {
+                            "market_id": int(mid),
+                            "outcome_name": oname,
+                            "prompt": _strip_trailing_period(str(card.get("prompt") or "")),
+                            "sub": re.sub(r"\s+", " ", str(card.get("context") or "").strip()),
+                            "daily_topic": str(card.get("topic") or "").strip(),
+                        }
+                    )
+    return entries
+
+
+def _stock_rodeo_topic(daily_topic: str, prompt: str, market_name: str) -> str:
+    """Map Daily stock topic + copy into one of the four ``RODEO_TOPICS`` buckets."""
+    if daily_topic == "Sports":
+        return "Sports"
+    if daily_topic == "Stars":
+        return "Screen and music"
+    if _SPACE_AND_TECH_STOCK_RE.search(f"{prompt} {market_name}"):
+        return "Space and tech"
+    return "World and money"
+
+
+def _match_outcome_by_name(
+    outcomes: Sequence[FuturesOutcome],
+    outcome_name: str,
+) -> Optional[FuturesOutcome]:
+    target = outcome_name.strip()
+    if not target:
+        return None
+    for out in outcomes:
+        if str(getattr(out, "name", "") or "").strip() == target:
+            return out
+    target_lower = target.lower()
+    for out in outcomes:
+        if str(getattr(out, "name", "") or "").strip().lower() == target_lower:
+            return out
+    return None
+
+
+def _daily_edition_source_market_ids(
+    edition: Optional[GuessDailyEdition],
+) -> set[int]:
+    """Extract `market_id`s frozen in a non-draft Daily edition (#15001)."""
+    if edition is None or _is_draft_edition(edition):
+        return set()
+    snapshot = getattr(edition, "source_snapshot", None)
+    if not isinstance(snapshot, Sequence) or isinstance(snapshot, (str, bytes)):
+        return set()
+    market_ids: set[int] = set()
+    for item in snapshot:
+        if not isinstance(item, Mapping) or item.get("_writer_meta"):
+            continue
+        mid = item.get("market_id")
+        if isinstance(mid, bool) or not isinstance(mid, int):
+            continue
+        market_ids.add(int(mid))
+    return market_ids
+
+
+def _daily_edition_source_pairs(
+    edition: Optional[GuessDailyEdition],
+) -> set[tuple[int, int]]:
+    """Extract `(market_id, outcome_id)` pairs frozen in a non-draft Daily edition."""
+    if edition is None or _is_draft_edition(edition):
+        return set()
+    snapshot = getattr(edition, "source_snapshot", None)
+    if not isinstance(snapshot, Sequence) or isinstance(snapshot, (str, bytes)):
+        return set()
+    pairs: set[tuple[int, int]] = set()
+    for item in snapshot:
+        if not isinstance(item, Mapping) or item.get("_writer_meta"):
+            continue
+        mid = item.get("market_id")
+        oid = item.get("outcome_id")
+        if (
+            isinstance(mid, bool)
+            or isinstance(oid, bool)
+            or not isinstance(mid, int)
+            or not isinstance(oid, int)
+        ):
+            continue
+        pairs.add((int(mid), int(oid)))
+    return pairs
+
+
+def _market_description_text(market: FuturesMarket, *, max_chars: int = 600) -> str:
+    parts: list[str] = []
+    raw_desc = getattr(market, "description", None)
+    if isinstance(raw_desc, str) and raw_desc.strip():
+        parts.append(re.sub(r"\s+", " ", raw_desc.strip()))
+    meta = getattr(market, "market_metadata", None)
+    if isinstance(meta, Mapping):
+        for key in ("rules_primary", "rules_secondary", "rules", "subtitle", "yes_sub_title"):
+            val = meta.get(key)
+            if isinstance(val, str) and val.strip():
+                clean_val = re.sub(r"\s+", " ", val.strip())
+                if clean_val not in " ".join(parts):
+                    parts.append(clean_val)
+    combined = " ".join(parts).strip()
+    if len(combined) > max_chars:
+        return combined[: max_chars - 3].rstrip() + "..."
+    return combined
+
+
+def _handed_inputs_for_market(
+    *,
+    market: FuturesMarket,
+    outcome_name: str,
+    event: Optional[Event] = None,
+    outcomes_count: Optional[int] = None,
+) -> dict[str, Any]:
+    res_dt = _as_utc(getattr(market, "resolution_date", None))
+    ev_dt = _as_utc(getattr(event, "commence_time", None)) if event is not None else None
+    return {
+        "market_name": str(getattr(market, "name", "") or ""),
+        "outcome_name": str(outcome_name or ""),
+        "description": _market_description_text(market),
+        "resolution_date": res_dt,
+        "commence_time": ev_dt,
+        "field_size": outcomes_count if isinstance(outcomes_count, int) and outcomes_count >= 3 else None,
+    }
+
+
+def _parse_writer_proposal(text: str) -> tuple[str, str, list[Any], bool, str]:
+    cleaned = (text or "").strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", cleaned, flags=re.S)
+        if not match:
+            raise
+        data = json.loads(match.group(0))
+    if not isinstance(data, dict):
+        raise ValueError("Rodeo card writer must return a JSON object")
+    raw_skip = data.get("skip")
+    is_skip = raw_skip is True or (isinstance(raw_skip, str) and raw_skip.strip().lower() == "true")
+    skip_reason = re.sub(r"\s+", " ", str(data.get("skip_reason") or "").strip())
+    if is_skip:
+        return "", "", [], True, skip_reason or "writer_skipped_subject"
+    prompt = _strip_trailing_period(str(data.get("prompt") or ""))
+    sub = re.sub(r"\s+", " ", str(data.get("sub") or "").strip())
+    raw_sources = data.get("sub_sources")
+    sub_sources = list(raw_sources) if isinstance(raw_sources, list) else []
+    return prompt, sub, sub_sources, False, ""
+
+
+def _parse_writer_json(text: str) -> tuple[str, str]:
+    prompt, sub, _, _, _ = _parse_writer_proposal(text)
+    return prompt, sub
+
+
+def _build_writer_prompt(
+    *,
+    market: FuturesMarket,
+    outcome_name: str,
+    topic: str,
+    tags: dict[str, Any],
+    now: datetime,
+    event: Optional[Event] = None,
+    is_cum_ladder: bool = False,
+    outcomes_count: Optional[int] = None,
+) -> str:
+    context = tags.get("subtopic") or topic
+    market_kind = _describe_market_kind(
+        market=market,
+        outcome_name=outcome_name,
+        event=event,
+        is_cum_ladder=is_cum_ladder,
+    )
+    res_dt = _as_utc(getattr(market, "resolution_date", None))
+    ev_dt = _as_utc(getattr(event, "commence_time", None)) if event is not None else None
+    today_line = now.strftime("%B %-d, %Y")
+    res_line = res_dt.strftime("%B %-d, %Y") if res_dt is not None else "not specified"
+    game_start_line = (
+        ev_dt.strftime("%B %-d, %Y %H:%M UTC") if ev_dt is not None else "none"
+    )
+    desc_text = _market_description_text(market) or "none"
+    field_line = (
+        f"{int(outcomes_count)} outcomes"
+        if isinstance(outcomes_count, int) and outcomes_count >= 3
+        else "two-way Yes/No"
+    )
+    return (
+        "Propose one /guess Rodeo slider card for this market inside a single JSON response.\n"
+        "Step 1 — SUBJECT CHECK FIRST:\n"
+        "- Return `{\"skip\": true, \"skip_reason\": \"<brief reason>\"}` and write NOTHING else if:\n"
+        "  (a) a casual fan would NOT recognize the person/subject by name, OR\n"
+        "  (b) the subject is who wins an election/nomination, a war or attack, a ceasefire, a death, or a disaster.\n"
+        "Step 2 — IF PLAYABLE, return compact JSON with keys `prompt`, `sub`, and `sub_sources`:\n"
+        f"- `prompt` MUST be one plain sentence without a trailing period, <= {RODEO_STATEMENT_MAX_CHARS} chars, "
+        "present or near-future tense, using the common name people know "
+        "(e.g. 'The Kansas City Chiefs win Super Bowl LXI', 'Apple releases a foldable phone').\n"
+        f"- `sub` MUST be 1 or 2 short factual sentences (<= {RODEO_SUB_MAX_CHARS} chars total) giving who is involved, "
+        "when it settles, or how the rule works. NEVER write a noun label like '... outcome', '... prediction', "
+        "'... competition', '... results', or '... conflict'.\n"
+        "- EVERY fact, number, year, and date in `sub` MUST come ONLY from the handed inputs below (`market`, "
+        "`outcome`, `description`, `resolution_date`, `game_start`, `field_size`), NEVER from memory.\n"
+        "- `sub_sources` MUST name which handed input key (`market_name`, `outcome_name`, `description`, "
+        "`resolution_date`, `commence_time`, `field_size`) each sentence of `sub` rests on, e.g. "
+        "`[{\"sentence\": 1, \"input\": \"description\"}]`.\n"
+        "- Keep any date in the market or outcome name, and keep rung words ('at least', 'before', 'by').\n"
+        "- Keep every word that narrows the claim ('first', 'again', 'another', 'only', a named version or model, or a threshold).\n"
+        "- No relative time words ('this season', 'next game', 'tonight', 'this week').\n"
+        "- Never write 'wins' on a nomination market.\n"
+        "- No question marks, no percentages or non-version decimals "
+        "(keep a named model/software version like 'Opus 5.6' when in the market), no em/en dashes, no leading "
+        "'Not:', no 'Name: label' colons, and no prediction-market/betting venue or jargon words.\n"
+        f"Today's date: {today_line}\n"
+        f"Market kind: {market_kind}\n"
+        f"Resolution date: {res_line}\n"
+        f"Game start: {game_start_line}\n"
+        f"Field size: {field_line}\n"
+        f"Topic: {topic} ({context})\n"
+        f"Market: {market.name}\n"
+        f"Outcome: {outcome_name}\n"
+        f"Description: {desc_text}\n"
+    )
+
+
+def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
+    """Return True when ``row`` is an owner-rated ``'good'`` machine card."""
+    row_tags = row.tags or {}
+    if row_tags.get("rejected_faults") or row_tags.get("skip_reason"):
+        return False
+    if _is_daily_stock_row(row):
+        return False
+    return owner_card_rating_for_statement(row.prompt) == "good"
+
+
+async def refresh_guess_rodeo_cards_bank(
+    db: AsyncSession,
+    *,
+    now_utc: Optional[datetime] = None,
+    client: Any = None,
+    max_per_topic: int = RODEO_MAX_PER_TOPIC,
+    max_new_cards: int = RODEO_MAX_NEW_CARDS_PER_RUN,
+    market_scan_limit: int = 1500,
+    wall_budget_s: float = RODEO_REFRESH_WALL_BUDGET_S,
+    monotonic: Callable[[], float] = time.monotonic,
+    stock_cards: Optional[Sequence[Mapping[str, Any]]] = None,
+    schedule_path: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Maintain ``guess_rodeo_cards`` and write up to ``max_new_cards`` via small LLM calls."""
+    started_mono = monotonic()
+    now = _as_utc(now_utc) or datetime.now(timezone.utc)
+
+    markets = (
+        await db.scalars(
+            select(FuturesMarket)
+            .options(selectinload(FuturesMarket.sport))
+            .where(
+                FuturesMarket.status.in_(("open",)),
+                or_(
+                    FuturesMarket.llm_sport_category.is_(None),
+                    FuturesMarket.llm_sport_category != "crypto",
+                ),
+            )
+            .order_by(
+                FuturesMarket.volume_24h.desc().nullslast(),
+                FuturesMarket.market_tier.asc().nullslast(),
+                FuturesMarket.id.asc(),
+            )
+            .limit(market_scan_limit)
+        )
+    ).all()
+
+    existing_rows = (
+        await db.scalars(select(GuessRodeoCard).order_by(GuessRodeoCard.id.asc()))
+    ).all()
+    existing_by_pair: dict[tuple[int, int], GuessRodeoCard] = {
+        (int(row.market_id), int(row.outcome_id)): row for row in existing_rows
+    }
+    owner_good_rows = [row for row in existing_rows if _is_owner_good_machine_row(row)]
+
+    resolved_stock_cards = (
+        list(stock_cards)
+        if stock_cards is not None
+        else _load_daily_stock_chance_cards(
+            schedule_path=schedule_path or SCHEDULE_PATH,
+            today_pt=now.astimezone(PT_TZ).date(),
+        )
+    )
+    scanned_market_ids = {int(m.id) for m in markets}
+    stock_market_ids = sorted(
+        {
+            int(c["market_id"])
+            for c in resolved_stock_cards
+            if isinstance(c.get("market_id"), int)
+            and not isinstance(c.get("market_id"), bool)
+        }
+    )
+    owner_good_market_ids = sorted({int(row.market_id) for row in owner_good_rows})
+    missing_extra_ids = sorted(
+        {
+            mid
+            for mid in (*stock_market_ids, *owner_good_market_ids)
+            if mid not in scanned_market_ids
+        }
+    )
+    extra_markets: Sequence[FuturesMarket] = ()
+    if missing_extra_ids:
+        extra_markets = (
+            await db.scalars(
+                select(FuturesMarket)
+                .options(selectinload(FuturesMarket.sport))
+                .where(
+                    FuturesMarket.id.in_(missing_extra_ids),
+                    FuturesMarket.status.in_(("open",)),
+                )
+            )
+        ).all()
+
+    all_markets = list(markets) + list(extra_markets)
+    markets_by_id = {int(m.id): m for m in all_markets}
+
+    all_market_ids = [int(m.id) for m in all_markets]
+    outcomes_by_market: dict[int, list[FuturesOutcome]] = {}
+    if all_market_ids:
+        all_outcomes = (
+            await db.scalars(
+                select(FuturesOutcome)
+                .where(FuturesOutcome.market_id.in_(all_market_ids))
+                .order_by(
+                    FuturesOutcome.market_id.asc(),
+                    FuturesOutcome.current_probability.desc().nullslast(),
+                    FuturesOutcome.id.asc(),
+                )
+            )
+        ).all()
+        for out in all_outcomes:
+            outcomes_by_market.setdefault(int(out.market_id), []).append(out)
+
+    markets_with_outcomes: list[FuturesMarket] = []
+    for market in all_markets:
+        m_outcomes = outcomes_by_market.get(int(market.id))
+        if m_outcomes:
+            set_committed_value(market, "outcomes", m_outcomes)
+            markets_with_outcomes.append(market)
+
+    withheld_by_market = (
+        await withheld_price_outcome_ids_for_markets(db, markets_with_outcomes)
+        if markets_with_outcomes
+        else {}
+    )
+
+    event_ids = sorted(
+        {
+            int(m.event_id)
+            for m in all_markets
+            if getattr(m, "event_id", None) is not None
+        }
+    )
+    events_by_id: dict[int, Event] = {}
+    if event_ids:
+        ev_rows = (
+            await db.scalars(select(Event).where(Event.id.in_(event_ids)))
+        ).all()
+        events_by_id = {int(ev.id): ev for ev in ev_rows}
+
+    by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
+    keep_pairs: set[tuple[int, int]] = set()
+    seen_groups: set[str] = set()
+    seen_canonical_keys: set[str] = set()
+    upserted = 0
+    reactivated = 0
+    owner_good_kept = 0
+    owner_good_reactivated = 0
+    owner_good_kept_market_ids: set[int] = set()
+    drop_reason_by_market_id: dict[int, str] = {}
+    drop_reason_by_pair: dict[tuple[int, int], str] = {}
+    stock_cards_synced = 0
+    new_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
+    unreached_kept_topics: dict[int, str] = {}
+
+    def _kept_existing_count(target_topic: str) -> int:
+        return by_topic[target_topic] + sum(
+            1 for kt in unreached_kept_topics.values() if kt == target_topic
+        )
+
+    def _new_slot_candidates_count(target_topic: str) -> int:
+        return sum(
+            1
+            for cand in new_by_topic[target_topic]
+            if cand.get("existing_id") not in unreached_kept_topics
+        )
+
+    for stock_cand in resolved_stock_cards:
+        raw_mid = stock_cand.get("market_id")
+        if isinstance(raw_mid, bool) or not isinstance(raw_mid, int):
+            continue
+        market = markets_by_id.get(int(raw_mid))
+        if market is None or str(getattr(market, "status", "") or "") != "open":
+            continue
+        outcomes = outcomes_by_market.get(int(market.id), [])
+        if not outcomes:
+            continue
+        selected = _match_outcome_by_name(
+            outcomes, str(stock_cand.get("outcome_name") or "")
+        )
+        if selected is None:
+            continue
+
+        event = (
+            events_by_id.get(int(market.event_id))
+            if getattr(market, "event_id", None) is not None
+            else None
+        )
+        set_committed_value(market, "event", event)
+        if _market_is_live_or_settling_soon(
+            market, event, now=now, buffer=RODEO_NEXT_RUN_WINDOW
+        ):
+            continue
+        if int(market.id) not in withheld_by_market:
+            continue
+
+        percents = _market_route_outcome_percents(
+            market,
+            outcomes,
+            now=now,
+            extra_withheld_ids=withheld_by_market[int(market.id)],
+        )
+        if percents.get(int(selected.id)) is None:
+            continue
+
+        stock_prompt = _strip_trailing_period(str(stock_cand.get("prompt") or ""))
+        stock_sub = re.sub(r"\s+", " ", str(stock_cand.get("sub") or "").strip())
+        is_cum_ladder = _is_cumulative_date_ladder(market, outcomes)
+        ev_commence = getattr(event, "commence_time", None) if event is not None else None
+        ed_year = _market_edition_year(market, now=now)
+        if statement_faults(
+            stock_prompt,
+            stock_sub,
+            market_name=str(market.name or ""),
+            outcome_name=str(selected.name or ""),
+        ) or statement_market_faults(
+            stock_prompt,
+            market_name=str(market.name or ""),
+            outcome_name=str(selected.name or ""),
+            resolution_date=getattr(market, "resolution_date", None),
+            event_commence_time=ev_commence,
+            edition_year=ed_year,
+            is_cumulative_date_ladder=is_cum_ladder,
+        ):
+            continue
+
+        pair = (int(market.id), int(selected.id))
+        group_key = (market.group_id or "").strip()
+        if pair in keep_pairs or (group_key and group_key in seen_groups):
+            continue
+
+        outcome_names = [out.name for out in outcomes]
+        profile = get_discover_llm_view(
+            market.market_metadata, outcome_names=outcome_names
+        )
+        daily_topic = str(stock_cand.get("daily_topic") or "").strip()
+        topic = rodeo_topic(profile) or _stock_rodeo_topic(
+            daily_topic, stock_prompt, str(market.name or "")
+        )
+        if by_topic[topic] >= max_per_topic:
+            continue
+
+        tags = _card_tags_from_profile(profile) if isinstance(profile, Mapping) else {}
+        tags["source"] = DAILY_STOCK_TAG_SOURCE
+        if daily_topic:
+            tags["daily_topic"] = daily_topic[:40]
+
+        if group_key:
+            seen_groups.add(group_key)
+        keep_pairs.add(pair)
+        by_topic[topic] += 1
+        stock_cards_synced += 1
+
+        existing = existing_by_pair.get(pair)
+        if existing is not None:
+            copy_changed = (
+                existing.prompt != stock_prompt or existing.sub != stock_sub
+            )
+            if (
+                not existing.active
+                or copy_changed
+                or existing.topic != topic
+                or existing.tags != tags
+            ):
+                existing.prompt = stock_prompt
+                existing.sub = stock_sub
+                existing.topic = topic
+                existing.tags = tags
+                if copy_changed:
+                    existing.version = int(existing.version or 1) + 1
+                if not existing.active:
+                    reactivated += 1
+                existing.active = True
+                existing.updated_at = now
+                upserted += 1
+        else:
+            card = GuessRodeoCard(
+                market_id=pair[0],
+                outcome_id=pair[1],
+                prompt=stock_prompt,
+                sub=stock_sub,
+                topic=topic,
+                tags=tags,
+                active=True,
+                version=1,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(card)
+            existing_by_pair[pair] = card
+            upserted += 1
+
+    # Call 232: Settle owner-rated "good" machine rows BEFORE the market loop so no
+    # sibling market, scan edge, quote/percent exit, or topic cap can switch one off;
+    # only a market no longer in status "open" does.
+    for row in owner_good_rows:
+        market = markets_by_id.get(int(row.market_id))
+        if market is None:
+            continue
+        pair = (int(row.market_id), int(row.outcome_id))
+        if pair in keep_pairs:
+            continue
+        group_key = (market.group_id or "").strip()
+        canonical_key = (getattr(market, "canonical_market_key", None) or "").strip()
+        if group_key:
+            seen_groups.add(group_key)
+        if canonical_key:
+            seen_canonical_keys.add(canonical_key)
+        keep_pairs.add(pair)
+        owner_good_kept_market_ids.add(int(row.market_id))
+        row_topic = row.topic if row.topic in by_topic else RODEO_TOPICS[0]
+        by_topic[row_topic] += 1
+        owner_good_kept += 1
+        if not row.active:
+            row.active = True
+            row.updated_at = now
+            reactivated += 1
+            owner_good_reactivated += 1
+            upserted += 1
+
+    # Part 6: process markets that already hold an eligible card before uncarded
+    # markets so an existing card holds its group/canonical key ahead of siblings.
+    existing_card_market_ids = {
+        int(row.market_id)
+        for row in existing_rows
+        if not ((row.tags or {}).get("rejected_faults") or (row.tags or {}).get("skip_reason"))
+    }
+    ordered_markets = [
+        m for m in markets if int(m.id) in existing_card_market_ids
+    ] + [m for m in markets if int(m.id) not in existing_card_market_ids]
+
+    for market in ordered_markets:
+        mid = int(market.id)
+        if mid in owner_good_kept_market_ids:
+            continue
+        outcomes = outcomes_by_market.get(mid, [])
+        if not outcomes:
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            continue
+        event = (
+            events_by_id.get(int(market.event_id))
+            if getattr(market, "event_id", None) is not None
+            else None
+        )
+        set_committed_value(market, "event", event)
+        if _market_is_live_or_settling_soon(
+            market, event, now=now, buffer=RODEO_NEXT_RUN_WINDOW
+        ):
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            continue
+
+        outcome_names = [out.name for out in outcomes]
+        profile = get_discover_llm_view(
+            market.market_metadata, outcome_names=outcome_names
+        )
+        topic = rodeo_topic(profile)
+        if topic is None or profile is None:
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            continue
+
+        if mid not in withheld_by_market:
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            continue
+
+        selection = _select_market_outcome(
+            market,
+            outcomes,
+            now=now,
+            extra_withheld_ids=withheld_by_market[mid],
+        )
+        if selection is None:
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
+            continue
+        selected, _ = selection
+
+        if is_disallowed_rodeo_subject(
+            str(market.name or ""),
+            str(selected.name or ""),
+            str(getattr(market, "description", "") or ""),
+            category=f"{getattr(market, 'llm_sport_category', '') or ''} {getattr(market, 'category', '') or ''}",
+        ):
+            drop_reason_by_market_id[mid] = "fault"
+            continue
+
+        group_key = (market.group_id or "").strip()
+        canonical_key = (getattr(market, "canonical_market_key", None) or "").strip()
+        if (group_key and group_key in seen_groups) or (
+            canonical_key and canonical_key in seen_canonical_keys
+        ):
+            drop_reason_by_market_id[mid] = "group_or_key_taken"
+            continue
+
+        pair = (mid, int(selected.id))
+        if pair in keep_pairs:
+            continue
+        existing = existing_by_pair.get(pair)
+        tags = _card_tags_from_profile(profile)
+        is_cum_ladder = _is_cumulative_date_ladder(market, outcomes)
+        ev_commence = getattr(event, "commence_time", None) if event is not None else None
+        ed_year = _market_edition_year(market, now=now)
+
+        if existing is not None:
+            existing_tags = existing.tags or {}
+            if existing_tags.get("rejected_faults") or existing_tags.get("skip_reason"):
+                drop_reason_by_pair[pair] = "fault"
+                continue
+            has_proposer_mark = bool(existing_tags.get("proposer_version"))
+            is_daily_stock = _is_daily_stock_row(existing)
+            if is_daily_stock or has_proposer_mark:
+                if (
+                    statement_faults(
+                        existing.prompt,
+                        existing.sub,
+                        market_name=str(market.name or ""),
+                        outcome_name=str(selected.name or ""),
+                    )
+                    or statement_market_faults(
+                        existing.prompt,
+                        market_name=str(market.name or ""),
+                        outcome_name=str(selected.name or ""),
+                        resolution_date=getattr(market, "resolution_date", None),
+                        event_commence_time=ev_commence,
+                        edition_year=ed_year,
+                        is_cumulative_date_ladder=is_cum_ladder,
+                    )
+                ):
+                    drop_reason_by_pair[pair] = "fault"
+                    continue
+                if _kept_existing_count(topic) >= max_per_topic:
+                    drop_reason_by_pair[pair] = "topic_full"
+                    continue
+                if group_key:
+                    seen_groups.add(group_key)
+                if canonical_key:
+                    seen_canonical_keys.add(canonical_key)
+                keep_pairs.add(pair)
+                by_topic[topic] += 1
+                synced_tags = (
+                    {**tags, "proposer_version": existing_tags["proposer_version"]}
+                    if has_proposer_mark
+                    else tags
+                )
+                if (
+                    not existing.active
+                    or existing.topic != topic
+                    or existing.tags != synced_tags
+                ):
+                    # Statement wording stays write-once; only active/topic/tags sync.
+                    if not existing.active:
+                        reactivated += 1
+                    existing.topic = topic
+                    existing.tags = synced_tags
+                    existing.active = True
+                    existing.updated_at = now
+                    upserted += 1
+                continue
+
+            # Pre-proposer machine row: keep fault-free rows (switching inactive ones back
+            # on) regardless of how full new_by_topic already is, while queuing them for an
+            # in-place Call 179 re-proposal if budget allows. Faulty rows stay out of
+            # keep_pairs so they deactivate if not re-proposed.
+            is_fault_free = not statement_faults(
+                existing.prompt,
+                existing.sub,
+                market_name=str(market.name or ""),
+                outcome_name=str(selected.name or ""),
+            ) and not statement_market_faults(
+                existing.prompt,
+                market_name=str(market.name or ""),
+                outcome_name=str(selected.name or ""),
+                resolution_date=getattr(market, "resolution_date", None),
+                event_commence_time=ev_commence,
+                edition_year=ed_year,
+                is_cumulative_date_ladder=is_cum_ladder,
+            )
+            if is_fault_free:
+                if _kept_existing_count(topic) >= max_per_topic:
+                    drop_reason_by_pair[pair] = "topic_full"
+                    continue
+                if group_key:
+                    seen_groups.add(group_key)
+                if canonical_key:
+                    seen_canonical_keys.add(canonical_key)
+                keep_pairs.add(pair)
+                unreached_kept_topics[int(existing.id)] = topic
+                if not existing.active:
+                    existing.active = True
+                    existing.topic = topic
+                    existing.tags = tags
+                    existing.updated_at = now
+                    reactivated += 1
+                    upserted += 1
+            else:
+                drop_reason_by_pair[pair] = "fault"
+                if (
+                    _kept_existing_count(topic) + _new_slot_candidates_count(topic)
+                    >= max_per_topic
+                ):
+                    continue
+                if group_key:
+                    seen_groups.add(group_key)
+                if canonical_key:
+                    seen_canonical_keys.add(canonical_key)
+            new_by_topic[topic].append(
+                {
+                    "existing_id": int(existing.id),
+                    "market": market,
+                    "event": event,
+                    "is_cum_ladder": is_cum_ladder,
+                    "market_id": mid,
+                    "outcome_id": int(selected.id),
+                    "market_name": str(market.name or ""),
+                    "outcome_name": str(selected.name or ""),
+                    "outcomes_count": len(outcomes),
+                    "topic": topic,
+                    "tags": tags,
+                }
+            )
+            continue
+
+        if (
+            _kept_existing_count(topic) + _new_slot_candidates_count(topic)
+            >= max_per_topic
+        ):
+            continue
+        if group_key:
+            seen_groups.add(group_key)
+        if canonical_key:
+            seen_canonical_keys.add(canonical_key)
+        new_by_topic[topic].append(
+            {
+                "market": market,
+                "event": event,
+                "is_cum_ladder": is_cum_ladder,
+                "market_id": mid,
+                "outcome_id": int(selected.id),
+                "market_name": str(market.name or ""),
+                "outcome_name": str(selected.name or ""),
+                "outcomes_count": len(outcomes),
+                "topic": topic,
+                "tags": tags,
+            }
+        )
+
+    missing_deactivated_mids = sorted(
+        {
+            int(row.market_id)
+            for pair, row in existing_by_pair.items()
+            if row.active
+            and pair not in keep_pairs
+            and pair not in drop_reason_by_pair
+            and int(row.market_id) not in drop_reason_by_market_id
+            and int(row.market_id) not in markets_by_id
+        }
+    )
+    open_unscanned_mids: set[int] = set()
+    if missing_deactivated_mids:
+        open_unscanned_mids = {
+            int(mid_row)
+            for mid_row in (
+                await db.scalars(
+                    select(FuturesMarket.id).where(
+                        FuturesMarket.id.in_(missing_deactivated_mids),
+                        FuturesMarket.status.in_(("open",)),
+                    )
+                )
+            ).all()
+        }
+
+    deactivated = 0
+    deactivated_by_reason: dict[str, int] = {
+        "fault": 0,
+        "group_or_key_taken": 0,
+        "not_scanned": 0,
+        "no_dealable_outcome": 0,
+        "topic_full": 0,
+        "market_not_open": 0,
+    }
+    for pair, row in existing_by_pair.items():
+        if row.active and pair not in keep_pairs:
+            row.active = False
+            row.updated_at = now
+            deactivated += 1
+            mid = int(row.market_id)
+            drop_reason = drop_reason_by_pair.get(pair) or drop_reason_by_market_id.get(
+                mid
+            )
+            if drop_reason is None:
+                if mid in markets_by_id:
+                    drop_reason = "no_dealable_outcome"
+                elif mid in open_unscanned_mids:
+                    drop_reason = "not_scanned"
+                else:
+                    drop_reason = "market_not_open"
+            deactivated_by_reason[drop_reason] += 1
+
+    # Close the read/maintenance transaction BEFORE calling any LLM.
+    await db.commit()
+
+    # Round-robin across the 4 topics so a bounded batch advances every topic.
+    new_queue: list[dict[str, Any]] = []
+    topic_cursors = {t: 0 for t in RODEO_TOPICS}
+    queued_new_slots = {t: 0 for t in RODEO_TOPICS}
+    while len(new_queue) < max_new_cards:
+        progressed = False
+        for topic in RODEO_TOPICS:
+            idx = topic_cursors[topic]
+            bucket = new_by_topic[topic]
+            while idx < len(bucket):
+                cand = bucket[idx]
+                idx += 1
+                needs_new_slot = cand.get("existing_id") not in unreached_kept_topics
+                if (
+                    needs_new_slot
+                    and _kept_existing_count(topic) + queued_new_slots[topic]
+                    >= max_per_topic
+                ):
+                    continue
+                if needs_new_slot:
+                    queued_new_slots[topic] += 1
+                new_queue.append(cand)
+                progressed = True
+                break
+            topic_cursors[topic] = idx
+            if len(new_queue) >= max_new_cards:
+                break
+        if not progressed:
+            break
+
+    cards_written_new = 0
+    llm_calls = 0
+    llm_rejected = 0
+    llm_skipped = 0
+    llm_errors = 0
+    budget_exhausted = False
+    soft_limit_hit = False
+
+    if client is not None and new_queue:
+        for cand in new_queue:
+            if (monotonic() - started_mono) >= wall_budget_s:
+                budget_exhausted = True
+                break
+            topic = cand["topic"]
+            if by_topic[topic] >= max_per_topic:
+                continue
+            llm_calls += 1
+            prompt_text = _build_writer_prompt(
+                market=cand["market"],
+                outcome_name=cand["outcome_name"],
+                topic=topic,
+                tags=cand["tags"],
+                now=now,
+                event=cand["event"],
+                is_cum_ladder=cand["is_cum_ladder"],
+                outcomes_count=cand.get("outcomes_count"),
+            )
+            try:
+                result = complete_chat_detailed(
+                    "guess_rodeo_writer",
+                    client,
+                    max_output_tokens=RODEO_WRITER_MAX_OUTPUT_TOKENS,
+                    temperature=0.1,
+                    messages=[{"role": "user", "content": prompt_text}],
+                    response_format={"type": "json_object"},
+                )
+                content = _extract_response_text(result.response) or "{}"
+                card_prompt, card_sub, sub_sources, is_skip, skip_reason = _parse_writer_proposal(content)
+            except SoftTimeLimitExceeded:
+                soft_limit_hit = True
+                logger.warning(
+                    "Rodeo card writer hit Celery SoftTimeLimitExceeded after %s calls; ending partial",
+                    llm_calls,
+                )
+                try:
+                    await db.rollback()
+                except Exception as rb_exc:
+                    logger.debug("Rollback after SoftTimeLimitExceeded: %s", rb_exc)
+                break
+            except Exception as exc:
+                llm_errors += 1
+                logger.warning(
+                    "Rodeo card writer failed for market=%s outcome=%s: %s",
+                    cand["market_id"],
+                    cand["outcome_id"],
+                    exc,
+                )
+                try:
+                    await db.rollback()
+                except Exception as rb_exc:
+                    logger.debug("Rollback after Rodeo card writer error: %s", rb_exc)
+                continue
+
+            existing_id = cand.get("existing_id")
+            if is_skip:
+                llm_skipped += 1
+                await _upsert_proposed_card(
+                    db,
+                    existing_id=existing_id,
+                    unreached_kept_topics=unreached_kept_topics,
+                    market_id=cand["market_id"],
+                    outcome_id=cand["outcome_id"],
+                    prompt="<skipped>",
+                    sub=skip_reason[:200],
+                    topic=topic,
+                    tags={
+                        **cand["tags"],
+                        "skip_reason": skip_reason[:120],
+                        "proposer_version": PROPOSER_VERSION,
+                    },
+                    active=False,
+                    now=now,
+                )
+                await db.commit()
+                continue
+
+            handed_inputs = _handed_inputs_for_market(
+                market=cand["market"],
+                outcome_name=cand["outcome_name"],
+                event=cand["event"],
+                outcomes_count=cand.get("outcomes_count"),
+            )
+            raw_sub_before_grounding = card_sub
+            if not rodeo_sub_label_faults(card_sub):
+                card_sub = ground_rodeo_sub(
+                    card_sub,
+                    sub_sources=sub_sources,
+                    handed_inputs=handed_inputs,
+                )
+
+            sub_faults = machine_sub_faults(card_sub)
+            if raw_sub_before_grounding.strip() and not card_sub.strip():
+                sub_faults = ["ungrounded_sub", *[f for f in sub_faults if f != "empty_sub"]]
+
+            ev = cand["event"]
+            ev_commence = getattr(ev, "commence_time", None) if ev is not None else None
+            faults = (
+                statement_faults(
+                    card_prompt,
+                    card_sub,
+                    market_name=cand["market_name"],
+                    outcome_name=cand["outcome_name"],
+                )
+                + statement_market_faults(
+                    card_prompt,
+                    market_name=cand["market_name"],
+                    outcome_name=cand["outcome_name"],
+                    resolution_date=getattr(cand["market"], "resolution_date", None),
+                    event_commence_time=ev_commence,
+                    edition_year=_market_edition_year(cand["market"], now=now),
+                    is_cumulative_date_ladder=cand["is_cum_ladder"],
+                )
+                + sub_faults
+            )
+            if faults:
+                llm_rejected += 1
+                # Persist rejected wording as inactive with its fault codes so future runs skip
+                # retrying the same failing market forever while leaving API errors retryable.
+                await _upsert_proposed_card(
+                    db,
+                    existing_id=existing_id,
+                    unreached_kept_topics=unreached_kept_topics,
+                    market_id=cand["market_id"],
+                    outcome_id=cand["outcome_id"],
+                    prompt=(card_prompt or "<empty>")[:120],
+                    sub=card_sub[:200],
+                    topic=topic,
+                    tags={
+                        **cand["tags"],
+                        "rejected_faults": faults,
+                        "proposer_version": PROPOSER_VERSION,
+                    },
+                    active=False,
+                    now=now,
+                )
+                await db.commit()
+                logger.debug(
+                    "Rejected Rodeo card market=%s outcome=%s faults=%s prompt=%r",
+                    cand["market_id"],
+                    cand["outcome_id"],
+                    faults,
+                    card_prompt,
+                )
+                continue
+
+            await _upsert_proposed_card(
+                db,
+                existing_id=existing_id,
+                unreached_kept_topics=unreached_kept_topics,
+                market_id=cand["market_id"],
+                outcome_id=cand["outcome_id"],
+                prompt=card_prompt,
+                sub=card_sub,
+                topic=topic,
+                tags={**cand["tags"], "proposer_version": PROPOSER_VERSION},
+                active=True,
+                now=now,
+            )
+            await db.commit()
+            by_topic[topic] += 1
+            cards_written_new += 1
+            upserted += 1
+
+    for utopic in unreached_kept_topics.values():
+        by_topic[utopic] += 1
+
+    cards_active = sum(by_topic.values())
+    if soft_limit_hit:
+        terminal = "partial"
+        reason = "soft_time_limit"
+    elif budget_exhausted:
+        terminal = "partial"
+        reason = f"wall_budget:{int(wall_budget_s)}s"
+    elif new_queue and client is None:
+        terminal = "failed" if cards_active == 0 else "partial"
+        reason = "llm_client_unavailable"
+    elif llm_calls > 0 and cards_written_new == 0 and llm_errors > 0:
+        terminal = "failed"
+        reason = "writer_failed"
+    elif llm_errors > 0:
+        terminal = "partial"
+        reason = f"llm_errors:{llm_errors}/{llm_calls}"
+    else:
+        terminal = "complete"
+        reason = "ok"
+
+    return {
+        "terminal": terminal,
+        "reason": reason,
+        "markets_scanned": len(markets),
+        "cards_active": cards_active,
+        "cards_upserted": upserted,
+        "cards_reactivated": reactivated,
+        "owner_good_kept": owner_good_kept,
+        "owner_good_reactivated": owner_good_reactivated,
+        "cards_written_new": cards_written_new,
+        "stock_cards_synced": stock_cards_synced,
+        "cards_deactivated": deactivated,
+        "cards_deactivated_by_reason": deactivated_by_reason,
+        "llm_calls": llm_calls,
+        "llm_rejected": llm_rejected,
+        "llm_skipped": llm_skipped,
+        "llm_errors": llm_errors,
+        "by_topic": by_topic,
+    }
+
+
+async def load_served_rodeo_cards(
+    db: AsyncSession,
+    *,
+    now_utc: Optional[datetime] = None,
+    limit: int = 120,
+    include_all: bool = False,
+) -> dict[str, Any]:
+    """Load active Rodeo cards paired with market-route whole percents and live status."""
+    now = _as_utc(now_utc) or datetime.now(timezone.utc)
+
+    stmt = (
+        select(GuessRodeoCard, FuturesMarket)
+        .options(selectinload(FuturesMarket.sport))
+        .join(FuturesMarket, FuturesMarket.id == GuessRodeoCard.market_id)
+        .where(
+            GuessRodeoCard.active.is_(True),
+            FuturesMarket.status.in_(("open",)),
+        )
+        .order_by(
+            FuturesMarket.volume_24h.desc().nullslast(),
+            GuessRodeoCard.id.asc(),
+        )
+        .limit(max(limit * 5, 500))
+    )
+    rows = (await db.execute(stmt)).all()
+    if not rows:
+        raise RodeoBankUnavailableError("no_live_rodeo_cards")
+
+    market_ids = sorted({int(market.id) for _, market in rows})
+    outcomes_by_market: dict[int, list[FuturesOutcome]] = {}
+    all_outcomes = (
+        await db.scalars(
+            select(FuturesOutcome)
+            .where(FuturesOutcome.market_id.in_(market_ids))
+            .order_by(
+                FuturesOutcome.market_id.asc(),
+                FuturesOutcome.current_probability.desc().nullslast(),
+                FuturesOutcome.id.asc(),
+            )
+        )
+    ).all()
+    for out in all_outcomes:
+        outcomes_by_market.setdefault(int(out.market_id), []).append(out)
+
+    markets_with_outcomes: list[FuturesMarket] = []
+    seen_market_ids: set[int] = set()
+    for _, market in rows:
+        mid = int(market.id)
+        if mid in seen_market_ids:
+            continue
+        seen_market_ids.add(mid)
+        m_outcomes = outcomes_by_market.get(mid)
+        if m_outcomes:
+            set_committed_value(market, "outcomes", m_outcomes)
+            markets_with_outcomes.append(market)
+
+    withheld_by_market = (
+        await withheld_price_outcome_ids_for_markets(db, markets_with_outcomes)
+        if markets_with_outcomes
+        else {}
+    )
+
+    event_ids = sorted(
+        {int(m.event_id) for _, m in rows if getattr(m, "event_id", None) is not None}
+    )
+    events_by_id: dict[int, Event] = {}
+    if event_ids:
+        ev_rows = (
+            await db.scalars(select(Event).where(Event.id.in_(event_ids)))
+        ).all()
+        events_by_id = {int(ev.id): ev for ev in ev_rows}
+
+    route_percents_by_market: dict[int, dict[int, int]] = {}
+    today_pt = now.astimezone(PT_TZ).date()
+    daily_edition = await db.scalar(
+        select(GuessDailyEdition).where(GuessDailyEdition.day_pt == today_pt)
+    )
+    blocked_daily_market_ids = _daily_edition_source_market_ids(daily_edition)
+    cards: list[dict[str, Any]] = []
+    by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
+
+    for card, market in rows:
+        if len(cards) >= limit:
+            break
+        if card.topic not in RODEO_TOPICS:
+            continue
+
+        mid = int(market.id)
+        if mid in blocked_daily_market_ids:
+            continue
+        card_source = str((card.tags or {}).get("source") or DEFAULT_MACHINE_CARD_SOURCE)
+        if not include_all:
+            # Call 189 (#14971): drop any card rated meh/bad; allow machine cards rated good even before global clearance.
+            owner_verdict = owner_card_rating_for_statement(card.prompt)
+            if owner_verdict in ("meh", "bad"):
+                continue
+            if (
+                not RODEO_MACHINE_CARDS_CLEARED
+                and card_source != DAILY_STOCK_TAG_SOURCE
+                and owner_verdict != "good"
+            ):
+                continue
+        outcomes = outcomes_by_market.get(mid, [])
+        if not outcomes:
+            continue
+
+        event = (
+            events_by_id.get(int(market.event_id))
+            if getattr(market, "event_id", None) is not None
+            else None
+        )
+        set_committed_value(market, "event", event)
+        if _market_is_live_or_settling_soon(
+            market, event, now=now, buffer=timedelta(0)
+        ):
+            continue
+
+        out_by_id = {int(o.id): o for o in outcomes}
+        outcome = out_by_id.get(int(card.outcome_id))
+        if outcome is None:
+            continue
+
+        ev_commence = getattr(event, "commence_time", None) if event is not None else None
+        if statement_faults(
+            card.prompt,
+            card.sub,
+            market_name=str(market.name or ""),
+            outcome_name=str(outcome.name or ""),
+        ) or statement_market_faults(
+            card.prompt,
+            market_name=str(market.name or ""),
+            outcome_name=str(outcome.name or ""),
+            resolution_date=getattr(market, "resolution_date", None),
+            event_commence_time=ev_commence,
+            edition_year=_market_edition_year(market, now=now),
+            is_cumulative_date_ladder=_is_cumulative_date_ladder(market, outcomes),
+        ):
+            continue
+
+        if mid not in withheld_by_market:
+            continue
+
+        if mid not in route_percents_by_market:
+            route_percents_by_market[mid] = _market_route_outcome_percents(
+                market,
+                outcomes,
+                now=now,
+                extra_withheld_ids=withheld_by_market[mid],
+            )
+        pct = route_percents_by_market[mid].get(int(outcome.id))
+        if pct is None:
+            continue
+
+        by_topic[card.topic] += 1
+        cards.append(
+            {
+                "id": f"srv-{int(card.id)}",
+                "card_id": int(card.id),
+                "market_id": mid,
+                "outcome_id": int(outcome.id),
+                "topic": card.topic,
+                "prompt": card.prompt,
+                "sub": card.sub,
+                "answer": pct,
+                "source": card_source,
+                "tags": dict(card.tags or {}),
+                "version": int(card.version or 1),
+            }
+        )
+
+    if not cards:
+        raise RodeoBankUnavailableError("no_live_rodeo_cards")
+
+    ready_for_switch = len(cards) >= RODEO_MIN_LIVE_CARDS and all(
+        by_topic[t] >= RODEO_MIN_PER_TOPIC for t in RODEO_TOPICS
+    )
+    return {
+        "cards": cards,
+        "read_at": now.isoformat(),
+        "count": len(cards),
+        "by_topic": by_topic,
+        "min_percent": RODEO_MIN_PERCENT,
+        "max_percent": RODEO_MAX_PERCENT,
+        "ready_for_switch": ready_for_switch,
+    }

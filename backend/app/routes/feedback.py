@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.dependencies.auth import get_optional_user
 from app.models.models import BugReport, User
 from app.services import get_db, get_db_rw
+from app.utils.bug_report_privacy import is_private_only_bug_report
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +174,7 @@ class BugReportSubmission(BaseModel):
     description: Optional[str] = None
     screenshot_base64: Optional[str] = None
     app_state: Optional[dict] = None
-    notify_on_fix: bool = False
+    notify_on_fix: Optional[bool] = None
 
     @pydantic_field_validator("description")
     @classmethod
@@ -241,15 +242,20 @@ async def submit_bug_report(
 
     user_email = user.email if user else None
 
+    stored_app_state = dict(body.app_state) if isinstance(body.app_state, dict) else body.app_state
+    if body.notify_on_fix is not None:
+        stored_app_state = dict(stored_app_state) if isinstance(stored_app_state, dict) else {}
+        stored_app_state["notify_on_fix"] = bool(body.notify_on_fix)
+
     report = BugReport(
         user_id=user_id,
         user_email=user_email,
         session_id=session_id,
         description=body.description,
         screenshot_base64=body.screenshot_base64,
-        app_state=body.app_state,
+        app_state=stored_app_state,
         status="new",
-        category=categorize_bug_report(body.description, body.app_state),
+        category=categorize_bug_report(body.description, stored_app_state),
     )
     db.add(report)
     await db.commit()
@@ -271,7 +277,8 @@ async def submit_bug_report(
     # publishes can still make other threadpool work queue behind them. And it
     # is best-effort, not durable: a background task is process-local and dies
     # with the dyno, which is why the helper logs loudly instead of pretending.
-    background_tasks.add_task(_enqueue_bug_report_github_issue, report.id)
+    if not is_private_only_bug_report(report.app_state):
+        background_tasks.add_task(_enqueue_bug_report_github_issue, report.id)
 
     return {"status": "ok", "id": report.id, "category": report.category}
 

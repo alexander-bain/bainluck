@@ -2315,11 +2315,11 @@ def _build_team_futures_result_item(
 
 
 class TeamFuturesScreenUnavailableError(HTTPException):
-    """Raised when the team-futures price screen fails and zero verified items survive."""
+    """Raised when the team-futures probability screen fails and zero verified items survive."""
 
     def __init__(
         self,
-        detail: str = "Team futures price screen unavailable; no verified markets survived",
+        detail: str = "Your teams' futures could not be verified right now. Please try again.",
     ) -> None:
         super().__init__(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

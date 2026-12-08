@@ -597,8 +597,14 @@ class TestBeatScheduleCompleteness:
         # #14564 (606: A, 609: A) — nightly /guess return forecast & morning Brier grade.
         "compute-guess-return-forecast",
         "grade-guess-return-forecast",
+        # #14919 (671: A) — Stage 2 Rodeo cards bank refresh.
+        "refresh-guess-rodeo-cards",
+        # #15015 (684: A item 6) — weekly Anthropic model list watch.
+        "check-strongest-model-updates-weekly",
         # #11527 — hourly background calibration examples warmer (independent of heavy main job).
         "prewarm-calibration-examples",
+        # #15080 — sync closed bug-report GitHub issues and email signed-in reporters.
+        "sync-resolved-bug-reports-and-notify",
     }
 
     def test_no_missing_entries(self):

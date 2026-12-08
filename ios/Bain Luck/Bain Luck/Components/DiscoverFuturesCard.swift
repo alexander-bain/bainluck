@@ -185,11 +185,7 @@ struct NativeFuturesDiscoverCard: View {
     }
 
     private var shareMessage: String {
-        if let leader, leader.probability != nil {
-            let heroText = discoverFuturesCardPercentLabel(renderedPercents.first ?? nil, probability: leader.probability)
-            return "\(leader.name) at \(heroText) — \(data.name) on Bain Luck"
-        }
-        return "\(data.name) on Bain Luck"
+        futuresShareMessage(for: data, renderedLeaderPercent: renderedPercents.first ?? nil)
     }
 
     /// #4265 — the caption chain now resolves whole in `DiscoverCaption`, at the
@@ -632,14 +628,14 @@ struct NativeFuturesDiscoverCard: View {
     private var footerActionControls: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 4) {
-                SignalBarsView(tier: data.confidenceTier)
+                SignalBarsView(tier: data.confidenceTier, reservesTapWidth: true)
                 likeButtonControl
                 pinShareControls
             }
 
             VStack(alignment: .trailing, spacing: 6) {
                 HStack(spacing: 4) {
-                    SignalBarsView(tier: data.confidenceTier)
+                    SignalBarsView(tier: data.confidenceTier, reservesTapWidth: true)
                     likeButtonControl
                 }
                 pinShareControls

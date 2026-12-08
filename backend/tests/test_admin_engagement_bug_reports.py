@@ -291,3 +291,31 @@ async def test_update_bug_report_does_not_enqueue_when_already_notified(sent_tas
     )
 
     assert sent_tasks == []
+
+
+@pytest.mark.asyncio
+async def test_update_bug_report_enqueues_when_summary_added_after_fixed(sent_tasks):
+    db = _Session(
+        _Result(
+            SimpleNamespace(
+                status="fixed",
+                resolution_summary=None,
+                notification_sent_at=None,
+            )
+        ),
+        _Result(rowcount=1),
+    )
+
+    await _update_report(
+        db,
+        report_id=777,
+        resolution_summary="Fixed the two-step PATCH gap.",
+    )
+
+    assert sent_tasks == [
+        {
+            "name": "app.tasks.send_bug_fixed_email",
+            "args": [777],
+            "kwargs": None,
+        }
+    ]

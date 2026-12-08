@@ -42,15 +42,27 @@ enum MacMainWindow10878 {
         var id: AppTab { tab }
     }
 
-    /// The five places the phone's tab bar has, in the same order and with the
-    /// same names, so a reader moving between phone and Mac finds them.
-    static let destinations: [SidebarItem] = [
-        SidebarItem(tab: .myStuff, title: "My Stuff", systemImage: "person.fill"),
-        SidebarItem(tab: .discover, title: "Discover", systemImage: "safari"),
-        SidebarItem(tab: .feed, title: "Sports", systemImage: "rectangle.stack.fill"),
-        SidebarItem(tab: .leagues, title: "Browse", systemImage: "square.grid.2x2"),
-        SidebarItem(tab: .search, title: "Search", systemImage: "magnifyingglass"),
-    ]
+    /// The sidebar places in phone order, with `Play` added right after `Discover`
+    /// when `dailyGameEnabled` is true while keeping `Browse` (`.leagues`) in the sidebar.
+    static func destinations(dailyGameEnabled: Bool) -> [SidebarItem] {
+        var items: [SidebarItem] = [
+            SidebarItem(tab: .myStuff, title: "My Stuff", systemImage: "person.fill"),
+            SidebarItem(tab: .discover, title: "Discover", systemImage: "safari"),
+        ]
+        if dailyGameEnabled {
+            items.append(SidebarItem(tab: .play, title: "Play", systemImage: "target"))
+        }
+        items.append(contentsOf: [
+            SidebarItem(tab: .feed, title: "Sports", systemImage: "rectangle.stack.fill"),
+            SidebarItem(tab: .leagues, title: "Browse", systemImage: "square.grid.2x2"),
+            SidebarItem(tab: .search, title: "Search", systemImage: "magnifyingglass"),
+        ])
+        return items
+    }
+
+    static var destinations: [SidebarItem] {
+        destinations(dailyGameEnabled: ReleaseSurfaces.dailyGameEnabled)
+    }
 
     /// The iPad sidebar's Quick Links, unchanged.
     static let quickLinks: [SidebarItem] = [
@@ -59,14 +71,27 @@ enum MacMainWindow10878 {
     ]
 
     /// Category pages are hidden from navigation until web parity (#884), as
-    /// on iPad. `.play` stays detail-only until `ReleaseSurfaces.dailyGameEnabled` ships.
-    static let detailOnlyTabs: Set<AppTab> = [.futures, .weather, .economics, .politics, .entertainment, .play]
+    /// on iPad. `.play` stays detail-only only when `dailyGameEnabled` is false.
+    static func detailOnlyTabs(dailyGameEnabled: Bool) -> Set<AppTab> {
+        var tabs: Set<AppTab> = [.futures, .weather, .economics, .politics, .entertainment]
+        if !dailyGameEnabled {
+            tabs.insert(.play)
+        }
+        return tabs
+    }
+
+    static var detailOnlyTabs: Set<AppTab> {
+        detailOnlyTabs(dailyGameEnabled: ReleaseSurfaces.dailyGameEnabled)
+    }
 
     /// Maps any `AppTab` (including `detailOnlyTabs` category views) onto the
     /// visible sidebar item that owns it so the Mac and iPad sidebars never
     /// lose their active highlight.
-    static func highlightedSidebarTab(for tab: AppTab) -> AppTab {
-        detailOnlyTabs.contains(tab) ? .leagues : tab
+    static func highlightedSidebarTab(
+        for tab: AppTab,
+        dailyGameEnabled: Bool = ReleaseSurfaces.dailyGameEnabled
+    ) -> AppTab {
+        detailOnlyTabs(dailyGameEnabled: dailyGameEnabled).contains(tab) ? .leagues : tab
     }
 
     /// The same words the phone tab bar and iPad sidebar print.
@@ -128,7 +153,12 @@ struct MacMainWindowView: View {
 
     private var selection: Binding<AppTab?> {
         Binding(
-            get: { MacMainWindow10878.highlightedSidebarTab(for: navCoordinator.selectedTab) },
+            get: {
+                MacMainWindow10878.highlightedSidebarTab(
+                    for: navCoordinator.selectedTab,
+                    dailyGameEnabled: navCoordinator.dailyGameEnabledForTabRouting
+                )
+            },
             set: { MacMainWindow10878.applySelection($0, to: navCoordinator) }
         )
     }
@@ -137,9 +167,13 @@ struct MacMainWindowView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: selection) {
                 Section {
-                    ForEach(MacMainWindow10878.destinations) { item in
+                    ForEach(
+                        MacMainWindow10878.destinations(
+                            dailyGameEnabled: navCoordinator.dailyGameEnabledForTabRouting
+                        )
+                    ) { item in
                         sidebarRow(item)
-                            .badge(item.tab == .feed ? liveBadge : nil)
+                            .badge(badge(for: item.tab))
                     }
                 }
                 Section("Quick Links") {
@@ -174,6 +208,20 @@ struct MacMainWindowView: View {
         MacMainWindow10878.liveBadge(count: navCoordinator.liveGameCount).map { Text($0) }
     }
 
+    private func badge(for tab: AppTab) -> Text? {
+        switch tab {
+        case .feed:
+            return liveBadge
+        case .play:
+            return DailyGameBadge625A.playTabBadgeText(
+                dailyGameEnabled: navCoordinator.dailyGameEnabledForTabRouting,
+                isPlayedToday: navCoordinator.isDailyGamePlayedToday625A
+            ).map { Text($0) }
+        default:
+            return nil
+        }
+    }
+
     private func sidebarRow(_ item: MacMainWindow10878.SidebarItem) -> some View {
         Label(item.title, systemImage: item.systemImage)
             .lineLimit(1)
@@ -190,7 +238,11 @@ struct MacMainWindowView: View {
         case .discover:
             DiscoverView(macPlace: places.discover)
         case .play:
-            DiscoverView(macPlace: places.discover)
+            if navCoordinator.dailyGameEnabledForTabRouting {
+                DailyGameTabHost12619()
+            } else {
+                DiscoverView(macPlace: places.discover)
+            }
         case .leagues:
             LeaguesView()
         case .search:

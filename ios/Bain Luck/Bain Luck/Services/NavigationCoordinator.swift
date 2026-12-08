@@ -25,10 +25,17 @@ enum AppTab: Int, Hashable {
 final class NavigationCoordinator: ObservableObject {
     @Published var selectedTab: AppTab = .discover {
         didSet {
-            let normalized = PhoneTabLayout624A.normalizedTab(
-                selectedTab,
-                dailyGameEnabled: dailyGameEnabledForTabRouting && !usesSidebarQuickLinks
-            )
+            let normalized: AppTab
+            if usesSidebarQuickLinks {
+                // On iPad split and Mac sidebars, Browse (.leagues) stays in the sidebar
+                // alongside Play (.play) when dailyGameEnabledForTabRouting is true (#14822 A2).
+                normalized = (!dailyGameEnabledForTabRouting && selectedTab == .play) ? .discover : selectedTab
+            } else {
+                normalized = PhoneTabLayout624A.normalizedTab(
+                    selectedTab,
+                    dailyGameEnabled: dailyGameEnabledForTabRouting
+                )
+            }
             if normalized != selectedTab {
                 selectedTab = normalized
                 return
@@ -62,15 +69,9 @@ final class NavigationCoordinator: ObservableObject {
     /// Defaults to `ReleaseSurfaces.predictionsExperienceEnabled`; settable so
     /// unit tests can exercise both answers.
     var predictionsExperienceEnabled: Bool = ReleaseSurfaces.predictionsExperienceEnabled
-    /// Whether compact iPhone tab routing merges `.leagues` into `.search` (`624: A`).
-    /// Defaults to `ReleaseSurfaces.dailyGameEnabled` on iOS (`false` on macOS).
-    var dailyGameEnabledForTabRouting: Bool = {
-        #if os(iOS)
-        return ReleaseSurfaces.dailyGameEnabled
-        #else
-        return false
-        #endif
-    }()
+    /// Whether compact iPhone tab routing merges `.leagues` into `.search` (`624: A`),
+    /// and whether `.play` is exposed in navigation across iPhone, iPad, and Mac (`#14822 A2`).
+    var dailyGameEnabledForTabRouting: Bool = ReleaseSurfaces.dailyGameEnabled
     /// Whether the active window mounts Quick Links (`Preferences`, `Accuracy`)
     /// directly in its sidebar (Mac and iPad split) rather than pushing them
     /// inside a phone tab's `NavigationStack`. Defaults to `MacMainWindow10878.runsOnMac`;

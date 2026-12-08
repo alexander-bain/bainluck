@@ -1,0 +1,1021 @@
+"""Pure selection, band, topic, and copy rules for Stage 2 Rodeo cards (#14919, 671: A).
+
+Pure module: no database, network, or model imports. Mirrors Call 174 and
+``frontend/lib/copyBans.ts`` so every card entering or served from
+``guess_rodeo_cards`` obeys one set of rules.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+import math
+import re
+from typing import Any, Mapping, Optional
+
+RODEO_MIN_PERCENT = 5
+RODEO_MAX_PERCENT = 95
+RODEO_STATEMENT_MAX_CHARS = 90
+RODEO_SUB_MAX_CHARS = 200
+RODEO_SUB_MAX_SENTENCES = 2
+RODEO_MIN_LIVE_CARDS = 60
+RODEO_MIN_PER_TOPIC = 10
+RODEO_MAX_PER_TOPIC = 50
+# Call 226 / 687: A: hold at most 6 new proposer cards per run until machine cards are
+# cleared to be dealt, because Rodeo shares the card writers' daily stop (resetting
+# at 4:00 PM PT) with the Daily nightly writer.
+RODEO_MAX_NEW_CARDS_PER_RUN = 6
+
+RODEO_TOPICS: tuple[str, ...] = (
+    "Sports",
+    "Screen and music",
+    "Space and tech",
+    "World and money",
+)
+
+_DISALLOWED_AUDIENCE_SCOPES = frozenset({"niche", "local", "specialist"})
+
+_TOPIC_MAP: dict[str, str] = {
+    "sports": "Sports",
+    "entertainment": "Screen and music",
+    "culture": "Screen and music",
+    "screen_and_music": "Screen and music",
+    "music": "Screen and music",
+    "film": "Screen and music",
+    "tv": "Screen and music",
+    "movies": "Screen and music",
+    "tech": "Space and tech",
+    "technology": "Space and tech",
+    "science": "Space and tech",
+    "space": "Space and tech",
+    "space_and_tech": "Space and tech",
+    "ai": "Space and tech",
+    "politics": "World and money",
+    "geopolitics": "World and money",
+    "economics": "World and money",
+    "economy": "World and money",
+    "business": "World and money",
+    "finance": "World and money",
+    "markets": "World and money",
+    "world": "World and money",
+    "weather": "World and money",
+    "world_and_money": "World and money",
+}
+
+_PERCENT_RE = re.compile(r"(%|per\s*cent|\bpercent(?:age)?\b)", re.I)
+_DECIMAL_RE = re.compile(r"\b\d+\.\d+\b")
+_VERSION_BEARING_NOUNS = (
+    "Opus|Sonnet|Haiku|Claude|GPT|Gemini|Llama|Grok|Qwen|Mistral|DeepSeek|"
+    "Sora|Veo|iOS|iPadOS|macOS|watchOS|visionOS|Android|Windows|Linux|Python|"
+    "Swift|Starship|Falcon|FSD"
+)
+_VERSION_WORD_DECIMAL_RE = re.compile(
+    r"\b(?:v|version\s+|numbered\s+|release\s+)\d+\.\d+\b"
+    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion|trillion)\b)",
+    re.I,
+)
+_MODEL_VERSION_DECIMAL_RE = re.compile(
+    rf"\b(?:{_VERSION_BEARING_NOUNS})[\s-]+\d+\.\d+\b"
+    r"(?!\s*(?:%|per\s*cent|percent(?:age)?|goals|points|runs|million|billion|trillion)\b)",
+    re.I,
+)
+_DASH_JOINER_RE = re.compile(r"[—–]")
+_LEADING_NOT_COLON_RE = re.compile(r"^\s*not\s*:", re.I)
+# Intentionally conservative: also drops real titles carrying a colon (e.g. "Avatar: Fire and Ash wins...")
+# so no `Name: label` card can reach players (#14931).
+_COLON_LABEL_RE = re.compile(r"^[^:]{1,60}:\s+\S")
+_INTERROGATIVE_START_RE = re.compile(
+    r"^\s*(?:will|would|could|should|can|do|does|did|is|are|was|were|has|have|had|"
+    r"who|what|when|where|why|how|which)\b",
+    re.I,
+)
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!\bU\.S)(?<!\bU\.K)(?<!\bD\.C)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bSt)"
+    r"[.!]\s+[A-Za-z0-9\"'(]"
+)
+
+_YEAR_RE = re.compile(r"\b(20\d{2})\b")
+_RELATIVE_TIME_RE = re.compile(
+    r"\b(?:this\s+(?:season|week|month|year)|next\s+(?:game|match|week|month|year|round)|tonight|today|tomorrow)\b",
+    re.I,
+)
+_NOMINEE_MARKET_RE = re.compile(r"\bnominees?\b|\bnominated\b", re.I)
+_ORDER_WORD_RE = re.compile(r"\b(first|again|another|only)\b", re.I)
+_PAREN_NARROWING_INT_OR_V_RE = re.compile(
+    r"\(\s*(?:(v\d+(?:\.\d+)?)|(\d+)\+)\s*\)", re.I
+)
+_SQUARE_BRACKET_INT_OR_V_RE = re.compile(
+    r"\[\s*(?:(v\d+(?:\.\d+)?)|(\d+))\+?\s*\]", re.I
+)
+_MARKET_VERSION_WORD_RE = re.compile(
+    r"\b(?:(v\d+(?:\.\d+)?)|(?:version|numbered|release)\s+(\d+(?:\.\d+)?))\b", re.I
+)
+_MARKET_MODEL_VERSION_RE = re.compile(
+    rf"\b(?:{_VERSION_BEARING_NOUNS})(?:[\s-]+|\s*[\(\[]\s*)(\d+\.\d+)\b", re.I
+)
+_WINNER_MARKET_RE = re.compile(r"\bwins?\b|\bwinner\b", re.I)
+_STAGE_PLAYOFFS_RE = re.compile(r"\bplayoffs?\b", re.I)
+_STAGE_FINAL_RE = re.compile(r"\bfinals?\b", re.I)
+_STAGE_CHAMPIONSHIP_RE = re.compile(r"\bchampionship\b", re.I)
+_CHAMPION_IN_MARKET_RE = re.compile(r"\bchampion(?:ship)?\b", re.I)
+_NAMED_TOURNAMENT_CHAMPIONSHIP_RE = re.compile(
+    r"\b(?:open|pga)\s+championship\b",
+    re.I,
+)
+_REASON_CONSEQUENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r",\s*(?:leading\s+to|resulting\s+in|causing|triggering|sparking)\b", re.I),
+    re.compile(r"\bbecause\s+of\b", re.I),
+    re.compile(r"\bdue\s+to\b", re.I),
+    re.compile(r"\bfor\s+(?:their|his|her|its)\s+[a-z]+\b", re.I),
+)
+_MONTH_TO_ALIASES: dict[str, tuple[str, ...]] = {
+    "january": ("january", "jan"),
+    "february": ("february", "feb"),
+    "march": ("march", "mar"),
+    "april": ("april", "apr"),
+    "may": ("may",),
+    "june": ("june", "jun"),
+    "july": ("july", "jul"),
+    "august": ("august", "aug"),
+    "september": ("september", "sep", "sept"),
+    "october": ("october", "oct"),
+    "november": ("november", "nov"),
+    "december": ("december", "dec"),
+}
+_MONTH_LOOKUP: dict[str, tuple[str, ...]] = {
+    alias: aliases for aliases in _MONTH_TO_ALIASES.values() for alias in aliases
+}
+_CALENDAR_DATE_RE = re.compile(
+    r"\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?\s+(\d{1,2})(?:\s*,?\s*(20\d{2}))?\b",
+    re.I,
+)
+_AT_LEAST_RUNG_RE = re.compile(r"(?:\bat\s+least\b|\b\d+\+\b)", re.I)
+_AT_LEAST_IN_PROMPT_RE = re.compile(r"(?:\bat\s+least\b|\bor\s+more\b)", re.I)
+_BEFORE_RUNG_RE = re.compile(r"\bbefore\b", re.I)
+_BY_RUNG_RE = re.compile(r"\b(?:by|through|until)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|20\d{2})", re.I)
+_BY_OR_BEFORE_PROMPT_RE = re.compile(r"\b(?:by|before|through|until)\b", re.I)
+_ON_EXACT_DATE_RE = re.compile(
+    r"\bon\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2}\b",
+    re.I,
+)
+
+_UNDER_LINE_CONTEXT_RE = re.compile(
+    r"\b(?:under|below|fewer\s+than|less\s+than|at\s+most)\b", re.I
+)
+_SUFFIX_COUNT_UNIT_RE = re.compile(
+    r"^\s+(?:goals?|points?|pts|runs?|games?|wins?|sets?|rounds?|maps?|touchdowns?|tds?|"
+    r"assists?|rebounds?|hits?|strikeouts?|ks?|corners?|cards?|sacks?|interceptions?|"
+    r"saves?|fouls?|shots?|tackles?|home\s+runs?|threes?|receptions?)\b",
+    re.I,
+)
+_SPREAD_MARKER_RE = re.compile(r"\b(?:spread|wins?\s+by|loses?\s+by)\b", re.I)
+_COUNT_UNIT_PREFIX_RE = re.compile(
+    r"\b(?:goals?|points?|pts|runs?|games?|wins?|sets?|rounds?|maps?|touchdowns?|tds?|"
+    r"assists?|rebounds?|hits?|strikeouts?|ks?|corners?|cards?|sacks?|interceptions?|"
+    r"saves?|fouls?|shots?|tackles?|home\s+runs?|threes?|receptions?)\b",
+    re.I,
+)
+_MEASURE_NEAR_DECIMAL_RE = re.compile(
+    r"(?:%|percent|°|degrees?|dollars?|cents?|million|billion|trillion|"
+    r"\brate\b|\bprice\b|\bmagnitude\b|\btemperature\b|\banomaly\b|\bearthquakes?\b)",
+    re.I,
+)
+_WHOLE_NUMBER_WORDS: dict[int, str] = {
+    0: "zero",
+    1: "one",
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+    11: "eleven",
+    12: "twelve",
+    13: "thirteen",
+    14: "fourteen",
+    15: "fifteen",
+    16: "sixteen",
+    17: "seventeen",
+    18: "eighteen",
+    19: "nineteen",
+    20: "twenty",
+}
+
+_VENUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("venue-kalshi", re.compile(r"\bKalshi\b", re.I)),
+    ("venue-polymarket", re.compile(r"\bPolymarket\b", re.I)),
+    ("venue-metaculus", re.compile(r"\bMetaculus\b", re.I)),
+    ("venue-predictit", re.compile(r"\bPredictIt\b", re.I)),
+    ("venue-manifold", re.compile(r"\bManifold\b", re.I)),
+    ("venue-draftkings", re.compile(r"\bDraftKings\b", re.I)),
+    ("venue-fanduel", re.compile(r"\bFanDuel\b", re.I)),
+    ("venue-betmgm", re.compile(r"\bBetMGM\b", re.I)),
+    ("venue-caesars", re.compile(r"\bCaesars\b", re.I)),
+    ("venue-pinnacle", re.compile(r"\bPinnacle\b", re.I)),
+    ("venue-bet365", re.compile(r"\bBet365\b", re.I)),
+    ("venue-odds-api", re.compile(r"\b(?:The\s+)?Odds\s*API\b", re.I)),
+    ("venue-datagolf", re.compile(r"\bDataGolf\b", re.I)),
+    ("venue-bovada", re.compile(r"\bBovada\b", re.I)),
+    ("venue-betrivers", re.compile(r"\bBetRivers\b", re.I)),
+    ("venue-espnbet", re.compile(r"\bESPN\s*BET\b", re.I)),
+)
+
+# Mirrors the prose/trading/jargon/price-format bans in frontend/lib/copyBans.ts.
+_COPY_BAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("copy-gone-dark", re.compile(r"\b(gone|goes|went)\s+dark\b", re.I)),
+    ("copy-rotated-out", re.compile(r"\brotated\s+out\b", re.I)),
+    ("copy-rotation", re.compile(r"\brotation\b", re.I)),
+    ("copy-curation", re.compile(r"\bcurat(?:ed|ion)\b", re.I)),
+    ("copy-registered", re.compile(r"\bregistered\b", re.I)),
+    ("copy-the-register", re.compile(r"\bthe\s+register\b", re.I)),
+    ("copy-census", re.compile(r"\bcensus(?:ed)?\b", re.I)),
+    ("copy-blend", re.compile(r"\bblend(?:ed|s)?\b", re.I)),
+    ("copy-stale", re.compile(r"\bstale\b", re.I)),
+    ("copy-price-family", re.compile(r"\b(?:un)?pric(?:e|es|ed|ing)\b", re.I)),
+    ("copy-sportsbook", re.compile(r"\bsportsbooks?\b", re.I)),
+    (
+        "copy-books",
+        re.compile(
+            r"(?<!\baddress\s)(?<!\bphone\s)(?<!\bnote\s)(?<!\brecord\s)"
+            r"(?<!\bmatch\s)(?<!\brule\s)(?<!\btext\s)(?<!\bcomic\s)(?<!\bcook\s)"
+            r"\bbooks?\b",
+            re.I,
+        ),
+    ),
+    ("copy-bookmaker", re.compile(r"\bbookmakers?\b", re.I)),
+    ("copy-check-back", re.compile(r"\bcheck\s+back\b", re.I)),
+    ("copy-coming-soon", re.compile(r"\bcoming\s+soon\b", re.I)),
+    ("copy-are-coming", re.compile(r"\b(?:are|is)\s+coming\b", re.I)),
+    ("copy-stay-tuned", re.compile(r"\bstay\s+tuned\b", re.I)),
+    ("copy-watch-this-space", re.compile(r"\bwatch\s+this\s+space\b", re.I)),
+    ("copy-appear-here", re.compile(r"\bappear\s+here\b", re.I)),
+    ("copy-show-up-here", re.compile(r"\bshow\s+up\s+here\b", re.I)),
+    ("copy-live-here-later", re.compile(r"\bwill\s+(?:be|live|go|sit)\s+here\b", re.I)),
+    ("copy-comes-later", re.compile(r"\bcomes?\s+later\b", re.I)),
+    (
+        "copy-as-soon-as",
+        re.compile(r"\bas\s+soon\s+as\s+(?:anyone|someone|they|we|it|a|the|there)\b", re.I),
+    ),
+    (
+        "copy-once-the",
+        re.compile(r"\bonce\s+the\s+.{1,40}\s+(?:starts|opens|begins)\b", re.I),
+    ),
+    (
+        "copy-will-populate",
+        re.compile(
+            r"\bwill\s+(?:appear|show|list|open|arrive|populate|update|fill|carry)\b",
+            re.I,
+        ),
+    ),
+    (
+        "copy-betting-spread",
+        re.compile(
+            r"\b(?:point|pregame|pre-game|projected|game|the|full[- ]game|closing|opening|against\s+the)\s+spreads?\b",
+            re.I,
+        ),
+    ),
+    ("copy-handicap-notation", re.compile(r"\b[A-Z]{2,4}\s[+\u2212-]\d+(?:\.\d+)?\b")),
+    ("copy-over-under", re.compile(r"\bover\s*[/-]\s*under\b|\bo/u\b", re.I)),
+    ("copy-moneyline", re.compile(r"\bmoney\s?line\b", re.I)),
+)
+
+
+def is_dealable(percent: Any) -> bool:
+    """True iff ``percent`` is a whole percentage inside ``5..95`` inclusive."""
+    if isinstance(percent, bool) or percent is None:
+        return False
+    if isinstance(percent, int):
+        whole = percent
+    elif isinstance(percent, float):
+        if not math.isfinite(percent) or not percent.is_integer():
+            return False
+        whole = int(percent)
+    else:
+        return False
+    return RODEO_MIN_PERCENT <= whole <= RODEO_MAX_PERCENT
+
+
+def rodeo_topic(profile: Any) -> Optional[str]:
+    """Map a market's Discover profile to one Rodeo topic, or ``None`` if ineligible."""
+    if not isinstance(profile, Mapping):
+        return None
+
+    junk_flags = profile.get("junk_flags")
+    if isinstance(junk_flags, (list, tuple, set)):
+        if any(str(flag or "").strip() for flag in junk_flags):
+            return None
+    elif junk_flags:
+        return None
+
+    scope = str(profile.get("audience_scope") or "").strip().lower()
+    if scope in _DISALLOWED_AUDIENCE_SCOPES:
+        return None
+
+    geography = str(profile.get("geography") or "").strip().lower()
+    if geography == "local":
+        return None
+
+    if "breadth" in profile and profile.get("breadth") is not None and not scope:
+        try:
+            breadth_val = int(round(float(profile["breadth"])))
+        except (TypeError, ValueError):
+            breadth_val = 0
+        if breadth_val <= 2:
+            return None
+
+    raw_topic = str(profile.get("topic") or "").strip().lower().replace(" ", "_")
+    mapped = _TOPIC_MAP.get(raw_topic)
+    if mapped is not None:
+        return mapped
+
+    subtopic = str(profile.get("subtopic") or "").strip().lower().replace(" ", "_")
+    if subtopic in {"space", "nasa", "ai", "technology", "tech", "science"} and raw_topic != "crypto":
+        return "Space and tech"
+    return None
+
+
+def _has_disallowed_percent_or_decimal(text: str) -> bool:
+    """Ban percentages and rate/odds decimals while sparing named software/model versions."""
+    if _PERCENT_RE.search(text):
+        return True
+    stripped = _VERSION_WORD_DECIMAL_RE.sub(" ", text)
+    stripped = _MODEL_VERSION_DECIMAL_RE.sub(" ", stripped)
+    return bool(_DECIMAL_RE.search(stripped))
+
+
+_QUOTED_SPAN_RE = re.compile(r'"([^"]+)"|“([^”]+)”')
+
+
+def _source_contains_verbatim_phrase(phrase: str, source_text: str) -> bool:
+    clean = re.sub(r"\s+", " ", phrase.strip()).lower()
+    src = re.sub(r"\s+", " ", (source_text or "").strip()).lower()
+    if not clean or not src or len(clean) < 3:
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(clean)}(?!\w)", src))
+
+
+def _title_sources(market_name: str, outcome_name: str) -> tuple[str, ...]:
+    """Return outcome_name plus only quoted spans (straight or curly) from market_name."""
+    sources: list[str] = []
+    if outcome_name:
+        sources.append(outcome_name)
+    if market_name:
+        for straight, curly in _QUOTED_SPAN_RE.findall(market_name):
+            span = (straight or curly).strip()
+            if span:
+                sources.append(span)
+    return tuple(sources)
+
+
+def _colon_belongs_to_source_title(
+    prompt_clean: str, market_name: str, outcome_name: str
+) -> bool:
+    sources = _title_sources(market_name, outcome_name)
+    if not sources or not _COLON_LABEL_RE.match(prompt_clean):
+        return False
+    colon_idx = prompt_clean.find(":")
+    prefix_tokens = prompt_clean[:colon_idx].strip().split()
+    after_tokens = prompt_clean[colon_idx + 1 :].strip().split()
+    if not prefix_tokens or not after_tokens:
+        return False
+    for p_take in range(len(prefix_tokens), 0, -1):
+        prefix = " ".join(prefix_tokens[-p_take:]).lstrip("\"'“‘(")
+        for take in range(1, min(len(after_tokens), 8) + 1):
+            snippet = f"{prefix}: {' '.join(after_tokens[:take])}".rstrip(".,!?;:\"'’”")
+            if any(_source_contains_verbatim_phrase(snippet, src) for src in sources):
+                return True
+    return False
+
+
+def _question_marks_belong_to_source_titles(
+    text: str, market_name: str, outcome_name: str
+) -> bool:
+    if "?" not in text:
+        return False
+    sources = _title_sources(market_name, outcome_name)
+    if not sources or _INTERROGATIVE_START_RE.match(text):
+        return False
+    cursor = 0
+    while True:
+        q_idx = text.find("?", cursor)
+        if q_idx == -1:
+            return True
+        if q_idx == len(text.rstrip()) - 1 and "?" not in text[:-1]:
+            if len(text[:q_idx].strip().split()) < 2:
+                return False
+        segment_start = max(
+            0,
+            max((text.rfind(sep, 0, q_idx) + 1 for sep in (".", "!", "\n", '"', "“")), default=0),
+        )
+        words = text[segment_start:q_idx].strip().split()
+        matched_here = False
+        for take in range(1, min(len(words), 8) + 1):
+            candidate = f"{' '.join(words[-take:])}?".lstrip("\"'“‘(")
+            if _INTERROGATIVE_START_RE.match(candidate) and take == len(words):
+                continue
+            if any(_source_contains_verbatim_phrase(candidate, src) for src in sources):
+                if len(candidate) >= len(text.strip()) - 1:
+                    continue
+                matched_here = True
+                break
+        if not matched_here:
+            return False
+        cursor = q_idx + 1
+
+
+_BANNED_SUB_LABEL_SUFFIX_RE = re.compile(
+    r"\b(?:outcomes?|predictions?|competitions?|results?|conflicts?)\s*\.?\s*$",
+    re.I,
+)
+_SUB_CLAUSE_VERB_RE = re.compile(
+    r"\b(?:is|are|was|were|be|been|has|have|had|will|would|can|could|may|might|"
+    r"do|does|did|win|wins|won|play|plays|played|settle|settles|settled|"
+    r"open|opens|opened|close|closes|closed|run|runs|ran|end|ends|ended|"
+    r"hold|holds|held|take|takes|took|decide|decides|decided|award|awards|"
+    r"cover|covers|need|needs|require|requires|rank|ranks|score|scores|"
+    r"finish|finishes|last|lasts|meet|meets|count|counts)\b",
+    re.I,
+)
+_HANDED_DISALLOWED_SOURCE_TOKENS: frozenset[str] = frozenset(
+    {"memory", "prior", "prior_knowledge", "background", "general_knowledge", "assumed", "none", "unknown"}
+)
+
+_SPORTS_CATEGORY_TOKENS = (
+    "nhl",
+    "hockey",
+    "ncaa",
+    "college",
+    "football",
+    "basketball",
+    "baseball",
+    "mlb",
+    "nfl",
+    "nba",
+    "soccer",
+    "golf",
+    "tennis",
+    "sports",
+    "athletics",
+)
+_EXEMPT_SPORTS_MASCOT_RE = re.compile(
+    r"\b(?:(?:ottawa|belleville)\s+senators|(?:carolina|miami)\s+hurricanes?|"
+    r"(?:austin\s+peay|missouri\s+state)\s+governors?)\b",
+    re.I,
+)
+_RODEO_DISALLOWED_ELECTION_RE = re.compile(
+    r"(?:"
+    r"\b(?:elections?|primaries|caucus(?:es)?|referendum|ballot|runoff|electoral\s+(?:college|votes?))\b|"
+    r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
+    r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
+    r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
+    r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
+    r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
+    r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
+    r"\b(?:us|u\.s\.)?\s*presidency\b"
+    r")",
+    re.I,
+)
+_RODEO_AMBIGUOUS_OFFICEHOLDER_RE = re.compile(
+    r"\b(?:prime\s+minister|chancellor|governors?|senators?|congress(?:man|woman|ional)|parliament)\b",
+    re.I,
+)
+_RODEO_DISALLOWED_WAR_RE = re.compile(
+    r"(?:"
+    r"(?<!star\s)(?<!tug\s)(?<!tug\sof\s)\b(?:war|wars|warfare)\b|"
+    r"\b(?:ceasefire|cease-fire|airstrikes?|air\s+strikes?|missile\s+strikes?|"
+    r"military\s+(?:action|strikes?|operations?|offensive)|armed\s+conflict|"
+    r"invasion|invad(?:e|es|ed|ing)|bombing|bombardment|deploy\s+troops)\b|"
+    r"\b(?:military|drone|missile|cyber|nuclear|armed|terror|terrorist)\s+attacks?\b|"
+    r"\battacks?\s+(?:on|against)\b|"
+    r"\bstrikes?\s+(?:on|against)\s+(?:iran|israel|ukraine|russia|gaza|taiwan|china|lebanon|syria|yemen)\b"
+    r")",
+    re.I,
+)
+_RODEO_DISALLOWED_DEATH_DISASTER_RE = re.compile(
+    r"(?:"
+    r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat(?:e|ed|es|ion))\b|"
+    r"\b(?:earthquake|earthquakes|wildfire|wildfires|pandemic|tsunami|famine|(?:natural|nuclear)\s+disaster)\b|"
+    r"\bhurricane\s+[a-z]+\b|"
+    r"(?<!carolina\s)(?<!miami\s)\bhurricanes?\b"
+    r")",
+    re.I,
+)
+
+
+def is_disallowed_rodeo_subject(*texts: str, category: str = "") -> bool:
+    """Return True when a Rodeo candidate is about an election, war/attack/ceasefire, death, or disaster."""
+    combined = " ".join(str(t or "").strip() for t in texts if str(t or "").strip())
+    cat_low = str(category or "").casefold()
+    if not combined:
+        return False
+    is_sports_category = any(tok in cat_low for tok in _SPORTS_CATEGORY_TOKENS)
+    scrubbed = _EXEMPT_SPORTS_MASCOT_RE.sub(" ", combined)
+    if _RODEO_DISALLOWED_ELECTION_RE.search(scrubbed):
+        return True
+    if not is_sports_category and _RODEO_AMBIGUOUS_OFFICEHOLDER_RE.search(scrubbed):
+        return True
+    if _RODEO_DISALLOWED_WAR_RE.search(scrubbed):
+        return True
+    if _RODEO_DISALLOWED_DEATH_DISASTER_RE.search(scrubbed):
+        if re.search(r"\bhurricanes?\b", scrubbed, re.I) and not re.search(
+            r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
+            scrubbed,
+            re.I,
+        ):
+            if is_sports_category:
+                return False
+        return True
+    return False
+
+
+def rodeo_sub_label_faults(sub: Any) -> list[str]:
+    """Turn away bare topic/label lines ('... outcome', '... competition', etc.) under Call 179."""
+    if not isinstance(sub, str) or not sub.strip():
+        return []
+    sub_clean = re.sub(r"\s+", " ", sub.strip())
+    if _BANNED_SUB_LABEL_SUFFIX_RE.search(sub_clean):
+        words = sub_clean.split()
+        if len(words) <= 8 and (len(words) <= 5 or not _SUB_CLAUSE_VERB_RE.search(sub_clean)):
+            return ["sub_label"]
+    return []
+
+
+def machine_sub_faults(sub: Any) -> list[str]:
+    """Require machine-proposed ``sub`` copy to be at least one sentence ending in ``.`` (Call 179)."""
+    faults = list(rodeo_sub_label_faults(sub))
+    if not isinstance(sub, str) or not sub.strip():
+        faults.append("empty_sub")
+        return faults
+    sub_clean = re.sub(r"\s+", " ", sub.strip())
+    words = sub_clean.split()
+    if (
+        not sub_clean.endswith(".")
+        or len(words) < 2
+        or not re.search(r"[A-Za-z]", sub_clean)
+    ):
+        faults.append("sub_not_sentence")
+    return faults
+
+
+def _format_handed_date_variants(val: Any) -> str:
+    if isinstance(val, datetime):
+        month_full = val.strftime("%B")
+        month_abbr = val.strftime("%b")
+        return f"{val.strftime('%Y-%m-%d')} {month_full} {val.day} {val.year} {month_abbr} {val.day} {val.year}"
+    if isinstance(val, str) and val.strip():
+        raw = val.strip()
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            month_full = dt.strftime("%B")
+            month_abbr = dt.strftime("%b")
+            return f"{raw} {dt.strftime('%Y-%m-%d')} {month_full} {dt.day} {dt.year} {month_abbr} {dt.day} {dt.year}"
+        except ValueError:
+            return raw
+    return ""
+
+
+def _split_sub_sentences(text: str) -> list[str]:
+    cleaned = re.sub(r"\s+", " ", text.strip())
+    if not cleaned:
+        return []
+    parts: list[str] = []
+    start = 0
+    for m in _SENTENCE_SPLIT_RE.finditer(cleaned):
+        # `_SENTENCE_SPLIT_RE` matches `<punct><spaces><next_char>`
+        split_at = m.start() + 1
+        seg = cleaned[start:split_at].strip()
+        if seg:
+            parts.append(seg)
+        start = m.end() - 1
+    tail = cleaned[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _normalize_handed_inputs(handed_inputs: Mapping[str, Any]) -> tuple[dict[str, str], str]:
+    alias_map = {
+        "market_name": "market_name",
+        "market": "market_name",
+        "outcome_name": "outcome_name",
+        "outcome": "outcome_name",
+        "description": "description",
+        "rules": "description",
+        "resolution_date": "resolution_date",
+        "end_date": "resolution_date",
+        "commence_time": "commence_time",
+        "game_start": "commence_time",
+        "field_size": "field_size",
+        "outcomes_count": "field_size",
+    }
+    normalized: dict[str, str] = {}
+    for raw_key, raw_val in handed_inputs.items():
+        canon = alias_map.get(str(raw_key or "").strip().lower(), str(raw_key or "").strip().lower())
+        if not canon or raw_val is None:
+            continue
+        if canon in ("resolution_date", "commence_time"):
+            formatted = _format_handed_date_variants(raw_val)
+        elif canon == "field_size":
+            try:
+                cnt = int(raw_val)
+            except (TypeError, ValueError):
+                cnt = 0
+            word = _WHOLE_NUMBER_WORDS.get(cnt, "")
+            formatted = f"{cnt} {word}".strip() if cnt > 0 else ""
+        else:
+            formatted = str(raw_val).strip()
+        if formatted:
+            normalized[canon] = f"{normalized[canon]} {formatted}".strip() if canon in normalized else formatted
+    combined = " ".join(normalized.values()).strip()
+    return normalized, combined
+
+
+_NUMBER_WORD_TO_DIGIT: dict[str, str] = {
+    word: str(num) for num, word in _WHOLE_NUMBER_WORDS.items()
+}
+_NUMBER_WORD_RE = re.compile(
+    r"\b(" + "|".join(_NUMBER_WORD_TO_DIGIT.keys()) + r")\b",
+    re.I,
+)
+
+
+def _sentence_facts_are_grounded(sentence: str, source_text: str) -> bool:
+    if not source_text:
+        return False
+    source_lower = source_text.lower()
+    # Calendar dates ("April 12", "Dec. 31") must match month aliases + day in source text.
+    for m_match in _CALENDAR_DATE_RE.finditer(sentence):
+        month_tok = m_match.group(1).lower().rstrip(".")
+        day_tok = str(int(m_match.group(2)))
+        aliases = _MONTH_LOOKUP.get(month_tok, (month_tok,))
+        if not any(
+            re.search(rf"\b{re.escape(alias)}\.?\s+{day_tok}\b", source_lower)
+            or re.search(rf"\b0?{day_tok}\b", source_lower)
+            and any(re.search(rf"\b{re.escape(alias)}\b", source_lower) for alias in aliases)
+            for alias in aliases
+        ):
+            return False
+
+    # Every year and numeric figure in the sentence must appear in the handed source text.
+    for num_match in re.finditer(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)(?!\.\d)(?![A-Za-z0-9])", sentence):
+        num_tok = num_match.group(1)
+        if re.search(rf"(?<!\d){re.escape(num_tok)}(?!\d)", source_lower):
+            continue
+        if num_tok.isdigit():
+            word = _WHOLE_NUMBER_WORDS.get(int(num_tok))
+            if word and re.search(rf"\b{re.escape(word)}\b", source_lower):
+                continue
+        return False
+
+    # Written whole-number words ("zero".."twenty") must match the word or digit in handed inputs.
+    for word_match in _NUMBER_WORD_RE.finditer(sentence):
+        word_tok = word_match.group(1).lower()
+        digit_tok = _NUMBER_WORD_TO_DIGIT[word_tok]
+        if re.search(rf"\b{re.escape(word_tok)}\b", source_lower):
+            continue
+        if re.search(rf"(?<!\d){re.escape(digit_tok)}(?!\d)", source_lower):
+            continue
+        return False
+
+    return True
+
+
+def _source_keys_for_sentence(idx_one_based: int, sub_sources: Any) -> Optional[list[str]]:
+    if not isinstance(sub_sources, list) or not sub_sources:
+        return None
+    for entry in sub_sources:
+        if not isinstance(entry, Mapping):
+            continue
+        try:
+            s_num = int(entry.get("sentence"))
+        except (TypeError, ValueError):
+            continue
+        if s_num == idx_one_based:
+            raw_inp = entry.get("inputs") if entry.get("inputs") is not None else entry.get("input")
+            if isinstance(raw_inp, str):
+                return [tok.strip().lower() for tok in re.split(r"[,+]", raw_inp) if tok.strip()]
+            if isinstance(raw_inp, list):
+                return [str(tok).strip().lower() for tok in raw_inp if str(tok).strip()]
+    return None
+
+
+def ground_rodeo_sub(
+    sub: Any,
+    *,
+    sub_sources: Any = None,
+    handed_inputs: Mapping[str, Any],
+) -> str:
+    """Keep only context sentences whose numbers, years, and dates appear in handed inputs (Call 179)."""
+    if not isinstance(sub, str) or not sub.strip():
+        return ""
+    sub_clean = re.sub(r"\s+", " ", sub.strip())
+    normalized_map, combined_inputs = _normalize_handed_inputs(handed_inputs)
+    key_alias = {
+        "market": "market_name",
+        "market_name": "market_name",
+        "outcome": "outcome_name",
+        "outcome_name": "outcome_name",
+        "description": "description",
+        "rules": "description",
+        "market_description": "description",
+        "resolution_date": "resolution_date",
+        "end_date": "resolution_date",
+        "dates": "resolution_date",
+        "commence_time": "commence_time",
+        "game_start": "commence_time",
+        "field_size": "field_size",
+        "outcomes_count": "field_size",
+    }
+
+    sentences = _split_sub_sentences(sub_clean)
+    kept: list[str] = []
+    for idx, sent in enumerate(sentences, start=1):
+        cited = _source_keys_for_sentence(idx, sub_sources)
+        if cited is not None:
+            if not cited or any(c in _HANDED_DISALLOWED_SOURCE_TOKENS for c in cited):
+                continue
+            resolved_chunks: list[str] = []
+            unrecognized = False
+            for c in cited:
+                canon = key_alias.get(c)
+                if canon is None or canon not in normalized_map:
+                    unrecognized = True
+                    break
+                resolved_chunks.append(normalized_map[canon])
+            if unrecognized or not resolved_chunks:
+                continue
+            check_text = " ".join(resolved_chunks)
+        else:
+            check_text = combined_inputs
+
+        if _sentence_facts_are_grounded(sent, check_text):
+            kept.append(sent)
+
+    result = " ".join(kept).strip()
+    if len(result) > RODEO_SUB_MAX_CHARS:
+        if len(kept) > 1 and len(kept[0]) <= RODEO_SUB_MAX_CHARS:
+            return kept[0]
+        return ""
+    return result
+
+
+def statement_faults(
+    prompt: Any,
+    sub: Any = "",
+    *,
+    market_name: str = "",
+    outcome_name: str = "",
+) -> list[str]:
+    """Return a list of faults for a Rodeo statement, or ``[]`` when publication-safe."""
+    faults: list[str] = []
+    if not isinstance(prompt, str) or not prompt.strip():
+        return ["empty_prompt"]
+    prompt_clean = re.sub(r"\s+", " ", prompt.strip())
+    sub_clean = re.sub(r"\s+", " ", sub.strip()) if isinstance(sub, str) else ""
+
+    if len(prompt_clean) > RODEO_STATEMENT_MAX_CHARS:
+        faults.append("prompt_too_long")
+    if sub_clean and len(sub_clean) > RODEO_SUB_MAX_CHARS:
+        faults.append("sub_too_long")
+
+    combined = f"{prompt_clean} {sub_clean}".strip() if sub_clean else prompt_clean
+    if "?" in combined and not _question_marks_belong_to_source_titles(
+        combined, market_name, outcome_name
+    ):
+        faults.append("question_mark")
+
+    if "\n" in prompt.strip() or _SENTENCE_SPLIT_RE.search(prompt_clean):
+        faults.append("multiple_sentences")
+    elif sub_clean and (
+        "\n" in sub.strip()
+        or len(_SENTENCE_SPLIT_RE.findall(sub_clean)) >= RODEO_SUB_MAX_SENTENCES
+    ):
+        faults.append("multiple_sentences")
+
+    if _has_disallowed_percent_or_decimal(combined):
+        faults.append("percent_or_decimal")
+
+    if _DASH_JOINER_RE.search(combined):
+        faults.append("dash_joiner")
+
+    if _LEADING_NOT_COLON_RE.match(prompt_clean) or (
+        sub_clean and _LEADING_NOT_COLON_RE.match(sub_clean)
+    ):
+        faults.append("leading_not_colon")
+
+    if _COLON_LABEL_RE.match(prompt_clean) and not _colon_belongs_to_source_title(
+        prompt_clean, market_name, outcome_name
+    ):
+        faults.append("colon_label")
+
+    for rule_id, pattern in _VENUE_PATTERNS:
+        if pattern.search(combined):
+            faults.append(rule_id)
+
+    for rule_id, pattern in _COPY_BAN_PATTERNS:
+        if pattern.search(combined):
+            faults.append(rule_id)
+
+    faults.extend(rodeo_sub_label_faults(sub))
+
+    return faults
+
+
+def _coerce_dt_year(value: Any) -> Optional[str]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if 2000 <= value <= 2099 else None
+    if isinstance(value, datetime):
+        return str(value.year)
+    if isinstance(value, str) and value.strip():
+        match = _YEAR_RE.search(value)
+        if match:
+            return match.group(1)
+    return None
+
+
+def statement_market_faults(
+    prompt: Any,
+    *,
+    market_name: str,
+    outcome_name: str = "",
+    resolution_date: Any = None,
+    event_commence_time: Any = None,
+    edition_year: Any = None,
+    is_cumulative_date_ladder: bool = False,
+) -> list[str]:
+    """Check statement facts against its market/outcome inputs (#14919, 6:39 PM PT)."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return []
+    prompt_clean = re.sub(r"\s+", " ", prompt.strip())
+    source_text = f"{market_name or ''} {outcome_name or ''}".strip()
+    faults: list[str] = []
+
+    # 1. Every year in the statement must come from the market, outcome, edition year, resolution date, or event date.
+    allowed_years = set(_YEAR_RE.findall(source_text))
+    for dt_val in (edition_year, resolution_date, event_commence_time):
+        yr = _coerce_dt_year(dt_val)
+        if yr is not None:
+            allowed_years.add(yr)
+    for year in _YEAR_RE.findall(prompt_clean):
+        if year not in allowed_years:
+            faults.append("invented_year")
+            break
+
+    # 2. No relative time phrases ("this season", "next game", "tonight", "this week").
+    if _RELATIVE_TIME_RE.search(prompt_clean):
+        faults.append("relative_time")
+
+    # 3. A dated market (or dated outcome) keeps its calendar month + day in the statement.
+    prompt_lower = prompt_clean.lower()
+    for m_match in _CALENDAR_DATE_RE.finditer(source_text):
+        month_tok = m_match.group(1).lower().rstrip(".")
+        day_tok = str(int(m_match.group(2)))
+        aliases = _MONTH_LOOKUP.get(month_tok, (month_tok,))
+        if not any(
+            re.search(rf"\b{re.escape(alias)}\.?\s+{day_tok}\b", prompt_lower)
+            for alias in aliases
+        ):
+            faults.append("missing_market_date")
+            break
+
+    # 4. Rung words ("at least", "before", "by") and date-ladder prepositions stay honest.
+    if _AT_LEAST_RUNG_RE.search(source_text) and not _AT_LEAST_IN_PROMPT_RE.search(prompt_clean):
+        faults.append("missing_rung_word")
+    elif _BEFORE_RUNG_RE.search(source_text) and not _BEFORE_RUNG_RE.search(prompt_clean):
+        faults.append("missing_rung_word")
+    elif (
+        _BY_RUNG_RE.search(source_text)
+        or (is_cumulative_date_ladder and _CALENDAR_DATE_RE.search(outcome_name or ""))
+    ):
+        if _ON_EXACT_DATE_RE.search(prompt_clean):
+            faults.append("wrong_rung_preposition")
+        elif not _BY_OR_BEFORE_PROMPT_RE.search(prompt_clean):
+            faults.append("missing_rung_word")
+
+    # 5. Do not invent "playoffs", "final", or "championship" absent from the market/outcome name.
+    if _STAGE_PLAYOFFS_RE.search(prompt_clean) and not _STAGE_PLAYOFFS_RE.search(source_text):
+        faults.append("invented_stage")
+    elif _STAGE_FINAL_RE.search(prompt_clean) and not _STAGE_FINAL_RE.search(source_text):
+        faults.append("invented_stage")
+    elif (
+        _STAGE_CHAMPIONSHIP_RE.search(_NAMED_TOURNAMENT_CHAMPIONSHIP_RE.sub(" ", prompt_clean))
+        and not _CHAMPION_IN_MARKET_RE.search(source_text)
+    ):
+        faults.append("invented_stage")
+
+    # 6. No invented clause of reason or consequence.
+    for pat in _REASON_CONSEQUENCE_PATTERNS:
+        m = pat.search(prompt_clean)
+        if m and m.group(0).strip(" ,").lower() not in source_text.lower():
+            faults.append("added_reason_or_consequence")
+            break
+
+    # 7. Nomination markets ("Oscar nominees...") must not be written as winning the award.
+    if (
+        _NOMINEE_MARKET_RE.search(market_name or "")
+        and not _WINNER_MARKET_RE.search(market_name or "")
+        and _WINNER_MARKET_RE.search(prompt_clean)
+    ):
+        faults.append("nominee_written_as_winner")
+
+    # 8. Preserve order/narrowing words from the market name ("first", "again", "another", "only").
+    seen_order_words: list[str] = []
+    for raw_word in _ORDER_WORD_RE.findall(market_name or ""):
+        low = raw_word.lower()
+        if low not in seen_order_words:
+            seen_order_words.append(low)
+    for word in seen_order_words:
+        if not re.search(rf"\b{re.escape(word)}\b", prompt_clean, re.I):
+            faults.append("missing_order_word")
+            break
+
+    # 9. Preserve named version numbers or integer/v-prefixed narrowing brackets.
+    # Symmetric with statement_faults: non-version decimals (e.g. "Over 3.5 goals")
+    # stay exempt here so statements can express them without decimals ("at least 4 goals").
+    required_version_or_bracketed: list[str] = []
+    market_text = market_name or ""
+    for pat in (
+        _PAREN_NARROWING_INT_OR_V_RE,
+        _SQUARE_BRACKET_INT_OR_V_RE,
+        _MARKET_VERSION_WORD_RE,
+        _MARKET_MODEL_VERSION_RE,
+    ):
+        for m in pat.finditer(market_text):
+            tok = next((g for g in m.groups() if g), "")
+            if tok and tok not in required_version_or_bracketed:
+                required_version_or_bracketed.append(tok)
+    for tok in required_version_or_bracketed:
+        if tok.lower().startswith("v"):
+            has_tok = bool(
+                re.search(rf"\b{re.escape(tok)}\b", prompt_clean, re.I)
+                or re.search(rf"(?<!\d){re.escape(tok[1:])}(?!\d)", prompt_clean)
+            )
+        else:
+            has_tok = bool(re.search(rf"(?<!\d){re.escape(tok)}(?!\d)", prompt_clean))
+        if not has_tok:
+            faults.append("missing_version_or_bracketed_number")
+            break
+
+    # 10. Decimal-line markets (#14972): non-version fractional decimals in the market/outcome
+    #     either require their whole-number equal in the statement (half-point lines counting
+    #     whole things like Over 3.5 goals or a spread -> 4) or have no whole-number equal at
+    #     all (measures like 4.5%, 1.5°C, 7.5 magnitude, $3.50, 4.25%) and must be refused.
+    stripped_decimal_source = _VERSION_WORD_DECIMAL_RE.sub(" ", source_text)
+    stripped_decimal_source = _MODEL_VERSION_DECIMAL_RE.sub(" ", stripped_decimal_source)
+    stripped_decimal_source = _MARKET_MODEL_VERSION_RE.sub(" ", stripped_decimal_source)
+    stripped_decimal_source = re.sub(r"\bv\d+\.\d+\b", " ", stripped_decimal_source, flags=re.I)
+    has_spread_context = bool(_SPREAD_MARKER_RE.search(stripped_decimal_source))
+    for dec_match in re.finditer(r"(?<![A-Za-z0-9.])(\d+\.\d+)", stripped_decimal_source):
+        int_part, frac_part = dec_match.group(0).split(".", 1)
+        if not frac_part or int(frac_part) == 0:
+            continue
+        if frac_part.rstrip("0") != "5":
+            faults.append("unexpressible_decimal_line")
+            break
+        prefix_window = stripped_decimal_source[max(0, dec_match.start() - 12) : dec_match.start()]
+        suffix_window = stripped_decimal_source[dec_match.end() : dec_match.end() + 28]
+        nearby_window = stripped_decimal_source[
+            max(0, dec_match.start() - 30) : dec_match.end() + 28
+        ]
+        if (
+            re.search(r"[$£€]\s*$", prefix_window)
+            or re.match(r"^[A-Za-z%°]", suffix_window)
+            or _MEASURE_NEAR_DECIMAL_RE.search(nearby_window)
+        ):
+            faults.append("unexpressible_decimal_line")
+            break
+        is_whole_count = bool(
+            _COUNT_UNIT_PREFIX_RE.search(prefix_window)
+            or _SUFFIX_COUNT_UNIT_RE.match(suffix_window)
+            or has_spread_context
+        )
+        if not is_whole_count:
+            faults.append("unexpressible_decimal_line")
+            break
+        floor_n = int(int_part)
+        ceil_n = floor_n + 1
+        ctx_window = stripped_decimal_source[max(0, dec_match.start() - 25) : dec_match.end() + 10]
+        allowed_whole = (
+            (floor_n, ceil_n) if _UNDER_LINE_CONTEXT_RE.search(ctx_window) else (ceil_n,)
+        )
+        matched_whole = False
+        for whole_n in allowed_whole:
+            if re.search(rf"(?<!\d){whole_n}(?!\d)", prompt_clean):
+                matched_whole = True
+                break
+            word = _WHOLE_NUMBER_WORDS.get(whole_n)
+            if word and re.search(rf"\b{word}\b", prompt_clean, re.I):
+                matched_whole = True
+                break
+        if not matched_whole:
+            faults.append("missing_decimal_line_whole_number")
+            break
+
+    return faults

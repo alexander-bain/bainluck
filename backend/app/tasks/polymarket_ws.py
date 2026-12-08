@@ -191,6 +191,8 @@ class _PMCatalogFlushBoundary:
         self.bridges = _PMBridgeWriter(wake=self.flush_wake)
         #: #10090: the flush scans' catalog-derived answers (`PMCatalogScans`).
         self.scans = PMCatalogScans()
+        #: #12281/#14790: markets whose SKIP LOCKED rerank skipped a held sibling leg.
+        self.pending_rerank_markets: set[int] = set()
 
     def stamp_owner(self, refresher) -> "_PMStampOwner":
         if self.stamps is None:
@@ -2689,6 +2691,28 @@ def pm_rerank_market_fields_execution(
 pm_rerank_market_fields_execution._supports_skip_locked = True
 
 
+@lru_cache(maxsize=1)
+def _pm_rerank_skip_locked_tracking_template() -> Executable:
+    from sqlalchemy import bindparam
+    from app.utils.futures_rank import rerank_market_fields_skip_locked_with_skipped_stmt
+
+    return rerank_market_fields_skip_locked_with_skipped_stmt(
+        bindparam("market_ids", expanding=True),
+    )
+
+
+def pm_rerank_skip_locked_tracking_execution(
+    market_ids: Iterable[int],
+) -> tuple[Executable, dict[str, Any]]:
+    """Reuse the tracking skip-locked CTE statement with expanding market IDs (#12281/#14790)."""
+    return _pm_rerank_skip_locked_tracking_template(), {
+        "market_ids": list(market_ids)
+    }
+
+
+pm_rerank_skip_locked_tracking_execution._supports_skip_locked_tracking = True
+
+
 def _pm_lock_isolated_chunks(
     chunks: list[list[int]],
     retry_events: set[int],
@@ -5104,23 +5128,37 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                 reranked_markets = {
                     row.market_id for row in written_rows
                 }
+                rerank_skipped_markets: set[int] = set()
                 if reranked_markets:
-                    rerank_kwargs = (
-                        {"skip_locked": True}
-                        if (
-                            not final
-                            and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
-                            and getattr(pm_rerank_market_fields_execution, "_supports_skip_locked", False)
-                        )
-                        else {}
+                    use_skip_locked = (
+                        not final
+                        and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+                        and getattr(pm_rerank_market_fields_execution, "_supports_skip_locked", False)
                     )
-                    stats["ranks_rederived"] += (
-                        await session.execute(
-                            *pm_rerank_market_fields_execution(
-                                sorted(reranked_markets), **rerank_kwargs
-                            )
+                    if use_skip_locked:
+                        from app.utils.futures_rank import execute_rerank_with_tracking
+
+                        skip_exec = globals().get("pm_rerank_skip_locked_tracking_execution")
+                        updated_cnt, rerank_skipped_markets = await execute_rerank_with_tracking(
+                            session,
+                            sorted(reranked_markets),
+                            skip_locked=True,
+                            blocking_execution=pm_rerank_market_fields_execution,
+                            skip_tracking_execution=(
+                                skip_exec
+                                if getattr(skip_exec, "_supports_skip_locked_tracking", False)
+                                else None
+                            ),
                         )
-                    ).rowcount
+                        stats["ranks_rederived"] += updated_cnt
+                    else:
+                        stats["ranks_rederived"] += (
+                            await session.execute(
+                                *pm_rerank_market_fields_execution(
+                                    sorted(reranked_markets),
+                                )
+                            )
+                        ).rowcount
                 # #11929 — bounded chart history from the committed write: the
                 # rows this UPDATE returned (never a held-back one), at the
                 # prices it wrote, one INSERT in this same transaction. Never
@@ -5333,6 +5371,10 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             held_quotes = getattr(blend_refresher, "held_quotes", None)
             if held_quotes is not None:
                 held_quotes.release(oid for oid in chunk if oid not in held_back)
+            pending_rerank_set = getattr(catalog_boundary, "pending_rerank_markets", None)
+            if pending_rerank_set is not None and reranked_markets:
+                pending_rerank_set.difference_update(reranked_markets - rerank_skipped_markets)
+                pending_rerank_set.update(rerank_skipped_markets)
         # A zero-return statement still acknowledged the unchanged inputs.
         # Clear only matching buffered values, but never stamp those inputs as
         # a new database observation or rerank their unchanged markets.
@@ -5483,22 +5525,27 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                         )
                     # #6598: a withdrawn leg leaves the field `rank` orders.
                     markets = sorted({row.market_id for row in rows})
+                    withdraw_rerank_skipped: set[int] = set()
                     if markets:
                         bind = getattr(session, "bind", None)
-                        rerank_kwargs = (
-                            {"skip_locked": True}
-                            if (
-                                not final
-                                and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
-                                and getattr(rerank_market_fields_stmt, "_supports_skip_locked", False)
-                            )
-                            else {}
+                        use_skip_locked = (
+                            not final
+                            and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+                            and getattr(rerank_market_fields_stmt, "_supports_skip_locked", False)
                         )
-                        stats["ranks_rederived"] += (
-                            await session.execute(
-                                rerank_market_fields_stmt(markets, **rerank_kwargs)
+                        if use_skip_locked:
+                            from app.utils.futures_rank import execute_rerank_with_tracking
+
+                            updated_cnt, withdraw_rerank_skipped = await execute_rerank_with_tracking(
+                                session, markets, skip_locked=True,
                             )
-                        ).rowcount
+                            stats["ranks_rederived"] += updated_cnt
+                        else:
+                            stats["ranks_rederived"] += (
+                                await session.execute(
+                                    rerank_market_fields_stmt(markets)
+                                )
+                            ).rowcount
                     if withdrawal_debt is not None:
                         # The withdrawal commits only with its owed removal.
                         recorded = await withdrawal_debt.record(session, rows)
@@ -5550,6 +5597,10 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             await market_owner.offer(
                 session, blend_refresher, background=background_publish,
             )
+            pending_rerank_set = getattr(catalog_boundary, "pending_rerank_markets", None)
+            if pending_rerank_set is not None and markets:
+                pending_rerank_set.difference_update(set(markets) - withdraw_rerank_skipped)
+                pending_rerank_set.update(withdraw_rerank_skipped)
         settled = []
         invalidations = []
         if debts or strays:
@@ -6792,6 +6843,54 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
         # this flush has not started writing (its withdrawal pass is over).
         withdrawing = buffered_withdrawals - writing_events
         extra = {"withdrawing_event_ids": withdrawing} if withdrawing else {}
+        async def flush_pending_reranks(*, final_pass: bool) -> bool:
+            """Retry markets whose sibling row lock deferred whole-field reranking (#12281/#14790)."""
+            from app.utils.futures_rank import execute_rerank_with_tracking
+            from app.utils.repair_lock_budget import SET_LOCK_TIMEOUT_SQL, is_lock_timeout, lock_timeout_value
+
+            async with buffer_lock:
+                target_markets = sorted(catalog_boundary.pending_rerank_markets)
+            if not target_markets:
+                return True
+            note_flush_work()
+            skip_exec = globals().get("pm_rerank_skip_locked_tracking_execution")
+            try:
+                async with get_task_session() as session:
+                    if not final_pass:
+                        await session.execute(
+                            SET_LOCK_TIMEOUT_SQL,
+                            {"ms": lock_timeout_value(PRICE_STATEMENT_LOCK_TIMEOUT_MS)},
+                        )
+                    updated_cnt, still_skipped = await execute_rerank_with_tracking(
+                        session,
+                        target_markets,
+                        skip_locked=not final_pass,
+                        blocking_execution=pm_rerank_market_fields_execution,
+                        skip_tracking_execution=(
+                            skip_exec
+                            if getattr(skip_exec, "_supports_skip_locked_tracking", False)
+                            else None
+                        ),
+                    )
+                    stats["ranks_rederived"] += updated_cnt
+            except Exception as exc:
+                if not final_pass and is_lock_timeout(exc):
+                    return False
+                stats["errors"] += 1
+                logger.exception(
+                    "Polymarket WS: deferred rerank error (%d markets)", len(target_markets)
+                )
+                return False
+            resolved_markets = set(target_markets) - still_skipped
+            async with buffer_lock:
+                catalog_boundary.pending_rerank_markets.difference_update(resolved_markets)
+                catalog_boundary.pending_rerank_markets.update(still_skipped)
+            return not (final_pass and still_skipped)
+
+        if catalog_boundary.pending_rerank_markets:
+            if not await flush_pending_reranks(final_pass=final) and final:
+                wrote_all = False
+
         if not batch and not withdrawn_events and not owed:
             # #837 tail — a flush with no new prices still owes the stamps a row
             # lock deferred: those prices are already stored, so waiting for the
@@ -6896,6 +6995,9 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             defer_event_ids=unfinished_events,
             **extra,
         )
+        if final and catalog_boundary.pending_rerank_markets:
+            if not await flush_pending_reranks(final_pass=True):
+                wrote_all = False
         return wrote_all
 
     async def _flush_standalone(flush_started=None):
@@ -7147,7 +7249,7 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                 # #9484: no successor flush, so no open-contract bound either.
                 await flush_prices(final=True)
                 async with buffer_lock:
-                    if not price_buffer:
+                    if not price_buffer and not catalog_boundary.pending_rerank_markets:
                         return
                 if attempt + 1 < FINAL_FLUSH_ATTEMPTS:
                     stats["final_flush_retries"] += 1
@@ -7157,7 +7259,7 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             # the runner relaunch a consumer the process is stopping), but the
             # prices it strands must be REPORTED on the way out rather than
             # vanishing at the silent `errors=0, requeued=0` CERT-659 measured.
-            stranded = len(price_buffer)
+            stranded = len(price_buffer) + len(catalog_boundary.pending_rerank_markets)
             if stranded:
                 stats["final_flush_dropped"] += stranded
                 logger.error(
@@ -7167,7 +7269,7 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                 )
             raise
         async with buffer_lock:
-            stranded = len(price_buffer)
+            stranded = len(price_buffer) + len(catalog_boundary.pending_rerank_markets)
             stranded_ids = list(price_buffer)
         if stranded:
             # Loud: this is the one place a price genuinely cannot be retried
@@ -7180,7 +7282,7 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
             )
             # #10090 `preview_at_receipt`: no preview outlives a lost write.
             revoke = getattr(blend_refresher, "revoke_receipt_previews", None)
-            if revoke is not None:
+            if revoke is not None and stranded_ids:
                 await revoke(stranded_ids)
 
     async def join_flushes_then_drain():
@@ -8605,6 +8707,10 @@ async def _run_polymarket_ws_consumer(*, sessions, stop=None):
                     "recycle_reset" if stats.get("status") == "resubscribe"
                     else exit_reason
                 )
+            with contextlib.suppress(Exception):
+                preview_receipt = getattr(blend_refresher, "preview_receipt", None)
+                if preview_receipt is not None:
+                    preview_receipt.close()
             # #11929 27-B: the stats loop is reaped above, so no tick races
             # this; every open span closes at its last tick alive. A failure or
             # an interrupt leaves them for the next run's `recover`.

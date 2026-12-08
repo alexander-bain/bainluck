@@ -268,37 +268,86 @@ async def test_application_credentials_are_never_fallback(monkeypatch):
 
 @pytest.mark.parametrize("io_ms", [150, 1000])
 async def test_explicit_connections_are_bounded_and_cleaned(monkeypatch, io_ms):
+    from contextlib import asynccontextmanager
     from unittest.mock import Mock
     import redis.asyncio as redis
     import sqlalchemy.ext.asyncio as sa
-    from sqlalchemy.pool import NullPool
 
     monkeypatch.setenv(
         "DNPL_COMMAND_DATABASE_URL", "postgresql://user:password@localhost/test"
     )
     monkeypatch.setenv("DNPL_COMMAND_REDIS_URL", "redis://localhost:1/0")
-    engine = SimpleNamespace(dispose=AsyncMock())
+    events = []
+    conn = SimpleNamespace(
+        execute=AsyncMock(side_effect=lambda stmt: events.append(f"warm:{stmt.text}"))
+    )
+
+    @asynccontextmanager
+    async def connect():
+        events.append("connect")
+        yield conn
+
+    engine = SimpleNamespace(connect=connect, dispose=AsyncMock())
     factory = Mock(return_value=engine)
     client = SimpleNamespace(aclose=AsyncMock())
     redis_factory = Mock(return_value=client)
     monkeypatch.setattr(sa, "create_async_engine", factory)
     monkeypatch.setattr(redis.Redis, "from_url", redis_factory)
-    monkeypatch.setattr(
-        operator, "execute_plan", AsyncMock(side_effect=RuntimeError("stop"))
-    )
+
+    async def fail_execute(*args, **kwargs):
+        events.append("execute_plan")
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(operator, "execute_plan", fail_execute)
     with pytest.raises(RuntimeError):
         await operator.configured_plan(
             parse(plan_data()), budgets=operator.OperatorBudgets(io_ms, 5000)
         )
-    assert factory.call_args.kwargs["poolclass"] is NullPool
+    assert events == ["connect", "warm:SELECT 1", "execute_plan"]
+    assert factory.call_args.kwargs["pool_size"] == 1
+    assert factory.call_args.kwargs["max_overflow"] == 0
+    assert factory.call_args.kwargs["pool_pre_ping"] is True
+    assert "poolclass" not in factory.call_args.kwargs
     assert factory.call_args.kwargs["connect_args"]["server_settings"] == {
-        "statement_timeout": "150",
+        "statement_timeout": str(io_ms),
         "lock_timeout": "150",
     }
     assert redis_factory.call_args.kwargs["socket_timeout"] == io_ms / 1000
     assert redis_factory.call_args.kwargs["socket_connect_timeout"] == io_ms / 1000
     assert redis_factory.call_args.kwargs["retry"].get_retries() == 0
     client.aclose.assert_awaited_once()
+    engine.dispose.assert_awaited_once()
+
+
+async def test_warmup_failure_disposes_engine_and_skips_execute(monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import Mock
+    import redis.asyncio as redis
+    import sqlalchemy.ext.asyncio as sa
+
+    monkeypatch.setenv(
+        "DNPL_COMMAND_DATABASE_URL", "postgresql://user:password@localhost/test"
+    )
+    monkeypatch.setenv("DNPL_COMMAND_REDIS_URL", "redis://localhost:1/0")
+    conn = SimpleNamespace(execute=AsyncMock(side_effect=TimeoutError("warm stalled")))
+
+    @asynccontextmanager
+    async def connect():
+        yield conn
+
+    engine = SimpleNamespace(connect=connect, dispose=AsyncMock())
+    monkeypatch.setattr(sa, "create_async_engine", Mock(return_value=engine))
+    redis_factory = Mock()
+    monkeypatch.setattr(redis.Redis, "from_url", redis_factory)
+    execute_mock = AsyncMock()
+    monkeypatch.setattr(operator, "execute_plan", execute_mock)
+
+    with pytest.raises(TimeoutError, match="warm stalled"):
+        await operator.configured_plan(
+            parse(plan_data()), budgets=operator.OperatorBudgets(3000, 5000)
+        )
+    redis_factory.assert_not_called()
+    execute_mock.assert_not_called()
     engine.dispose.assert_awaited_once()
 
 

@@ -695,6 +695,15 @@ def test_pack_invariants_gaps_coin_roasts_and_slots_match_guess_pack_contract():
     assert sum(1 for i in range(5, 10) if taps[i] == full_guess(cards[i])) == 1
     assert taps[10:] == [None, None, None, None, None]
 
+    # Call 212: coinSliders holds None on tap cards and ordinary deterministic 0..100 draws on sliders.
+    sliders = pack["coinSliders"]
+    assert sliders[:10] == [None] * 10
+    assert all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 100 for v in sliders[10:])
+    assert len(set(sliders[10:])) >= 3
+    assert any(v != 50 for v in sliders[10:])
+    pack_repeat, _ = build_daily_pack(date(2026, 11, 27), sched["days"]["2026-11-27"], details, now)
+    assert pack_repeat["coinSliders"] == sliders
+
 
 @pytest.mark.asyncio
 async def test_load_site_market_details_uses_verified_title_and_ignores_404(monkeypatch):

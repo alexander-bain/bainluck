@@ -106,13 +106,13 @@ enum CalibrationCorrections {
     /// instead of silently diverging, which is the defect this file is.
     static let titleOverrides: [String: String] = [
         "Kalshi player-prop threshold exclusion — corrected discriminator (Queue #186)":
-            "Player-prop prices (Kalshi): corrected the test for which prices to drop",
+            "Player-prop probabilities: corrected which entries to drop",
         "Polymarket hockey sign-flip":
-            "Hockey player props (Polymarket): over and under prices were the wrong way round, now re-scored",
+            "Hockey player props: over and under probabilities were swapped, now re-scored",
         "DataGolf survivorship exclusion":
             "Golf: players who withdrew or never teed off are no longer scored",
         "Polymarket no-bid placeholder exclusion":
-            "Polymarket prices with no offer behind them, parked near 50%, are no longer scored",
+            "Never-traded outcomes parked near 50% are no longer scored",
         "Malformed-binary exclusion":
             "Yes-or-no markets that settled with no winner, or with two, are no longer scored",
         "Golf FIELD one-sided-ask placeholder exclusion":

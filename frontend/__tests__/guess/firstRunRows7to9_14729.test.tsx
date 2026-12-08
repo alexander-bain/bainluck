@@ -211,15 +211,17 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     }
   });
 
-  it("row 7 & 8: first screen removes dice, shows 'Nothing to bet, nothing to buy. Just a fun quiz.', and names Pure Luck", async () => {
+  it("row 7 & 8: first screen removes dice, shows 'Nothing to bet, nothing to buy.', and names Pure Luck", async () => {
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
     });
     await flushUi();
 
-    expect(host.textContent).toContain("Guess the Chance");
-    expect(host.textContent).toContain("15 cards in 3 steps. Guess what the world thinks will happen.");
-    expect(host.textContent).toContain("Nothing to bet, nothing to buy. Just a fun quiz.");
+    expect(host.textContent).toContain("Oddly Fun");
+    expect(host.textContent).toContain("15 cards in 3 steps.");
+    expect(host.textContent).toContain("Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
+    expect(host.textContent).not.toContain("Just for fun");
+    expect(host.textContent).toContain("Nothing to bet, nothing to buy.");
     expect(host.textContent).not.toContain("🎲");
     expect(walk(host).some((n) => n.tagName?.toLowerCase() === "svg" || n.tagName?.toLowerCase() === "img")).toBe(true);
     expect(host.textContent).toContain(
@@ -254,6 +256,8 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     const gate = findByTestId(host, "bet-check-gate");
     expect(gate).toBeDefined();
     expect(gate?.textContent).toContain("Quick one before you start: can you bet on anything here?");
+    expect(findByTestId(host, "board")).toBeUndefined();
+    expect(findByTestId(host, "bet-check-steps")).toBeUndefined();
     expect(findByTestId(host, "card")).toBeUndefined();
 
     const yesBtn = findByTestId(host, "bet-check-yes");
@@ -263,22 +267,18 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     });
     await flushUi();
 
+    // 699: A — one tap on Yes goes straight to card 1 with the answer line above card 1.
+    expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
+    expect(findByTestId(host, "bet-check-begin")).toBeUndefined();
+    expect(findByTestId(host, "card")).toBeDefined();
     expect(findByTestId(host, "bet-check-reply")?.textContent).toBe(
       "Nope. Nothing to bet, nothing to buy.",
     );
     expect(postedSteps).toContain("bet_check_yes");
 
-    const beginBtn = findByTestId(host, "bet-check-begin");
-    if (!beginBtn) throw new Error("Missing bet-check-begin");
-    await act(async () => {
-      invokeClick(beginBtn);
-    });
-    await flushUi();
-    expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
-    expect(findByTestId(host, "card")).toBeDefined();
-
     await answerCardOne(host);
     expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
+    expect(findByTestId(host, "bet-check-reply")).toBeUndefined();
 
     const nextBtn = findByTestId(host, "next-button");
     if (!nextBtn) throw new Error("Missing next-button");
@@ -308,7 +308,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     expect(findByTestId(host, "card")).toBeDefined();
   });
 
-  it("row 9 + 11 (No path): replies 'Right. Nothing to bet, nothing to buy.' before card 1 and records bet_check_no", async () => {
+  it("row 9 + 11 (No path): replies 'Right. Nothing to bet, nothing to buy.' above card 1 and records bet_check_no", async () => {
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
     });
@@ -325,6 +325,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     });
     await flushUi();
 
+    expect(findByTestId(host, "card")).toBeDefined();
     expect(findByTestId(host, "bet-check-reply")?.textContent).toBe(
       "Right. Nothing to bet, nothing to buy.",
     );

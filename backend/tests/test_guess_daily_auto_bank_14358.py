@@ -174,8 +174,20 @@ def _build_full_bank_details(sched: dict, *, stamp: str) -> dict[int, dict]:
     }
 
 
-def _pack_template_fps(pack: dict, fp_by_bank_id: dict[str, str]) -> set[str]:
-    return {fp_by_bank_id[c["id"]] for c in pack["cards"]}
+def _pack_template_fps(
+    pack: dict,
+    fp_by_bank_id: dict[str, str],
+    fp_by_sched_key: dict[tuple[date, str], str] | None = None,
+    target_day: date | None = None,
+) -> set[str]:
+    fps: set[str] = set()
+    for c in pack["cards"]:
+        cid = c["id"]
+        if fp_by_sched_key is not None and target_day is not None and (target_day, cid) in fp_by_sched_key:
+            fps.add(fp_by_sched_key[(target_day, cid)])
+        else:
+            fps.add(fp_by_bank_id[cid])
+    return fps
 
 
 @pytest.fixture
@@ -254,6 +266,7 @@ async def test_dec5_to_dec18_fill_15_cards_identically_with_no_7_day_repeats(
     # Map content fingerprints for both scheduled days (to check Dec 5 against Nov 29..Dec 4)
     # and synthesized bank cards (`b_e_<fp>`, etc.).
     fp_by_bank_id: dict[str, str] = {}
+    fp_by_sched_key: dict[tuple[date, str], str] = {}
     scheduled_fps_by_day: dict[date, set[str]] = {}
     for dk, dv in sched["days"].items():
         d_obj = date.fromisoformat(dk)
@@ -265,6 +278,7 @@ async def test_dec5_to_dec18_fill_15_cards_identically_with_no_7_day_repeats(
                     fp_by_bank_id[f"b_{st[0]}_{fp}"] = fp
                     if bucket == "step_cards":
                         fps.add(fp)
+                        fp_by_sched_key[(d_obj, str(tmpl["id"]))] = fp
         scheduled_fps_by_day[d_obj] = fps
 
     day_fps: dict[date, set[str]] = dict(scheduled_fps_by_day)
@@ -289,7 +303,12 @@ async def test_dec5_to_dec18_fill_15_cards_identically_with_no_7_day_repeats(
         assert [c["kind"] for c in cards[:5]].count("side") >= 2
         assert len({c["id"] for c in cards}) == 15
 
-        fps = _pack_template_fps(body1["pack"], fp_by_bank_id)
+        fps = _pack_template_fps(
+            body1["pack"],
+            fp_by_bank_id,
+            fp_by_sched_key=fp_by_sched_key,
+            target_day=target_day,
+        )
         for back in range(1, 7):
             prev = day_fps.get(target_day - timedelta(days=back), set())
             assert not (fps & prev), (
@@ -361,7 +380,7 @@ async def test_insufficient_live_cards_falls_back_as_unscheduled_and_logs_loudly
     auto_bank_env, caplog
 ):
     client, clock, sched, details_override = auto_bank_env
-    clock["now"] = datetime(2026, 12, 7, 16, 0, tzinfo=timezone.utc)
+    clock["now"] = datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc)
 
     # Leave only 10 open markets so the Hard step cannot fill 5 playable cards.
     details = _build_full_bank_details(
@@ -391,3 +410,58 @@ async def test_insufficient_live_cards_falls_back_as_unscheduled_and_logs_loudly
     msg = "\n".join(warnings)
     assert "resolved=" in msg
     assert "market_not_playable:" in msg
+
+
+def test_synthesize_day_before_scheduled_day_excludes_coming_day_cards_call183():
+    """Call 183: auto-bank synthesis only draws from scheduled days strictly before day_pt."""
+    import copy
+
+    sched = gd_mod.load_daily_schedule()
+    coming_days = ("2026-12-07", "2026-12-08")
+    prior_fps = {
+        _template_fingerprint(tmpl)
+        for dk, dv in sched["days"].items()
+        if date.fromisoformat(dk) < date(2026, 12, 6)
+        for st in ("easy", "medium", "hard")
+        for bucket in ("step_cards", "spares")
+        for tmpl in (dv.get(bucket) or {}).get(st) or ()
+    }
+    coming_only_fps = {
+        _template_fingerprint(tmpl)
+        for dk in coming_days
+        for st in ("easy", "medium", "hard")
+        for bucket in ("step_cards", "spares")
+        for tmpl in (sched["days"][dk].get(bucket) or {}).get(st) or ()
+    } - prior_fps
+    assert coming_only_fps, "Expected scheduled days Dec 7 / Dec 8 to add fresh cards"
+
+    synth_dec6 = gd_mod.synthesize_daily_schedule_day(date(2026, 12, 6), sched)
+    assert synth_dec6 is not None
+    dec6_fps = {
+        _template_fingerprint(tmpl)
+        for st in ("easy", "medium", "hard")
+        for bucket in ("step_cards", "spares")
+        for tmpl in (synth_dec6.get(bucket) or {}).get(st) or ()
+    }
+    assert not (dec6_fps & coming_only_fps)
+
+    # Sentinel card scheduled only on 2026-12-10 must not enter synthesis on 2026-12-09.
+    custom = copy.deepcopy(sched)
+    sentinel = copy.deepcopy(sched["days"]["2026-12-08"])
+    sentinel_card = sentinel["step_cards"]["hard"][0]
+    sentinel_card["prompt"] = "Sentinel future card scheduled only on Dec 10 2026"
+    sentinel_card["context"] = "Unique future card context for Call 183."
+    sentinel_fp = _template_fingerprint(sentinel_card)
+    custom["days"]["2026-12-10"] = sentinel
+
+    synth_dec9 = gd_mod.synthesize_daily_schedule_day(date(2026, 12, 9), custom)
+    assert synth_dec9 is not None
+    dec9_fps = {
+        _template_fingerprint(tmpl)
+        for st in ("easy", "medium", "hard")
+        for bucket in ("step_cards", "spares")
+        for tmpl in (synth_dec9.get(bucket) or {}).get(st) or ()
+    }
+    assert sentinel_fp not in dec9_fps
+    bank_after, _ = gd_mod._extract_schedule_bank(custom, before_day=date(2026, 12, 11))
+    assert any(fp == sentinel_fp for fp, _ in bank_after["hard"])

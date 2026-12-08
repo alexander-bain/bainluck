@@ -52,6 +52,7 @@ const localStorageShim = {
 
 const clipboardWrite = jest.fn(async (_text?: string) => {});
 const nativeShare = jest.fn(async (_data?: { url?: string; text?: string }) => {});
+const replaceState = jest.fn((_state: unknown, _title: string, _path: string) => {});
 
 const win = (globalThis as unknown as { window: Record<string, unknown> }).window ?? {};
 Object.assign(win, {
@@ -63,7 +64,7 @@ Object.assign(win, {
     search: "",
     hash: "",
   },
-  history: { replaceState: jest.fn(), pushState: jest.fn() },
+  history: { replaceState, pushState: jest.fn() },
   scrollTo: jest.fn(),
   addEventListener: jest.fn(),
   removeEventListener: jest.fn(),
@@ -226,6 +227,7 @@ describe("#14758 item 2 — /guess outgoing links go through buildOutgoingShareU
     _resetFunnelQueueForTest();
     clipboardWrite.mockClear();
     nativeShare.mockClear();
+    replaceState.mockClear();
     saveBetCheckAnswer("no");
     setNavigatorShare(true);
     requestedUrls = [];
@@ -278,6 +280,47 @@ describe("#14758 item 2 — /guess outgoing links go through buildOutgoingShareU
       });
       root = null;
     }
+  });
+
+  it.each([
+    { kind: "restored", savedCode: "grp77001" },
+    { kind: "new", savedCode: null },
+  ])("puts an attributed link in the address bar for a $kind group", async ({ savedCode }) => {
+    const jordan = emptyEntry(FICTIONAL_PACK, "Jordan", "here");
+    jordan.guesses = [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 45, 45, 45, 45, 45];
+    const origin = "https://preview.example";
+    const hash = `#${encodeGroup(FICTIONAL_PACK, [jordan])}`;
+    win.location = { origin, href: `${origin}/guess${hash}`, pathname: "/guess", search: "", hash };
+    saveGame({
+      packId: FICTIONAL_PACK.id,
+      groupCode: savedCode,
+      joinedGroups: savedCode ? [savedCode] : [],
+      phase: "results",
+      index: 14,
+      turn: 0,
+      here: [jordan],
+      link: [],
+    });
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={FICTIONAL_PACK} />);
+    });
+    await flushUi();
+
+    expect(replaceState).toHaveBeenCalledTimes(1);
+    const address = new URL(replaceState.mock.calls[0][2], origin);
+    expect(address.origin).toBe(origin);
+    expect(address.pathname).toBe("/guess");
+    expect(address.hash).toBe(hash);
+    expect(Object.fromEntries(address.searchParams)).toMatchObject({
+      group: savedCode ?? expect.stringMatching(/^\w{10}$/),
+      day: FICTIONAL_PACK.id,
+      utm_source: "share",
+      utm_medium: "web",
+      utm_campaign: "game",
+      content_type: "game",
+      item_id: FICTIONAL_PACK.id,
+    });
   });
 
   it("tags group links from Send to a friend and Copy link with surface game while preserving group/day and unchanged labels", async () => {

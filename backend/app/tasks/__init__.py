@@ -936,6 +936,10 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14564 / 606: A, 609: A: nightly /guess return forecast + morning grading.
     "app.tasks.compute_guess_return_forecast",
     "app.tasks.grade_guess_return_forecast",
+    # #14919 / 671: A: Stage 2 Rodeo cards bank refresh.
+    "app.tasks.refresh_guess_rodeo_cards",
+    # #15015 / 684: A item 6: weekly Anthropic model list watch (lightweight REST + DB dedup).
+    "app.tasks.check_strongest_model_updates",
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
@@ -3045,8 +3049,12 @@ def enrich_discover_llm_metadata(self, limit: int = 100):
     SoftTimeLimitExceeded (an overrun is recorded as a failure and frees the
     worker slot) under a 660s hard limit that gives the LLM batch room to finish.
     """
-    from app.tasks.enrich_markets import enrich_discover_llm_metadata as _enrich
-    return _tracked_run("enrich_discover_llm", _enrich(limit))
+    from app.tasks.enrich_markets import _enrich_discover_llm_metadata_task_result as _enrich
+    from app.utils.task_verdict import raise_if_failed_verdict
+
+    result = _tracked_run("enrich_discover_llm", _enrich(limit))
+    raise_if_failed_verdict("enrich_discover_llm", result)
+    return result
 
 
 @celery_app.task(bind=True, name="app.tasks.enrich_cu_v2_profiles", soft_time_limit=600, time_limit=660)
@@ -3369,6 +3377,27 @@ def send_bug_fixed_email_task(self, report_id: int):
         raise self.retry(exc=exc, countdown=60)
 
 
+@celery_app.task(
+    bind=True,
+    max_retries=1,
+    name="app.tasks.sync_resolved_bug_reports_and_notify",
+)
+def sync_resolved_bug_reports_and_notify_task(self):
+    """Sync closed bug-report GitHub issues and email signed-in reporters (#15080)."""
+
+    async def _sync():
+        from app.tasks.base import get_task_session
+        from app.tasks.bug_notifications import sync_resolved_bug_reports_and_notify
+
+        async with get_task_session() as db:
+            return await sync_resolved_bug_reports_and_notify(db)
+
+    try:
+        return run_async(_sync())
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=120)
+
+
 # --- Bug Report → GitHub Issue ---
 
 _TESTFLIGHT_SCREENSHOT_SUMMARY_TIMEOUT_S = 10.0
@@ -3386,13 +3415,11 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             add_to_project_board, is_owner_email, should_file_individual_issue,
             compute_fingerprint, comment_on_issue, FRONTEND_URL,
         )
+        from app.tasks.bug_report_owner_email import send_owner_bug_report_email
+        from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.models.models import BugReport
         from sqlalchemy import select, update as sa_update
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-
-        if not GITHUB_TOKEN:
-            logger.warning("GITHUB_TOKEN not set — skipping issue creation for report #%d", report_id)
-            return None
 
         async with get_task_session() as db:
             report = await db.get(BugReport, report_id)
@@ -3400,12 +3427,31 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 logger.error("Bug report #%d not found", report_id)
                 return None
 
-            if report.backlog_ref:
-                logger.info("Bug report #%d already linked to %s — skipping", report_id, report.backlog_ref)
-                return None
+            if is_private_only_bug_report(report.app_state):
+                kind = str((report.app_state or {}).get("kind") or "").strip()
+                logger.info(
+                    "Bug report #%d (%s) is private-only — skipping GitHub issue.",
+                    report_id,
+                    kind,
+                )
+                return {
+                    "skipped_private_only": True,
+                    "report_id": report_id,
+                    "kind": kind,
+                }
 
             if not report.description and not report.screenshot_base64:
                 logger.info("Bug report #%d has no description and no screenshot — skipping", report_id)
+                return None
+
+            if not GITHUB_TOKEN:
+                logger.warning("GITHUB_TOKEN not set — skipping issue creation for report #%d", report_id)
+                await send_owner_bug_report_email(db, report, issue_number=None)
+                return None
+
+            if report.backlog_ref:
+                logger.info("Bug report #%d already linked to %s — skipping", report_id, report.backlog_ref)
+                await send_owner_bug_report_email(db, report)
                 return None
 
             # #885: reporter provenance + routing. Owner reports always file an
@@ -3421,6 +3467,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                     report_id,
                     report.category,
                 )
+                await send_owner_bug_report_email(db, report, issue_number=None)
                 return {
                     "skipped_routing": True,
                     "report_id": report_id,
@@ -3471,6 +3518,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                     "Bug report #%d deduped onto %s (fingerprint %s)",
                     report_id, prior.backlog_ref, fp,
                 )
+                await send_owner_bug_report_email(db, report, issue_number=int(ref))
                 return {"deduped_onto": prior.backlog_ref, "report_id": report_id, "fingerprint": fp}
 
             severity = compute_severity(report.description)
@@ -3522,6 +3570,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             except Exception:
                 logger.warning("Failed to add issue #%d to project board (non-fatal)", issue_number, exc_info=True)
 
+            await send_owner_bug_report_email(db, report, issue_number=issue_number)
             return {"issue_number": issue_number, "report_id": report_id}
 
     try:
@@ -3546,6 +3595,7 @@ def digest_external_feature_requests_task(self):
         from app.tasks.bug_report_github import (
             GITHUB_TOKEN, create_github_issue, format_digest_body, is_owner_email,
         )
+        from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.utils.issue_labels import priority_label
         from app.models.models import BugReport
         from sqlalchemy import select, update as sa_update
@@ -3570,8 +3620,13 @@ def digest_external_feature_requests_task(self):
             )
             rows = result.scalars().all()
             # external-only (owner feature-requests are filed individually, but
-            # guard anyway in case provenance changes)
-            external = [r for r in rows if not is_owner_email(r.user_email)]
+            # guard anyway in case provenance changes), never private-only kinds
+            external = [
+                r
+                for r in rows
+                if not is_owner_email(r.user_email)
+                and not is_private_only_bug_report(r.app_state)
+            ]
             if not external:
                 logger.info("Feature-request digest: nothing external this week")
                 return {"digested": 0}
@@ -8538,9 +8593,9 @@ _LIVE_PREWARM_SOFT_LIMIT_S = 24
 )
 def prewarm_live_feed_shapes(self):
     """Republish live-containing feed shapes inside the #2216 60s ceiling (#2236)."""
-    from app.tasks.precompute_category_pages import _prewarm_live_feed_shapes
+    from app.tasks.precompute_category_pages import _prewarm_live_feed_shapes_task_result
 
-    return _tracked_run("prewarm_live_feed_shapes", _prewarm_live_feed_shapes())
+    return _tracked_run("prewarm_live_feed_shapes", _prewarm_live_feed_shapes_task_result())
 
 
 @celery_app.task(bind=True, soft_time_limit=60, time_limit=90, name="app.tasks.refresh_open_commentary")
@@ -8585,7 +8640,7 @@ def guess_daily_maintenance(self):
     return _tracked_run("guess_daily_maintenance", run_guess_daily_maintenance())
 
 
-@celery_app.task(bind=True, soft_time_limit=180, time_limit=240, name="app.tasks.write_guess_daily_cards")
+@celery_app.task(bind=True, soft_time_limit=3600, time_limit=3660, name="app.tasks.write_guess_daily_cards")
 def write_guess_daily_cards(self):
     """Write and stage tomorrow's PT /guess daily card draft (#14482, 574: A)."""
     from app.tasks.guess_daily import run_write_guess_daily_cards
@@ -8604,6 +8659,20 @@ def grade_guess_return_forecast(self):
     """Morning grade of /guess return forecast vs plain return rate (#14564)."""
     from app.tasks.guess_daily import run_grade_guess_return_forecast
     return _tracked_run("grade_guess_return_forecast", run_grade_guess_return_forecast())
+
+
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.refresh_guess_rodeo_cards")
+def refresh_guess_rodeo_cards(self):
+    """Refresh curated Stage 2 Rodeo card bank from open Discover-profiled markets (#14919, 671: A)."""
+    from app.tasks.guess_daily import run_refresh_guess_rodeo_cards
+    return _tracked_run("refresh_guess_rodeo_cards", run_refresh_guess_rodeo_cards())
+
+
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.check_strongest_model_updates")
+def check_strongest_model_updates(self):
+    """Weekly Anthropic model-list watch opening one non-repeating issue per newer release (#15015, 684: A)."""
+    from app.tasks.check_strongest_model import run_check_strongest_model_updates
+    return _tracked_run("check_strongest_model_updates", run_check_strongest_model_updates())
 
 
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precompute_admin_matured_linkage")
@@ -11322,10 +11391,13 @@ celery_app.conf.beat_schedule = {
         "options": {"queue": "heavy"},
     },
     "prewarm-calibration-examples": {
-        # #11527: keep /api/calibration/examples buckets warm in 50h Redis on
-        # `background` independently of `precompute_calibration_main` on heavy.
+        # #11527 / #14836: keep /api/calibration/examples buckets warm in 50h
+        # Redis on `background` independently of `precompute_calibration_main`.
+        # Scheduled at :03 (zero other `background` beats fire at :03, 3m after
+        # :00 bursts drain, clear of both the :15-:37 calibration rebuild and
+        # the :38-:58 heavy-sync window).
         "task": "app.tasks.prewarm_calibration_examples",
-        "schedule": crontab(minute=42),
+        "schedule": crontab(minute=3),
         "options": {"queue": "background", "expires": 1800},
     },
     "calibration-beat-gauge-sampler": {
@@ -11433,10 +11505,10 @@ celery_app.conf.beat_schedule = {
         "kwargs": {"retention_days": 90, "max_days": 14},
         "options": {"queue": "background"},
     },
-    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:00 UTC (7:00 PM PT).
+    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:07 UTC (7:07 PM PT, off the :00 burst).
     "write-guess-daily-cards": {
         "task": "app.tasks.write_guess_daily_cards",
-        "schedule": crontab(minute=0, hour=3),
+        "schedule": crontab(minute=7, hour=3),
         "options": {"queue": "background"},
     },
     # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
@@ -11448,6 +11520,24 @@ celery_app.conf.beat_schedule = {
     "grade-guess-return-forecast": {
         "task": "app.tasks.grade_guess_return_forecast",
         "schedule": crontab(minute=15, hour=15),
+        "options": {"queue": "background"},
+    },
+    # #14919 / 671: A — refresh Stage 2 Rodeo cards bank every 2h at :20.
+    "refresh-guess-rodeo-cards": {
+        "task": "app.tasks.refresh_guess_rodeo_cards",
+        "schedule": crontab(minute=20, hour="*/2"),
+        "options": {"queue": "background"},
+    },
+    # #15080: sync closed bug-report GitHub issues and email signed-in reporters.
+    "sync-resolved-bug-reports-and-notify": {
+        "task": "app.tasks.sync_resolved_bug_reports_and_notify",
+        "schedule": crontab(minute="*/30"),
+        "options": {"queue": "background"},
+    },
+    # #15015 / 684: A item 6 — weekly Anthropic model list watch (Mondays 15:15 UTC).
+    "check-strongest-model-updates-weekly": {
+        "task": "app.tasks.check_strongest_model_updates",
+        "schedule": crontab(minute=15, hour=15, day_of_week=1),
         "options": {"queue": "background"},
     },
 }

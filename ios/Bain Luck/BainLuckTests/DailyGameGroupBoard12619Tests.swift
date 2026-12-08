@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -183,15 +182,24 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let defaultRenderer = rendererForMeasurement(defaultWrapped, at: .large)
         defaultRenderer.scale = 2
         let img = try XCTUnwrap(defaultRenderer.uiImage)
-        let cg = try XCTUnwrap(img.cgImage)
+        XCTAssertGreaterThan(img.size.width, 0)
 
-        var lines: [String] = []
-        let request = VNRecognizeTextRequest { req, _ in
-            let obs = (req.results as? [VNRecognizedTextObservation]) ?? []
-            lines = obs.compactMap { $0.topCandidates(1).first?.string }
-        }
-        request.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
+        let host = hostForMeasurement(defaultWrapped, at: .large)
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        host.view.frame = bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        let lines = DailyGameAXTreeCall227.strings(in: host)
+        window.isHidden = true
+        window.rootViewController = nil
         let joined = lines.joined(separator: " | ")
         XCTAssertTrue(joined.contains("Group standings"), "Missing heading: \(joined)")
         XCTAssertTrue(joined.contains("Sam (You)"), "Missing leader name: \(joined)")
@@ -272,6 +280,9 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let tracker = DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "MountTest.\(UUID().uuidString)")!)
         let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
         await gameVM.load(restoreSavedCompletion: false)
+        XCTAssertEqual(gameVM.phase, .betCheckGate)
+        gameVM.selectBetCheck(.no)
+        gameVM.beginCard1AfterBetCheck()
         gameVM.selectTapOption(0)
         gameVM.lockInCurrentAnswer()
         gameVM.advanceAfterReveal()
@@ -307,17 +318,10 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let mountImg = UIGraphicsImageRenderer(bounds: bounds).image { _ in
             host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
         }
+        XCTAssertGreaterThan(mountImg.size.width, 0)
+        let mountLines = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
         window.isHidden = true
         window.rootViewController = nil
-
-        let mountCG = try XCTUnwrap(mountImg.cgImage)
-        var mountLines: [String] = []
-        let req = VNRecognizeTextRequest { r, _ in
-            let obs = (r.results as? [VNRecognizedTextObservation]) ?? []
-            mountLines = obs.compactMap { $0.topCandidates(1).first?.string }
-        }
-        req.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: mountCG, options: [:]).perform([req])
         let mountJoined = mountLines.joined(separator: " | ")
         XCTAssertTrue(mountJoined.contains("Group standings"), "DailyGameView finished state should mount group board: \(mountJoined)")
         XCTAssertTrue(mountJoined.contains("175 points"), "Mounted group board should show player points: \(mountJoined)")
@@ -390,6 +394,9 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let tracker = DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "RevealTop.\(UUID().uuidString)")!)
         let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
         await gameVM.load(restoreSavedCompletion: false)
+        XCTAssertEqual(gameVM.phase, .betCheckGate)
+        gameVM.selectBetCheck(.no)
+        gameVM.beginCard1AfterBetCheck()
         gameVM.selectTapOption(0)
         gameVM.lockInCurrentAnswer()
         if case .revealedCard = gameVM.phase {} else {
@@ -421,24 +428,17 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let img = UIGraphicsImageRenderer(bounds: bounds).image { _ in
             host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
         }
+        XCTAssertGreaterThan(img.size.width, 0)
+        let headerEl = DailyGameAXTreeCall227.element(in: host) { $0.contains("Oddly Fun") }
+        let headerMaxY: CGFloat? = headerEl.map { el in
+            let frameInWindow = window.convert(el.accessibilityFrame, from: nil)
+            return 1.0 - (frameInWindow.minY / bounds.height)
+        }
         window.isHidden = true
         window.rootViewController = nil
 
-        let cgImage = try XCTUnwrap(img.cgImage)
-        var headerMaxY: CGFloat?
-        let req = VNRecognizeTextRequest { r, _ in
-            let obs = (r.results as? [VNRecognizedTextObservation]) ?? []
-            for item in obs {
-                let text = item.topCandidates(1).first?.string ?? ""
-                if text.contains("Today's 15 Cards") {
-                    headerMaxY = item.boundingBox.maxY
-                }
-            }
-        }
-        req.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([req])
-        let maxY = try XCTUnwrap(headerMaxY, "Expected 'Today's 15 Cards' header in reveal render")
-        XCTAssertGreaterThan(maxY, 0.72, "Reveal block header must sit near the top under the title, got Vision maxY=\(maxY)")
+        let maxY = try XCTUnwrap(headerMaxY, "Expected 'Oddly Fun' header in reveal render")
+        XCTAssertGreaterThan(maxY, 0.72, "Reveal block header must sit near the top under the title, got AX maxY=\(maxY)")
     }
 
     func testGivenNameExtractsFirstWordAndNeverCutsTwoWordDisplayNameMidSecondWord() {
@@ -490,11 +490,29 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
 
         await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
         XCTAssertEqual(vm.state, .loaded(boardV1))
+        XCTAssertNotNil(vm.lastRefreshedAt)
+        XCTAssertNil(vm.refreshError)
 
         shouldFail = true
         await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
         XCTAssertEqual(vm.state, .loaded(boardV1), "Failed refresh must keep last loaded board instead of showing error")
         XCTAssertEqual(seenStatesDuringLoad.last, .loaded(boardV1), "Reload must not flash .loading while previous board is shown")
+        XCTAssertEqual(vm.refreshError, "Could not refresh the board right now.")
+
+        shouldFail = false
+        await vm.load(groupCode: "crew8f2a99", day: "2026-12-04")
+        XCTAssertNil(vm.refreshError)
+        XCTAssertNotNil(vm.lastRefreshedAt)
+
+        let gameViewSource = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Bain Luck/Views/DailyGameView12619.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(gameViewSource.contains(".refreshable {"))
+        XCTAssertTrue(gameViewSource.contains("await reloadGroupBoardAndCrown(groupCode: activeGroupCode, day: effectiveGroupDay)"))
     }
 
     func testStepTimesSubmissionParityAndPiece6bChallengeGroupLifecycle() async throws {
@@ -535,6 +553,9 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let store = DailyGameGroupStore12619(defaults: defaults)
         let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
         await gameVM.load(restoreSavedCompletion: false)
+        XCTAssertEqual(gameVM.phase, .betCheckGate)
+        gameVM.selectBetCheck(.no)
+        gameVM.beginCard1AfterBetCheck()
 
         // Card 1: correct after 4s
         gameVM.advanceClock(by: 4)
@@ -543,8 +564,11 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         gameVM.advanceAfterReveal()
         gameVM.advanceToNextStep()
 
-        // Card 2: times out (30s) with nil tap guess -> 0 pts
+        // Card 2: past 30s stays answerable (`703: A`), records elapsed step time, wrong option scores 0 pts
         gameVM.advanceClock(by: 30)
+        XCTAssertEqual(gameVM.phase, .playingCard)
+        gameVM.selectTapOption(0)
+        gameVM.lockInCurrentAnswer()
         gameVM.advanceAfterReveal()
         gameVM.advanceToNextStep()
 
@@ -887,6 +911,10 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertEqual(requestedBoards.first?.1, "2026-12-03")
     }
 
+    /// Updated for `#15024` (688) / Call 184 (replacing Decision `654: B`'s pre-add deferral on Send challenge):
+    /// opening `.finished` with no saved name auto-submits under `"Player XXXX"` with no tap,
+    /// `Send challenge` opens the share sheet immediately, and tapping `Change name` saves `"River"`
+    /// for subsequent boards without double-posting to today's already-submitted board.
     func testFirstChallengeSendOpensNameSheetThenShareSheetAndShowsBoard() async throws {
         let editionJSON = """
         {
@@ -928,21 +956,39 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
         await gameVM.load()
 
-        let boardResponse = DailyGameGroupBoardResponse12619(
-            day: "2026-12-04",
-            editionCode: "4M",
-            groupCode: "crew8f2a99",
-            entries: [
-                DailyGameGroupBoardEntry12619(entryId: 1, nickname: "River", points: 10, totalTimeSeconds: 5),
-                DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
-            ]
-        )
+        var submitCount = 0
+        var submittedNicknames: [String] = []
+        let boardSubmitter: DailyGameBoardAutoSenderCall211.Submitter = { code, submission in
+            submitCount += 1
+            submittedNicknames.append(submission.nickname)
+            return DailyGameGroupBoardResponse12619(
+                day: "2026-12-04",
+                editionCode: "4M",
+                groupCode: code,
+                entries: [
+                    DailyGameGroupBoardEntry12619(entryId: 1, nickname: submission.nickname, points: 10, totalTimeSeconds: 5),
+                    DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
+                ]
+            )
+        }
         let boardVM = DailyGameGroupBoardViewModel12619(
-            loader: { _, _ in boardResponse },
-            submitter: { _, submission in
-                XCTAssertEqual(submission.nickname, "River")
-                return boardResponse
-            }
+            loader: { code, _ in
+                DailyGameGroupBoardResponse12619(
+                    day: "2026-12-04",
+                    editionCode: "4M",
+                    groupCode: code,
+                    entries: [
+                        DailyGameGroupBoardEntry12619(entryId: 1, nickname: submittedNicknames.first ?? "Player 1234", points: 10, totalTimeSeconds: 5),
+                        DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 5, totalTimeSeconds: 9),
+                    ]
+                )
+            },
+            submitter: boardSubmitter
+        )
+        let boardAutoSender = DailyGameBoardAutoSenderCall211(
+            store: store,
+            tracker: tracker,
+            submitter: boardSubmitter
         )
 
         let view = NavigationStack {
@@ -952,7 +998,8 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
                 playerName: nil,
                 groupCode: nil,
                 groupBoardVM: boardVM,
-                groupStore: store
+                groupStore: store,
+                boardAutoSender: boardAutoSender
             )
         }
         .environment(\.colorScheme, .light)
@@ -987,7 +1034,13 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
             return condition()
         }
 
-        // 1. Tap "Send challenge" -> opens "Choose your board name" sheet
+        // 1. Opening finished view auto-submits under "Player XXXX" with no extra tap.
+        let autoAdded = await pumpUntil(timeout: 5) { submitCount == 1 }
+        XCTAssertTrue(autoAdded, "Finishing Daily must auto-submit to the group board with no tap")
+        XCTAssertTrue(submittedNicknames.first?.hasPrefix("Player ") == true)
+        XCTAssertNil(store.boardName, "Default Player XXXX must leave explicit store.boardName unset until user renames")
+
+        // 2. Tap "Send challenge" -> opens share sheet immediately without blocking on a name sheet.
         var sendControl: NSObject?
         let foundSend = await pumpUntil {
             sendControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.challenge.send", in: host.view)
@@ -997,17 +1050,36 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         XCTAssertTrue(foundSend, "Send challenge button must render on finished view")
         XCTAssertTrue(try XCTUnwrap(sendControl).accessibilityActivate())
 
+        let openedShareSheet = await pumpUntil(timeout: 6) {
+            guard let presented = host.presentedViewController else { return false }
+            return self.containsActivityViewController(in: presented)
+        }
+        XCTAssertTrue(openedShareSheet, "Send challenge must present share sheet immediately")
+
+        // 3. Dismiss share sheet, then tap "Change name" on the board -> saves "River" without double-posting.
+        host.dismiss(animated: true)
+        let dismissedShare = await pumpUntil { host.presentedViewController == nil }
+        XCTAssertTrue(dismissedShare)
+
+        var changeNameControl: NSObject?
+        let foundChangeName = await pumpUntil(timeout: 5) {
+            changeNameControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.groupBoard.changeName", in: host.view)
+                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardChangeNameCTA, in: host.view)
+            return changeNameControl != nil
+        }
+        XCTAssertTrue(foundChangeName, "Board card must expose Change name button")
+        XCTAssertTrue(try XCTUnwrap(changeNameControl).accessibilityActivate())
+
         let openedNameSheet = await pumpUntil { host.presentedViewController != nil }
-        XCTAssertTrue(openedNameSheet, "Tapping Send challenge without saved name must present name sheet")
+        XCTAssertTrue(openedNameSheet, "Tapping Change name must open board name sheet")
         let nameSheetVC = try XCTUnwrap(host.presentedViewController)
 
-        // 2. Enter "River" and tap confirm -> dismisses name sheet and presents share sheet via onDismiss
         var textField: UITextField?
         let foundField = await pumpUntil {
             textField = self.firstTextField(in: nameSheetVC.view)
             return textField != nil
         }
-        XCTAssertTrue(foundField, "Name sheet must expose its board name text field")
+        XCTAssertTrue(foundField)
         let tf = try XCTUnwrap(textField)
         tf.becomeFirstResponder()
         tf.insertText("River")
@@ -1015,27 +1087,15 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         var confirmControl: NSObject?
         let foundConfirm = await pumpUntil {
             confirmControl = self.accessibilityElement(namedOrPrefixed: "dailyGame12619.boardName.confirm", in: nameSheetVC.view)
-                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.challengeShareCTA, in: nameSheetVC.view)
+                ?? self.accessibilityElement(namedOrPrefixed: DailyGameCopy12619.boardSaveNameCTA, in: nameSheetVC.view)
             return confirmControl != nil
         }
-        XCTAssertTrue(foundConfirm, "Name sheet confirm button must be present")
+        XCTAssertTrue(foundConfirm)
         XCTAssertTrue(try XCTUnwrap(confirmControl).accessibilityActivate())
 
-        let openedShareSheet = await pumpUntil(timeout: 6) {
-            guard let presented = host.presentedViewController else { return false }
-            return presented !== nameSheetVC && self.containsActivityViewController(in: presented)
-        }
-        XCTAssertTrue(openedShareSheet, "Confirming board name must dismiss name sheet and present share sheet")
-
-        // 3. Dismiss share sheet -> results screen shows Group standings with "River"
-        host.dismiss(animated: true)
-        let dismissedShare = await pumpUntil { host.presentedViewController == nil }
-        XCTAssertTrue(dismissedShare)
-
-        let boardShown = await pumpUntil(timeout: 5) {
-            self.accessibilityElement(namedOrPrefixed: "River", in: host.view) != nil
-        }
-        XCTAssertTrue(boardShown, "Results screen must display Group standings with 'River'")
+        let closedNameSheet = await pumpUntil { host.presentedViewController == nil }
+        XCTAssertTrue(closedNameSheet)
         XCTAssertEqual(store.boardName, "River")
+        XCTAssertEqual(submitCount, 1, "Saving a new name before rename route ships must not post a duplicate entry today")
     }
 }

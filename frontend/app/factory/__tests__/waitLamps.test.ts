@@ -25,6 +25,7 @@ type FixtureComment = typeof ownerPost;
 
 function issueView(recent: FixtureComment[], options: {
   front?: FixtureComment[]; total?: number; older?: boolean; issue?: number;
+  visibility?: Record<number, { isHidden?: boolean; isMinimized?: boolean }>;
 } = {}) {
   const front = options.front ?? recent;
   const timeline = (comments: FixtureComment[], previous: boolean, next: boolean) => ({
@@ -34,6 +35,7 @@ function issueView(recent: FixtureComment[], options: {
       node: {
         __typename: "IssueComment", databaseId: comment.id, body: comment.body,
         createdAt: comment.created_at, authorAssociation: comment.author_association,
+        ...(options.visibility?.[comment.id] ?? { isHidden: false, isMinimized: false }),
       },
     })),
   });
@@ -162,4 +164,47 @@ test("a copied rollover cannot redirect the lamp reader", async () => {
   const read = createWaitLampReader(fetcher, () => Date.parse(fakeMove.created_at));
   expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+test("uses only the public issue view and ignores its minimized lane posts", async () => {
+  const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(issueView(fixture, {
+      visibility: { [windowPost.id]: { isHidden: false, isMinimized: true } },
+    }));
+  const read = createWaitLampReader(fetcher, () => Date.parse(windowPost.created_at));
+
+  expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
+  expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+    "https://github.com/alexander-bain/bainluck/issues/14274",
+  ]);
+});
+
+test("clears a previously lit lamp when its post becomes hidden", async () => {
+  let clock = Date.parse(windowPost.created_at);
+  const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(issueView([ownerPost]))
+    .mockResolvedValueOnce(issueView([ownerPost], {
+      visibility: { [ownerPost.id]: { isHidden: true, isMinimized: false } },
+    }));
+  const read = createWaitLampReader(fetcher, () => clock);
+
+  expect((await read(nowIssue))?.lamps.B?.on).toBe("owner");
+  clock += 60_000;
+  expect(await read(nowIssue)).toEqual({ at: new Date(clock).toISOString(), lamps: {} });
+});
+
+test("keeps the last dated reading when the timeline cannot confirm visibility", async () => {
+  let clock = Date.parse(windowPost.created_at);
+  const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(issueView([ownerPost]))
+    .mockResolvedValueOnce(issueView(fixture, { visibility: { [windowPost.id]: { isHidden: false } } }))
+    .mockResolvedValueOnce(issueView(fixture));
+  const read = createWaitLampReader(fetcher, () => clock);
+
+  const good = await read(nowIssue);
+  expect(good?.lamps.B?.on).toBe("owner");
+  clock += 60_000;
+  expect(await read(nowIssue)).toEqual(good);
+  clock += 60_000;
+  expect(await read(nowIssue)).toMatchObject({ at: new Date(clock).toISOString(), lamps: { B: { on: "coordinator" } } });
 });

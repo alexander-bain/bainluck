@@ -1,27 +1,13 @@
-import type { Metadata } from "next";
+import { fetchFirstScreenExamples } from "@/lib/guess/examples";
 
-import { buildGuessShareMetadata, fetchPackForMetadata } from "@/lib/guess/sharePreview";
 import GuessPageClient from "./GuessPageClient";
 
-export interface GuessPageProps {
-  searchParams: Promise<{
-    n?: string | string[];
-    s?: string | string[];
-    day?: string | string[];
-  }>;
-}
+// Server-render with 10-minute revalidation so live examples appear at first
+// paint on `/guess` with zero layout shift (matching `/guess/start`).
+export const dynamic = "error";
+export const revalidate = 600;
 
-export async function generateMetadata({ searchParams }: GuessPageProps): Promise<Metadata> {
-  const params = (await searchParams) ?? {};
-  const pack = await fetchPackForMetadata(params.day);
-  return buildGuessShareMetadata({
-    pack,
-    rawName: params.n,
-    rawScore: params.s,
-    rawDay: params.day,
-  });
-}
-
-export default function GuessPage() {
-  return <GuessPageClient />;
+export default async function GuessPage() {
+  const examples = await fetchFirstScreenExamples();
+  return <GuessPageClient initialExamples={examples} />;
 }

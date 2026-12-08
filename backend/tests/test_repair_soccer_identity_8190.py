@@ -14,7 +14,7 @@ after the alias tables, or an initialism. Every positive below has a control
 that must still refuse (gotcha #43).
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -115,12 +115,28 @@ class TestClassifyEspnLink8190:
         assert verdict == ESPN_ID_DRIFTED
         assert target is None
 
-    def test_the_reverse_fixture_is_not_this_game(self):
-        """Orientation: PSG at home to Marseille is the OTHER leg of the season."""
-        board = [_game("401876460", "Paris Saint-Germain", "Marseille", 2, 1)]
-        verdict, target, _ = _classify("401876460", board)
-        assert verdict == ESPN_ID_DRIFTED
-        assert target is None
+    def test_the_reverse_fixture_proves_swapped_and_other_leg_date_stays_drifted(self):
+        """#14918: same-day swapped PSG/Marseille proves LINK_PROVEN with oriented
+        scores (`(1, 2)` for Marseille-vs-PSG), while another day's reverse leg
+        still fails `espn_date_matches` as ESPN_ID_DRIFTED.
+        """
+        from scripts.repair_event_final_scores import _oriented_espn_scores
+
+        same_day_swapped = _game("401876460", "Paris Saint-Germain", "Marseille", 2, 1)
+        verdict, target, _ = _classify("401876460", [same_day_swapped])
+        assert verdict == LINK_PROVEN
+        assert target is same_day_swapped
+        assert _oriented_espn_scores(
+            "Marseille", "PSG", same_day_swapped, sport_key=LIGUE_1
+        ) == (1, 2)
+
+        other_leg = _game(
+            "401876460", "Paris Saint-Germain", "Marseille", 2, 1,
+            when=WHEN + timedelta(days=90),
+        )
+        verdict2, target2, _ = _classify("401876460", [other_leg])
+        assert verdict2 == ESPN_ID_DRIFTED
+        assert target2 is None
 
     def test_the_womens_side_is_not_this_game(self):
         board = [_game("401876470", "Marseille W", "Paris Saint-Germain W", 0, 3)]

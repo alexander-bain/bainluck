@@ -118,7 +118,7 @@ final class ASettledCoinFlipSaysResultUnknown698Tests: XCTestCase {
             let hero = try XCTUnwrap(futuresDetailHeroOutcome(m))
             XCTAssertTrue(SettledResultDisplay698.isUnknown(hero, in: m))
             XCTAssertFalse(SettledResultDisplay698.heroWearsWinnerBadge(hero, in: m))
-            XCTAssertEqual(futuresDetailShareMessage(m), "\(m.name) on Bain Luck",
+            XCTAssertEqual(futuresDetailShareMessage(m), formatMarketShareFallback656A(m.name),
                            "a settled unknown is never quoted as a live chance")
         }
     }

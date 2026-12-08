@@ -308,7 +308,14 @@ final class EventDetailViewModel: ObservableObject {
     /// newer push landed while it was in flight.
     private var acceptedPushCount = 0
 
+    /// Page display clock forwarded from `EventDetailView.displayAsOf`.
+    var displayAsOf: Date?
+
     var liveUpdateStatus: LiveUpdateStatus {
+        liveUpdateStatus(at: displayAsOf ?? Date(timeIntervalSince1970: now()))
+    }
+
+    func liveUpdateStatus(at clock: Date) -> LiveUpdateStatus {
         if let current = event,
            EventState.isEndedWithoutResult(
                current.status,
@@ -316,7 +323,8 @@ final class EventDetailViewModel: ObservableObject {
                sportKey: current.sport,
                venueSettled: current.venueSettled,
                venueClosedNoWinner: current.venueClosedNoWinner,
-               authorityPeriod: current.espn?.period
+               authorityPeriod: current.espn?.period,
+               now: clock
            ) {
             return .hidden
         }
@@ -435,6 +443,7 @@ final class EventDetailViewModel: ObservableObject {
         client: EventDetailProviding = APIClient.shared,
         makeStreamHandle: (@MainActor (Int) throws -> LiveStreamHandle)? = nil,
         now: (() -> TimeInterval)? = nil,
+        displayAsOf: Date? = nil,
         sleep: (@Sendable (TimeInterval) async -> Void)? = nil,
         clockExchangePeriodic: Bool? = nil
     ) {
@@ -444,6 +453,7 @@ final class EventDetailViewModel: ObservableObject {
         self.client = client
         self.makeStreamHandle = makeStreamHandle
         self.now = now ?? { Date().timeIntervalSince1970 }
+        self.displayAsOf = displayAsOf
         self.previewNow = now ?? { ProcessInfo.processInfo.systemUptime }
         self.sleep = sleep ?? { seconds in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))

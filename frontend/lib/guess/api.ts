@@ -38,6 +38,26 @@ export interface PublicBoardEntry {
   total_time_seconds: number;
 }
 
+export interface PublicBoardPureLuckRow {
+  nickname: string;
+  is_pure_luck: boolean;
+  rank: number;
+  points: number;
+  step_points: number[];
+  step_labels: string[];
+  total_time_seconds: number;
+}
+
+export interface ScoreCurve {
+  source: "random_games" | "players";
+  sample_count: number;
+  player_count: number;
+  player_threshold: number;
+  random_games_count: number;
+  random_counts: Record<string, number>;
+  player_counts: Record<string, number>;
+}
+
 export interface PublicBoardResponse {
   day: string;
   edition_code: string;
@@ -48,12 +68,16 @@ export interface PublicBoardResponse {
   total_pages: number;
   entries: PublicBoardEntry[];
   me: PublicBoardEntry | null;
+  pure_luck?: PublicBoardPureLuckRow | null;
+  score_curve?: ScoreCurve | null;
 }
 
 export interface GroupBoardResponse {
   day: string;
   edition_code: string;
   group_code: string;
+  entry_id?: number;
+  entry_key?: string;
   entries: GroupBoardEntry[];
 }
 
@@ -62,6 +86,11 @@ export interface GroupEntrySubmissionPayload {
   nickname: string;
   answers: number[];
   step_times: number[];
+}
+
+export interface GroupEntryRenamePayload {
+  entry_key: string;
+  nickname: string;
 }
 
 export interface AdminHiddenEntry {
@@ -210,9 +239,9 @@ async function readErrorInfo(res: Response, fallback: string): Promise<{ detail:
   return { detail: fallback, reason: null };
 }
 
-export async function fetchTodayPack(day?: string | null): Promise<DailyEditionResponse> {
+export async function fetchTodayPack(day?: string | null, signal?: AbortSignal): Promise<DailyEditionResponse> {
   const qs = day ? `?day=${encodeURIComponent(day)}` : "";
-  const res = await fetch(`${API_URL}/api/guess/today${qs}`, { cache: "no-store" });
+  const res = await fetch(`${API_URL}/api/guess/today${qs}`, { cache: "no-store", signal });
   if (!res.ok) {
     const info = await readErrorInfo(res, "Today's cards are not ready right now.");
     throw new GuessApiError(res.status, info.detail, info.reason);
@@ -316,6 +345,26 @@ export async function submitGroupEntry(groupCode: string, payload: GroupEntrySub
   return (await res.json()) as GroupBoardResponse;
 }
 
+export async function renameGroupEntry(
+  groupCode: string,
+  entryId: number,
+  payload: GroupEntryRenamePayload,
+): Promise<GroupBoardResponse> {
+  const res = await fetch(`${API_URL}/api/guess/groups/${encodeURIComponent(groupCode)}/entries/${entryId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      entry_key: payload.entry_key,
+      nickname: payload.nickname,
+    }),
+  });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not update your name right now.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+  return (await res.json()) as GroupBoardResponse;
+}
+
 export function groupEntryToPlayerEntry(pack: GamePack, row: GroupBoardEntry): PlayerEntry {
   const name = cleanDailyNickname(row.nickname) || row.nickname.slice(0, 12);
   return {
@@ -364,8 +413,30 @@ export function formatDayLabel(dayIso: string): string {
 
 export type CardRatingTarget = "card" | "roast";
 export type CardVote = "up" | "down";
+export type CardDownReason =
+  | "unknown_subject"
+  | "too_hard"
+  | "confusing"
+  | "not_interesting";
 export type RoastFaceVote = "no" | "okay" | "good" | "funny" | "too_good";
 export type CardRatingVote = CardVote | RoastFaceVote;
+
+export const CARD_DOWN_REASONS: ReadonlyArray<{
+  code: CardDownReason;
+  label: string;
+}> = [
+  { code: "unknown_subject", label: "Didn't know the subject" },
+  { code: "too_hard", label: "Too hard to guess" },
+  { code: "confusing", label: "Confusing" },
+  { code: "not_interesting", label: "Not interesting" },
+];
+
+const VALID_CARD_DOWN_REASONS = new Set<string>(CARD_DOWN_REASONS.map((r) => r.code));
+const RODEO_SERVED_CARD_ID_RE = /^srv-\d+$/;
+
+export function isServedRodeoCardId(cardId: string): boolean {
+  return RODEO_SERVED_CARD_ID_RE.test(cardId);
+}
 
 const VALID_ROAST_FACE_VOTES = new Set<string>(["no", "okay", "good", "funny", "too_good"]);
 
@@ -392,6 +463,26 @@ export function saveCardVote(day: string, cardId: string, target: CardRatingTarg
   }
 }
 
+export function loadCardDownReason(day: string, cardId: string): CardDownReason | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(`guess_vote_reason:${day}:${cardId}`);
+    if (!raw) return null;
+    return VALID_CARD_DOWN_REASONS.has(raw) ? (raw as CardDownReason) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCardDownReason(day: string, cardId: string, reason: CardDownReason): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    window.localStorage.setItem(`guess_vote_reason:${day}:${cardId}`, reason);
+  } catch {
+    // Ignore private-browsing storage errors cleanly.
+  }
+}
+
 async function resolveOptionalRatingAuthHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (typeof window === "undefined") return headers;
@@ -413,17 +504,22 @@ export async function submitCardRating(payload: {
   cardId: string;
   target: CardRatingTarget;
   vote: CardRatingVote;
+  reason?: CardDownReason;
 }): Promise<void> {
   const headers = await resolveOptionalRatingAuthHeaders();
+  const body: Record<string, string> = {
+    day: payload.day,
+    card_id: payload.cardId,
+    target: payload.target,
+    vote: payload.vote,
+  };
+  if (payload.reason && payload.target === "card" && payload.vote === "down") {
+    body.reason = payload.reason;
+  }
   const res = await fetch(`${API_URL}/api/guess/rate`, {
     method: "POST",
     headers,
-    body: JSON.stringify({
-      day: payload.day,
-      card_id: payload.cardId,
-      target: payload.target,
-      vote: payload.vote,
-    }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
     const info = await readErrorInfo(res, "Could not save rating right now.");
@@ -445,4 +541,40 @@ export function evaluateGroupVisitOnResults(
   }
   const joined = new Set([...(saved.joinedGroups ?? []), ...(saved.groupCode ? [saved.groupCode] : [])]);
   return { restoreResults: true, needsAddTap: !joined.has(initialGroupCode) };
+}
+
+export interface BoardNameReportPayload {
+  day: string;
+  board: "public" | "group";
+  entryId: number;
+  groupCode?: string | null;
+}
+
+/**
+ * Report a board entry name through the unauthenticated bug-report route (#15010, Decision 666: A).
+ * Sends only `(day, board, group_code, entry_id)` and never includes the reporter's answers.
+ */
+export async function reportGuessBoardName(payload: BoardNameReportPayload): Promise<void> {
+  const cleanGroup = payload.board === "group" && payload.groupCode && isValidGroupCode(payload.groupCode)
+    ? payload.groupCode
+    : null;
+  const res = await fetch(`${API_URL}/api/feedback/bug-report`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      description: "Reported board name",
+      app_state: {
+        kind: "guess_board_name_report",
+        surface: "web",
+        day: payload.day,
+        board: payload.board,
+        group_code: cleanGroup,
+        entry_id: payload.entryId,
+      },
+    }),
+  });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not send that report right now. Try again.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
 }

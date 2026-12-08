@@ -446,26 +446,48 @@ struct FeedView: View {
         #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if vm.refreshFailed, state != .nothingToShow(refreshFailed: true) {
-                HStack(spacing: 12) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.title3)
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Showing recent games")
-                            .font(.caption.weight(.semibold))
-                        Text("Couldn't refresh. Pull down or retry")
-                            .font(.caption2)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                    }
-                    Spacer(minLength: 8)
-                    Button("Retry") {
-                        performExplicitReload14338()
-                    }
+                let icon = Image(systemName: "wifi.exclamationmark")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                let title = Text("Showing recent games")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.blue)
-                    .buttonStyle(.borderless)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("sports-stale-retry-button")
+                    .fixedSize(horizontal: false, vertical: true)
+                let subtitle = Text("Couldn't refresh. Pull down or retry")
+                    .font(.caption2)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                let retryButton = Button("Retry") {
+                    performExplicitReload14338()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.blue)
+                .buttonStyle(.borderless)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("sports-stale-retry-button")
+
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                icon
+                                title
+                            }
+                            subtitle
+                            retryButton
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        HStack(spacing: 12) {
+                            icon
+                            VStack(alignment: .leading, spacing: 2) {
+                                title
+                                subtitle
+                            }
+                            Spacer(minLength: 8)
+                            retryButton
+                        }
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)

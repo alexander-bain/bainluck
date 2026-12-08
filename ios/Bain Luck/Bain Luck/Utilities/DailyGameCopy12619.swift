@@ -7,17 +7,26 @@ import Foundation
 /// owner in one place without hunting across view builders.
 enum DailyGameCopy12619 {
     // MARK: - Navigation & Header
-    static let navigationTitle = "Today's Game"
-    static let inlineHeaderTitle = "Today's 15 Cards"
+    static let navigationTitle = "Oddly Fun"
+    static let inlineHeaderTitle = "Oddly Fun"
     static let loadingMessage = "Loading today's cards..."
     static let retryButton = "Try again"
     static let loadErrorFallback = "We couldn't load today's cards right now."
     static let unscheduledDetailFallback = "No new cards today. Check back tomorrow."
     static let playedTodayBadge = "Played today"
+    #if os(macOS)
+    static let keptOnPhoneNote = "Kept on this Mac for now"
+    #else
     static let keptOnPhoneNote = "Kept on this phone for now"
+    #endif
 
     static func editionSubtitle(asOf: String) -> String {
-        asOf.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = asOf.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.lowercased().hasPrefix("numbers as of ") {
+            return trimmed
+        }
+        return "Numbers as of \(trimmed)"
     }
 
     static func stepProgressLabel(stepIndex: Int, totalSteps: Int) -> String {
@@ -28,10 +37,28 @@ enum DailyGameCopy12619 {
         "Card \(inStep) of \(perStep)"
     }
 
-    // MARK: - Steps & 30s Clock (570: A)
+    static func overallCardProgressLabel(stepName: String, cardNumber: Int, totalCards: Int) -> String {
+        "\(stepName) · \(cardNumber) of \(totalCards)"
+    }
+
+    static func cardProgressMarkAccessibilityLabel(cardNumber: Int, state: String) -> String {
+        "Card \(cardNumber): \(state)"
+    }
+
+    // MARK: - Steps & 30s Clock (570: A) + In-Play Scoreboard (Decision 670: A)
     static let stepEasyGoalNote = "Counts as played today"
     static let stepMediumShortHint = "Pick one of four"
     static let stepHardShortHint = "Slide to the %"
+    static let inPlayPlayerLabel = "You"
+    static let inPlayPureLuckLabel = "Pure Luck"
+
+    static func inPlayPlayerScoreText(_ points: Int) -> String {
+        "\(inPlayPlayerLabel) \(points)"
+    }
+
+    static func inPlayPureLuckScoreText(_ points: Int) -> String {
+        "\(inPlayPureLuckLabel) \(points)"
+    }
     static let clockTitle = "30s card clock"
 
     static func stepStripHint(stepIndex: Int, serverHow: String) -> String {
@@ -75,8 +102,11 @@ enum DailyGameCopy12619 {
     static let timedOutNoSelectionLabel = "No pick locked in before 0:00"
     static let nextCardButton = "Next card"
 
-    // MARK: - Decision 632 / 653: C (Pre-Card-1 Bet Check)
+    // MARK: - Decision 632 / 653: C / 699: A (Pre-Card-1 Bet Check)
     static let betCheckPrompt = "Quick one before you start: can you bet on anything here?"
+    static let betCheckPromptLead = "Quick one before you start: can you "
+    static let betCheckPromptBoldWord = "bet"
+    static let betCheckPromptTail = " on anything here?"
     static let betCheckBeginButton = "Start card 1"
 
     static func betCheckOptionLabel(_ choice: DailyGameBetCheckChoice12619) -> String {
@@ -117,9 +147,39 @@ enum DailyGameCopy12619 {
         "The world: \(answerText)"
     }
 
-    // MARK: - Step Complete
+    // MARK: - Step Complete (`702: A`, Call 206)
     static func stepCompleteHeadline(stepName: String) -> String {
         "\(stepName) finished"
+    }
+
+    static func stepCompleteShortHeadline(stepName: String, scoreText: String, cardsLeft: Int) -> String {
+        cardsLeft > 0
+            ? "\(stepName): \(scoreText). \(cardsLeft) cards to go."
+            : "\(stepName): \(scoreText)."
+    }
+
+    static let pureLuckCard1Intro = "You're up against Pure Luck, which guesses at random. Beat it."
+
+    static func stepRunningTotalsLine(yourTotal: Int, pureLuckTotal: Int) -> String {
+        if yourTotal > pureLuckTotal {
+            return "You lead Pure Luck, \(yourTotal) to \(pureLuckTotal)."
+        } else if yourTotal < pureLuckTotal {
+            return "Pure Luck leads you, \(pureLuckTotal) to \(yourTotal)."
+        } else {
+            return "You and Pure Luck are level at \(yourTotal)."
+        }
+    }
+
+    static let likedCardsHeading = "Which of these were good? Tap any you liked."
+
+    static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int) -> String {
+        if yourTotal > pureLuckTotal {
+            return "You beat Pure Luck, \(yourTotal) to \(pureLuckTotal)."
+        } else if yourTotal < pureLuckTotal {
+            return "Pure Luck beat you, \(pureLuckTotal) to \(yourTotal)."
+        } else {
+            return "You and Pure Luck tied at \(yourTotal)."
+        }
     }
 
     static let easyMilestoneHeadline = "Played today unlocked"
@@ -183,6 +243,17 @@ enum DailyGameCopy12619 {
         }
     }
 
+    static func backTomorrowConfirmation(for choice: DailyGameBackTomorrowChoice12619) -> String {
+        switch choice {
+        case .yes:
+            return "Saved. See you tomorrow."
+        case .maybe:
+            return "Saved. We'll be here if you stop by."
+        case .no:
+            return "Saved. Thanks for playing today."
+        }
+    }
+
     static func returnForecastText(percent: Int) -> String {
         "Chance you're back tomorrow: \(percent)%"
     }
@@ -191,7 +262,7 @@ enum DailyGameCopy12619 {
         "Which friend could beat \(score)? 🤔"
     }
 
-    static let challengeBody = "Send today's 15-card run to a friend and see how their picks compare."
+    static let challengeBody = "Send today's Oddly Fun run to a friend and see how their picks compare."
     static let challengeShareCTA = "Send challenge"
 
     static func challengeShareText(
@@ -208,7 +279,7 @@ enum DailyGameCopy12619 {
             day: day,
             groupCode: groupCode
         )
-        return "I scored \(score) / \(maxScore) on today's Bain Luck. Think you can beat it?\n\(url.absoluteString)"
+        return "I scored \(score) / \(maxScore) on Oddly Fun. Think you can beat it?\n\(url.absoluteString)"
     }
 
     static let followBridgeHeading = "Follow what you picked"
@@ -225,15 +296,104 @@ enum DailyGameCopy12619 {
     static let notNowCTA = "Not now"
     static let postResultDoneNote = "You're all set for today."
 
-    // MARK: - Group Board Name Prompt & Actions (`654: B`)
+    // MARK: - Group Board Name Prompt & Actions (`654: B` + `#15024` promise 2)
     static let boardNameSheetTitle = "Choose your board name"
     static let boardNameSheetBody = "Shown on your group's standings. Up to 12 characters."
     static let boardNameFieldPlaceholder = "Your name"
     static let boardNameCancelCTA = "Cancel"
     static let boardAddMyScoreCTA = "Add my score"
     static let boardTryAgainCTA = "Try again"
+    static let boardChangeNameCTA = "Change name"
+    static let boardSaveNameCTA = "Save name"
+    static let boardSenderBadge = "sent the link"
+    static let boardJoinHeading = "Join a friend's board"
+    static let boardJoinPlaceholder = "Paste friend's link or code"
+    static let boardJoinCTA = "Join"
+    static let boardJoinInvalidError = "Paste a challenge link or group code from a friend."
+
+    static func boardCurrentNameLine(_ nickname: String) -> String {
+        "On today's board as \(nickname)"
+    }
+
+    static func boardSavedForNextNote(_ nickname: String) -> String {
+        "Saved as \(nickname) for your next board."
+    }
 
     static func boardNameConfirmCTA(forChallenge: Bool) -> String {
-        forChallenge ? challengeShareCTA : boardAddMyScoreCTA
+        forChallenge ? challengeShareCTA : boardSaveNameCTA
+    }
+
+    // MARK: - Decision 640: A (Crown Home Screen Icon Offer)
+    static let crownOfferTitle = "Top of the board."
+    static let crownOfferBody = "Wear the crown on your Home Screen."
+    static let crownOfferButton = "Wear the crown"
+    static let crownOfferAppliedNote = "Wearing the crown."
+    static let crownOfferFootnote = "Change it any time in Preferences."
+    static let crownOfferError = "Couldn't switch the app icon right now."
+
+    // MARK: - Public Board (`GET /api/guess/board`)
+    static let publicBoardHeading = "Everyone who played today"
+    static let publicBoardSheetTitle = "Today's board"
+    static let publicBoardSeeButton = "See today's board"
+    static let publicBoardHideButton = "Hide today's board"
+    static let publicBoardLoading = "Loading today's board..."
+    static let publicBoardEmpty = "No finished games saved on today's public board yet."
+    static let publicBoardLoadError = "Could not load today's board right now."
+    static let publicBoardRefreshError = "Couldn't refresh today's board. Showing the last saved list."
+    static let publicBoardYouBadge = "You"
+    static let publicBoardPrevious = "Previous"
+    static let publicBoardNext = "Next"
+    static let publicBoardDone = "Done"
+    static let publicBoardRetry = "Try again"
+
+    static func publicBoardGamesCount(_ count: Int) -> String {
+        "\(count) \(count == 1 ? "game" : "games")"
+    }
+
+    static func publicBoardPlaceSummary(rank: Int, totalCount: Int) -> String {
+        "You finished \(DailyGamePublicBoardLogic12619.ordinal(rank)) of \(totalCount)."
+    }
+
+    static func publicBoardPageLabel(page: Int, totalPages: Int) -> String {
+        "Page \(page) of \(totalPages)"
+    }
+
+    // MARK: - First Run Post-Result (`#14966`, Decisions `679: A`, `692: C`, Calls 192 & 196)
+    static let postResultBoardSoloContext = "Your score is on today's board."
+    static func postResultBoardInviteContext(sender: String) -> String {
+        "See how you and \(sender) did."
+    }
+    static let postResultMoreWaysHeading = "Two more ways to play"
+    static let postResultRodeoLine = "Sliders, one after another. Stay within 20 points and the run goes on."
+    static let postResultSignInPlayFreeLine = "Sign in to play. Free."
+    static let postResultAddAnswersProfileLine = "Add today's answers to your profile."
+
+    // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
+    static let boardReportButton = "Report"
+    static let boardReportConfirmPrompt = "Report this name?"
+    static let boardReportConfirmAction = "Report name"
+    static let boardReportCancel = "Cancel"
+    static let boardReportSending = "Sending…"
+    static let boardReportConfirmed = "Reported. Thank you."
+    static let boardReportError = "Could not send that report right now."
+    static let boardReportRetry = "Try again"
+
+    // MARK: - Daily Reveal Card Rating (`#15018`, `#15020`, Decision `691: A`)
+    static let cardRatingPrompt = "Was this a good card?"
+    static let cardRatingUpAccessibilityLabel = "Good card"
+    static let cardRatingDownAccessibilityLabel = "Not a good card"
+    static let cardRatingReasonUnknownSubject = "Didn't know the subject"
+    static let cardRatingReasonTooHard = "Too hard to guess"
+    static let cardRatingReasonConfusing = "Confusing"
+    static let cardRatingReasonNotInteresting = "Not interesting"
+    static let cardRatingReasonThanks = "Thanks."
+
+    static func cardRatingReasonTitle(_ reason: DailyGameCardDownvoteReason15020) -> String {
+        switch reason {
+        case .unknownSubject: return cardRatingReasonUnknownSubject
+        case .tooHard: return cardRatingReasonTooHard
+        case .confusing: return cardRatingReasonConfusing
+        case .notInteresting: return cardRatingReasonNotInteresting
+        }
     }
 }

@@ -190,7 +190,7 @@ describe("#7729 — what the corrections log puts on a reader's screen", () => {
     // the wrong date would satisfy a bare `toContain`.
     const text = visibleText(correctionsMarkup(renderPage()));
     expect(text).toContain(
-      "2026-07-13 Player-prop prices (Kalshi): corrected the test for which prices to drop"
+      "2026-07-13 Player-prop probabilities: corrected which entries to drop"
     );
   });
 
@@ -209,7 +209,7 @@ describe("#7729 — what the corrections log puts on a reader's screen", () => {
     // this suite's other assertions could not stay keyed on it.
     const text = visibleText(correctionsMarkup(renderPage()));
     expect(text).toContain(
-      "Hockey player props (Polymarket): over and under prices were the wrong way round, now re-scored"
+      "Hockey player props: over and under probabilities were swapped, now re-scored"
     );
     expect(text).not.toContain("sign-flip");
   });
@@ -220,7 +220,7 @@ describe("#7729 — what the corrections log puts on a reader's screen", () => {
     // row, and the row now renders a string the page chose rather than the one the
     // payload sent. A helper that detached the two would show up exactly here.
     expect(text).toContain(
-      "Hockey player props (Polymarket): over and under prices were the wrong way round, now re-scored 36,207 rows"
+      "Hockey player props: over and under probabilities were swapped, now re-scored 36,207 rows"
     );
     expect(text).toContain("Premature golf resolutions 230 rows");
     // And still exactly two, not four.

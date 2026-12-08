@@ -1,0 +1,107 @@
+{
+  "version": "guess-card-quality/v3",
+  "questions": [
+    {
+      "id": "keeps_the_guess",
+      "question": "Does the line under the card leave the guess open, without stating current odds, a forecast, the favored choice, or a fact that settles the outcome?",
+      "definition": "Read the line under the card as the player sees it. Flag direct giveaways and cues that point to a favored choice.",
+      "refusal_reason": "The context gives away the answer or its lean."
+    },
+    {
+      "id": "useful_context",
+      "question": "Does the line give me a useful fact for guessing?",
+      "definition": "The context gives a player something concrete about who, when, or how the outcome is decided.",
+      "refusal_reason": "The context gives the player no useful fact."
+    },
+    {
+      "id": "familiar_subject",
+      "question": "Would a casual fan recognize the subject by the name on the card?",
+      "definition": "Use the familiar name of a person, team, title, show, game, or other widely known subject.",
+      "refusal_reason": "A casual fan would have to look up the subject or its name."
+    },
+    {
+      "id": "subject_has_a_cue",
+      "question": "Does the card identify each subject with a distinct name and a plain cue such as its team, sport, work, show or role?",
+      "definition": "Read the card alone. Each subject needs a name and enough context to tell what it is.",
+      "refusal_reason": "A subject lacks a distinct name or a plain cue."
+    },
+    {
+      "id": "can_be_reasoned",
+      "question": "Could a casual player reason their way to a guess?",
+      "definition": "A threshold the player can picture gives them a way to reason. A single slice of a count ladder, or a virtually certain answer, leaves little to work out.",
+      "refusal_reason": "The player has no reasonable way to work toward a guess."
+    },
+    {
+      "id": "worth_guessing",
+      "question": "Would a casual fan care how this turns out?",
+      "definition": "Choose a result a casual fan would care about. Esports, a contestant's finishing place and a dry economic release fail this check.",
+      "refusal_reason": "The outcome gives a casual fan too little reason to care."
+    },
+    {
+      "id": "number_has_a_stake",
+      "question": "If the guess turns on a number, does the card say why that number matters, or is it a number a casual fan has a feel for?",
+      "definition": "Read the card alone. Mark it not judged if the guess does not turn on a number.",
+      "refusal_reason": "The number gives the player no clear stakes or point of reference."
+    },
+    {
+      "id": "clear_on_one_read",
+      "question": "Is the card understood on one read?",
+      "definition": "The statement, choices, and context make one clear task in plain words. A player can tell what is being guessed without rereading.",
+      "refusal_reason": "The wording or framing takes another read to understand."
+    },
+    {
+      "id": "suitable_subject",
+      "question": "Is this a subject for a fun game, free of war, elections, criminal charges, and death?",
+      "definition": "Exclude wars and ceasefires, elections and political nominations, political officeholders as the subject, criminal charges, and deaths.",
+      "refusal_reason": "The card is about a subject the game leaves out."
+    },
+    {
+      "id": "matches_the_outcome",
+      "question": "Leaving the edition aside, does every statement and choice name the same outcome the market settles on: the same subject, the same category or awarding body, the same threshold?",
+      "definition": "Use the market's title, named outcome and rules for every statement and choice. Grade the edition in its own question.",
+      "refusal_reason": "The card changes or leaves out part of the named outcome."
+    },
+    {
+      "id": "names_the_edition",
+      "question": "Does each statement or choice name its edition or deadline (a year, 'this season', a month, a date) so that it cannot be read as another one, and is it the market's?",
+      "definition": "Identify the edition or time window in the market's terms. Its close time or settlement date can differ from the event date.",
+      "refusal_reason": "The statement changes or leaves out the year, season or deadline."
+    },
+    {
+      "id": "facts_true_that_day",
+      "question": "Is the card free of factual claims, or does dated evidence that applies on play day support every claim, including rankings and expectations?",
+      "definition": "For a machine-written card, verify each claim against the supplied writer inputs. A claim absent from the available writer inputs fails. If the inputs are missing, mark it not judged.",
+      "refusal_reason": "The card includes a wrong or unsupported fact."
+    }
+  ],
+  "fixed_checks": [
+    {
+      "id": "statement_form",
+      "question": "Do above-or-below, four-choice, and slider cards state an outcome?",
+      "definition": "Those card kinds use a statement. Which-is-more-likely and pick-the-leader cards can ask a question.",
+      "refusal_reason": "The card asks a question where it should state the outcome."
+    },
+    {
+      "id": "slider_in_range",
+      "question": "Is the slider's answer between 5 and 95?",
+      "definition": "Use the same inclusive limits as the Rodeo.",
+      "refusal_reason": "The slider's answer is outside 5 to 95."
+    },
+    {
+      "id": "unique_subject",
+      "question": "Has the set given me a different subject on each card?",
+      "definition": "Use the nightly writer's named-subject check across the set.",
+      "refusal_reason": "Another card in the set already used this subject."
+    },
+    {
+      "id": "not_a_ladder_rung",
+      "question": "Does the card give the player a full outcome instead of one rung of a ladder or a finishing place?",
+      "definition": "Use the market's sibling outcomes to identify count brackets and second or third place.",
+      "refusal_reason": "The market isolates a count bracket or a finishing place."
+    }
+  ],
+  "allow_not_judged": true,
+  "reported_only": [
+    "suitable_subject"
+  ]
+}

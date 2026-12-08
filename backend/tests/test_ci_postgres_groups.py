@@ -28,6 +28,9 @@ TAIL_PROVISIONER = "#10703 shared tail — provision pg_trgm on the fresh databa
 RETRY_PLUGIN = "#55-A shared tail — provision the pinned retry-once plugin"
 MIDDLE_PROVISIONER = "#10717 shared middle — provision pg_trgm on the fresh database"
 SECOND_MIDDLE_PROVISIONER = MIDDLE_PROVISIONER.replace("shared middle ", "shared middle 2 ")
+SHARED_2_PROVISIONER = "#10717 shared 2 — provision pg_trgm on the fresh database"
+SHARED_2_BOUNDARY = "Search finished games newest-day first over the card leader (real Postgres)"
+ISOLATED_2_BOUNDARY = "#7594 canonical ownership — provision the disposable database"
 SECOND_MIDDLE_BOUNDARY = "#6073 the re-date declines a row that moved under it (real Postgres)"
 MIDDLE_FIRST_GATE = "#8466 a Polymarket leg resolves on its own date, and a re-ingest repairs it (real Postgres)"
 TAIL_FIRST_GATE = "#2927 container assembly writes and re-writes (real Postgres)"
@@ -38,7 +41,8 @@ OFFLOADED_LAST = "#11007 an undecided Polymarket leg stops reading as settled an
 def _offloaded_suffix(worker):
     """The one reviewed reset boundary, never an arbitrary regrouping exception."""
     chain = [s for s in worker["steps"] if s.get("if") in (
-        "matrix.group == 'shared'", "matrix.group == 'shared-middle'",
+        "matrix.group == 'shared'", "matrix.group == 'shared-2'",
+        "matrix.group == 'shared-middle'",
         "matrix.group == 'shared-middle-2'", "matrix.group == 'shared-tail'",
         "matrix.group == 'shared-suffix'",
     )]
@@ -50,12 +54,23 @@ def _offloaded_suffix(worker):
     return {s["name"] for s in suffix}
 
 
-def _validate_tail_provisioner(step):
+PROVISION_PG_TRGM_SCRIPT = ROOT / ".github/scripts/provision-pg-trgm.py"
+PROVISION_PG_TRGM_CMD = "python ../.github/scripts/provision-pg-trgm.py"
+
+
+def _validate_tail_provisioner(step, source_override: str | None = None):
     """Check the fresh database baseline and error propagation, not script bytes."""
-    lines = step["run"].splitlines()
-    heredoc = re.fullmatch(r"python(?:3)? - <<'([A-Z_]+)'", lines[0])
-    assert heredoc and lines[-1] == heredoc.group(1)
-    tree = ast.parse("\n".join(lines[1:-1]))
+    run = step["run"].strip()
+    if run == PROVISION_PG_TRGM_CMD:
+        script_text = (
+            source_override if source_override is not None else PROVISION_PG_TRGM_SCRIPT.read_text()
+        )
+    else:
+        lines = step["run"].splitlines()
+        heredoc = re.fullmatch(r"python(?:3)? - <<'([A-Z_]+)'", lines[0])
+        assert heredoc and lines[-1] == heredoc.group(1)
+        script_text = "\n".join(lines[1:-1])
+    tree = ast.parse(script_text)
     provision = next(node for node in tree.body
                      if isinstance(node, ast.AsyncFunctionDef) and node.name == "provision")
     calls = [node for node in ast.walk(provision) if isinstance(node, ast.Call)]
@@ -76,7 +91,7 @@ def _validate_tail_provisioner(step):
                for node in tree.body)
 
 
-def _validate_fresh_tail(worker, fixture_source):
+def _validate_fresh_tail(worker, fixture_source, provisioner_source: str | None = None):
     offloaded = _offloaded_suffix(worker)
     tail = [
         step for step in worker["steps"]
@@ -85,20 +100,20 @@ def _validate_fresh_tail(worker, fixture_source):
     assert [step["name"] for step in tail[:2]] == [TAIL_PROVISIONER, TAIL_FIRST_GATE]
     original_shared = [
         step["name"] for step in worker["steps"]
-        if step.get("if") in ("matrix.group == 'shared'", "matrix.group == 'shared-middle'", "matrix.group == 'shared-middle-2'", "matrix.group == 'shared-tail'")
-        and step.get("name") not in (TAIL_PROVISIONER, MIDDLE_PROVISIONER, SECOND_MIDDLE_PROVISIONER, RETRY_PLUGIN)
+        if step.get("if") in ("matrix.group == 'shared'", "matrix.group == 'shared-2'", "matrix.group == 'shared-middle'", "matrix.group == 'shared-middle-2'", "matrix.group == 'shared-tail'")
+        and step.get("name") not in (TAIL_PROVISIONER, MIDDLE_PROVISIONER, SECOND_MIDDLE_PROVISIONER, SHARED_2_PROVISIONER, RETRY_PLUGIN)
         and step.get("name") not in offloaded
     ]
     prefix = [
         step["name"] for step in worker["steps"]
-        if step.get("if") in ("matrix.group == 'shared'", "matrix.group == 'shared-middle'", "matrix.group == 'shared-middle-2'")
-        and step.get("name") not in (MIDDLE_PROVISIONER, SECOND_MIDDLE_PROVISIONER)
+        if step.get("if") in ("matrix.group == 'shared'", "matrix.group == 'shared-2'", "matrix.group == 'shared-middle'", "matrix.group == 'shared-middle-2'")
+        and step.get("name") not in (MIDDLE_PROVISIONER, SECOND_MIDDLE_PROVISIONER, SHARED_2_PROVISIONER)
         and step.get("name") not in offloaded
     ]
     boundary = original_shared.index(TAIL_FIRST_GATE)
     assert prefix == original_shared[:boundary]
     assert [step["name"] for step in tail[1:]] == original_shared[boundary:]
-    _validate_tail_provisioner(tail[0])
+    _validate_tail_provisioner(tail[0], provisioner_source)
     fixture = next(
         node for node in ast.parse(fixture_source).body
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "pg_session"
@@ -133,6 +148,11 @@ def test_fresh_tail_guard_rejects_broken_provisioning(mutation):
     steps = worker["steps"]
     provisioner = next(s for s in steps if s.get("name") == TAIL_PROVISIONER)
     source = _tail_fixture_source()
+    provisioner_source = (
+        PROVISION_PG_TRGM_SCRIPT.read_text()
+        if provisioner["run"].strip() == PROVISION_PG_TRGM_CMD
+        else provisioner["run"]
+    )
     if mutation == "wrong_group":
         provisioner["if"] = "matrix.group == 'shared'"
     elif mutation == "late_provisioner":
@@ -142,17 +162,20 @@ def test_fresh_tail_guard_rejects_broken_provisioning(mutation):
     elif mutation == "missing_reset":
         source = source.replace("await conn.run_sync(Base.metadata.drop_all)", "pass")
     elif mutation == "missing_extension":
-        provisioner["run"] = provisioner["run"].replace("CREATE EXTENSION IF NOT EXISTS pg_trgm", "SELECT 1")
+        provisioner_source = provisioner_source.replace("CREATE EXTENSION IF NOT EXISTS pg_trgm", "SELECT 1")
     elif mutation == "split_tail":
         next(s for s in steps if s.get("name", "").startswith("#9653 "))["if"] = "matrix.group == 'shared'"
     elif mutation == "wrong_url":
-        provisioner["run"] = provisioner["run"].replace("SEARCH_TEST_DATABASE_URL", "OTHER_DATABASE_URL")
+        provisioner_source = provisioner_source.replace("SEARCH_TEST_DATABASE_URL", "OTHER_DATABASE_URL")
     else:
-        provisioner["run"] = provisioner["run"].replace(
+        provisioner_source = provisioner_source.replace(
             "    finally:", "    except Exception:\n        pass\n    finally:"
         )
+    if provisioner["run"].strip() != PROVISION_PG_TRGM_CMD:
+        provisioner["run"] = provisioner_source
+        provisioner_source = None
     with pytest.raises((AssertionError, KeyError)):
-        _validate_fresh_tail(worker, source)
+        _validate_fresh_tail(worker, source, provisioner_source=provisioner_source)
 
 
 REUSE_GUARD = "needs.change-scope.outputs.reuse != 'true'"
@@ -336,7 +359,7 @@ def test_common_setup_services_and_intentional_scope_skip():
     # #412: D: skipped on draft PRs too (runs on ready_for_review and after).
     assert worker["if"] == "needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.live != 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || needs.change-scope.outputs.run_db_groups != 'true')) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.change-scope.outputs.superseded == 'true')"
     assert worker["strategy"]["fail-fast"] is False
-    assert worker["strategy"]["matrix"]["group"] == ["shared", "shared-middle", "shared-middle-2", "shared-tail", "isolated", "shared-suffix", "shared-tail-2"]
+    assert worker["strategy"]["matrix"]["group"] == ["shared", "shared-2", "shared-middle", "shared-middle-2", "shared-tail", "isolated", "isolated-2", "shared-suffix", "shared-tail-2", "shared-tail-3"]
     assert worker["services"]["postgres"]["image"] == "postgres:15"
     assert worker["services"]["postgres"]["env"]["POSTGRES_DB"] == "bl_searchtest"
     assert worker["services"]["redis"]["ports"] == ["56379:6379"]
@@ -391,7 +414,8 @@ def test_disposable_consumers_keep_their_provisioner_on_the_same_runner():
             assert len(matches) == 1
             index, step = matches[0]
             assert provision_index < index
-            assert provision["if"] == step["if"] == "matrix.group == 'isolated'"
+            assert provision["if"] == step["if"]
+            assert provision["if"] in ("matrix.group == 'isolated'", "matrix.group == 'isolated-2'")
 
 
 def _env_group_splits(steps):
@@ -486,9 +510,9 @@ def test_actual_aggregate_command_only_accepts_completed_success(scope_result, i
 def _validate_fresh_middle(worker, fixture_source):
     offloaded = _offloaded_suffix(worker)
     chain = [s for s in worker["steps"]
-             if s.get("if") in ("matrix.group == 'shared'", "matrix.group == 'shared-middle'", "matrix.group == 'shared-middle-2'")
-             and s.get("name") not in (MIDDLE_PROVISIONER, SECOND_MIDDLE_PROVISIONER) and s.get("name") not in offloaded]
-    prefix = [s["name"] for s in worker["steps"] if s.get("if") == "matrix.group == 'shared'" and s.get("name") not in offloaded]
+             if s.get("if") in ("matrix.group == 'shared'", "matrix.group == 'shared-2'", "matrix.group == 'shared-middle'", "matrix.group == 'shared-middle-2'")
+             and s.get("name") not in (SHARED_2_PROVISIONER, MIDDLE_PROVISIONER, SECOND_MIDDLE_PROVISIONER) and s.get("name") not in offloaded]
+    prefix = [s["name"] for s in worker["steps"] if s.get("if") in ("matrix.group == 'shared'", "matrix.group == 'shared-2'") and s.get("name") != SHARED_2_PROVISIONER and s.get("name") not in offloaded]
     middle = [s for s in worker["steps"] if s.get("if") in ("matrix.group == 'shared-middle'", "matrix.group == 'shared-middle-2'") and s.get("name") != SECOND_MIDDLE_PROVISIONER]
     boundary = next(i for i, s in enumerate(chain) if s["name"] == MIDDLE_FIRST_GATE)
     assert prefix == [s["name"] for s in chain[:boundary]]
@@ -689,7 +713,7 @@ def test_the_second_tail_boundary_refuses_unsafe_assignment_or_fixture(mutation)
     elif mutation == "no_plugin":
         worker["steps"] = [s for s in steps if s.get("name") != SECOND_TAIL_PLUGIN]
     elif mutation == "different_plugin":
-        by[SECOND_TAIL_PLUGIN]["run"] = by[SECOND_TAIL_PLUGIN]["run"].replace("16.7", "16.8")
+        by[SECOND_TAIL_PLUGIN]["run"] = "bash ../.github/scripts/other-plugin.sh"
     elif mutation == "missing_reset":
         source = source.replace("await conn.run_sync(Base.metadata.drop_all)", "pass")
     elif mutation == "limited_create":
@@ -706,6 +730,97 @@ def test_the_second_tail_boundary_refuses_unsafe_assignment_or_fixture(mutation)
         by[SECOND_TAIL_BOUNDARY]["if"] = "matrix.group == 'shared-tail'"
     with pytest.raises((AssertionError, KeyError, StopIteration, ValueError)):
         _validate_second_tail(worker, source)
+
+
+THIRD_TAIL_BOUNDARY = "#1927 a negative rank term never excludes, at the route (real Postgres)"
+THIRD_TAIL_PLUGIN = RETRY_PLUGIN.replace("shared tail ", "shared tail 3 ")
+THIRD_TAIL_PROVISIONER = TAIL_PROVISIONER.replace("shared tail ", "shared tail 3 ")
+THIRD_TAIL_UPLOAD = "#12252 shared tail 3 — upload this attempt's 55-A retries for the flake sentinel"
+
+
+def _third_tail_fixture_source():
+    return (ROOT / "backend/tests/integration/test_feed_negative_rank_keeps_discover_eligibility_1927a_pg.py").read_text()
+
+
+def _validate_third_tail(worker, fixture_source):
+    steps = worker["steps"]
+    names = [s.get("name") for s in steps]
+    second = [s for s in steps if s.get("if") == "matrix.group == 'shared-tail-2'"]
+    third = [s for s in steps if s.get("if") == "matrix.group == 'shared-tail-3'"]
+    assert [s["name"] for s in third[:3]] == [THIRD_TAIL_PLUGIN, THIRD_TAIL_PROVISIONER, THIRD_TAIL_BOUNDARY]
+    assert third[-1]["name"] == THIRD_TAIL_UPLOAD
+    assert third[0]["run"] == next(s for s in second if s["name"] == SECOND_TAIL_PLUGIN)["run"]
+    assert third[1]["run"] == next(s for s in second if s["name"] == SECOND_TAIL_PROVISIONER)["run"]
+    _validate_tail_provisioner(third[1])
+    setup = {
+        SECOND_TAIL_PLUGIN, SECOND_TAIL_PROVISIONER, SECOND_TAIL_UPLOAD,
+        THIRD_TAIL_PLUGIN, THIRD_TAIL_PROVISIONER, THIRD_TAIL_UPLOAD,
+    }
+
+    def tests(group_steps):
+        return [names.index(s["name"]) for s in group_steps if s["name"] not in setup]
+    b, c = tests(second), tests(third)
+    assert b and c and max(b) < min(c)
+    assert names[min(c)] == THIRD_TAIL_BOUNDARY
+    between = [s for s in steps[max(b) + 1:min(c)] if "shared-tail" in str(s.get("if"))]
+    assert [s["name"] for s in between] == [THIRD_TAIL_PLUGIN, THIRD_TAIL_PROVISIONER]
+    assert "tests/integration/test_feed_negative_rank_keeps_discover_eligibility_1927a_pg.py" in third[2]["run"]
+    tree = ast.parse(fixture_source)
+    fixture = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "pg")
+    register = next(n.lineno for n in ast.walk(fixture) if isinstance(n, ast.Import)
+                    and any(a.name == "app.models.models" for a in n.names))
+    resets = {ast.unparse(n.args[0]): n for n in ast.walk(fixture) if isinstance(n, ast.Call)
+              and ast.unparse(n.func).endswith("run_sync") and n.args}
+    drop, create = resets["Base.metadata.drop_all"], resets["Base.metadata.create_all"]
+    assert not drop.keywords and not create.keywords and len(drop.args) == len(create.args) == 1
+    yielded = next(n.lineno for n in ast.walk(fixture) if isinstance(n, ast.Yield))
+    assert register < drop.lineno < create.lineno < yielded
+    engine = next(n for n in ast.walk(fixture) if isinstance(n, ast.Call)
+                  and ast.unparse(n.func) == "create_async_engine")
+    assert ast.unparse(engine.args[0]) == "DB_URL"
+    assert 'os.environ.get("SEARCH_TEST_DATABASE_URL")' in fixture_source
+
+
+def test_the_third_tail_runner_starts_at_a_full_reset_and_keeps_the_chain_order():
+    jobs, _ = _inputs()
+    _validate_third_tail(jobs["database-integration"], _third_tail_fixture_source())
+
+
+@pytest.mark.parametrize("mutation", ["early_step_moved", "late_step_back", "no_provisioner", "no_plugin",
+                                     "different_plugin", "missing_reset", "limited_create", "reset_after_yield",
+                                     "missing_registration", "boundary_moved"])
+def test_the_third_tail_boundary_refuses_unsafe_assignment_or_fixture(mutation):
+    jobs, _ = _inputs()
+    worker = jobs["database-integration"]
+    source = _third_tail_fixture_source()
+    steps = worker["steps"]
+    by = {s.get("name"): s for s in steps}
+    if mutation == "early_step_moved":
+        by["#6975 twin id sub-resources resolve like the detail route (real Postgres)"]["if"] = "matrix.group == 'shared-tail-3'"
+    elif mutation == "late_step_back":
+        by["#1927 swipes rank and never hide a sport, at the route (real Postgres)"]["if"] = "matrix.group == 'shared-tail-2'"
+    elif mutation == "no_provisioner":
+        worker["steps"] = [s for s in steps if s.get("name") != THIRD_TAIL_PROVISIONER]
+    elif mutation == "no_plugin":
+        worker["steps"] = [s for s in steps if s.get("name") != THIRD_TAIL_PLUGIN]
+    elif mutation == "different_plugin":
+        by[THIRD_TAIL_PLUGIN]["run"] = "bash ../.github/scripts/other-plugin.sh"
+    elif mutation == "missing_reset":
+        source = source.replace("await conn.run_sync(Base.metadata.drop_all)", "pass")
+    elif mutation == "limited_create":
+        source = source.replace("conn.run_sync(Base.metadata.create_all)",
+                                "conn.run_sync(Base.metadata.create_all, tables=[])")
+    elif mutation == "reset_after_yield":
+        source = source.replace("    try:\n        yield maker\n", "    try:\n        yield maker\n        async with engine.begin() as conn:\n"
+                                "            await conn.run_sync(Base.metadata.drop_all)\n", 1)
+        source = source.replace("        await conn.run_sync(Base.metadata.drop_all)\n        await conn.run_sync"
+                                "(Base.metadata.create_all)\n", "        await conn.run_sync(Base.metadata.create_all)\n", 1)
+    elif mutation == "missing_registration":
+        source = source.replace("import app.models.models", "import os")
+    else:
+        by[THIRD_TAIL_BOUNDARY]["if"] = "matrix.group == 'shared-tail-2'"
+    with pytest.raises((AssertionError, KeyError, StopIteration, ValueError)):
+        _validate_third_tail(worker, source)
 
 
 def _second_middle_fixture_source():
@@ -766,3 +881,110 @@ def test_the_second_middle_boundary_refuses_unsafe_assignment_or_fixture(mutatio
         by[SECOND_MIDDLE_BOUNDARY]["if"] = "matrix.group == 'shared-middle'"
     with pytest.raises((AssertionError, KeyError, StopIteration, ValueError)):
         _validate_second_middle(worker, source)
+
+
+def _shared_2_fixture_source():
+    return (ROOT / "backend/tests/integration/test_search_settled_day_over_lead_club_pg_9040.py").read_text()
+
+
+def _validate_shared_2(worker, fixture_source, provisioner_source: str | None = None):
+    steps = worker["steps"]
+    names = [s.get("name") for s in steps]
+    first = [s for s in steps if s.get("if") == "matrix.group == 'shared'"]
+    second = [s for s in steps if s.get("if") == "matrix.group == 'shared-2'"]
+    assert [s["name"] for s in second[:2]] == [SHARED_2_PROVISIONER, SHARED_2_BOUNDARY]
+    _validate_tail_provisioner(second[0], provisioner_source)
+    setup = {SHARED_2_PROVISIONER}
+    a = [names.index(s["name"]) for s in first if s["name"] not in setup]
+    b = [names.index(s["name"]) for s in second if s["name"] not in setup]
+    assert a and b and max(a) < min(b)
+    assert names[min(b)] == SHARED_2_BOUNDARY
+    between = [s for s in steps[max(a) + 1:min(b)] if s.get("if") in ("matrix.group == 'shared'", "matrix.group == 'shared-2'")]
+    assert [s["name"] for s in between] == [SHARED_2_PROVISIONER]
+    assert "tests/integration/test_search_settled_day_over_lead_club_pg_9040.py" in second[1]["run"]
+    tree = ast.parse(fixture_source)
+    fixture = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "maker")
+    register = next(n.lineno for n in ast.walk(fixture) if isinstance(n, ast.Import)
+                    and any(a.name == "app.models.models" for a in n.names))
+    resets = {ast.unparse(n.args[0]): n for n in ast.walk(fixture) if isinstance(n, ast.Call)
+              and ast.unparse(n.func).endswith("run_sync") and n.args}
+    drop, create = resets["Base.metadata.drop_all"], resets["Base.metadata.create_all"]
+    assert not drop.keywords and not create.keywords and len(drop.args) == len(create.args) == 1
+    yielded = next(n.lineno for n in ast.walk(fixture) if isinstance(n, ast.Yield))
+    assert register < drop.lineno < create.lineno < yielded
+    engine = next(n for n in ast.walk(fixture) if isinstance(n, ast.Call)
+                  and ast.unparse(n.func) == "create_async_engine")
+    assert ast.unparse(engine.args[0]) == "DB_URL"
+    assert 'os.environ.get("SEARCH_TEST_DATABASE_URL")' in fixture_source
+
+
+def test_shared_2_runner_starts_at_a_full_reset_and_keeps_the_chain_order():
+    jobs, _ = _inputs()
+    _validate_shared_2(jobs["database-integration"], _shared_2_fixture_source())
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["early_step_moved", "late_step_back", "no_provisioner", "missing_extension", "missing_reset", "boundary_moved"],
+)
+def test_shared_2_boundary_refuses_unsafe_assignment_or_fixture(mutation):
+    jobs, _ = _inputs()
+    worker = jobs["database-integration"]
+    source = _shared_2_fixture_source()
+    provisioner_source = None
+    steps = worker["steps"]
+    by = {s.get("name"): s for s in steps}
+    if mutation == "early_step_moved":
+        by["Search club-schedule date order (real Postgres)"]["if"] = "matrix.group == 'shared-2'"
+    elif mutation == "late_step_back":
+        by["Search today's final right behind the next game (real Postgres)"]["if"] = "matrix.group == 'shared'"
+    elif mutation == "no_provisioner":
+        worker["steps"] = [s for s in steps if s.get("name") != SHARED_2_PROVISIONER]
+    elif mutation == "missing_extension":
+        provisioner_source = PROVISION_PG_TRGM_SCRIPT.read_text().replace("CREATE EXTENSION IF NOT EXISTS pg_trgm", "SELECT 1")
+    elif mutation == "missing_reset":
+        source = source.replace("await conn.run_sync(Base.metadata.drop_all)", "pass")
+    else:
+        by[SHARED_2_BOUNDARY]["if"] = "matrix.group == 'shared'"
+    with pytest.raises((AssertionError, KeyError, StopIteration, ValueError)):
+        _validate_shared_2(worker, source, provisioner_source=provisioner_source)
+
+
+def _validate_isolated_2(worker):
+    steps = worker["steps"]
+    names = [s.get("name") for s in steps]
+    first = [s for s in steps if s.get("if") == "matrix.group == 'isolated'"]
+    second = [s for s in steps if s.get("if") == "matrix.group == 'isolated-2'"]
+    assert first and second
+    assert second[0]["name"] == ISOLATED_2_BOUNDARY
+    assert 'DB = "bl_canonical_own_7594"' in second[0]["run"]
+    a = [names.index(s["name"]) for s in first]
+    b = [names.index(s["name"]) for s in second]
+    assert max(a) < min(b)
+    assert names[min(b)] == ISOLATED_2_BOUNDARY
+    between = [
+        s for s in steps[max(a) + 1 : min(b)]
+        if s.get("if") in ("matrix.group == 'isolated'", "matrix.group == 'isolated-2'")
+    ]
+    assert between == []
+    assert _env_group_splits(steps) == []
+
+
+def test_isolated_2_runner_keeps_the_chain_order_and_disposable_chains():
+    jobs, _ = _inputs()
+    _validate_isolated_2(jobs["database-integration"])
+
+
+@pytest.mark.parametrize("mutation", ["early_step_moved", "late_step_back", "boundary_moved"])
+def test_isolated_2_boundary_refuses_unsafe_assignment(mutation):
+    jobs, _ = _inputs()
+    worker = jobs["database-integration"]
+    by = {s.get("name"): s for s in worker["steps"]}
+    if mutation == "early_step_moved":
+        by["#7548 a ~$45 trade print is not a championship probability"]["if"] = "matrix.group == 'isolated-2'"
+    elif mutation == "late_step_back":
+        by["#7594 the take-back cannot empty a fixture, and the beat takes back the twin (real Postgres)"]["if"] = "matrix.group == 'isolated'"
+    else:
+        by[ISOLATED_2_BOUNDARY]["if"] = "matrix.group == 'isolated'"
+    with pytest.raises((AssertionError, KeyError, StopIteration, ValueError)):
+        _validate_isolated_2(worker)

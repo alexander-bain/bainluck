@@ -799,6 +799,13 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                     label: "4_app_icon_picker_\(Int(width))_\(schemeName)",
                     requiredTokens: ["Original", "Winter", "New Year's Eve"]
                 )
+                let pickerFlat = try ocrObservations(in: pickerImg).map(\.text).joined(separator: " ")
+                XCTAssertTrue(
+                    pickerFlat.localizedCaseInsensitiveContains("Happy")
+                        || pickerFlat.contains("Нappy")
+                        || pickerFlat.contains("Наppy"),
+                    "4_app_icon_picker_\(Int(width))_\(schemeName): missing 'Happy' in OCR: \(pickerFlat)"
+                )
                 try maybeSave(pickerImg, name: "4_app_icon_picker_\(Int(width))_\(schemeName)")
             }
         }
