@@ -154,6 +154,8 @@ struct PreferencesView: View {
     @State private var groupingMachineryEnabled = false
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
     @State private var labelerReminderEnabled = false
+    @State private var labelerReminderPermissionNotGranted = false
+    @State private var awaitingLabelerSettingsReturn = false
     @State private var notificationAuthStatus: UNAuthorizationStatus = NotificationManager.shared.cachedAuthorizationStatus
     @State private var wasBackgroundedForNotificationRefresh = false
     #if DEBUG
@@ -209,6 +211,25 @@ struct PreferencesView: View {
             case .background:
                 wasBackgroundedForNotificationRefresh = true
             case .active:
+                if labelerReminderPermissionNotGranted || awaitingLabelerSettingsReturn {
+                    let userId = authManager.user?.id
+                    let remaining = dailyLabelingStore14562.remainingDailyCount
+                    let awaiting = awaitingLabelerSettingsReturn
+                    let listed = authManager.isListedLabeler
+                    Task {
+                        let refreshed = await LabelerDailyReminder14562.shared.refreshAfterSettingsReturn(
+                            userId: userId,
+                            isListedLabeler: listed,
+                            remainingCount: remaining,
+                            awaitingSettingsReturn: awaiting
+                        )
+                        labelerReminderEnabled = refreshed.isEnabled
+                        labelerReminderPermissionNotGranted = refreshed.permissionNotGranted
+                        if refreshed.resolved {
+                            awaitingLabelerSettingsReturn = false
+                        }
+                    }
+                }
                 guard wasBackgroundedForNotificationRefresh else { return }
                 wasBackgroundedForNotificationRefresh = false
                 #if DEBUG
@@ -955,42 +976,46 @@ struct PreferencesView: View {
                 }
                 .buttonStyle(.plain)
 
-                Toggle(isOn: Binding(
-                    get: { labelerReminderEnabled },
-                    set: { desired in
-                        guard let userId = authManager.user?.id else { return }
-                        Task {
-                            if desired {
-                                let status = await NotificationManager.shared.requestStandardPermissionForGameAlerts()
-                                let granted = GameAlertsPreference13083.isNotificationAuthorized(status)
-                                LabelerDailyReminder14562.shared.setEnabled(granted, for: userId)
-                                labelerReminderEnabled = granted
-                            } else {
-                                LabelerDailyReminder14562.shared.setEnabled(false, for: userId)
-                                labelerReminderEnabled = false
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(isOn: Binding(
+                        get: { labelerReminderEnabled },
+                        set: { desired in
+                            guard let userId = authManager.user?.id else { return }
+                            awaitingLabelerSettingsReturn = false
+                            Task {
+                                let result = await LabelerDailyReminder14562.shared.setReminderEnabledFromToggle(
+                                    desired: desired,
+                                    userId: userId,
+                                    isListedLabeler: true,
+                                    remainingCount: dailyLabelingStore14562.remainingDailyCount
+                                )
+                                labelerReminderEnabled = result.isEnabled
+                                labelerReminderPermissionNotGranted = result.permissionNotGranted
                             }
-                            await LabelerDailyReminder14562.shared.sync(
-                                userId: userId,
-                                isListedLabeler: true,
-                                remainingCount: dailyLabelingStore14562.remainingDailyCount
-                            )
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Daily labeling reminder")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text(LabelerDailyReminder14562.toggleSubtitle)
+                                .font(.caption2)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Daily labeling reminder")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                        Text(LabelerDailyReminder14562.toggleSubtitle)
-                            .font(.caption2)
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .fixedSize(horizontal: false, vertical: true)
+                    .padding(14)
+                    .background(Color.cardBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+
+                    if labelerReminderPermissionNotGranted {
+                        LabelerDailyReminderPermissionNotice14562 {
+                            awaitingLabelerSettingsReturn = true
+                            LabelerDailyReminder14562.openNotificationSettings()
+                        }
                     }
                 }
-                .padding(14)
-                .background(Color.cardBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
             }
 
             if authManager.isAdmin {
