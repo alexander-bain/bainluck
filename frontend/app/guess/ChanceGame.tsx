@@ -2762,23 +2762,28 @@ export default function ChanceGame({
             currentPlayed={false}
             stepLabel={`${game.index + 1} of ${total}`}
           />
-          {game.index === 0 && betCheckAnswer !== null && (
-            <p
-              className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 text-base font-bold text-text-primary"
-              data-testid="bet-check-reply"
-            >
-              {betCheckAnswer === "yes"
-                ? "Nope. Nothing to bet, nothing to buy."
-                : "Right. Nothing to bet, nothing to buy."}
-            </p>
-          )}
           {game.index === 0 && (
-            <p
-              className="rounded-2xl border-2 border-surface-border bg-surface-elevated px-4 py-2.5 text-sm font-bold text-text-primary"
-              data-testid="pure-luck-intro"
+            <div
+              className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 space-y-1"
+              data-testid="card1-intro-box"
             >
-              You&apos;re up against Pure Luck, which guesses at random. Beat it.
-            </p>
+              {betCheckAnswer !== null && (
+                <p
+                  className="text-base font-bold text-text-primary"
+                  data-testid="bet-check-reply"
+                >
+                  {betCheckAnswer === "yes"
+                    ? "Nope. Nothing to bet, nothing to buy."
+                    : "Right. Nothing to bet, nothing to buy."}
+                </p>
+              )}
+              <p
+                className="text-sm font-normal text-text-primary"
+                data-testid="pure-luck-intro"
+              >
+                You&apos;re up against Pure Luck, which guesses at random. Beat it.
+              </p>
+            </div>
           )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
             {game.index === 0 && game.here.length >= 2 && (

@@ -59,7 +59,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 
 import ChanceGame from "@/app/guess/ChanceGame";
 import GuessPageClient from "@/app/guess/GuessPageClient";
-import StartPage from "@/app/guess/start/page";
+import StartPage from "@/app/guess/start/StartPageClient";
 import { coinGuess, emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { pacificTodayPackId, saveBetCheckAnswer, saveGame, savePendingGroup } from "@/lib/guess/storage";
@@ -443,9 +443,8 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
     expect(bodyRows[2]).toContain("Later Player");
   });
 
-  test("Call 215: Pure Luck intro shows on card 1 and clears on reveal/card 2; totals verdict line says leads/beat", async () => {
+  test("Call 215: Pure Luck intro shows in bet-check reply box on card 1 and clears on reveal/card 2; totals verdict line says leads/beat", async () => {
     const pack: GamePack = { ...GUESS_PACK, id: "2025-11-15", code: "p145" };
-    saveBetCheckAnswer("no");
 
     await act(async () => {
       root = createRoot(host);
@@ -460,9 +459,18 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="pure-luck-intro"]')?.textContent).toBe(
+    await act(async () => {
+      (host.querySelector('[data-testid="bet-check-no"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+
+    const betReply = host.querySelector('[data-testid="bet-check-reply"]');
+    const pureLuckIntro = host.querySelector('[data-testid="pure-luck-intro"]');
+    expect(pureLuckIntro?.textContent).toBe(
       "You're up against Pure Luck, which guesses at random. Beat it.",
     );
+    expect(betReply?.parentElement).toBe(pureLuckIntro?.parentElement);
+    expect(pureLuckIntro?.className).toContain("font-normal");
 
     const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
     if (tapZero) {
