@@ -84,6 +84,32 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         }
         return children
     }
+
+    private static func accessibilityText(in root: NSObject) -> String {
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        var parts: [String] = []
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if let label = current.accessibilityLabel?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !label.isEmpty {
+                parts.append(label)
+            }
+            if let value = current.accessibilityValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty {
+                parts.append(value)
+            }
+            for child in accessibilityChildren(of: current) {
+                let id = ObjectIdentifier(child)
+                if visited.insert(id).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return parts.joined(separator: " ")
+    }
     #endif
 
     func testCopyMatchesDecisions678_679A_692CAndCalls191_192_196() {
@@ -375,7 +401,8 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 height: 1200,
                 dynamicType: .accessibility5,
                 outDir: outDir,
-                expected: ["Quick one before you start", "Yes", "No"],
+                expected: ["Yes", "No"],
+                expectedAccessibility: ["Quick one before you start"],
                 forbidden: ["Start card 1"]
             )
 
@@ -484,12 +511,12 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 dynamicType: .large,
                 outDir: outDir,
                 expected: [
-                    "Easy: 2 of 5. 10 cards to go.",
                     expectedTotalsLine,
                     "On to Medium",
                     "Easy",
                     "5 of 15"
                 ],
+                expectedAccessibility: ["Easy: 2 of 5. 10 cards to go."],
                 forbidden: ["Which of these were good?", "Step by step"]
             )
             try Self.renderAndVerifyOCR(
@@ -1053,6 +1080,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         dynamicType: DynamicTypeSize,
         outDir: URL?,
         expected: [String],
+        expectedAccessibility: [String] = [],
         forbidden: [String]
     ) throws {
         let windowHeight = min(height, 2200)
@@ -1061,6 +1089,8 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             window.isHidden = true
             window.rootViewController = nil
         }
+
+        let axJoined = expectedAccessibility.isEmpty ? "" : accessibilityText(in: host)
 
         let fmt = UIGraphicsImageRendererFormat(for: UITraitCollection(traitsFrom: [
             UITraitCollection(displayScale: 2.0),
@@ -1152,6 +1182,9 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
 
         for token in expected {
             XCTAssertTrue(joined.localizedCaseInsensitiveContains(token), "Missing '\(token)' in \(fileName): \(joined)")
+        }
+        for token in expectedAccessibility {
+            XCTAssertTrue(axJoined.localizedCaseInsensitiveContains(token), "Missing accessibility '\(token)' in \(fileName): \(axJoined)")
         }
         for bad in forbidden {
             XCTAssertFalse(joined.localizedCaseInsensitiveContains(bad), "Unexpected '\(bad)' in \(fileName): \(joined)")
