@@ -5,5 +5,12 @@
     "added": "2026-12-04",
     "expires": "2026-12-11",
     "reason": "Failed on master run 47428390819 attempt 1 (0457be3fd1, #14688 website-only nav) and passed on automatic re-run attempt 2; untouched by batch (Ruling 241: A)"
+  },
+  {
+    "nodeid": "tests/test_kalshi_archive_first_import_rail_683.py::TestCommitAcknowledgement::test_import_cli_timeout_receipt_is_written_inside_the_wall[0.0]",
+    "issue": 15182,
+    "added": "2026-12-08",
+    "expires": "2026-12-15",
+    "reason": "Ruling 241: A — failed on master run 48118651641 attempt 1 (80192496cd, iOS hold-still tests merge), passed on automatic re-run attempt 2, untouched by batch; repair or delete by 2026-12-15."
   }
 ]
