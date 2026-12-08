@@ -765,7 +765,7 @@ async def test_keep_pass_preserves_fault_free_old_rows_despite_overflow_uncarded
 
         cli = _fake_client(_respond, db, calls)
         res = await refresh_guess_rodeo_cards_bank(
-            db, now_utc=now, client=cli, max_per_topic=2, max_new_cards=2
+            db, now_utc=now, client=cli, max_per_topic=2, max_new_cards=1
         )
 
         sync_db.expire_all()
@@ -1020,5 +1020,698 @@ async def test_owner_good_machine_cards_stay_untouched_and_reactivated_without_w
         assert row_9503.tags.get("proposer_version") == bank_mod.PROPOSER_VERSION
     finally:
         owner_card_ratings.load_owner_card_ratings_map.cache_clear()
+        set_ledger(None)
+        sync_db.close()
+
+
+def _patch_temp_owner_ratings(monkeypatch, tmp_path, prompts: list[str]):
+    from app.utils import owner_card_ratings
+
+    ratings_path = tmp_path / "owner_card_ratings.json"
+    ratings_path.write_text(
+        json.dumps(
+            {
+                "rows": [
+                    {"h": owner_card_ratings.owner_statement_hash(p), "v": "good"}
+                    for p in prompts
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    owner_card_ratings.load_owner_card_ratings_map.cache_clear()
+    ratings_map = owner_card_ratings.load_owner_card_ratings_map(ratings_path)
+    monkeypatch.setattr(
+        bank_mod,
+        "owner_card_rating_for_statement",
+        lambda prompt: owner_card_ratings.owner_card_rating_for_statement(
+            prompt, ratings_map=ratings_map
+        ),
+    )
+    return owner_card_ratings
+
+
+@pytest.mark.asyncio
+async def test_owner_good_survives_sibling_group_and_canonical_key_without_writer(
+    monkeypatch, tmp_path
+):
+    good_group_prompt = "Scheffler claims another green jacket"
+    good_ckey_prompt = "Alcaraz defends Wimbledon title"
+    owner_card_ratings = _patch_temp_owner_ratings(
+        monkeypatch, tmp_path, [good_group_prompt, good_ckey_prompt]
+    )
+
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=90)
+    db, sync_db = _make_session()
+    try:
+        m_sib_group = _seed_market(
+            sync_db,
+            market_id=8601,
+            name="High-volume uncarded group sibling",
+            description="Official tour rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_sib_group.volume_24h = 10000.0
+        m_sib_group.group_id = "grp-alpha"
+
+        m_good_group = _seed_market(
+            sync_db,
+            market_id=8602,
+            name="Scottie Scheffler wins the Masters",
+            description="Played at Augusta National.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_good_group.volume_24h = 100.0
+        m_good_group.group_id = "grp-alpha"
+
+        m_sib_ckey = _seed_market(
+            sync_db,
+            market_id=8603,
+            name="High-volume uncarded canonical sibling",
+            description="Official tournament rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_sib_ckey.volume_24h = 9000.0
+        m_sib_ckey.canonical_market_key = "ckey-beta"
+
+        m_good_ckey = _seed_market(
+            sync_db,
+            market_id=8604,
+            name="Carlos Alcaraz wins Wimbledon",
+            description="Played in London.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_good_ckey.volume_24h = 100.0
+        m_good_ckey.canonical_market_key = "ckey-beta"
+
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9602,
+                    market_id=8602,
+                    outcome_id=86021,
+                    topic="Sports",
+                    prompt=good_group_prompt,
+                    sub="Played at Augusta National.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9604,
+                    market_id=8604,
+                    outcome_id=86041,
+                    topic="Sports",
+                    prompt=good_ckey_prompt,
+                    sub="Played in London.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        calls: list[str] = []
+        cli = _fake_client(
+            lambda msg: {
+                "prompt": "Unexpected sibling write",
+                "sub": "Should never reach writer.",
+                "sub_sources": [{"sentence": 1, "input": "description"}],
+            },
+            db,
+            calls,
+        )
+        res = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=cli, max_new_cards=6
+        )
+
+        assert res["llm_calls"] == 0
+        assert res["owner_good_kept"] == 2
+        assert calls == []
+        sync_db.expire_all()
+        assert sync_db.get(GuessRodeoCard, 9602).active is True
+        assert sync_db.get(GuessRodeoCard, 9604).active is True
+    finally:
+        owner_card_ratings.load_owner_card_ratings_map.cache_clear()
+        set_ledger(None)
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_owner_good_survives_scan_edge_and_deactivates_only_when_market_not_open(
+    monkeypatch, tmp_path
+):
+    p_open_active = "Lando Norris captures championship crown"
+    p_open_off = "Oscar Piastri finishes season on top"
+    p_settled = "Retired event owner good card"
+    owner_card_ratings = _patch_temp_owner_ratings(
+        monkeypatch, tmp_path, [p_open_active, p_open_off, p_settled]
+    )
+
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=90)
+    db, sync_db = _make_session()
+    try:
+        for mid, title in ((8701, "Alpha Head Market"), (8702, "Bravo Head Market")):
+            m = _seed_market(
+                sync_db,
+                market_id=mid,
+                name=title,
+                description="High-volume head market.",
+                topic="sports",
+                last_updated=now,
+                resolution_date=res_dt,
+            )
+            m.volume_24h = 10000.0
+
+        for mid, title, vol in (
+            (8703, "Lando Norris wins F1 title", 50.0),
+            (8704, "Oscar Piastri wins F1 title", 40.0),
+        ):
+            m = _seed_market(
+                sync_db,
+                market_id=mid,
+                name=title,
+                description="Formula 1 championship.",
+                topic="sports",
+                last_updated=now,
+                resolution_date=res_dt,
+            )
+            m.volume_24h = vol
+
+        m_settled = _seed_market(
+            sync_db,
+            market_id=8705,
+            name="Settled Race Event",
+            description="Already finished.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_settled.status = "settled"
+
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9703,
+                    market_id=8703,
+                    outcome_id=87031,
+                    topic="Sports",
+                    prompt=p_open_active,
+                    sub="Formula 1 championship.",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9704,
+                    market_id=8704,
+                    outcome_id=87041,
+                    topic="Sports",
+                    prompt=p_open_off,
+                    sub="Formula 1 championship.",
+                    tags={},
+                    active=False,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9705,
+                    market_id=8705,
+                    outcome_id=87051,
+                    topic="Sports",
+                    prompt=p_settled,
+                    sub="Already finished.",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        res = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=None, market_scan_limit=2
+        )
+
+        assert res["owner_good_kept"] == 2
+        assert res["owner_good_reactivated"] == 1
+        assert res["cards_reactivated"] == 1
+        assert res["cards_deactivated_by_reason"]["market_not_open"] == 1
+        assert sum(res["cards_deactivated_by_reason"].values()) == res["cards_deactivated"]
+
+        sync_db.expire_all()
+        assert sync_db.get(GuessRodeoCard, 9703).active is True
+        assert sync_db.get(GuessRodeoCard, 9704).active is True
+        assert sync_db.get(GuessRodeoCard, 9705).active is False
+    finally:
+        owner_card_ratings.load_owner_card_ratings_map.cache_clear()
+        set_ledger(None)
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_owner_good_survives_full_topic_and_out_of_range_percent_while_route_hides_it(
+    monkeypatch, tmp_path
+):
+    p_good_in_range = "Tiger Woods makes the Masters cut"
+    p_good_out_range = "Longshot rookie wears the green jacket"
+    owner_card_ratings = _patch_temp_owner_ratings(
+        monkeypatch, tmp_path, [p_good_in_range, p_good_out_range]
+    )
+
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=90)
+    db, sync_db = _make_session()
+    try:
+        m_unrated = _seed_market(
+            sync_db,
+            market_id=8801,
+            name="Unrated Sports Event",
+            description="Official match rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_unrated.volume_24h = 5000.0
+
+        m_in = _seed_market(
+            sync_db,
+            market_id=8802,
+            name="Tiger Woods makes Masters cut",
+            description="Played at Augusta National.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_in.volume_24h = 100.0
+
+        m_out = _seed_market(
+            sync_db,
+            market_id=8803,
+            name="Longshot rookie wins Masters",
+            description="Played at Augusta National.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_out.volume_24h = 100.0
+        for out in sync_db.scalars(
+            select(FuturesOutcome).where(FuturesOutcome.market_id == 8803)
+        ).all():
+            out.current_probability = 0.02 if out.name == "Yes" else 0.98
+
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9801,
+                    market_id=8801,
+                    outcome_id=88011,
+                    topic="Sports",
+                    prompt="Unrated Sports Event occurs",
+                    sub="Official match rules.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9802,
+                    market_id=8802,
+                    outcome_id=88021,
+                    topic="Sports",
+                    prompt=p_good_in_range,
+                    sub="Played at Augusta National.",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9803,
+                    market_id=8803,
+                    outcome_id=88031,
+                    topic="Sports",
+                    prompt=p_good_out_range,
+                    sub="Played at Augusta National.",
+                    tags={},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        res = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=None, max_per_topic=1
+        )
+
+        assert res["owner_good_kept"] == 2
+        assert res["cards_deactivated_by_reason"]["topic_full"] == 1
+        assert res["cards_deactivated"] == 1
+
+        sync_db.expire_all()
+        assert sync_db.get(GuessRodeoCard, 9802).active is True
+        assert sync_db.get(GuessRodeoCard, 9803).active is True
+        assert sync_db.get(GuessRodeoCard, 9801).active is False
+
+        served = await bank_mod.load_served_rodeo_cards(
+            db, now_utc=now, include_all=False
+        )
+        served_ids = {int(c["card_id"]) for c in served["cards"]}
+        assert 9802 in served_ids
+        assert 9803 not in served_ids
+    finally:
+        owner_card_ratings.load_owner_card_ratings_map.cache_clear()
+        set_ledger(None)
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_existing_unrated_fault_free_card_holds_group_ahead_of_uncarded_sibling():
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=90)
+    db, sync_db = _make_session()
+    try:
+        m_sib_group = _seed_market(
+            sync_db,
+            market_id=8901,
+            name="Higher-volume uncarded group rival",
+            description="Official league rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_sib_group.volume_24h = 10000.0
+        m_sib_group.group_id = "grp-unrated"
+
+        m_old_group = _seed_market(
+            sync_db,
+            market_id=8903,
+            name="Boston Bruins win Stanley Cup Finals",
+            description="Official league rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_old_group.volume_24h = 100.0
+        m_old_group.group_id = "grp-unrated"
+
+        m_sib_ckey = _seed_market(
+            sync_db,
+            market_id=8902,
+            name="Higher-volume uncarded canonical rival",
+            description="Official tour rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_sib_ckey.volume_24h = 9000.0
+        m_sib_ckey.canonical_market_key = "ckey-unrated"
+
+        m_old_ckey = _seed_market(
+            sync_db,
+            market_id=8904,
+            name="Iga Swiatek reaches the quarterfinals",
+            description="Official tour rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_old_ckey.volume_24h = 100.0
+        m_old_ckey.canonical_market_key = "ckey-unrated"
+
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9903,
+                    market_id=8903,
+                    outcome_id=89031,
+                    topic="Sports",
+                    prompt="Boston Bruins win the Stanley Cup Finals",
+                    sub="Official league rules.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9904,
+                    market_id=8904,
+                    outcome_id=89041,
+                    topic="Sports",
+                    prompt="Iga Swiatek reaches the quarterfinals",
+                    sub="Official tour rules.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+        assert not statement_faults(
+            "Boston Bruins win the Stanley Cup Finals",
+            "Official league rules.",
+            market_name=m_old_group.name,
+            outcome_name="Yes",
+        )
+        assert not bank_mod.statement_market_faults(
+            "Boston Bruins win the Stanley Cup Finals",
+            market_name=m_old_group.name,
+            outcome_name="Yes",
+        )
+
+        calls: list[str] = []
+        cli = _fake_client(
+            lambda msg: {
+                "prompt": "Unexpected rival card",
+                "sub": "Should never reach writer.",
+                "sub_sources": [{"sentence": 1, "input": "description"}],
+            },
+            db,
+            calls,
+        )
+        res = await refresh_guess_rodeo_cards_bank(
+            db, now_utc=now, client=cli, max_new_cards=6
+        )
+
+        assert res["llm_calls"] == 0
+        assert calls == []
+        sync_db.expire_all()
+        assert sync_db.get(GuessRodeoCard, 9903).active is True
+        assert sync_db.get(GuessRodeoCard, 9904).active is True
+    finally:
+        set_ledger(None)
+        sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_deactivation_reasons_breakdown_covers_all_six_buckets():
+    set_ledger(MemoryBudgetLedger())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    res_dt = now + timedelta(days=90)
+    db, sync_db = _make_session()
+    try:
+        # Winner that takes the 1 Sports slot AND group "grp-dupe".
+        m_keep = _seed_market(
+            sync_db,
+            market_id=8950,
+            name="Winner takes topic and group",
+            description="Official league rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_keep.volume_24h = 5000.0
+        m_keep.group_id = "grp-dupe"
+
+        # 1. fault (statement fault in existing marked card)
+        m_fault = _seed_market(
+            sync_db,
+            market_id=8951,
+            name="Faulty sports card",
+            description="Official rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_fault.volume_24h = 4000.0
+
+        # 2. group_or_key_taken (loses grp-dupe to higher-volume m_keep)
+        m_grp = _seed_market(
+            sync_db,
+            market_id=8952,
+            name="Lower-volume dupe group card",
+            description="Official league rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_grp.volume_24h = 3000.0
+        m_grp.group_id = "grp-dupe"
+
+        # 3. no_dealable_outcome (Yes/No outside dealable range 0.02/0.98)
+        m_no_deal = _seed_market(
+            sync_db,
+            market_id=8953,
+            name="Extreme odds open market",
+            description="Official rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_no_deal.volume_24h = 2000.0
+        for out in sync_db.scalars(
+            select(FuturesOutcome).where(FuturesOutcome.market_id == 8953)
+        ).all():
+            out.current_probability = 0.02 if out.name == "Yes" else 0.98
+
+        # 4. topic_full (Sports already filled by m_keep when max_per_topic=1)
+        m_full = _seed_market(
+            sync_db,
+            market_id=8954,
+            name="Topic full clean card",
+            description="Official rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_full.volume_24h = 1000.0
+
+        # 5. not_scanned (open market beyond market_scan_limit=5)
+        m_unscanned = _seed_market(
+            sync_db,
+            market_id=8955,
+            name="Unscanned open market",
+            description="Official rules.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_unscanned.volume_24h = 10.0
+
+        # 6. market_not_open (settled market)
+        m_closed = _seed_market(
+            sync_db,
+            market_id=8956,
+            name="Settled market card",
+            description="Already settled.",
+            topic="sports",
+            last_updated=now,
+            resolution_date=res_dt,
+        )
+        m_closed.status = "settled"
+
+        sync_db.add_all(
+            [
+                GuessRodeoCard(
+                    id=9950,
+                    market_id=8950,
+                    outcome_id=89501,
+                    topic="Sports",
+                    prompt="Real Madrid wins Champions League",
+                    sub="Official league rules.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9951,
+                    market_id=8951,
+                    outcome_id=89511,
+                    topic="Sports",
+                    prompt="Will Bayern win?",
+                    sub="Short.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9952,
+                    market_id=8952,
+                    outcome_id=89521,
+                    topic="Sports",
+                    prompt="Arsenal wins the Premier League",
+                    sub="Official league rules.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9953,
+                    market_id=8953,
+                    outcome_id=89531,
+                    topic="Sports",
+                    prompt="Extreme longshot pulls an upset",
+                    sub="Official rules.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9954,
+                    market_id=8954,
+                    outcome_id=89541,
+                    topic="Sports",
+                    prompt="Inter Milan wins Serie A",
+                    sub="Official rules.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9955,
+                    market_id=8955,
+                    outcome_id=89551,
+                    topic="Sports",
+                    prompt="Unscanned team wins cup",
+                    sub="Official rules.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+                GuessRodeoCard(
+                    id=9956,
+                    market_id=8956,
+                    outcome_id=89561,
+                    topic="Sports",
+                    prompt="Settled match winner",
+                    sub="Already settled.",
+                    tags={"proposer_version": bank_mod.PROPOSER_VERSION},
+                    active=True,
+                    version=1,
+                ),
+            ]
+        )
+        sync_db.commit()
+
+        res = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=None,
+            max_per_topic=1,
+            market_scan_limit=5,
+        )
+
+        assert res["cards_deactivated"] == 6
+        assert res["cards_deactivated_by_reason"] == {
+            "fault": 1,
+            "group_or_key_taken": 1,
+            "not_scanned": 1,
+            "no_dealable_outcome": 1,
+            "topic_full": 1,
+            "market_not_open": 1,
+        }
+    finally:
         set_ledger(None)
         sync_db.close()

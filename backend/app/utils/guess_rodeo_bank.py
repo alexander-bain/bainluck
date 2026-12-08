@@ -647,6 +647,16 @@ def _build_writer_prompt(
     )
 
 
+def _is_owner_good_machine_row(row: GuessRodeoCard) -> bool:
+    """Return True when ``row`` is an owner-rated ``'good'`` machine card."""
+    row_tags = row.tags or {}
+    if row_tags.get("rejected_faults") or row_tags.get("skip_reason"):
+        return False
+    if _is_daily_stock_row(row):
+        return False
+    return owner_card_rating_for_statement(row.prompt) == "good"
+
+
 async def refresh_guess_rodeo_cards_bank(
     db: AsyncSession,
     *,
@@ -684,6 +694,14 @@ async def refresh_guess_rodeo_cards_bank(
         )
     ).all()
 
+    existing_rows = (
+        await db.scalars(select(GuessRodeoCard).order_by(GuessRodeoCard.id.asc()))
+    ).all()
+    existing_by_pair: dict[tuple[int, int], GuessRodeoCard] = {
+        (int(row.market_id), int(row.outcome_id)): row for row in existing_rows
+    }
+    owner_good_rows = [row for row in existing_rows if _is_owner_good_machine_row(row)]
+
     resolved_stock_cards = (
         list(stock_cards)
         if stock_cards is not None
@@ -701,23 +719,28 @@ async def refresh_guess_rodeo_cards_bank(
             and not isinstance(c.get("market_id"), bool)
         }
     )
-    missing_stock_ids = [
-        mid for mid in stock_market_ids if mid not in scanned_market_ids
-    ]
-    extra_stock_markets: Sequence[FuturesMarket] = ()
-    if missing_stock_ids:
-        extra_stock_markets = (
+    owner_good_market_ids = sorted({int(row.market_id) for row in owner_good_rows})
+    missing_extra_ids = sorted(
+        {
+            mid
+            for mid in (*stock_market_ids, *owner_good_market_ids)
+            if mid not in scanned_market_ids
+        }
+    )
+    extra_markets: Sequence[FuturesMarket] = ()
+    if missing_extra_ids:
+        extra_markets = (
             await db.scalars(
                 select(FuturesMarket)
                 .options(selectinload(FuturesMarket.sport))
                 .where(
-                    FuturesMarket.id.in_(missing_stock_ids),
+                    FuturesMarket.id.in_(missing_extra_ids),
                     FuturesMarket.status.in_(("open",)),
                 )
             )
         ).all()
 
-    all_markets = list(markets) + list(extra_stock_markets)
+    all_markets = list(markets) + list(extra_markets)
     markets_by_id = {int(m.id): m for m in all_markets}
 
     all_market_ids = [int(m.id) for m in all_markets]
@@ -764,17 +787,17 @@ async def refresh_guess_rodeo_cards_bank(
         ).all()
         events_by_id = {int(ev.id): ev for ev in ev_rows}
 
-    existing_rows = (await db.scalars(select(GuessRodeoCard))).all()
-    existing_by_pair: dict[tuple[int, int], GuessRodeoCard] = {
-        (int(row.market_id), int(row.outcome_id)): row for row in existing_rows
-    }
-
     by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
     keep_pairs: set[tuple[int, int]] = set()
     seen_groups: set[str] = set()
     seen_canonical_keys: set[str] = set()
     upserted = 0
     reactivated = 0
+    owner_good_kept = 0
+    owner_good_reactivated = 0
+    owner_good_kept_market_ids: set[int] = set()
+    drop_reason_by_market_id: dict[int, str] = {}
+    drop_reason_by_pair: dict[tuple[int, int], str] = {}
     stock_cards_synced = 0
     new_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
     unreached_kept_topics: dict[int, str] = {}
@@ -916,9 +939,52 @@ async def refresh_guess_rodeo_cards_bank(
             existing_by_pair[pair] = card
             upserted += 1
 
-    for market in markets:
-        outcomes = outcomes_by_market.get(int(market.id), [])
+    # Call 232: Settle owner-rated "good" machine rows BEFORE the market loop so no
+    # sibling market, scan edge, quote/percent exit, or topic cap can switch one off;
+    # only a market no longer in status "open" does.
+    for row in owner_good_rows:
+        market = markets_by_id.get(int(row.market_id))
+        if market is None:
+            continue
+        pair = (int(row.market_id), int(row.outcome_id))
+        if pair in keep_pairs:
+            continue
+        group_key = (market.group_id or "").strip()
+        canonical_key = (getattr(market, "canonical_market_key", None) or "").strip()
+        if group_key:
+            seen_groups.add(group_key)
+        if canonical_key:
+            seen_canonical_keys.add(canonical_key)
+        keep_pairs.add(pair)
+        owner_good_kept_market_ids.add(int(row.market_id))
+        row_topic = row.topic if row.topic in by_topic else RODEO_TOPICS[0]
+        by_topic[row_topic] += 1
+        owner_good_kept += 1
+        if not row.active:
+            row.active = True
+            row.updated_at = now
+            reactivated += 1
+            owner_good_reactivated += 1
+            upserted += 1
+
+    # Part 6: process markets that already hold an eligible card before uncarded
+    # markets so an existing card holds its group/canonical key ahead of siblings.
+    existing_card_market_ids = {
+        int(row.market_id)
+        for row in existing_rows
+        if not ((row.tags or {}).get("rejected_faults") or (row.tags or {}).get("skip_reason"))
+    }
+    ordered_markets = [
+        m for m in markets if int(m.id) in existing_card_market_ids
+    ] + [m for m in markets if int(m.id) not in existing_card_market_ids]
+
+    for market in ordered_markets:
+        mid = int(market.id)
+        if mid in owner_good_kept_market_ids:
+            continue
+        outcomes = outcomes_by_market.get(mid, [])
         if not outcomes:
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
             continue
         event = (
             events_by_id.get(int(market.event_id))
@@ -929,6 +995,7 @@ async def refresh_guess_rodeo_cards_bank(
         if _market_is_live_or_settling_soon(
             market, event, now=now, buffer=RODEO_NEXT_RUN_WINDOW
         ):
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
             continue
 
         outcome_names = [out.name for out in outcomes]
@@ -937,18 +1004,21 @@ async def refresh_guess_rodeo_cards_bank(
         )
         topic = rodeo_topic(profile)
         if topic is None or profile is None:
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
             continue
 
-        if int(market.id) not in withheld_by_market:
+        if mid not in withheld_by_market:
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
             continue
 
         selection = _select_market_outcome(
             market,
             outcomes,
             now=now,
-            extra_withheld_ids=withheld_by_market[int(market.id)],
+            extra_withheld_ids=withheld_by_market[mid],
         )
         if selection is None:
+            drop_reason_by_market_id[mid] = "no_dealable_outcome"
             continue
         selected, _ = selection
 
@@ -958,6 +1028,7 @@ async def refresh_guess_rodeo_cards_bank(
             str(getattr(market, "description", "") or ""),
             category=f"{getattr(market, 'llm_sport_category', '') or ''} {getattr(market, 'category', '') or ''}",
         ):
+            drop_reason_by_market_id[mid] = "fault"
             continue
 
         group_key = (market.group_id or "").strip()
@@ -965,9 +1036,10 @@ async def refresh_guess_rodeo_cards_bank(
         if (group_key and group_key in seen_groups) or (
             canonical_key and canonical_key in seen_canonical_keys
         ):
+            drop_reason_by_market_id[mid] = "group_or_key_taken"
             continue
 
-        pair = (int(market.id), int(selected.id))
+        pair = (mid, int(selected.id))
         if pair in keep_pairs:
             continue
         existing = existing_by_pair.get(pair)
@@ -979,28 +1051,10 @@ async def refresh_guess_rodeo_cards_bank(
         if existing is not None:
             existing_tags = existing.tags or {}
             if existing_tags.get("rejected_faults") or existing_tags.get("skip_reason"):
+                drop_reason_by_pair[pair] = "fault"
                 continue
             has_proposer_mark = bool(existing_tags.get("proposer_version"))
             is_daily_stock = _is_daily_stock_row(existing)
-            if not is_daily_stock and (
-                owner_card_rating_for_statement(existing.prompt) == "good"
-            ):
-                # Call 232: owner-rated "good" machine cards stay completely untouched
-                # (kept, switched back on if inactive, never queued, never rewritten).
-                if _kept_existing_count(topic) >= max_per_topic:
-                    continue
-                if group_key:
-                    seen_groups.add(group_key)
-                if canonical_key:
-                    seen_canonical_keys.add(canonical_key)
-                keep_pairs.add(pair)
-                by_topic[topic] += 1
-                if not existing.active:
-                    existing.active = True
-                    existing.updated_at = now
-                    reactivated += 1
-                    upserted += 1
-                continue
             if is_daily_stock or has_proposer_mark:
                 if (
                     statement_faults(
@@ -1019,8 +1073,10 @@ async def refresh_guess_rodeo_cards_bank(
                         is_cumulative_date_ladder=is_cum_ladder,
                     )
                 ):
+                    drop_reason_by_pair[pair] = "fault"
                     continue
                 if _kept_existing_count(topic) >= max_per_topic:
+                    drop_reason_by_pair[pair] = "topic_full"
                     continue
                 if group_key:
                     seen_groups.add(group_key)
@@ -1068,6 +1124,7 @@ async def refresh_guess_rodeo_cards_bank(
             )
             if is_fault_free:
                 if _kept_existing_count(topic) >= max_per_topic:
+                    drop_reason_by_pair[pair] = "topic_full"
                     continue
                 if group_key:
                     seen_groups.add(group_key)
@@ -1083,6 +1140,7 @@ async def refresh_guess_rodeo_cards_bank(
                     reactivated += 1
                     upserted += 1
             else:
+                drop_reason_by_pair[pair] = "fault"
                 if (
                     _kept_existing_count(topic) + _new_slot_candidates_count(topic)
                     >= max_per_topic
@@ -1098,7 +1156,7 @@ async def refresh_guess_rodeo_cards_bank(
                     "market": market,
                     "event": event,
                     "is_cum_ladder": is_cum_ladder,
-                    "market_id": int(market.id),
+                    "market_id": mid,
                     "outcome_id": int(selected.id),
                     "market_name": str(market.name or ""),
                     "outcome_name": str(selected.name or ""),
@@ -1123,7 +1181,7 @@ async def refresh_guess_rodeo_cards_bank(
                 "market": market,
                 "event": event,
                 "is_cum_ladder": is_cum_ladder,
-                "market_id": int(market.id),
+                "market_id": mid,
                 "outcome_id": int(selected.id),
                 "market_name": str(market.name or ""),
                 "outcome_name": str(selected.name or ""),
@@ -1133,12 +1191,57 @@ async def refresh_guess_rodeo_cards_bank(
             }
         )
 
+    missing_deactivated_mids = sorted(
+        {
+            int(row.market_id)
+            for pair, row in existing_by_pair.items()
+            if row.active
+            and pair not in keep_pairs
+            and pair not in drop_reason_by_pair
+            and int(row.market_id) not in drop_reason_by_market_id
+            and int(row.market_id) not in markets_by_id
+        }
+    )
+    open_unscanned_mids: set[int] = set()
+    if missing_deactivated_mids:
+        open_unscanned_mids = {
+            int(mid_row)
+            for mid_row in (
+                await db.scalars(
+                    select(FuturesMarket.id).where(
+                        FuturesMarket.id.in_(missing_deactivated_mids),
+                        FuturesMarket.status.in_(("open",)),
+                    )
+                )
+            ).all()
+        }
+
     deactivated = 0
+    deactivated_by_reason: dict[str, int] = {
+        "fault": 0,
+        "group_or_key_taken": 0,
+        "not_scanned": 0,
+        "no_dealable_outcome": 0,
+        "topic_full": 0,
+        "market_not_open": 0,
+    }
     for pair, row in existing_by_pair.items():
         if row.active and pair not in keep_pairs:
             row.active = False
             row.updated_at = now
             deactivated += 1
+            mid = int(row.market_id)
+            drop_reason = drop_reason_by_pair.get(pair) or drop_reason_by_market_id.get(
+                mid
+            )
+            if drop_reason is None:
+                if mid in markets_by_id:
+                    drop_reason = "no_dealable_outcome"
+                elif mid in open_unscanned_mids:
+                    drop_reason = "not_scanned"
+                else:
+                    drop_reason = "market_not_open"
+            deactivated_by_reason[drop_reason] += 1
 
     # Close the read/maintenance transaction BEFORE calling any LLM.
     await db.commit()
@@ -1376,9 +1479,12 @@ async def refresh_guess_rodeo_cards_bank(
         "cards_active": cards_active,
         "cards_upserted": upserted,
         "cards_reactivated": reactivated,
+        "owner_good_kept": owner_good_kept,
+        "owner_good_reactivated": owner_good_reactivated,
         "cards_written_new": cards_written_new,
         "stock_cards_synced": stock_cards_synced,
         "cards_deactivated": deactivated,
+        "cards_deactivated_by_reason": deactivated_by_reason,
         "llm_calls": llm_calls,
         "llm_rejected": llm_rejected,
         "llm_skipped": llm_skipped,
