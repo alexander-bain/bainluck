@@ -5,14 +5,7 @@ import { createPortal } from "react-dom";
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
-import * as AuthProviderModule from "@/components/AuthProvider";
-
-const useResolvedAuth =
-  typeof AuthProviderModule.useOptionalAuthContext === "function"
-    ? AuthProviderModule.useOptionalAuthContext
-    : typeof AuthProviderModule.useAuthContext === "function"
-      ? AuthProviderModule.useAuthContext
-      : () => null;
+import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { isMomentDismissed } from "@/lib/accountPitchMoments";
 import {
   claimFirstTapNote,
@@ -24,7 +17,7 @@ import {
 import { cn } from "@/lib/utils";
 
 export function useFirstTapNote(kind: FirstTapKind) {
-  const auth = useResolvedAuth();
+  const auth = useOptionalAuthContext();
   const userId = auth?.user?.uid ?? null;
   const [phase, setPhase] = useState<"hidden" | "visible" | "fading">("hidden");
   const timersRef = useRef<{
