@@ -1963,8 +1963,14 @@ async def test_refresh_does_not_start_call_past_soft_limit_minus_call_timeout_an
     now = datetime(2026, 12, 8, 14, 0, 0, tzinfo=timezone.utc)
     soft_limit = getattr(bank_mod, "RODEO_REFRESH_SOFT_LIMIT_S", 120.0)
     call_timeout = getattr(bank_mod, "RODEO_WRITER_CALL_TIMEOUT_S", 45.0)
+    save_reserve = getattr(bank_mod, "RODEO_REFRESH_SAVE_RESERVE_S", 10.0)
+    latest_start = (
+        bank_mod.rodeo_latest_call_start_s()
+        if hasattr(bank_mod, "rodeo_latest_call_start_s")
+        else min(90.0, soft_limit - call_timeout - save_reserve)
+    )
 
-    # Part A: clock sits at soft_limit - call_timeout + 1 s when the writer loop begins -> no call starts.
+    # Part A: clock sits at latest_start + 1 s when the writer loop begins -> no call starts.
     db, sync_db = _make_session()
     try:
         for idx, topic in enumerate(("sports", "tech"), start=1):
@@ -1978,7 +1984,7 @@ async def test_refresh_does_not_start_call_past_soft_limit_minus_call_timeout_an
             )
 
         ticks = iter([100.0])
-        past_gate = 100.0 + (soft_limit - call_timeout + 1.0)
+        past_gate = 100.0 + latest_start + 1.0
 
         def _late_mono() -> float:
             return next(ticks, past_gate)
@@ -2090,3 +2096,85 @@ async def test_refresh_does_not_retry_connection_error_caused_by_soft_time_limit
         assert verdict_for("refresh_guess_rodeo_cards", summary).verdict == PARTIAL
     finally:
         sync_db.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_timeout_near_gate_never_retries_past_latest_start(monkeypatch):
+    """Fable #15160 item 1: a timed-out call near the gate makes 1 attempt (max_retries=0) and never starts another past latest_start."""
+    import anthropic
+    import httpx
+    from app.services import llm_request
+
+    monkeypatch.setattr(llm_request, "_sleep", lambda _s: None)
+    now = datetime(2026, 12, 8, 14, 0, 0, tzinfo=timezone.utc)
+    db, sync_db = _make_session()
+    try:
+        for idx, topic in enumerate(("sports", "tech"), start=1):
+            _seed_market(
+                sync_db,
+                market_id=8300 + idx,
+                name=f"Will milestone {idx} hit timeout near gate?",
+                probability=0.47,
+                metadata=_profile(topic),
+                last_updated=now - timedelta(minutes=5),
+            )
+
+        latest_start = (
+            bank_mod.rodeo_latest_call_start_s()
+            if hasattr(bank_mod, "rodeo_latest_call_start_s")
+            else 65.0
+        )
+        call_timeout = getattr(bank_mod, "RODEO_WRITER_CALL_TIMEOUT_S", 45.0)
+        clock = {"now": 100.0, "reads": 0}
+        recorded_starts: list[float] = []
+
+        def _probe_mono() -> float:
+            clock["reads"] += 1
+            if clock["reads"] == 2:
+                clock["now"] = 100.0 + latest_start - 1.0
+            return clock["now"]
+
+        class _TimeoutOnceCompletions:
+            def __init__(self):
+                self.calls = 0
+
+            def create(self, **_kwargs):
+                self.calls += 1
+                recorded_starts.append(clock["now"] - 100.0)
+                clock["now"] += call_timeout
+                req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+                raise anthropic.APITimeoutError(request=req)
+
+        cli = SimpleNamespace(messages=_TimeoutOnceCompletions())
+        summary = await refresh_guess_rodeo_cards_bank(
+            db,
+            now_utc=now,
+            client=cli,
+            wall_budget_s=90.0,
+            monotonic=_probe_mono,
+        )
+        assert cli.messages.calls == 1
+        assert len(recorded_starts) == 1
+        assert recorded_starts[0] < latest_start
+        assert summary["llm_calls"] == 1
+        assert summary["llm_errors"] == 1
+        assert summary["terminal"] == "partial"
+        assert summary["reason"] == "wall_budget:90s"
+    finally:
+        sync_db.close()
+
+
+def test_rodeo_soft_limit_constant_matches_celery_task_and_fits_call_plus_reserve():
+    """Fable #15160 items 2 & 3: constant matches task soft_time_limit and latest_start + timeout + reserve <= soft_time_limit."""
+    from app.tasks import refresh_guess_rodeo_cards
+
+    task_soft_limit = float(refresh_guess_rodeo_cards.soft_time_limit)
+    assert bank_mod.RODEO_REFRESH_SOFT_LIMIT_S == task_soft_limit
+    assert bank_mod.RODEO_REFRESH_SAVE_RESERVE_S >= 10.0
+    latest_start = bank_mod.rodeo_latest_call_start_s()
+    assert (
+        latest_start
+        + bank_mod.RODEO_WRITER_CALL_TIMEOUT_S
+        + bank_mod.RODEO_REFRESH_SAVE_RESERVE_S
+        <= task_soft_limit
+    )
