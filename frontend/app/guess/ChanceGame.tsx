@@ -95,7 +95,7 @@ import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { roastHistory } from "@/lib/guess/roast";
 import { LATEST_PACK } from "@/lib/guess/packs";
 import type { GuessFirstScreenExample } from "@/lib/guess/examples";
-import FirstScreenHero from "./FirstScreenHero";
+import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "./FirstScreenHero";
 import CardRatingBar from "./CardRatingBar";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import {
@@ -2810,8 +2810,8 @@ export default function ChanceGame({
             </div>
           )}
 
-          <div className="space-y-4 lg:grid lg:grid-cols-12 lg:items-start lg:gap-6 lg:space-y-0">
-            <div className="space-y-4 lg:col-span-7">
+          <div className="contents lg:grid lg:grid-cols-12 lg:items-start lg:gap-6">
+            <div className="contents lg:block lg:space-y-4 lg:col-span-7">
               {saved && (
                 <div className={PANEL} data-testid="saved-game">
                   <div className="text-sm font-black text-text-primary">
@@ -2835,20 +2835,23 @@ export default function ChanceGame({
               )}
 
               {!saved && (
-                <div className={PANEL} data-testid="start-panel">
-                  <button
-                    type="button"
-                    className={PRIMARY}
-                    onClick={start}
-                    disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
-                    data-testid="start-button"
-                  >
-                    Start
-                  </button>
-                  <div className="mt-3 border-t border-surface-border pt-3">
-                    <label htmlFor="guess-name" className="block text-sm font-bold text-text-secondary">
-                      Your name on the board (optional)
-                    </label>
+                <>
+                  <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="start-button-sticky">
+                    <button
+                      type="button"
+                      className={PRIMARY}
+                      onClick={start}
+                      disabled={names.length === 0 && !isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft)}
+                      data-testid="start-button"
+                    >
+                      Start
+                    </button>
+                  </div>
+                  <div className={PANEL} data-testid="start-panel">
+                    <div>
+                      <label htmlFor="guess-name" className="block text-sm font-bold text-text-secondary">
+                        Your name on the board (optional)
+                      </label>
                     {names.length > 0 && (
                       <ul className="mt-2 flex flex-wrap gap-2">
                         {names.map((n) => (
@@ -2911,6 +2914,7 @@ export default function ChanceGame({
                     )}
                   </div>
                 </div>
+                </>
               )}
             </div>
 

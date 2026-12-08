@@ -6,6 +6,15 @@ import {
   type GuessFirstScreenExample,
 } from "@/lib/guess/examples";
 
+/**
+ * Call 229: keep the first screen's primary CTA button pinned directly above the
+ * mobile tab bar (57px) and any visible privacy banner (`--consent-banner-height`)
+ * whenever its natural place sits below the browser viewport, then un-stick cleanly
+ * in its own spot once scrolled into view. Uses light-mode surface tokens only.
+ */
+export const FIRST_SCREEN_STICKY_CTA_CLASS =
+  "sticky bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px))] z-40 -mx-1 bg-surface-deep/95 px-1 py-2 backdrop-blur-sm md:static md:mx-0 md:bg-transparent md:p-0 md:backdrop-blur-none";
+
 interface FirstScreenHeroProps {
   examples?: readonly GuessFirstScreenExample[] | null;
   taglineTestId: string;

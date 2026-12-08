@@ -62,6 +62,7 @@ describe("/guess — the page", () => {
       json: async () => ({ examples: [] }),
     } as unknown as Response);
     try {
+      expect(guessPage.dynamic).toBe("error");
       expect(guessPage.revalidate).toBe(600);
       expect(guessPage).not.toHaveProperty("generateMetadata");
       const element = await guessPage.default();

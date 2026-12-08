@@ -267,4 +267,39 @@ describe("709: D and B first screen (#15061 updated)", () => {
     expect(card?.textContent).toContain("18%chance that the Harbor Gulls win the 2027 cup");
     expect(browserUrls.some((url) => url.includes("/api/guess/examples"))).toBe(false);
   });
+
+  it("pins both start buttons above the mobile tab bar and privacy banner on phone viewports without overflowing containers (Call 229)", async () => {
+    root = createRoot(container!);
+
+    await act(async () => {
+      root!.render(<StartPageClient examples={THREE_WITH_EMOJI} />);
+    });
+    const startTodaySticky = container!.querySelector<HTMLElement>('[data-testid="start-today-sticky"]');
+    expect(startTodaySticky).not.toBeNull();
+    expect(startTodaySticky?.className).toContain("sticky");
+    expect(startTodaySticky?.className).toContain("bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px))]");
+    expect(startTodaySticky?.className).toContain("z-40");
+    expect(startTodaySticky?.className).toContain("md:static");
+    expect(startTodaySticky?.querySelector('[data-testid="start-today"]')).not.toBeNull();
+
+    await act(async () => {
+      root!.render(
+        <ChanceGame pack={LATEST_PACK} isLegacyPack={false} isToday={true} examples={THREE_WITH_EMOJI} />,
+      );
+    });
+    const startButtonSticky = container!.querySelector<HTMLElement>('[data-testid="start-button-sticky"]');
+    expect(startButtonSticky).not.toBeNull();
+    expect(startButtonSticky?.className).toContain("sticky");
+    expect(startButtonSticky?.className).toContain("bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px))]");
+    expect(startButtonSticky?.className).toContain("z-40");
+    expect(startButtonSticky?.className).toContain("md:static");
+    expect(startButtonSticky?.querySelector('[data-testid="start-button"]')).not.toBeNull();
+
+    // No ancestor between the sticky CTA and the document container uses overflow-hidden/clip that would defeat sticky.
+    let parent: HTMLElement | null = startButtonSticky?.parentElement ?? null;
+    while (parent && parent !== document.body) {
+      expect(parent.className).not.toMatch(/\boverflow-(hidden|clip|auto|scroll)\b/);
+      parent = parent.parentElement;
+    }
+  });
 });

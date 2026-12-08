@@ -21,7 +21,7 @@ import { trackGuessStartDoorTap } from "@/lib/guess/analytics";
 import { type GuessFirstScreenExample } from "@/lib/guess/examples";
 import { hasEverFinishedAnyDaily, hasPlayedTodayGame } from "@/lib/guess/storage";
 
-import FirstScreenHero from "../FirstScreenHero";
+import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
 
 import { useSignInGateState } from "../SignInGate";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
@@ -102,14 +102,16 @@ export default function StartPageClient({
           notBettingTestId="start-not-betting"
         />
 
-        <Link
-          href={playedToday ? "/guess" : "/guess?from=start"}
-          className={PRIMARY}
-          onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
-          data-testid="start-today"
-        >
-          {playedToday ? "See today's game" : "Play today's game"}
-        </Link>
+        <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="start-today-sticky">
+          <Link
+            href={playedToday ? "/guess" : "/guess?from=start"}
+            className={PRIMARY}
+            onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
+            data-testid="start-today"
+          >
+            {playedToday ? "See today's game" : "Play today's game"}
+          </Link>
+        </div>
         <p className="text-center text-base text-text-secondary">Free. No account. A new set every day.</p>
 
         {gate === "ask" && auth !== null && hasFinishedAny ? (
