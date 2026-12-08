@@ -12381,6 +12381,7 @@ def _format_market_detail(
         board_touched_at,
         unobserved_board_keys,
     )
+    from app.utils.ladder_monotonicity import cumulative_outcome_ladder
     from app.utils.outcome_display import (
         assign_display_ranks,
         is_field_outcome,
@@ -12646,7 +12647,13 @@ def _format_market_detail(
                 else None
             ),
             "opening_american_odds": o.opening_american_odds,
-            "is_winner": o.is_winner,
+            "is_winner": (
+                None
+                if getattr(market, "status", None) == "open"
+                and o.is_winner is False
+                and o.resolution_source is None
+                else o.is_winner
+            ),
             # #4788/#4783: `is_winner` ALONE cannot say whether anyone graded this
             # row. The column is `boolean NULL DEFAULT false`, so an INSERT that
             # merely omits it stores an affirmative graded LOSS (CAL-P1004R) on a
@@ -12731,6 +12738,14 @@ def _format_market_detail(
         }
         for o in sorted_outcomes
     ]
+    _board_status = getattr(market, "status", None)
+    is_threshold_board = (
+        _board_status == "open"
+        and cumulative_outcome_ladder(
+            outcomes, dates=True, question=getattr(market, "name", None)
+        )
+        is not None
+    )
 
     # 🔴 #7274 — ONE DIVISOR RULE, OR THE CARD AND THIS PAGE PRINT TWO NUMBERS
     # FOR ONE LEG.
@@ -12811,6 +12826,23 @@ def _format_market_detail(
                 expired_rungs_dropped = len(outcomes) - len(live_rungs)
                 outcomes = live_rungs
 
+    stale_unpriced_rungs_dropped = 0
+    if is_threshold_board:
+        unpriced_cutoff = datetime.now(timezone.utc) - timedelta(days=1)
+        fresh_or_priced = [
+            o
+            for o in outcomes
+            if not (
+                o.get("is_winner") is None
+                and o.get("probability") is None
+                and (stamp := parse_aware(o.get("last_updated"))) is not None
+                and stamp < unpriced_cutoff
+            )
+        ]
+        if fresh_or_priced and len(fresh_or_priced) < len(outcomes):
+            stale_unpriced_rungs_dropped = len(outcomes) - len(fresh_or_priced)
+            outcomes = fresh_or_priced
+
     # #5611/#5876: a price no book and no trade supports — and a Polymarket
     # midpoint the newest trade refutes — are not published. The rules and
     # everything measured about them are in `app.utils.futures_unsupported_price`;
@@ -12889,7 +12921,6 @@ def _format_market_detail(
     # mutually-exclusive boards: 758 carry at least one such leg, 100 of those
     # are squeezed today and change what a reader sees (48 stop being squeezed
     # at all, 52 are squeezed less), and 0 have every leg stale.
-    _board_status = getattr(market, "status", None)
     _board_verdict = _board_has_a_verdict(sorted_outcomes)
 
     stale_outcome_ids: set[int] = set()
@@ -13085,6 +13116,19 @@ def _format_market_detail(
                     o[field] = None
                 prices_withheld += 1
 
+    # #15189: a decided rung on an open threshold board keeps its verdict and
+    # resolution_source but carries no live quote.
+    if is_threshold_board:
+        for o in outcomes:
+            if (
+                o.get("resolution_source") is not None
+                and o.get("resolution_source") != "retracted"
+                and o.get("is_winner") in (True, False)
+            ):
+                o["probability"] = None
+                o["american_odds"] = None
+                o["probability_change_24h"] = None
+
     # #5539: a one-winner field whose openings cannot be a distribution never
     # had an opening, and this page is where the reader meets it. `/futures/
     # 12337998` printed OPEN 99% against all 35 teams in the Women's 2027
@@ -13271,7 +13315,10 @@ def _format_market_detail(
     # expiry drop feed this would invent a breadcrumb on a river-level market.
     # The identity answer stays bit-identical to the one served before #7274.
     concept_outcome_count = len(outcomes) + (
-        len(eliminated) + expired_rungs_dropped + raw_dominant_dropped
+        len(eliminated)
+        + expired_rungs_dropped
+        + stale_unpriced_rungs_dropped
+        + raw_dominant_dropped
     )
 
     # #4253: a single-winner field cannot have five different winners. Measured
@@ -13372,6 +13419,12 @@ def _format_market_detail(
         for row in outcomes:
             if is_grammy_tie(row["name"]):
                 row["name"] = GRAMMY_TIE_LABEL
+    if is_threshold_board:
+        reordered = cumulative_outcome_ladder(
+            outcomes, dates=True, question=getattr(market, "name", None)
+        )
+        if reordered is not None:
+            outcomes = [row for _, row in reordered[0]]
     assign_display_ranks(outcomes)
     if eliminated:
         append_grammy_out_rows(outcomes, eliminated)
