@@ -214,4 +214,60 @@ final class MyStuffLogoTruth14350Tests: XCTestCase {
         XCTAssertTrue(viewSrc.contains("masonryCards(items: landingVM.discoverItems, id: \\.id)"))
         XCTAssertFalse(vmSrc.contains("subject.logoUrl ?? detail.imageUrl"))
     }
+
+    func testChecklistNonTeamRowsDoNotBorrowCategoryOrFollowTeamLogos() throws {
+        let subjectArt = [
+            "team:boston celtics": "https://example.com/celtics.png",
+            "awards": "https://example.com/oscars.jpg",
+            "entertainment": "https://example.com/movies.jpg",
+            "economy": "https://example.com/fed.jpg",
+        ]
+
+        let teamRow = FirstRunSuggestion212A(
+            id: "team-1",
+            name: "Boston Celtics",
+            sportOrCategoryLabel: "NBA",
+            contextLine: "Title contender",
+            logoUrl: nil,
+            primaryColorHex: "#007A33",
+            teamId: 12,
+            sportKey: "basketball_nba",
+            followedSubject: nil,
+            affinityCategory: nil,
+            marketId: nil,
+            matchKeywords: []
+        )
+        XCTAssertEqual(
+            FirstRunSubjectArt364A.imageURL(for: teamRow, subjectArt: subjectArt),
+            "https://example.com/celtics.png"
+        )
+
+        let nonTeamWithoutOwnArt = FirstRunSuggestion212A(
+            id: "award-1",
+            name: "Best Director",
+            sportOrCategoryLabel: "Awards",
+            contextLine: "Oscars 2027",
+            logoUrl: nil,
+            primaryColorHex: "#7C3AED",
+            teamId: nil,
+            sportKey: nil,
+            followedSubject: nil,
+            affinityCategory: "awards",
+            marketId: 5001,
+            matchKeywords: []
+        )
+        XCTAssertNil(
+            FirstRunSubjectArt364A.imageURL(for: nonTeamWithoutOwnArt, subjectArt: subjectArt),
+            "Non-team checklist suggestion without its own image must not borrow category/team art"
+        )
+
+        let checklistViewSrc = try String(
+            contentsOf: repoRoot.appendingPathComponent("ios/Bain Luck/Bain Luck/Views/FirstRunChecklistView364A.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(
+            checklistViewSrc.contains("content.followRowPreview?.imageUrl"),
+            "Sync across devices row must keep its device icon rather than borrowing Follow's team logo"
+        )
+    }
 }

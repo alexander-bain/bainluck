@@ -273,7 +273,7 @@ struct FirstRunChecklistView364A: View {
         let syncPreview = FirstRunChecklistRowPreview364A(
             subtitle: syncLit ? "Sign in to sync across devices" : "Follow something first",
             percentText: nil,
-            imageUrl: syncLit ? (content.followRowPreview?.imageUrl ?? content.setsRowPreview?.imageUrl) : nil,
+            imageUrl: nil,
             sfSymbol: "laptopcomputer.and.iphone",
             accentHex: "#005CC2"
         )
