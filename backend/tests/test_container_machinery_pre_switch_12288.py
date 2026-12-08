@@ -189,23 +189,34 @@ async def test_252a_add_roundup_feed_items_hides_machinery_from_106_and_splices_
             members=[
                 {
                     "type": "market",
-                    "id": 101,
-                    "destination": "/futures/101",
-                    "card": {"id": 101, "name": "Test Market"},
+                    "id": 101 + i,
+                    "destination": f"/futures/{101 + i}",
+                    "card": {"id": 101 + i, "name": f"Test Market {i}", "status": "open"},
                 }
+                for i in range(3)
             ],
             rows=[
                 {
-                    "market_id": 101,
-                    "outcome_id": 1,
-                    "label": "Outcome A",
-                    "probability": 0.60,
-                    "rendered_percent": 60,
+                    "market_id": 101 + i,
+                    "outcome_id": i + 1,
+                    "label": f"Outcome {i}",
+                    "probability": 0.60 - i * 0.1,
+                    "rendered_percent": 60 - i * 10,
                 }
+                for i in range(3)
             ],
             title="Machinery NFL Test",
             kicker="NFL · THIS SLATE",
             destination_href="/collections/machinery-nfl-week",
+            machinery_card={
+                "slug": "machinery-nfl-week",
+                "stage": "public",
+                "title": "Machinery NFL Test",
+                "rows": [
+                    {"label": f"Outcome {i}", "probability": 0.60 - i * 0.1}
+                    for i in range(3)
+                ],
+            },
         )
 
     fake_machinery_producer = RoundupProducer(

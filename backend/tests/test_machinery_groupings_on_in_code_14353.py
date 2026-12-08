@@ -39,24 +39,28 @@ from app.utils.roundup_containers import (
 
 
 def _dummy_prod(slug: str, title: str, *, stage: str = "public") -> RoundupProducer:
+    base_mid = (sum(ord(ch) for ch in slug) % 500) * 100 + 9001
+
     async def _produce(_db, *, now=None):
         return RoundupMembers(
             members=[
                 {
                     "type": "market",
-                    "id": 9001,
-                    "destination": "/futures/9001",
-                    "card": {"id": 9001, "name": slug, "status": "open"},
+                    "id": base_mid + i,
+                    "destination": f"/futures/{base_mid + i}",
+                    "card": {"id": base_mid + i, "name": f"{slug} option {i}", "status": "open"},
                 }
+                for i in range(3)
             ],
             rows=[
                 {
-                    "market_id": 9001,
-                    "outcome_id": 1,
-                    "label": slug,
-                    "probability": 0.55,
-                    "rendered_percent": 55,
+                    "market_id": base_mid + i,
+                    "outcome_id": i + 1,
+                    "label": f"{slug} option {i}",
+                    "probability": 0.55 - i * 0.05,
+                    "rendered_percent": 55 - i * 5,
                 }
+                for i in range(3)
             ],
             title=title,
             kicker="GROUPING",
@@ -65,7 +69,10 @@ def _dummy_prod(slug: str, title: str, *, stage: str = "public") -> RoundupProdu
                 "slug": slug,
                 "stage": stage,
                 "title": title,
-                "rows": [],
+                "rows": [
+                    {"market_id": base_mid + i, "label": f"{slug} option {i}", "probability": 0.55 - i * 0.05}
+                    for i in range(3)
+                ],
             },
         )
 
@@ -216,6 +223,12 @@ def test_prewarm_publish_includes_warm_preview_best_effort_excludes_killed_and_h
     fake_rc = _FakeSyncRedis()
 
     def _snap(slug: str, title: str, stage: str) -> str:
+        base_mid = (sum(ord(ch) for ch in slug) % 500) * 100 + 20000
+        mems = [
+            {"type": "futures", "data": {"id": base_mid + i, "name": f"{title} option {i}", "status": "open"}}
+            for i in range(3)
+        ]
+        rows = [{"label": f"{title} option {i}", "probability": 0.5 - i * 0.05} for i in range(3)]
         return json.dumps(
             {
                 "built_at": now_ts,
@@ -226,8 +239,10 @@ def test_prewarm_publish_includes_warm_preview_best_effort_excludes_killed_and_h
                         "id": f"roundup:{slug}",
                         "kind": "roundup",
                         "title": title,
+                        "member_ids": [base_mid + i for i in range(3)],
+                        "items": mems,
                         "collection_ref": {"slug": slug, "href": f"/collections/{slug}", "name": title},
-                        "roundup": {"machinery_card": {"slug": slug, "stage": stage, "title": title, "rows": []}},
+                        "roundup": {"machinery_card": {"slug": slug, "stage": stage, "title": title, "rows": rows}},
                     },
                 },
                 "container_payload": {"slug": slug, "sections": []},
@@ -383,6 +398,12 @@ async def test_prewarm_keeps_kill_dropped_eleven_minutes_after_last_grade(
         yield _TupleExecDB()
 
     def _make_snap(slug: str, title: str) -> str:
+        base_mid = (sum(ord(ch) for ch in slug) % 500) * 100 + 30000
+        mems = [
+            {"type": "futures", "data": {"id": base_mid + i, "name": f"{title} option {i}", "status": "open"}}
+            for i in range(3)
+        ]
+        rows = [{"label": f"{title} option {i}", "probability": 0.5 - i * 0.05} for i in range(3)]
         return json.dumps(
             {
                 "built_at": clock["now"],
@@ -393,6 +414,8 @@ async def test_prewarm_keeps_kill_dropped_eleven_minutes_after_last_grade(
                         "id": f"roundup:{slug}",
                         "kind": "roundup",
                         "title": title,
+                        "member_ids": [base_mid + i for i in range(3)],
+                        "items": mems,
                         "collection_ref": {
                             "slug": slug,
                             "href": f"/collections/{slug}",
@@ -403,7 +426,7 @@ async def test_prewarm_keeps_kill_dropped_eleven_minutes_after_last_grade(
                                 "slug": slug,
                                 "stage": "public",
                                 "title": title,
-                                "rows": [],
+                                "rows": rows,
                             }
                         },
                     },

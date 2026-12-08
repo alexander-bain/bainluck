@@ -5465,10 +5465,15 @@ async def add_roundup_feed_items(
         preview_producers = []
     now_ts, _ = _normalize_roundup_now(now)
     killed_slugs: frozenset[str] = frozenset()
+    killed_member_sets: dict[str, frozenset[int]] = {}
+    killed_state_ok = True
     if include_machinery or machinery_only:
-        from app.utils.machinery_proposal_feedback import load_killed_machinery_grouping_slugs
+        from app.utils.machinery_proposal_feedback import _query_killed_machinery_state
 
-        killed_slugs = await load_killed_machinery_grouping_slugs(db)
+        killed_slugs, killed_member_sets, state_ok, is_real_db = (
+            await _query_killed_machinery_state(db)
+        )
+        killed_state_ok = state_ok or not is_real_db
         if killed_slugs:
             public_producers = [
                 p
@@ -5961,33 +5966,16 @@ async def add_roundup_feed_items(
                     produced.append(prev_fi)
 
     if produced and (include_machinery or machinery_only):
-        from app.utils.machinery_proposal_feedback import (
-            machinery_feed_item_has_percentage_title,
-        )
+        from app.utils.machinery_auto_promote import filter_machinery_groupings_by_gate
 
-        filtered_produced: list[dict[str, Any]] = []
-        held_pct_slugs: list[str] = []
-        for cand_fi in produced:
-            if _is_machinery_roundup_item(cand_fi):
-                cand_data = cand_fi.get("data") if isinstance(cand_fi.get("data"), Mapping) else {}
-                cand_slug = str(
-                    (cand_data.get("collection_ref") or {}).get("slug")
-                    or ((cand_data.get("roundup") or {}).get("machinery_card") or {}).get("slug")
-                    or str(cand_data.get("id") or "").removeprefix("roundup:")
-                ).strip()
-                if killed_slugs and cand_slug in killed_slugs:
-                    continue
-                if machinery_feed_item_has_percentage_title(cand_fi):
-                    held_pct_slugs.append(cand_slug)
-                    continue
-            filtered_produced.append(cand_fi)
-        if held_pct_slugs:
-            logger.info(
-                "machinery_grouping_held_percentage_title count=%d slugs=%s",
-                len(held_pct_slugs),
-                held_pct_slugs,
-            )
-        produced = filtered_produced
+        produced, _gate_decisions = filter_machinery_groupings_by_gate(
+            produced,
+            existing_feed_items=items,
+            killed_slugs=killed_slugs,
+            killed_member_sets=killed_member_sets,
+            killed_state_ok=killed_state_ok,
+            now=now,
+        )
 
     if not produced:
         if apply_opening_mix:
@@ -6049,6 +6037,10 @@ async def add_roundup_feed_items(
         )
     else:
         result = _maybe_defer_odd(result)
+    if include_machinery or machinery_only:
+        from app.utils.machinery_auto_promote import enforce_first_page_grouping_cap
+
+        result = enforce_first_page_grouping_cap(result, page_window=page_window)
     return result
 
 
@@ -6117,6 +6109,12 @@ def render_machinery_prewarm_bundle(
         from app.utils.discover_odd_filter import defer_odd_cards_from_first_seats
 
         spliced_items = defer_odd_cards_from_first_seats(spliced_items)
+    from app.utils.machinery_auto_promote import enforce_first_page_grouping_cap
+
+    spliced_items = enforce_first_page_grouping_cap(
+        spliced_items,
+        page_window=DISCOVER_COMPOSITION_WINDOW,
+    )
     for item in spliced_items:
         _publish_feed_item(item)
 

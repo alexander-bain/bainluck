@@ -1,4 +1,6 @@
 import { minimalDom } from "../helpers/minimalDom";
+import fs from "fs";
+import path from "path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -8,6 +10,8 @@ import {
   describeProposalChangesSinceVerdict,
   extractProposedGroupingsFromFeed,
   isProposedMachineryGrouping,
+  shouldReaskKeptProposal,
+  sortProposalsNewestFirst,
 } from "@/lib/machineryProposals";
 import type { FeedItem, FeedRoundupContract, FeedThemeCollectionRef } from "@/lib/types";
 
@@ -273,5 +277,77 @@ describe("#14353 Proposed machinery grouping controls", () => {
     expect(modified.summaryText).toContain('Title changed from "AI Model Leaderboard 2026" to "AI Frontier Race 2026"');
     expect(modified.summaryText).toContain("Added: Model C ships open weights?");
     expect(modified.summaryText).toContain("Removed: Model B shipped first?");
+  });
+
+  it("opens /admin/groupings-preview on unanswered newest-first and re-asks a Kept grouping only when >50% of its members are new", () => {
+    const pageSrc = fs.readFileSync(
+      path.join(__dirname, "..", "..", "app", "admin", "groupings-preview", "page.tsx"),
+      "utf-8"
+    );
+    expect(pageSrc).toContain('useState<"all" | "unanswered">("unanswered")');
+
+    // Unanswered -> ask
+    expect(
+      shouldReaskKeptProposal(
+        { title: "New Grouping", member_ids: [1, 2, 3], member_names: ["A", "B", "C"] },
+        null
+      )
+    ).toBe(true);
+
+    // Kept with 1 of 4 new (25% <= 50%) -> do NOT re-ask
+    expect(
+      shouldReaskKeptProposal(
+        { title: "Tech Race", member_ids: [1, 2, 3, 99], member_names: ["A", "B", "C", "D"] },
+        {
+          grouping_id: "roundup:machinery-tech",
+          label: "keep",
+          title: "Tech Race",
+          member_ids: [1, 2, 3, 4],
+          member_names: ["A", "B", "C", "Old"],
+        }
+      )
+    ).toBe(false);
+
+    // Kept with 2 of 4 new (50% not >50%) -> do NOT re-ask
+    expect(
+      shouldReaskKeptProposal(
+        { title: "Tech Race", member_ids: [1, 2, 98, 99], member_names: ["A", "B", "X", "Y"] },
+        {
+          grouping_id: "roundup:machinery-tech",
+          label: "keep",
+          title: "Tech Race",
+          member_ids: [1, 2, 3, 4],
+          member_names: ["A", "B", "C", "D"],
+        }
+      )
+    ).toBe(false);
+
+    // Kept with 3 of 4 new (75% > 50%) -> re-ask
+    expect(
+      shouldReaskKeptProposal(
+        { title: "Tech Race", member_ids: [1, 97, 98, 99], member_names: ["A", "W", "X", "Y"] },
+        {
+          grouping_id: "roundup:machinery-tech",
+          label: "keep",
+          title: "Tech Race",
+          member_ids: [1, 2, 3, 4],
+          member_names: ["A", "B", "C", "D"],
+        }
+      )
+    ).toBe(true);
+
+    // Newest-first sort places unanswered before previously answered, newest timestamp first
+    const sorted = sortProposalsNewestFirst(
+      [{ grouping_id: "roundup:machinery-old" }, { grouping_id: "roundup:machinery-mid" }, { grouping_id: "roundup:machinery-new" }],
+      {
+        "roundup:machinery-old": { grouping_id: "roundup:machinery-old", label: "keep", created_at: "2026-12-03T10:00:00Z" },
+        "roundup:machinery-mid": { grouping_id: "roundup:machinery-mid", label: "keep", created_at: "2026-12-08T10:00:00Z" },
+      }
+    );
+    expect(sorted.map((s) => s.grouping_id)).toEqual([
+      "roundup:machinery-new",
+      "roundup:machinery-mid",
+      "roundup:machinery-old",
+    ]);
   });
 });

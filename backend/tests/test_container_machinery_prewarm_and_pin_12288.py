@@ -1568,22 +1568,33 @@ async def test_machinery_stale_while_revalidate_prevents_feed_drop_and_proactive
             members=[
                 {
                     "type": "market",
-                    "id": 57574217,
-                    "destination": "/futures/57574217",
-                    "card": {"id": 57574217, "name": "Fed Decision in January?", "status": "open"},
+                    "id": 57574217 + i,
+                    "destination": f"/futures/{57574217 + i}",
+                    "card": {"id": 57574217 + i, "name": f"Fed Decision option {i}", "status": "open"},
                 }
+                for i in range(3)
             ],
             rows=[
                 {
-                    "market_id": 57574217,
-                    "outcome_id": 1,
-                    "label": "25 bps increase",
-                    "probability": 0.61,
-                    "rendered_percent": 61,
+                    "market_id": 57574217 + i,
+                    "outcome_id": i + 1,
+                    "label": f"Move option {i}",
+                    "probability": 0.61 - i * 0.1,
+                    "rendered_percent": 61 - i * 10,
                 }
+                for i in range(3)
             ],
             title="Fed & U.S. Macro",
             destination_href="/collections/machinery-fed-and-macro",
+            machinery_card={
+                "slug": "machinery-fed-and-macro",
+                "stage": "public",
+                "title": "Fed & U.S. Macro",
+                "rows": [
+                    {"label": f"Move option {i}", "probability": 0.61 - i * 0.1}
+                    for i in range(3)
+                ],
+            },
         )
 
     prod = RoundupProducer(
@@ -2474,6 +2485,8 @@ async def test_flip6_machinery_prewarm_publishes_response_and_page_base_and_skip
         )
 
     def _make_mach_fi(slug: str, *, live: bool = False) -> tuple[dict, dict]:
+        base_id = 999010 if live else 999020
+        mids = [base_id + i for i in range(3)]
         fi = {
             "type": "bundle",
             "score": 70.0,
@@ -2484,11 +2497,29 @@ async def test_flip6_machinery_prewarm_publishes_response_and_page_base_and_skip
                 "title": slug,
                 "kind": "roundup",
                 "story_key": f"roundup:{slug}",
-                "item_count": 1,
-                "member_ids": [999001 if live else 999002],
-                "items": [],
+                "item_count": 3,
+                "member_ids": mids,
+                "items": [
+                    {
+                        "type": "futures",
+                        "data": {
+                            "id": mid,
+                            "name": f"{slug} member {i}",
+                            "status": "live" if live else "open",
+                        },
+                    }
+                    for i, mid in enumerate(mids)
+                ],
                 "collection_ref": {"slug": slug, "href": f"/collections/{slug}", "name": slug},
-                "roundup": {"kicker": "NBA", "rows": [], "machinery_card": {"slug": slug}},
+                "roundup": {
+                    "kicker": "NBA",
+                    "rows": [{"label": f"{slug} row {i}", "probability": 0.5} for i in range(3)],
+                    "machinery_card": {
+                        "slug": slug,
+                        "title": slug,
+                        "rows": [{"label": f"{slug} row {i}", "probability": 0.5} for i in range(3)],
+                    },
+                },
                 **({"status": "live"} if live else {}),
             },
         }
@@ -2499,8 +2530,8 @@ async def test_flip6_machinery_prewarm_publishes_response_and_page_base_and_skip
                     "members": [
                         {
                             "type": "event" if live else "market",
-                            "id": 999001 if live else 999002,
-                            "card": {"id": 999001 if live else 999002, "status": "live" if live else "active"},
+                            "id": mids[0],
+                            "card": {"id": mids[0], "status": "live" if live else "active"},
                         }
                     ]
                 }
@@ -2894,25 +2925,36 @@ async def test_prewarm_machinery_warms_public_then_preview_without_publishing_pr
         yield SimpleNamespace()
 
     def _make_prod(slug: str, stage: str) -> RoundupProducer:
+        base_mid = 910 if stage == "public" else 920
+
         async def _prod(_db, *, now=None):
             order.append(f"start:{slug}")
             if stage == "public":
                 await asyncio.sleep(0.01)
             order.append(f"end:{slug}")
             return RoundupMembers(
-                members=(
+                members=tuple(
                     {
                         "type": "market",
-                        "id": 901 if stage == "public" else 902,
-                        "card": {"id": 901 if stage == "public" else 902, "name": slug, "status": "open"},
-                    },
+                        "id": base_mid + i,
+                        "card": {"id": base_mid + i, "name": f"{slug} option {i}", "status": "open"},
+                    }
+                    for i in range(3)
                 ),
-                rows=({"label": slug, "probability": 0.5, "market_id": 901 if stage == "public" else 902},),
+                rows=tuple(
+                    {"label": f"{slug} option {i}", "probability": 0.5, "market_id": base_mid + i}
+                    for i in range(3)
+                ),
                 title=slug,
                 kicker="GROUPING",
                 footer="",
                 destination_href=f"/collections/{slug}",
-                machinery_card={"slug": slug, "stage": stage, "title": slug, "rows": []},
+                machinery_card={
+                    "slug": slug,
+                    "stage": stage,
+                    "title": slug,
+                    "rows": [{"label": f"{slug} option {i}", "probability": 0.5} for i in range(3)],
+                },
             )
 
         return RoundupProducer(
