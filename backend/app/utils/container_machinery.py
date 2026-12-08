@@ -5240,15 +5240,35 @@ def clean_common_thread_title(definition: Mapping[str, Any]) -> str:
     )
 
 
-def _drop_singleton_league_outlier_events(
+_EVENT_LEAGUE_LABELS: dict[str, str] = {
+    "basketball_nba": "NBA",
+    "icehockey_nhl": "NHL",
+    "americanfootball_nfl": "NFL",
+    "baseball_mlb": "MLB",
+    "basketball_ncaab": "NCAAB",
+    "basketball_wncaab": "WNCAAB",
+    "basketball_wnba": "WNBA",
+    "americanfootball_ncaaf": "NCAAF",
+    "soccer_epl": "Premier League",
+    "soccer_uefa_champs_league": "Champions League",
+    "soccer_usa_mls": "MLS",
+    "soccer_spain_la_liga": "La Liga",
+    "soccer_germany_bundesliga": "Bundesliga",
+    "soccer_italy_serie_a": "Serie A",
+    "soccer_france_ligue_one": "Ligue 1",
+    "mma_mixed_martial_arts": "MMA",
+}
+
+
+def _repair_lopsided_league_events(
     items: list[dict[str, Any]],
     *,
     fallback_pool: Sequence[dict[str, Any]] = (),
     target_count: Optional[int] = None,
-) -> list[dict[str, Any]]:
-    """Leave out one odd-league game when all other games share one league."""
+) -> tuple[list[dict[str, Any]], Optional[str]]:
+    """Call 217: when more than half (not all) share one league, keep that league and refill."""
     if len(items) < 3:
-        return list(items)
+        return list(items), None
     from collections import Counter
 
     def _sport(it: Mapping[str, Any]) -> str:
@@ -5256,8 +5276,8 @@ def _drop_singleton_league_outlier_events(
 
     counts = Counter(_sport(it) for it in items)
     top_sport, top_count = counts.most_common(1)[0]
-    if not top_sport or top_count != len(items) - 1:
-        return list(items)
+    if not top_sport or not (top_count * 2 > len(items) and top_count < len(items)):
+        return list(items), None
 
     kept = [it for it in items if _sport(it) == top_sport]
     if target_count is not None and len(kept) < target_count:
@@ -5272,6 +5292,20 @@ def _drop_singleton_league_outlier_events(
                     seen_ids.add(eid)
                 if len(kept) >= target_count:
                     break
+    return kept, top_sport
+
+
+def _drop_singleton_league_outlier_events(
+    items: list[dict[str, Any]],
+    *,
+    fallback_pool: Sequence[dict[str, Any]] = (),
+    target_count: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    kept, _ = _repair_lopsided_league_events(
+        items,
+        fallback_pool=fallback_pool,
+        target_count=target_count,
+    )
     return kept
 
 
@@ -5636,7 +5670,7 @@ async def produce_container_machinery(
                 # web both show clean matchup rows with zero TOSS-UP badges).
                 in_band_items = [it for it in ev_items if _is_event_toss_up(it)]
                 if len(in_band_items) >= TOSS_UP_MIN_SECTION_COUNT:
-                    ev_items = _drop_singleton_league_outlier_events(
+                    ev_items, repaired_league = _repair_lopsided_league_events(
                         in_band_items[:max_items],
                         fallback_pool=in_band_items[max_items:],
                         target_count=max_items,
@@ -5644,7 +5678,7 @@ async def produce_container_machinery(
                     for it in ev_items:
                         it["show_toss_up_tag"] = True
                 else:
-                    ev_items = _drop_singleton_league_outlier_events(
+                    ev_items, repaired_league = _repair_lopsided_league_events(
                         ev_items[:max_items],
                         fallback_pool=ev_items[max_items:],
                         target_count=max_items,
@@ -5655,7 +5689,7 @@ async def produce_container_machinery(
                         it["show_toss_up_tag"] = False
             else:
                 ev_items.sort(key=lambda x: x["commence_time"])
-                ev_items = _drop_singleton_league_outlier_events(
+                ev_items, repaired_league = _repair_lopsided_league_events(
                     ev_items[:max_items],
                     fallback_pool=ev_items[max_items:],
                     target_count=max_items,
@@ -5676,6 +5710,17 @@ async def produce_container_machinery(
                 elif live_count > 0:
                     sec_title = "Live & Upcoming Matchups"
                     sec_note = "Live scores and upcoming games in start-time order."
+            if repaired_league and not sport_req:
+                repaired_label = _EVENT_LEAGUE_LABELS.get(repaired_league)
+                if repaired_label is None:
+                    return RoundupRefusal(
+                        (("container_machinery", f"lopsided_unlabeled_league:{repaired_league}"),)
+                    )
+                if repaired_label.lower() not in sec_title.lower():
+                    if sec_title == "Closest games":
+                        sec_title = f"Closest {repaired_label} games"
+                    else:
+                        sec_title = f"{repaired_label} {sec_title}"
             form_id = choose_section_form("events", ev_items)
             sec_members = []
             for it in ev_items:

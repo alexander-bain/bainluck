@@ -826,7 +826,7 @@ async def test_closeness_to_50_excludes_started_games_and_never_uses_coin_flip_f
 
 
 def test_15084_singleton_league_guard_both_ways_in_container_machinery() -> None:
-    """When all but one member share a league, leave the odd game out; keep balanced multi-league groups (#15084)."""
+    """Call 217: when more than half (not all) share a league, keep that league; keep balanced multi-league groups (#15084)."""
     nba1 = {"event_id": 1, "sport": "basketball_nba"}
     nba2 = {"event_id": 2, "sport": "basketball_nba"}
     nba3 = {"event_id": 3, "sport": "basketball_nba"}
@@ -836,25 +836,70 @@ def test_15084_singleton_league_guard_both_ways_in_container_machinery() -> None
     nhl2 = {"event_id": 7, "sport": "icehockey_nhl"}
 
     # 3 NBA + 1 NCAAB without refill -> 3 NBA
-    assert cm._drop_singleton_league_outlier_events([nba1, nba2, ncaab1, nba3], target_count=4) == [
-        nba1,
-        nba2,
-        nba3,
-    ]
+    assert cm._repair_lopsided_league_events([nba1, nba2, ncaab1, nba3], target_count=4) == (
+        [nba1, nba2, nba3],
+        "basketball_nba",
+    )
     # 3 NBA + 1 NCAAB with 4th NBA refill -> 4 NBA
-    assert cm._drop_singleton_league_outlier_events(
+    assert cm._repair_lopsided_league_events(
         [nba1, nba2, ncaab1, nba3],
         fallback_pool=[nba4],
         target_count=4,
-    ) == [nba1, nba2, nba3, nba4]
+    ) == ([nba1, nba2, nba3, nba4], "basketball_nba")
     # 2 NBA + 1 NCAAB -> 2 NBA
-    assert cm._drop_singleton_league_outlier_events([nba1, ncaab1, nba2], target_count=3) == [nba1, nba2]
+    assert cm._repair_lopsided_league_events([nba1, ncaab1, nba2], target_count=3) == (
+        [nba1, nba2],
+        "basketball_nba",
+    )
+    # 3 NBA + 2 NHL (5-game lopsided group) -> 3 NBA
+    assert cm._repair_lopsided_league_events([nba1, nhl1, nba2, nhl2, nba3], target_count=5) == (
+        [nba1, nba2, nba3],
+        "basketball_nba",
+    )
     # Balanced 2 NBA + 2 NHL -> keeps all 4
-    assert cm._drop_singleton_league_outlier_events([nba1, nhl1, nba2, nhl2], target_count=4) == [
-        nba1,
-        nhl1,
-        nba2,
-        nhl2,
+    assert cm._repair_lopsided_league_events([nba1, nhl1, nba2, nhl2], target_count=4) == (
+        [nba1, nhl1, nba2, nhl2],
+        None,
+    )
+    # Mixed 2 NBA + 2 NHL + 1 NCAAB -> keeps all 5
+    assert cm._repair_lopsided_league_events([nba1, nhl1, nba2, nhl2, ncaab1], target_count=5) == (
+        [nba1, nhl1, nba2, nhl2, ncaab1],
+        None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_15084_container_machinery_names_league_in_section_title_after_repair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When an un-filtered events section drops an odd league, section title names the remaining league."""
+    defn = cm.load_machinery_definition(CANDIDATES_DIR / "machinery-nfl-week.json")
+    defn = copy.deepcopy(defn)
+    for sec in defn["rule"]["sections"]:
+        if (sec.get("atom_query") or {}).get("kind") == "events":
+            sec["atom_query"].pop("sport_key", None)
+    defn["rule"]["sections"][0]["atom_query"]["max_items"] = 4
+    events = [
+        _ev(9101, "Celtics", "Knicks", 0.48, 0.52, sport="basketball_nba"),
+        _ev(9102, "Lakers", "Suns", 0.49, 0.51, sport="basketball_nba"),
+        _ev(9103, "Bucks", "Heat", 0.47, 0.53, sport="basketball_nba"),
+        _ev(9104, "Duke", "UNC", 0.495, 0.505, sport="basketball_ncaab"),
+        _ev(9105, "Thunder", "Pistons", 0.25, 0.75, sport="basketball_nba"),
+        _ev(9106, "Nuggets", "Warriors", 0.30, 0.70, sport="basketball_nba"),
     ]
+    snapshot = {
+        "events": events,
+        "markets": _nfl_aux_markets(),
+        "paired_sets": {},
+        "market_histories": {},
+    }
+    monkeypatch.setattr(cm, "_load_snapshot_from_db", AsyncMock(return_value=snapshot))
+    result = await cm.produce_container_machinery(
+        None, defn, now=datetime(2026, 11, 19, 1, 0, tzinfo=timezone.utc)
+    )
+    assert isinstance(result, RoundupMembers)
+    sec0 = result.sections[0]
+    assert sec0["title"] == "NBA Coin-Flip Matchups"
+    assert [it["event_id"] for it in sec0["visual_block"]["items"]] == [9102, 9101, 9103]
 
 
