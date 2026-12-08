@@ -276,7 +276,7 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear {
-                followManager.setAuthenticated(authManager.isAuthenticated)
+                followManager.setAuthenticated(authManager.isAuthenticated, userID: authManager.activeFeedUserId)
                 Task {
                     await followManager.backfillMissingTeamSportKeys14514()
                     await navCoordinator.refreshDailyGamePlayedToday625A()
@@ -297,7 +297,7 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                 }
             }
             .onChange(of: authManager.isAuthenticated) { _, authed in
-                followManager.setAuthenticated(authed)
+                followManager.setAuthenticated(authed, userID: authManager.activeFeedUserId)
                 if authed {
                     Task {
                         if let prefs = try? await APIClient.shared.fetchPreferences() {
@@ -306,6 +306,9 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                         }
                     }
                 }
+            }
+            .onChange(of: authManager.activeFeedUserId) { _, activeUserID in
+                followManager.setAuthenticated(authManager.isAuthenticated, userID: activeUserID)
             }
             .modifier(GameAlertsRootSheetModifier295A(controller: alertsPrompt))
             .modifier(
