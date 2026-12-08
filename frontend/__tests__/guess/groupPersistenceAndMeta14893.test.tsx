@@ -327,9 +327,9 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
       "/guess?group=grpalpha1&day=2026-12-05",
     );
 
-    // Clear and test full browser flow via GuessPageClient + nav bars.
+    // Clear and test full browser flow via GuessPageClient + nav bars (Call 208: unplayed -> /guess/start).
     clearPendingGroup("2026-12-05");
-    expect(loadTodayPendingPlayHref(new Date("2026-12-05T19:00:00Z"))).toBe("/guess");
+    expect(loadTodayPendingPlayHref(new Date("2026-12-05T19:00:00Z"))).toBe("/guess/start");
 
     const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
       const u = String(input);
