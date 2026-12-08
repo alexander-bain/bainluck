@@ -2175,6 +2175,33 @@ def _row_kind_label(row: Any) -> str:
     return cleaned or "other"
 
 
+CANDIDATE_LOAD_STATEMENT_TIMEOUT_MS = 15_000
+
+
+def is_candidate_load_statement_timeout(exc: BaseException) -> bool:
+    """Return True when an exception chain represents a Postgres statement timeout."""
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        cls_name = type(cur).__name__
+        if cls_name == "QueryCanceledError":
+            return True
+        if getattr(cur, "pgcode", None) == "57014" or getattr(cur, "sqlstate", None) == "57014":
+            return True
+        msg = str(cur).lower()
+        if "statement timeout" in msg or "canceling statement due to statement timeout" in msg:
+            return True
+        for attr in ("orig", "__cause__", "__context__"):
+            nxt = getattr(cur, attr, None)
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+    return False
+
+
 async def load_candidate_markets_for_writer(
     db: AsyncSession,
     *,
@@ -2199,7 +2226,7 @@ async def load_candidate_markets_for_writer(
     try:
         bind = db.get_bind() if hasattr(db, "get_bind") else None
         if bind is not None and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
-            await db.execute(text("SET LOCAL statement_timeout = '8000'"))
+            await db.execute(text(f"SET LOCAL statement_timeout = '{CANDIDATE_LOAD_STATEMENT_TIMEOUT_MS}'"))
     except Exception as exc:
         logger.warning("guess_daily_writer_pool statement_timeout_skipped err=%s", type(exc).__name__)
 

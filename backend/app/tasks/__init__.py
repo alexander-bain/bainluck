@@ -11480,10 +11480,10 @@ celery_app.conf.beat_schedule = {
         "kwargs": {"retention_days": 90, "max_days": 14},
         "options": {"queue": "background"},
     },
-    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:00 UTC (7:00 PM PT).
+    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:07 UTC (7:07 PM PT, off the :00 burst).
     "write-guess-daily-cards": {
         "task": "app.tasks.write_guess_daily_cards",
-        "schedule": crontab(minute=0, hour=3),
+        "schedule": crontab(minute=7, hour=3),
         "options": {"queue": "background"},
     },
     # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
