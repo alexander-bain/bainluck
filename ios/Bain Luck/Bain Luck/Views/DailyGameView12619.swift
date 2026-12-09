@@ -24,7 +24,9 @@ struct DailyGameView12619: View {
     private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
     private let boardAutoSender: DailyGameBoardAutoSenderCall211
+    private let morningReminder: DailyGameMorningReminder14725
     private let initialNotificationsAuthorized: Bool?
+    private let initialMorningReminderEnabled: Bool?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.followManager295A) private var followManager
@@ -34,6 +36,7 @@ struct DailyGameView12619: View {
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
     @State private var notificationsAuthorizedState = false
+    @State private var morningReminderEnabledState = false
     @State private var showChecklistSignInChoices = false
     @State private var lastLoadedBoardKey: String?
     @State private var canReloadExistingBoard = false
@@ -85,8 +88,10 @@ struct DailyGameView12619: View {
         boardReportController: DailyGameBoardReportController15010? = nil,
         cardRatingController: DailyGameCardRatingController15018? = nil,
         boardAutoSender: DailyGameBoardAutoSenderCall211? = nil,
+        morningReminder: DailyGameMorningReminder14725 = .shared,
         initialShowInPlayGraphsCall218: Bool = false,
-        initialNotificationsAuthorized: Bool? = nil
+        initialNotificationsAuthorized: Bool? = nil,
+        initialMorningReminderEnabled: Bool? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -106,8 +111,11 @@ struct DailyGameView12619: View {
         self.groupStore = groupStore
         self.crownSwitch = crownSwitch
         self.boardAutoSender = boardAutoSender ?? DailyGameBoardAutoSenderCall211(store: groupStore)
+        self.morningReminder = morningReminder
         self.initialNotificationsAuthorized = initialNotificationsAuthorized
+        self.initialMorningReminderEnabled = initialMorningReminderEnabled
         self._notificationsAuthorizedState = State(initialValue: initialNotificationsAuthorized ?? false)
+        self._morningReminderEnabledState = State(initialValue: initialMorningReminderEnabled ?? morningReminder.isEnabled)
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
         self._savedBoardNameState = State(initialValue: groupStore.boardName)
         self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
@@ -2123,9 +2131,13 @@ struct DailyGameView12619: View {
         }
     }
 
+    private var isChecklistReminderDone: Bool {
+        notificationsAuthorizedState && morningReminderEnabledState
+    }
+
     private var backTomorrowChecklistDoneCount: Int {
         (isSignedIn ? 1 : 0)
-            + (notificationsAuthorizedState ? 1 : 0)
+            + (isChecklistReminderDone ? 1 : 0)
             + (vm.hasSentChallengeToday ? 1 : 0)
     }
 
@@ -2184,8 +2196,8 @@ struct DailyGameView12619: View {
 
             DailyGameChecklistRowView728(
                 showStatusCircle: true,
-                isDone: notificationsAuthorizedState,
-                showActionButton: !allDone && !notificationsAuthorizedState,
+                isDone: isChecklistReminderDone,
+                showActionButton: !allDone && !isChecklistReminderDone,
                 title: DailyGameCopy12619.checklistNotificationsTitle,
                 line: DailyGameCopy12619.checklistNotificationsLine,
                 cta: DailyGameCopy12619.checklistNotificationsCTA,
@@ -2264,9 +2276,13 @@ struct DailyGameView12619: View {
 
     @MainActor
     private func refreshNotificationAuthorizationState() async {
-        guard initialNotificationsAuthorized == nil else { return }
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        notificationsAuthorizedState = GameAlertsPreference13083.isNotificationAuthorized(settings.authorizationStatus)
+        if initialNotificationsAuthorized == nil {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            notificationsAuthorizedState = GameAlertsPreference13083.isNotificationAuthorized(settings.authorizationStatus)
+        }
+        if initialMorningReminderEnabled == nil {
+            morningReminderEnabledState = morningReminder.isEnabled
+        }
     }
 
     private func triggerChecklistSignIn() {
@@ -2277,19 +2293,56 @@ struct DailyGameView12619: View {
         }
     }
 
+    @MainActor
+    @discardableResult
+    static func performChecklistReminderOptIn728(
+        notificationsAuthorized: Bool,
+        vm: DailyGameViewModel12619,
+        isSignedIn: Bool,
+        playedToday: Bool,
+        onRequestReminder: (() async -> Bool)?,
+        morningReminder: DailyGameMorningReminder14725 = .shared,
+        fallbackPermissionRequester: () async -> Bool = {
+            let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+            return GameAlertsPreference13083.isNotificationAuthorized(status)
+        }
+    ) async -> (accepted: Bool, authorized: Bool, reminderEnabled: Bool) {
+        if notificationsAuthorized {
+            morningReminder.setEnabled(true)
+            await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak)
+            vm.recordReminderOutcome(accepted: true)
+            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+            return (true, true, morningReminder.isEnabled)
+        }
+        let accepted = await performReminderOptIn14725(
+            vm: vm,
+            isSignedIn: isSignedIn,
+            playedToday: playedToday,
+            onRequestReminder: onRequestReminder,
+            morningReminder: morningReminder,
+            fallbackPermissionRequester: fallbackPermissionRequester
+        )
+        return (accepted, accepted, accepted && morningReminder.isEnabled)
+    }
+
     private func triggerChecklistReminderOptIn() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
         Task {
             defer { isReminderBusy = false }
-            let accepted = await Self.performReminderOptIn14725(
+            let result = await Self.performChecklistReminderOptIn728(
+                notificationsAuthorized: notificationsAuthorizedState,
                 vm: vm,
                 isSignedIn: isSignedIn,
                 playedToday: vm.isPlayedToday,
-                onRequestReminder: onRequestReminder
+                onRequestReminder: onRequestReminder,
+                morningReminder: morningReminder
             )
-            if accepted {
+            if result.authorized {
                 notificationsAuthorizedState = true
+            }
+            if result.reminderEnabled {
+                morningReminderEnabledState = true
             }
         }
     }

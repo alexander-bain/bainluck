@@ -259,7 +259,7 @@ enum DailyGameCopy12619 {
     }
 
     // MARK: - Decision 728 (Post-Result Checklist & Solo Board Invitation)
-    static let backTomorrowChecklistHeading = "Before tomorrow"
+    static let backTomorrowChecklistHeading = "Get set for tomorrow"
 
     static func backTomorrowChecklistCount(done: Int, total: Int = 3) -> String {
         "\(done) of \(total)"

@@ -136,6 +136,100 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         #endif
     }
 
+    func testRow2RequiresBothPermissionAndReminderEnabledAndEnablesWithoutRepromptingPermission() async throws {
+        XCTAssertEqual(DailyGameCopy12619.backTomorrowChecklistHeading, "Get set for tomorrow")
+
+        let edition = try loadServerBuiltEdition()
+        let (tracker, defaults, suiteName) = makeIsolatedTracker()
+        let (groupStore, groupDefaults, groupSuite) = makeIsolatedGroupStore()
+        let remSuite = "Decision728Reminder.\(UUID().uuidString)"
+        let remDefaults = UserDefaults(suiteName: remSuite)!
+        remDefaults.removePersistentDomain(forName: remSuite)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            groupDefaults.removePersistentDomain(forName: groupSuite)
+            remDefaults.removePersistentDomain(forName: remSuite)
+        }
+
+        var syncedRequests = 0
+        var permissionPrompts = 0
+        let reminder = DailyGameMorningReminder14725(
+            defaults: remDefaults,
+            addRequestHandler: { _ in syncedRequests += 1 },
+            cancelRequestsHandler: { _ in },
+            authorizationStatusHandler: { .authorized },
+            dailyGameEnabledProvider: { true }
+        )
+        XCTAssertFalse(reminder.isEnabled)
+
+        let answers = [0, 0, 1, 1, 0, 1, 3, 0, 0, 2, 58, 44, 67, 73, 49]
+        let dayPT = edition.day
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: dayPT)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished, backTomorrowChoice: .yes, hasSentChallengeToday: false, postResultAsk: .done)
+
+        // Direction 1: Notifications allowed + reminder off -> Row 2 stays open ("Turn on" present) and uncounted ("0 of 3").
+        let allowedReminderOffView = NavigationStack {
+            DailyGameView12619(
+                vm: vm,
+                isSignedIn: false,
+                playerName: "Sam",
+                groupStore: groupStore,
+                morningReminder: reminder,
+                initialNotificationsAuthorized: true
+            )
+        }
+        let (_, offLabels, offOcr) = try Self.renderPhoneScrolledTo(
+            allowedReminderOffView,
+            dynamicType: .large,
+            uiSize: .large,
+            matchingAnyOf: ["Get set for tomorrow", "0 of 3"]
+        )
+        let offFlat = "\(offLabels.joined(separator: " ")) \(offOcr)"
+        XCTAssertTrue(offFlat.contains("Get set for tomorrow"))
+        XCTAssertTrue(offFlat.contains("0 of 3"))
+        XCTAssertTrue(offLabels.contains(DailyGameCopy12619.checklistNotificationsCTA), "Row 2 must remain open when reminder is disabled: \(offLabels)")
+
+        // Tapping "Turn on" when authorized enables + syncs reminder without asking permission again.
+        let result = await DailyGameView12619.performChecklistReminderOptIn728(
+            notificationsAuthorized: true,
+            vm: vm,
+            isSignedIn: false,
+            playedToday: true,
+            onRequestReminder: {
+                permissionPrompts += 1
+                return true
+            },
+            morningReminder: reminder
+        )
+        XCTAssertTrue(result.accepted)
+        XCTAssertTrue(result.authorized)
+        XCTAssertTrue(result.reminderEnabled)
+        XCTAssertTrue(reminder.isEnabled)
+        XCTAssertEqual(syncedRequests, 1)
+        XCTAssertEqual(permissionPrompts, 0, "Must not re-prompt OS notification permission when already authorized")
+
+        // Direction 2: Notifications allowed + reminder on -> Row 2 opens ticked ("1 of 3", no "Turn on" CTA).
+        let allowedReminderOnView = NavigationStack {
+            DailyGameView12619(
+                vm: vm,
+                isSignedIn: false,
+                playerName: "Sam",
+                groupStore: groupStore,
+                morningReminder: reminder,
+                initialNotificationsAuthorized: true
+            )
+        }
+        let (_, onLabels, onOcr) = try Self.renderPhoneScrolledTo(
+            allowedReminderOnView,
+            dynamicType: .large,
+            uiSize: .large,
+            matchingAnyOf: ["Get set for tomorrow", "1 of 3"]
+        )
+        let onFlat = "\(onLabels.joined(separator: " ")) \(onOcr)"
+        XCTAssertTrue(onFlat.contains("1 of 3"))
+        XCTAssertFalse(onLabels.contains(DailyGameCopy12619.checklistNotificationsCTA), "Row 2 must open ticked when authorized and reminder is enabled: \(onLabels)")
+    }
+
     #if os(iOS)
     func testYesOpensChecklistNoDoesNotCheckedStatesAllDoneAndSoloBoardAt390ptDefaultAndAX5() async throws {
         let edition = try loadServerBuiltEdition()
@@ -212,14 +306,15 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(openAx5Flat.contains("0 of 3"))
         XCTAssertTrue(openAx5Flat.contains(DailyGameCopy12619.checklistNotificationsTitle))
 
-        // 3. One done (1 of 3 — notifications turned on).
+        // 3. One done (1 of 3 — notifications allowed + reminder turned on).
         let oneDoneView = NavigationStack {
             DailyGameView12619(
                 vm: openVM,
                 isSignedIn: false,
                 playerName: "Sam",
                 groupStore: groupStore,
-                initialNotificationsAuthorized: true
+                initialNotificationsAuthorized: true,
+                initialMorningReminderEnabled: true
             )
         }
         let (oneImg, oneLabels, oneOcr) = try Self.renderPhoneScrolledTo(
@@ -243,7 +338,8 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
                 isSignedIn: true,
                 playerName: "Sam",
                 groupStore: groupStore,
-                initialNotificationsAuthorized: true
+                initialNotificationsAuthorized: true,
+                initialMorningReminderEnabled: true
             )
         }
         let (allImg, allLabels, allOcr) = try Self.renderPhoneScrolledTo(
