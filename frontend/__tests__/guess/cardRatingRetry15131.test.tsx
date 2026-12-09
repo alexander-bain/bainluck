@@ -50,6 +50,61 @@ describe("#15131 failed card rating does not show Thanks and retries boundedly",
     globalThis.fetch = origFetch;
   });
 
+  it("accepts only one reason while the first choice is being sent", async () => {
+    const day = "2025-11-15";
+    const reasons: string[] = [];
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    globalThis.fetch = jest.fn(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.reason) {
+        reasons.push(body.reason);
+        await held;
+      }
+      return { ok: true, status: 200 } as Response;
+    }) as typeof fetch;
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(<CardRatingBar day={day} cardId="card-one" />);
+    });
+    const tap = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)?.click();
+    await act(async () => tap("rate-card-down"));
+    await act(async () => tap("rate-card-down-reason-confusing"));
+    await act(async () => tap("rate-card-down-reason-too_hard"));
+    finish();
+    await flushUi();
+    expect(reasons).toEqual(["confusing"]);
+    expect(loadCardDownReason(day, "card-one")).toBe("confusing");
+  });
+
+  it("preserves a later card and down reason while a retry is in flight", async () => {
+    const day = "2025-11-15";
+    const sent: Array<{ card_id: string; reason?: string }> = [];
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    globalThis.fetch = jest.fn(async (_url, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      if (sent.length === 1) await pending;
+      return { ok: true, status: 200, json: async () => ({ status: "ok" }) } as Response;
+    }) as typeof fetch;
+    enqueueFailedCardRating({ day, cardId: "one", target: "card", vote: "down" });
+    const first = flushPendingCardRatings(day);
+    enqueueFailedCardRating({ day, cardId: "one", target: "card", vote: "down", reason: "confusing" });
+    enqueueFailedCardRating({ day, cardId: "two", target: "card", vote: "up" });
+    release();
+    await first;
+    await flushPendingCardRatings(day);
+    expect(sent.map((row) => [row.card_id, row.reason])).toEqual([
+      ["one", undefined],
+      ["one", "confusing"],
+      ["two", undefined],
+    ]);
+  });
+
   it("does not show Thanks or save locally when reason POST fails, and shows no error", async () => {
     const day = "2025-11-15";
     let calls = 0;

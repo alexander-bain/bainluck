@@ -13852,6 +13852,7 @@ def _build_personalization_trace(
 #: ``ix_events_status_commence``. Using ``(Event.sport_id + 0).in_(...)`` keeps
 #: Postgres on the time-window index while still filtering inside SQL (#11931).
 _EVENT_SPORT_ID_INDEX_CAP = 8
+SPORTS_TAB_FLOOD_LOG_THRESHOLD = 1000
 
 
 def _set_event_attr_untracked(event: Any, attr: str, value: Any) -> None:
@@ -14236,6 +14237,16 @@ async def _score_events(
         else:
             result = await db.execute(query)
             events = result.scalars().all()
+            if (
+                sports_mode
+                and not my_teams_only
+                and len(events) > SPORTS_TAB_FLOOD_LOG_THRESHOLD
+            ):
+                logger.warning(
+                    "sports_tab_window_flood: %d games in window after duplicate collapse (>%d)",
+                    len(events),
+                    SPORTS_TAB_FLOOD_LOG_THRESHOLD,
+                )
             _mark_event_stage("query")
 
         if not events:

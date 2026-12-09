@@ -60,7 +60,9 @@ final class ShowdownViewModel14973: ObservableObject {
     @Published private(set) var cards: [RodeoCard14919]
     @Published private(set) var currentIndex: Int
     @Published private(set) var guesses: [Int]
+    @Published private(set) var luckGuesses: [Int]
     @Published private(set) var history: [[Double]]
+    @Published private(set) var secondHistory: [[Double]]
     @Published private(set) var seenIds: [String]
     @Published private(set) var readAt: String?
 
@@ -90,7 +92,9 @@ final class ShowdownViewModel14973: ObservableObject {
         self.cards = []
         self.currentIndex = 0
         self.guesses = []
+        self.luckGuesses = []
         self.history = []
+        self.secondHistory = []
         self.seenIds = seenStore.loadSeenIds()
         if let initialPhase {
             self.phase = initialPhase
@@ -112,12 +116,27 @@ final class ShowdownViewModel14973: ObservableObject {
         seats.filter { !$0.isLuck }.count
     }
 
+    var bankAnswers: [Int] {
+        bank.map(\.answer)
+    }
+
+    var currentLuckGuess: Int {
+        guard currentIndex >= 0 && currentIndex < luckGuesses.count else {
+            return ShowdownRules14919.pureLuckGuess
+        }
+        return luckGuesses[currentIndex]
+    }
+
     var luckPool: [Int] {
         ShowdownRules14919.luckPool(answers: bank.map(\.answer))
     }
 
     var standingsRows: [ShowdownStanding14919] {
         ShowdownRules14919.standingsByAverage(seats)
+    }
+
+    var cardStandings: [ShowdownRules14919.CardStanding] {
+        ShowdownRules14919.standingsByCards(seats)
     }
 
     var latestChances: [Double] {
@@ -128,8 +147,20 @@ final class ShowdownViewModel14973: ObservableObject {
         history.count > 1 ? history[history.count - 2] : nil
     }
 
+    var latestSecondChances: [Double] {
+        secondHistory.last ?? []
+    }
+
+    var previousSecondChances: [Double]? {
+        secondHistory.count > 1 ? secondHistory[secondHistory.count - 2] : nil
+    }
+
     var cardsRemainForBoard: Bool {
         phase == .guess || currentIndex + 1 < ShowdownRules14919.cardsPerRound
+    }
+
+    var showSecondChanceColumn: Bool {
+        cardsRemainForBoard && seats.count >= 3
     }
 
     var showBoardInPlay: Bool {
@@ -140,7 +171,7 @@ final class ShowdownViewModel14973: ObservableObject {
         guard phase == .reveal, seats.count > 0 else { return nil }
         return seats.enumerated().map { index, seat in
             if seat.isLuck {
-                return ShowdownRules14919.pureLuckGuess
+                return currentLuckGuess
             }
             return index < guesses.count ? guesses[index] : ShowdownRules14919.pureLuckGuess
         }
@@ -153,6 +184,20 @@ final class ShowdownViewModel14973: ObservableObject {
     var endChartModel: ShowdownWinChanceChartModel15315? {
         guard phase == .final else { return nil }
         return ShowdownWinChanceChartModel15315.build(seats: seats, history: history)
+    }
+
+    var cardWinners: [ShowdownRules14919.CardStanding] {
+        ShowdownRules14919.winnersByCards(seats)
+    }
+
+    var bestHumanStandings: [ShowdownRules14919.CardStanding] {
+        ShowdownRules14919.bestHumanByCards(seats)
+    }
+
+    var pureLuckTookMostCards: Bool {
+        guard phase == .final, !seats.isEmpty else { return false }
+        let topCards = ShowdownRules14919.cardsWonBySeat(seats).max() ?? 0
+        return cardStandings.first(where: \.isLuck)?.cardsWon == topCards
     }
 
     var winningAverageMiss: Double? {
@@ -190,17 +235,33 @@ final class ShowdownViewModel14973: ObservableObject {
         )
     }
 
+    func displayedSecondChance(forSeat seatIndex: Int) -> Int? {
+        guard seatIndex >= 0 && seatIndex < latestSecondChances.count else { return nil }
+        return ShowdownRules14919.shownChance(
+            percent: latestSecondChances[seatIndex],
+            cardsRemain: cardsRemainForBoard
+        )
+    }
+
     /// Returns rounded point delta (`>= 3` up or `<= -3` down), or `nil` when smaller than `minChanceChangeShown`.
     func chanceDelta(forSeat seatIndex: Int) -> Int? {
-        guard let before = previousChances,
+        Self.delta(latest: latestChances, previous: previousChances, seatIndex: seatIndex)
+    }
+
+    func secondChanceDelta(forSeat seatIndex: Int) -> Int? {
+        Self.delta(latest: latestSecondChances, previous: previousSecondChances, seatIndex: seatIndex)
+    }
+
+    private static func delta(latest: [Double], previous: [Double]?, seatIndex: Int) -> Int? {
+        guard let before = previous,
               seatIndex >= 0,
-              seatIndex < latestChances.count,
+              seatIndex < latest.count,
               seatIndex < before.count else {
             return nil
         }
-        let delta = Int(RodeoRules14919.jsRound(latestChances[seatIndex] - before[seatIndex]))
-        guard abs(delta) >= Self.minChanceChangeShown else { return nil }
-        return delta
+        let value = Int(RodeoRules14919.jsRound(latest[seatIndex] - before[seatIndex]))
+        guard abs(value) >= Self.minChanceChangeShown else { return nil }
+        return value
     }
 
     // MARK: - Bank Loading
@@ -278,19 +339,25 @@ final class ShowdownViewModel14973: ObservableObject {
         }
         guard dealtCards.count == ShowdownRules14919.cardsPerRound else { return }
 
+        let drawnLuck = ShowdownRules14919.drawPureLuckRound(
+            count: ShowdownRules14919.cardsPerRound,
+            random: randomSource
+        )
         seenIds = seenStore.appendSeenIds(dealtCards.map(\.id))
         seats = freshSeats
         cards = dealtCards
+        luckGuesses = drawnLuck
         currentIndex = 0
         guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: resolvedNames.count)
-        let initialChances = ShowdownRules14919.winChances(
+        let initial = ShowdownRules14919.placeChancesByCards(
             seats: freshSeats,
             remaining: ShowdownRules14919.cardsPerRound,
-            pool: luckPool,
+            answers: bankAnswers,
             random: randomSource,
             rounds: winChanceRounds
         )
-        history = [initialChances]
+        history = [initial.first]
+        secondHistory = [initial.second]
         phase = .guess
     }
 
@@ -301,9 +368,10 @@ final class ShowdownViewModel14973: ObservableObject {
 
     func revealCurrentCard() {
         guard phase == .guess, let card = currentCard else { return }
+        let luckGuess = currentLuckGuess
         let updatedSeats: [ShowdownSeat14919] = seats.enumerated().map { seatIndex, seat in
             let guess = seat.isLuck
-                ? ShowdownRules14919.pureLuckGuess
+                ? luckGuess
                 : (seatIndex < guesses.count ? guesses[seatIndex] : ShowdownRules14919.pureLuckGuess)
             let miss = RodeoRules14919.missOf(answer: card.answer, guess: guess)
             return ShowdownSeat14919(
@@ -314,14 +382,15 @@ final class ShowdownViewModel14973: ObservableObject {
         }
         seats = updatedSeats
         let remaining = max(0, ShowdownRules14919.cardsPerRound - (currentIndex + 1))
-        let nextChances = ShowdownRules14919.winChances(
+        let nextChances = ShowdownRules14919.placeChancesByCards(
             seats: updatedSeats,
             remaining: remaining,
-            pool: luckPool,
+            answers: bankAnswers,
             random: randomSource,
             rounds: winChanceRounds
         )
-        history.append(nextChances)
+        history.append(nextChances.first)
+        secondHistory.append(nextChances.second)
         phase = .reveal
     }
 

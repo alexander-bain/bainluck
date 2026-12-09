@@ -119,6 +119,26 @@ def _sample_outcomes_for_query(
     prob: float,
     with_opening_delta: float = 0.0,
 ) -> list[dict[str, Any]]:
+    explicit_names = [
+        str(n).strip()
+        for n in (aq.get("required_outcomes") or aq.get("allowed_outcomes") or ())
+        if str(n).strip()
+    ]
+    if explicit_names:
+        out_rows: list[dict[str, Any]] = []
+        for oidx, name in enumerate(explicit_names):
+            p_val = round(max(0.05, min(0.85, prob / (oidx + 1))), 4)
+            op_val = max(0.02, min(0.98, round(p_val - with_opening_delta, 4)))
+            out_rows.append(
+                {
+                    "id": base_id * 10 + oidx + 1,
+                    "name": name,
+                    "probability": p_val,
+                    "opening_probability": op_val,
+                    "last_updated": now_iso,
+                }
+            )
+        return out_rows
     shape = str(aq.get("shape") or "any").strip().lower()
     open_p = max(0.02, min(0.98, round(prob - with_opening_delta, 4)))
     if shape == "binary":
@@ -214,12 +234,20 @@ def build_synthetic_snapshot_for_definition(
         kind = str(aq.get("kind") or "markets")
 
         if kind == "events":
-            sport_key = str(
-                aq.get("sport_key")
-                or ((aq.get("sport_keys") or ["basketball_nba"])[0])
-            )
+            from app.utils.container_machinery import _SCHEDULE_GROUPS
+
+            schedule_group = aq.get("schedule_group")
+            fixture_keys: tuple[str, ...] = ()
+            if schedule_group and str(schedule_group) in _SCHEDULE_GROUPS:
+                sport_key, fixture_keys = _SCHEDULE_GROUPS[str(schedule_group)]
+                needed = len(fixture_keys)
+            else:
+                sport_key = str(
+                    aq.get("sport_key")
+                    or ((aq.get("sport_keys") or ["basketball_nba"])[0])
+                )
+                needed = max(int(aq.get("min_items") or 3), 4)
             sport_name = "NFL" if "nfl" in sport_key else ("NBA" if "nba" in sport_key else sport_key)
-            needed = max(int(aq.get("min_items") or 3), 4)
             teams = [
                 ("Lakers", "Celtics"),
                 ("Knicks", "Heat"),
@@ -239,25 +267,27 @@ def build_synthetic_snapshot_for_definition(
                 if eid in seen_eids:
                     continue
                 seen_eids.add(eid)
-                events.append(
-                    {
-                        "id": eid,
-                        "sport": sport_key,
-                        "sport_name": sport_name,
-                        "away_team": away,
-                        "home_team": home,
-                        "commence_time": (cur_now + timedelta(hours=3 + eidx * 4)).isoformat(),
-                        "status": "scheduled",
-                        "hero_probability": hp,
-                        "hero_probability_away": ap,
-                        "current_odds": {
-                            "away_probability": ap,
-                            "home_probability": hp,
-                            "away_rendered_percent": int(a_pct),
-                            "home_rendered_percent": int(h_pct),
-                        },
-                    }
-                )
+                ev_payload: dict[str, Any] = {
+                    "id": eid,
+                    "sport": sport_key,
+                    "sport_name": sport_name,
+                    "away_team": away,
+                    "home_team": home,
+                    "commence_time": (cur_now + timedelta(hours=3 + eidx * 4)).isoformat(),
+                    "status": "scheduled",
+                    "hero_probability": hp,
+                    "hero_probability_away": ap,
+                    "hero_probability_observed_at": now_iso,
+                    "current_odds": {
+                        "away_probability": ap,
+                        "home_probability": hp,
+                        "away_rendered_percent": int(a_pct),
+                        "home_rendered_percent": int(h_pct),
+                    },
+                }
+                if fixture_keys:
+                    ev_payload["espn_id"] = fixture_keys[eidx]
+                events.append(ev_payload)
             continue
 
         if kind == "paired_stage":
@@ -351,6 +381,7 @@ def build_synthetic_snapshot_for_definition(
                 "title": title,
                 "status": "open",
                 "source": m_src,
+                "mutually_exclusive": not bool(aq.get("independent_outcomes")),
                 "content_kind": content_kind,
                 "category": category,
                 "llm_sport_category": category,

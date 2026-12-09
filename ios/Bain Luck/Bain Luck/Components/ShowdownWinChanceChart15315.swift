@@ -44,7 +44,7 @@ nonisolated struct ShowdownWinChanceChartModel15315: Equatable {
         let perCard = Array(history.dropFirst())
         guard !perCard.isEmpty else { return nil }
 
-        let ordered = ShowdownRules14919.standingsByAverage(seats)
+        let ordered = ShowdownRules14919.standingsByCards(seats)
         let series: [ShowdownWinChanceSeries15315] = ordered.compactMap { row in
             guard row.seat >= 0 && row.seat < seats.count else { return nil }
             let seat = seats[row.seat]
@@ -131,6 +131,7 @@ struct ShowdownWinChanceChart15315: View {
                             Text("card \(card)")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(DS.textSecondaryReadable)
+                                .padding(.top, 2)
                         }
                     }
                 }

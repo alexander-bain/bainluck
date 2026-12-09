@@ -18,7 +18,7 @@ struct DailyGameView12619: View {
     let onAppleSignIn: () -> Void
     let onGoogleSignIn: () -> Void
     let onRequestSignIn: (() async -> Bool)?
-    let onRequestReminder: (() async -> Bool)?
+    let onRequestReminder: (() async throws -> Bool)?
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
     @StateObject private var publicBoardVM: DailyGamePublicBoardViewModel12619
     @StateObject private var boardReportController: DailyGameBoardReportController15010
@@ -38,8 +38,10 @@ struct DailyGameView12619: View {
     @ScaledMetric(relativeTo: .title2) private var revealVerdictMarkSize: CGFloat = 24
     @ScaledMetric(relativeTo: .subheadline) private var revealRowMarkSize: CGFloat = 18
     @Environment(\.scenePhase) private var scenePhase
+    @State private var reminderSchedulingFailed: Bool
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
+    @State private var reminderPermissionNote: String?
     @State private var notificationsAuthorizedState = false
     @State private var morningReminderEnabledState = false
     @State private var showChecklistSignInChoices = false
@@ -86,7 +88,7 @@ struct DailyGameView12619: View {
         onAppleSignIn: @escaping () -> Void = {},
         onGoogleSignIn: @escaping () -> Void = {},
         onRequestSignIn: (() async -> Bool)? = nil,
-        onRequestReminder: (() async -> Bool)? = nil,
+        onRequestReminder: (() async throws -> Bool)? = nil,
         groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
         groupStore: DailyGameGroupStore12619 = .shared,
         crownSwitch: DailyGameWinnerCrownSwitch640A = .shared,
@@ -98,7 +100,9 @@ struct DailyGameView12619: View {
         morningReminder: DailyGameMorningReminder14725 = .shared,
         initialShowInPlayGraphsCall218: Bool = false,
         initialNotificationsAuthorized: Bool? = nil,
-        initialMorningReminderEnabled: Bool? = nil
+        initialMorningReminderEnabled: Bool? = nil,
+        initialReminderPermissionNote: String? = nil,
+        initialReminderSchedulingFailed: Bool = false
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -129,6 +133,8 @@ struct DailyGameView12619: View {
         self._savedBoardNameState = State(initialValue: groupStore.boardName)
         self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
         self._showInPlayGraphsCall218 = State(initialValue: initialShowInPlayGraphsCall218)
+        self._reminderPermissionNote = State(initialValue: initialReminderPermissionNote)
+        self._reminderSchedulingFailed = State(initialValue: initialReminderSchedulingFailed)
     }
 
     var body: some View {
@@ -1242,13 +1248,14 @@ struct DailyGameView12619: View {
             }
 
             let luckPose = pureLuckRevealPose(pack: pack, cardIndex: reveal.cardIndex)
+            let luckGuess = DailyGameWinChanceA9.coinGuess(pack: pack, index: reveal.cardIndex)
 
             if hasRows {
                 VStack(spacing: 6) {
                     ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
                         let isRightRow = rightOptionIndex == idx
                         let isPlayerRow = reveal.guess == idx
-                        let isPureLuckRow = reveal.coinTapIndex == idx
+                        let isPureLuckRow = luckGuess == idx
                         let rowLabel = "\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces)
 
                         let rightMarkView = ZStack {
@@ -1374,11 +1381,11 @@ struct DailyGameView12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if card.tapOptions.isEmpty, let coinPick = reveal.coinTapIndex {
-                let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: coinPick)
+            if card.tapOptions.isEmpty {
+                let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: luckGuess)
                 HStack(alignment: .center, spacing: 6) {
                     PureLuckFaceView716A(pose: luckPose, size: 22)
-                    Text(coinPick == reveal.guess
+                    Text(luckGuess == reveal.guess
                          ? DailyGameCopy12619.coinSamePick
                          : "\(DailyGameCopy12619.coinCompareTitle): \(coinSummary)")
                         .font(.caption.weight(.medium))
@@ -1549,6 +1556,20 @@ struct DailyGameView12619: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dailyGame12619.stepComplete.runningTotals")
 
+            if let stepComparison = vm.cardByCardComparison(upTo: completedCards) {
+                Text(
+                    DailyGameCopy12619.cardByCardSummaryLine(
+                        playerBetter: stepComparison.playerBetter,
+                        pureLuckBetter: stepComparison.coinBetter,
+                        level: stepComparison.level
+                    )
+                )
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dailyGame12619.stepComplete.cardByCard")
+            }
+
             DailyGameResultGraphsViewCall213(
                 pack: pack,
                 playerAnswers: vm.answers,
@@ -1666,7 +1687,9 @@ struct DailyGameView12619: View {
                 returnForecastBanner(percent: forecastPercent)
             }
 
-            postResultAskCard(pack: pack)
+            if vm.backTomorrowChoice != .yes {
+                postResultAskCard(pack: pack)
+            }
 
             if let boardContextLine = postResultBoardContextLine {
                 Text(boardContextLine)
@@ -1814,23 +1837,23 @@ struct DailyGameView12619: View {
                 }
             }
 
-            if let coin = vm.coinComparison {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 4) {
-                            coinComparisonLabels(coin: coin)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        HStack {
-                            coinComparisonLabels(coin: coin)
-                        }
-                    }
-                }
+            if let comparison = vm.coinComparison {
+                Text(
+                    DailyGameCopy12619.cardByCardSummaryLine(
+                        playerBetter: comparison.playerBetter,
+                        pureLuckBetter: comparison.coinBetter,
+                        level: comparison.level
+                    )
+                )
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(DS.cardBg)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+                .accessibilityIdentifier("dailyGame12619.cardByCardSummary")
             }
 
             DailyGameResultGraphsViewCall213(
@@ -1960,25 +1983,6 @@ struct DailyGameView12619: View {
         .background(DS.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
-    }
-
-    @ViewBuilder
-    private func coinComparisonLabels(coin: (playerCorrect: Int, coinCorrect: Int, totalTaps: Int)) -> some View {
-        Text(DailyGameCopy12619.coinComparisonHeading)
-            .font(.caption.weight(.bold))
-            .foregroundStyle(DS.textSecondaryReadable)
-            .fixedSize(horizontal: false, vertical: true)
-        if !dynamicTypeSize.isAccessibilitySize {
-            Spacer()
-        }
-        Text(DailyGameCopy12619.coinComparisonValue(
-            playerTapsCorrect: coin.playerCorrect,
-            coinTapsCorrect: coin.coinCorrect,
-            tapCardCount: coin.totalTaps
-        ))
-        .font(.subheadline.weight(.bold).monospacedDigit())
-        .foregroundStyle(coin.playerCorrect >= coin.coinCorrect ? DS.greenReadable : DS.textPrimary)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Group Board & Winner Crown (`#12619` Slice 2 + `640: A`)
@@ -2479,6 +2483,11 @@ struct DailyGameView12619: View {
                 onTap: triggerChecklistReminderOptIn
             )
             .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.notifications")
+            if reminderSchedulingFailed {
+                Text("The reminder couldn’t be scheduled. Try again.").font(.footnote)
+            } else if let reminderPermissionNote, !notificationsAuthorizedState {
+                Text(reminderPermissionNote).font(.footnote)
+            }
 
             DailyGameChecklistRowView728(
                 showStatusCircle: true,
@@ -2573,7 +2582,7 @@ struct DailyGameView12619: View {
         vm: DailyGameViewModel12619,
         isSignedIn: Bool,
         playedToday: Bool,
-        onRequestReminder: (() async -> Bool)?,
+        onRequestReminder: (() async throws -> Bool)?,
         morningReminder: DailyGameMorningReminder14725 = .shared,
         fallbackPermissionRequester: () async -> Bool = {
             let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
@@ -2582,25 +2591,32 @@ struct DailyGameView12619: View {
     ) async -> (accepted: Bool, authorized: Bool, reminderEnabled: Bool) {
         if notificationsAuthorized {
             morningReminder.setEnabled(true)
-            await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak)
+            guard await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak) else {
+                morningReminder.setEnabled(false)
+                return (false, true, false)
+            }
             vm.recordReminderOutcome(accepted: true)
             vm.advancePostResultAsk(isSignedIn: isSignedIn)
             return (true, true, morningReminder.isEnabled)
         }
+        var authorizedDuringRequest = false
         let accepted = await performReminderOptIn14725(
             vm: vm,
             isSignedIn: isSignedIn,
             playedToday: playedToday,
             onRequestReminder: onRequestReminder,
             morningReminder: morningReminder,
-            fallbackPermissionRequester: fallbackPermissionRequester
+            fallbackPermissionRequester: fallbackPermissionRequester,
+            onSchedulingFailure: { authorizedDuringRequest = true }
         )
-        return (accepted, accepted, accepted && morningReminder.isEnabled)
+        return (accepted, accepted || authorizedDuringRequest, accepted && morningReminder.isEnabled)
     }
 
     private func triggerChecklistReminderOptIn() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
+        reminderSchedulingFailed = false
+        reminderPermissionNote = nil
         Task {
             defer { isReminderBusy = false }
             let result = await Self.performChecklistReminderOptIn728(
@@ -2613,11 +2629,20 @@ struct DailyGameView12619: View {
             )
             if result.authorized {
                 notificationsAuthorizedState = true
+            } else {
+                await showReminderPermissionNote()
             }
-            if result.reminderEnabled {
-                morningReminderEnabledState = true
-            }
+            morningReminderEnabledState = result.reminderEnabled
+            reminderSchedulingFailed = result.authorized && !result.reminderEnabled
         }
+    }
+
+    @MainActor
+    private func showReminderPermissionNote() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        reminderPermissionNote = settings.authorizationStatus == .denied
+            ? "Notifications are off. You can turn them on in Settings."
+            : "Couldn’t request notification permission. Try again."
     }
 
     private func triggerChecklistChallengeSend() {
@@ -3125,6 +3150,11 @@ struct DailyGameView12619: View {
                 .font(.headline.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+            if reminderSchedulingFailed {
+                Text("The reminder couldn’t be scheduled. Try again.").font(.footnote)
+            } else if let reminderPermissionNote {
+                Text(reminderPermissionNote).font(.footnote)
+            }
             Text(DailyGameCopy12619.reminderBody)
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
@@ -3186,39 +3216,60 @@ struct DailyGameView12619: View {
         vm: DailyGameViewModel12619,
         isSignedIn: Bool,
         playedToday: Bool,
-        onRequestReminder: (() async -> Bool)?,
+        onRequestReminder: (() async throws -> Bool)?,
         morningReminder: DailyGameMorningReminder14725 = .shared,
         fallbackPermissionRequester: () async -> Bool = {
             let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
             return GameAlertsPreference13083.isNotificationAuthorized(status)
-        }
+        },
+        onSchedulingFailure: () -> Void = {}
     ) async -> Bool {
         let accepted: Bool
         if let onRequestReminder {
-            accepted = await onRequestReminder()
+            do {
+                accepted = try await onRequestReminder()
+            } catch {
+                return false
+            }
         } else {
             accepted = await fallbackPermissionRequester()
         }
-        if accepted {
-            morningReminder.setEnabled(true)
-            await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak)
+        guard accepted else {
+            vm.recordReminderOutcome(accepted: false)
+            return false
         }
-        vm.recordReminderOutcome(accepted: accepted)
+        morningReminder.setEnabled(true)
+        guard await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak) else {
+            morningReminder.setEnabled(false)
+            onSchedulingFailure()
+            return false
+        }
+        vm.recordReminderOutcome(accepted: true)
         vm.advancePostResultAsk(isSignedIn: isSignedIn)
-        return accepted
+        return true
     }
 
     private func triggerReminderOptIn() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
+        reminderSchedulingFailed = false
+        reminderPermissionNote = nil
         Task {
             defer { isReminderBusy = false }
-            await Self.performReminderOptIn14725(
+            var schedulingFailed = false
+            let accepted = await Self.performReminderOptIn14725(
                 vm: vm,
                 isSignedIn: isSignedIn,
                 playedToday: vm.isPlayedToday,
-                onRequestReminder: onRequestReminder
+                onRequestReminder: onRequestReminder,
+                morningReminder: morningReminder,
+                onSchedulingFailure: { schedulingFailed = true }
             )
+            if schedulingFailed {
+                reminderSchedulingFailed = true
+            } else if !accepted {
+                await showReminderPermissionNote()
+            }
         }
     }
 
@@ -3378,9 +3429,9 @@ struct DailyGameTabHost12619: View {
             onAppleSignIn: { authManager.signInWithApple() },
             onGoogleSignIn: { authManager.signInWithGoogle() },
             onRequestReminder: {
-                let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
+                let granted = try await UNUserNotificationCenter.current().requestAuthorization(
                     options: [.alert, .sound, .badge]
-                )) ?? false
+                )
                 DailyGameBadge625A.setDailyReminderEnabled(granted)
                 await DailyGameBadge625A.syncAppIconBadge(
                     isPlayedToday: vm.isPlayedToday,

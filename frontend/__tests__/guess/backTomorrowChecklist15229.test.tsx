@@ -64,6 +64,11 @@ jest.mock("@/components/AuthProvider", () => ({
   useOptionalAuthContext: () => mockAuth,
 }));
 
+import {
+  enqueueFailedCardRating,
+  flushPendingCardRatings,
+  MAX_RATING_RETRY_ATTEMPTS,
+} from "@/lib/guess/ratingRetry";
 import ChanceGame from "@/app/guess/ChanceGame";
 import { SHOW_WEBSITE_GET_APP_ROW } from "@/app/guess/BackTomorrowChecklist";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
@@ -253,6 +258,105 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     });
     await flushUi();
   }
+
+  it("keeps the actual link available when first-game sharing fails", async () => {
+    const button = (id: string) => container!.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+    const share = jest
+      .fn()
+      .mockRejectedValueOnce(new DOMException("Cancelled", "AbortError"))
+      .mockRejectedValue(new DOMException("Unavailable", "NotAllowedError"));
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    mockPublicBoard(1);
+    await finishGameToResults();
+    const panel = container!.querySelector('[data-testid="share-panel"]')!;
+    await act(async () => button("share-panel-share").click());
+    expect(panel.querySelector("input")).toBeNull();
+    await act(async () => button("share-panel-share").click());
+    expect(panel.querySelector<HTMLInputElement>("input")?.value).toBe(share.mock.calls[1][0].url);
+    await act(async () => button("return-self-yes").click());
+    await act(async () => button("checklist-btn-challenge").click());
+    const row = container!.querySelector('[data-testid="checklist-row-challenge"]')!;
+    expect(row.querySelector<HTMLInputElement>("input")?.value).toBe(share.mock.calls[2][0].url);
+    expect(row.getAttribute("data-done")).toBe("no");
+    expect(recordedSteps).not.toContain("G:invite_sent");
+    Object.defineProperty(navigator, "share", { configurable: true, value: undefined });
+    mockClipboardWriteText.mockRejectedValueOnce(new Error("Denied"));
+    await act(async () => button("checklist-btn-challenge").click());
+    expect(row.querySelector<HTMLInputElement>("input")?.value).toBe(mockClipboardWriteText.mock.calls[0][0]);
+  });
+
+  it("gives the finisher a receipt when feedback cannot be delivered", async () => {
+    mockPublicBoard(1);
+    const normalFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (...args: Parameters<typeof fetch>) => {
+      if (String(args[0]).includes("/api/guess/rate")) throw new Error("offline");
+      return normalFetch(...args);
+    });
+    enqueueFailedCardRating({ day: SAMPLE_PACK.id, cardId: SAMPLE_PACK.cards[0].id, target: "card", vote: "up" });
+    await finishGameToResults();
+    expect(container!.querySelector('[data-testid="rating-delivery"]')?.textContent).toContain("waiting to send");
+    for (let i = 0; i < MAX_RATING_RETRY_ATTEMPTS; i++) {
+      await act(async () => {
+        await flushPendingCardRatings(SAMPLE_PACK.id);
+      });
+    }
+    expect(container!.querySelector('[data-testid="rating-delivery"]')?.textContent).toContain("didn’t reach us");
+  });
+
+  it("shares the solo player score from both result controls", async () => {
+    const button = (id: string) => container!.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+    const share = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    mockPublicBoard(1);
+    await finishGameToResults();
+    await act(async () => button("return-self-yes").click());
+    await act(async () => button("checklist-btn-challenge").click());
+    await act(async () => button("share-panel-share").click());
+    expect(share.mock.calls.map(([payload]) => payload.text)).toEqual([
+      "I scored 10 on Oddly Fun. Can you beat me?",
+      "I scored 10 on Oddly Fun. Can you beat me?",
+    ]);
+  });
+
+  it("never assigns another guest’s only score to this finisher", async () => {
+    const button = (id: string) => container!.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+    mockPublicBoard(1);
+    const fetchBoard = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (...args: Parameters<typeof fetch>) => {
+      const response = await fetchBoard(...args);
+      if (!String(args[0]).includes("/api/guess/board")) return response;
+      const board = await response.json();
+      return {
+        ...response,
+        json: async () => ({
+          ...board,
+          me: null,
+          entries: [{ ...board.entries[0], entry_id: 999, nickname: "Other" }],
+        }),
+      } as Response;
+    });
+    await finishGameToResults();
+    await act(async () => button("return-self-yes").click());
+    const note = container!.querySelector('[data-testid="solo-board-plain-note"]');
+    expect(note?.textContent).toBe("One score on the board.");
+  });
+
+  it("shows the working share control when previewing a one-person board before finishing", async () => {
+    mockPublicBoard(1);
+    const me = emptyEntry(SAMPLE_PACK, "You", "here");
+    saveGame({ packId: SAMPLE_PACK.id, phase: "play", index: 0, turn: 0, here: [me], link: [] });
+    await act(async () => root!.render(<ChanceGame pack={SAMPLE_PACK} autoStartFromDoor />));
+    await flushUi();
+    expect(container!.querySelector('[data-testid="carry-on"]')).not.toBeNull();
+    await act(async () => container!.querySelector<HTMLButtonElement>('[data-testid="start-board-toggle"]')!.click());
+    await flushUi();
+    const board = container!.querySelector('[data-testid="public-board"]')!;
+    expect(board.querySelector('[data-testid="solo-board-invite-button"]')).toBeNull();
+    expect(board.textContent).toContain("One score on the board.");
+    const share = container!.querySelector<HTMLButtonElement>('[data-testid="home-send-game-panel-copy"]')!;
+    await act(async () => share.click());
+    expect(mockClipboardWriteText).toHaveBeenCalledTimes(1);
+  });
 
   it("opens 2-row checklist on Yes only, hides Get the app while flag is off, checks off and persists across reload", async () => {
     expect(SHOW_WEBSITE_GET_APP_ROW).toBe(false);

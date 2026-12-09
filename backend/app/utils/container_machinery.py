@@ -1874,6 +1874,81 @@ def _effective_market_volume(
     return None
 
 
+# Official December schedule entries. These are schedule IDs, never local member IDs.
+# The College Football Playoff lists four first-round games. Bowl games share both days.
+_SCHEDULE_GROUPS = {
+    "nba-cup-final-2026": ("basketball_nba", ("401909456",)),
+    "cfp-first-round-2026": (
+        "americanfootball_ncaaf", ("401874295", "401874296", "401874297", "401874298"),
+    ),
+}
+
+
+def _current_member_stamp(raw: Any, now: datetime) -> bool:
+    from app.utils.machinery_auto_promote import CALL_239_FRESHNESS_MAX_AGE_S
+
+    stamp = _parse_iso_dt_utc(raw)
+    return (
+        stamp is not None
+        and -300 <= (now - stamp).total_seconds() <= CALL_239_FRESHNESS_MAX_AGE_S
+    )
+
+
+def _dated_game_is_ready(event: Mapping[str, Any], now: datetime) -> bool:
+    status = str(event.get("status") or "").lower()
+    if status in {"completed", "closed", "final", "finished"}:
+        home, away = event.get("home_score"), event.get("away_score")
+        return (
+            (event.get("hero_probability_source") or event.get("hero_source")) == "settled"
+            and type(home) is int and type(away) is int and home != away
+        )
+    return (
+        status in {"scheduled", "upcoming", "live", "in_progress", "halftime"}
+        and _current_member_stamp(event.get("hero_probability_observed_at"), now)
+        and all(
+            isinstance(p, (float, int)) and not isinstance(p, bool) and 0 < p < 1
+            for p in (event.get("hero_probability"), event.get("hero_probability_away"))
+        )
+    )
+
+
+def _dated_award_rows(
+    market: Mapping[str, Any], query: Mapping[str, Any], now: datetime
+) -> dict[str, Any]:
+    # Keep the same screened rows as the member page. A timestamp on one player
+    # cannot make a withheld or old reading for a different player printable.
+    from app.utils.event_awards import awards_listing_provider_key
+    from app.utils.outcome_display import is_field_outcome, is_placeholder_outcome_name
+
+    key = awards_listing_provider_key(market)
+    # Some single-player listings share the parent field's group ID.
+    if not key or str(market.get("external_id") or "") != key[1]:
+        return {**market, "top_outcomes": [], "outcomes": []}
+    allowed = set(query.get("allowed_outcomes") or ())
+    raw = market.get("top_outcomes", market.get("outcomes")) or ()
+    if (
+        any(isinstance(row, Mapping) and row.get("is_winner") is True for row in raw)
+        or (query.get("independent_outcomes") and market.get("mutually_exclusive") is not False)
+    ):
+        return {**market, "top_outcomes": [], "outcomes": []}
+    rows = [
+        row for row in raw
+        if isinstance(row, Mapping)
+        and isinstance(row.get("name"), str) and row["name"].strip()
+        and not is_field_outcome(row["name"])
+        and not is_placeholder_outcome_name(row["name"])
+        and (not allowed or row["name"] in allowed)
+        and (allowed or row["name"].casefold() not in {"yes", "no"})
+        and _current_member_stamp(row.get("last_updated") or row.get("observed_at"), now)
+        and not (row.get("price_withheld") or row.get("withheld_reason"))
+        and isinstance(row.get("probability"), (float, int))
+        and not isinstance(row.get("probability"), bool)
+        and math.isfinite(float(row["probability"]))
+        and 0 < row["probability"] < 1
+    ]
+    return {**market, "top_outcomes": rows, "outcomes": rows}
+
+
 def _market_matches_query(
     market: Mapping[str, Any],
     query: Mapping[str, Any],
@@ -3865,10 +3940,14 @@ async def _load_snapshot_from_db(
         and sec["atom_query"].get("kind") == "events"
         and sec["atom_query"].get("sport_key")
     }
-    if sport_keys:
-        horizon = now_dt + timedelta(days=9)
-        recent_floor = now_dt - timedelta(hours=6)
-        stmt = (
+    schedule_groups = {
+        _SCHEDULE_GROUPS[q["schedule_group"]]
+        for sec in sections_cfg if isinstance(sec, Mapping)
+        for q in (sec.get("atom_query") or {},)
+        if q.get("kind") == "events" and q.get("schedule_group") in _SCHEDULE_GROUPS
+    }
+    if sport_keys or schedule_groups:
+        event_query = (
             select(Event)
             .join(Sport, Event.sport_id == Sport.id)
             .options(
@@ -3876,18 +3955,25 @@ async def _load_snapshot_from_db(
                 joinedload(Event.home_team),
                 joinedload(Event.away_team),
             )
-            .where(
-                Sport.key.in_(sorted(sport_keys)),
-                Event.commence_time >= recent_floor,
-                Event.commence_time <= horizon,
-            )
-            .order_by(Event.commence_time.asc())
-            .limit(40)
         )
+        rows_by_id = {}
+        if sport_keys:
+            window_query = event_query.where(
+                Sport.key.in_(sorted(sport_keys)),
+                Event.commence_time >= now_dt - timedelta(hours=6),
+                Event.commence_time <= now_dt + timedelta(days=9),
+            ).order_by(Event.commence_time.asc()).limit(40)
+            rows_by_id.update((ev.id, ev) for ev in (await db.execute(window_query)).scalars().all())
+        for sport_key, fixture_keys in sorted(schedule_groups):
+            fixture_query = event_query.where(
+                Sport.key == sport_key, Event.espn_id.in_(fixture_keys)
+            ).order_by(Event.commence_time.asc())
+            rows_by_id.update((ev.id, ev) for ev in (await db.execute(fixture_query)).scalars().all())
+
         from app.utils.draw_priced_winner import sport_prices_a_draw
         from app.utils.settled_hero import is_finished_status, settled_current_chance
 
-        rows = (await db.execute(stmt)).scalars().all()
+        rows = rows_by_id.values()
         for ev in rows:
             # Slice 6 Item 2b: use resolve_hero (same authority as GET /api/events/{id})
             hero = resolve_hero(ev)
@@ -3958,6 +4044,7 @@ async def _load_snapshot_from_db(
             hero_obs = newest_source_reading_time(ev)
             ev_dict: dict[str, Any] = {
                 "id": ev.id,
+                **({"espn_id": ev.espn_id} if schedule_groups else {}),
                 "sport": sport_key_val,
                 "sport_name": sport_name_val,
                 "home_team": home_team_str,
@@ -5825,7 +5912,22 @@ async def produce_container_machinery(
             band_lo = float(band[0]) if isinstance(band, Sequence) and len(band) == 2 else 0.0
             band_hi = float(band[1]) if isinstance(band, Sequence) and len(band) == 2 else 1.0
             ev_items: list[dict[str, Any]] = []
-            for raw_ev in all_events:
+            section_events = all_events
+            schedule_group = aq.get("schedule_group")
+            if schedule_group is not None:
+                if schedule_group not in _SCHEDULE_GROUPS:
+                    return RoundupRefusal((("container_machinery", f"unknown_schedule:{sec_key}"),))
+                sport_req, fixture_keys = _SCHEDULE_GROUPS[schedule_group]
+                section_events = [
+                    ev for ev in all_events
+                    if ev.get("sport") == sport_req and str(ev.get("espn_id")) in fixture_keys
+                ]
+                keys = [str(ev["espn_id"]) for ev in section_events]
+                if sorted(keys) != sorted(fixture_keys) or not all(
+                    _dated_game_is_ready(ev, now_dt) for ev in section_events
+                ):
+                    return RoundupRefusal((("container_machinery", f"incomplete_schedule:{sec_key}"),))
+            for raw_ev in section_events:
                 if sport_req and str(raw_ev.get("sport") or "").lower() != sport_req:
                     continue
                 ev_status = str(raw_ev.get("status") or "").strip().lower()
@@ -5937,6 +6039,8 @@ async def produce_container_machinery(
                     )
                 ev_items = repaired_ev
             eff_min_ev = min(2, min_items) if repaired_ev_hit is not None else min_items
+            if schedule_group is not None and len(ev_items) != len(section_events):
+                return RoundupRefusal((("container_machinery", f"incomplete_game_rows:{sec_key}"),))
             if len(ev_items) < eff_min_ev:
                 return RoundupRefusal((("container_machinery", f"too_few_events:{sec_key}"),))
             # Games-in-play dynamic heading rule (Fable 2026-11-18):
@@ -6231,6 +6335,8 @@ async def produce_container_machinery(
                 )
                 if spec is not None:
                     grouped_specs[spec.award_key] = spec
+                    if rule.get("require_fresh_members"):
+                        m = _dated_award_rows(m, aq, now_dt)
                     if _market_matches_query(m, aq, now_dt=now_dt):
                         grouped_valid.setdefault(spec.award_key, []).append(m)
                     else:
@@ -6248,6 +6354,16 @@ async def produce_container_machinery(
                     preferred_ids=preferred_fun_ids,
                 )
                 if blended is not None:
+                    available = {
+                        row.get("name")
+                        for row in blended.get("top_outcomes", blended.get("outcomes")) or ()
+                        if isinstance(row, Mapping) and row.get("probability") is not None
+                    }
+                    if (
+                        len(available) < int(aq.get("min_priced_outcomes", 0))
+                        or not set(aq.get("required_outcomes") or ()).issubset(available)
+                    ):
+                        return RoundupRefusal((("container_machinery", f"incomplete_award_field:{sec_key}"),))
                     blended_awards_markets.append(blended)
             raw_section_markets = [*blended_awards_markets, *passthrough_markets]
         else:
@@ -6330,6 +6446,8 @@ async def produce_container_machinery(
             allow_three_way_duel=sec_allow_3way_duel,
             include_all_division_teams=include_all_div,
         )
+        if aq.get("independent_outcomes") and len(matched) == 1:
+            form_id = "contender_spotlight"
         if form_id == "duel_bar" and sec_allow_3way_duel:
             for it in matched:
                 for out_item in it.get("outcomes") or ():

@@ -11,6 +11,12 @@ import {
 
 export const MAX_RATING_RETRY_ATTEMPTS = 3;
 
+export const CARD_RATING_QUEUE_CHANGED = "guess-rating-queue-changed";
+
+export function pendingCardRatingCount(day: string): number {
+  return readQueue(day).length;
+}
+
 const RETRY_QUEUE_STORAGE_KEY = "bainluck_guess_rating_retry_v1";
 const DROPPED_COUNT_STORAGE_KEY = "bainluck_guess_rating_dropped_v1";
 const DROPPED_REPORTED_STORAGE_KEY = "bainluck_guess_rating_dropped_reported_v1";
@@ -77,6 +83,7 @@ function writeQueue(items: FailedCardRatingItem[]): void {
     } else {
       window.localStorage.setItem(RETRY_QUEUE_STORAGE_KEY, JSON.stringify(items));
     }
+    window.dispatchEvent(new Event(CARD_RATING_QUEUE_CHANGED));
   } catch {
     // Ignore private-browsing storage errors cleanly.
   }
@@ -102,6 +109,7 @@ function incrementDroppedCount(day: string, delta: number): number {
   try {
     if (typeof window !== "undefined" && window.localStorage) {
       window.localStorage.setItem(DROPPED_COUNT_STORAGE_KEY, JSON.stringify({ day, count: next }));
+      window.dispatchEvent(new Event(CARD_RATING_QUEUE_CHANGED));
     }
   } catch {
     // Ignore private-browsing storage errors cleanly.
@@ -148,7 +156,11 @@ export function getUnsavedCardRatingDropCount(day: string): number {
 }
 
 export function clearFailedCardRating(day: string, cardId: string, target: CardRatingTarget): void {
-  const items = readQueue(day).filter((item) => !(item.cardId === cardId && item.target === target));
+  const items = readQueue(day).filter((item) => {
+    if (item.cardId !== cardId || item.target !== target) return true;
+    // A plain down-vote receipt cannot acknowledge a reason that arrived later.
+    return Boolean(item.reason && loadCardDownReason(day, cardId) !== item.reason);
+  });
   writeQueue(items);
 }
 
@@ -159,7 +171,14 @@ export function enqueueFailedCardRating(rating: {
   vote: CardRatingVote;
   reason?: CardDownReason;
 }): void {
-  const existing = readQueue(rating.day).filter(
+  const queue = readQueue(rating.day);
+  if (
+    !rating.reason &&
+    queue.some((item) => item.cardId === rating.cardId && item.target === rating.target && item.reason)
+  ) {
+    return;
+  }
+  const existing = queue.filter(
     (item) => !(item.cardId === rating.cardId && item.target === rating.target),
   );
   existing.push({
@@ -219,7 +238,19 @@ export function flushPendingCardRatings(day: string): Promise<void> {
       }
     }
 
-    writeQueue(remaining);
+    // A different card (or a down-reason for this one) may have arrived during the POST.
+    // Reconcile only the exact items this flush attempted.
+    const current = readQueue(day);
+    const next = current.flatMap((item) => {
+      const matches = (other: FailedCardRatingItem) =>
+        other.cardId === item.cardId &&
+        other.target === item.target &&
+        other.vote === item.vote &&
+        other.reason === item.reason;
+      if (!queue.some(matches)) return [item];
+      return remaining.filter(matches);
+    });
+    writeQueue(next);
     if (droppedThisPass > 0) {
       const totalDropped = incrementDroppedCount(day, droppedThisPass);
       const message = `[guess] card rating never saved (dropped=${totalDropped}, day=${day})`;

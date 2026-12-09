@@ -848,6 +848,30 @@ class AwardsEditionListingSpec:
 
 AWARDS_EDITION_LISTINGS: tuple[AwardsEditionListingSpec, ...] = (
     AwardsEditionListingSpec(
+        ceremony="nba-cup", edition=2026, award_key="cup-mvp", role="mvp",
+        label="Cup MVP", providers=(("polymarket", "1308956"),),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="nba-cup", edition=2026, award_key="cup-team", role="team",
+        label="All-Tournament Team", providers=(("kalshi", "KXNBACUP1STTEAM-26"),),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="heisman", edition=2026, award_key="winner", role="lead",
+        label="Heisman finalists", providers=(("kalshi", "KXHEISMAN-27"),),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="heisman", edition=2026, award_key="conference", role="conference",
+        label="Winner’s conference", providers=(("polymarket", "801462"),),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="heisman", edition=2026, award_key="class", role="class",
+        label="Winner’s year in school", providers=(("kalshi", "KXHEISMANSPECIAL-26CLASS"), ("polymarket", "796722")),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="heisman", edition=2026, award_key="unanimous", role="vote",
+        label="Every first-place vote", providers=(("kalshi", "KXHEISMANSPECIAL-26UNANIMOUS"),),
+    ),
+    AwardsEditionListingSpec(
         ceremony="game-awards",
         edition=2026,
         award_key="game-of-the-year",

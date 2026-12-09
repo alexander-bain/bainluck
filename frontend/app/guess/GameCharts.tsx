@@ -23,6 +23,10 @@ interface LineChartProps {
   yLabel: (value: number) => string;
   /** How many cards are in a step. A thin line is drawn where each step ends. */
   roundAt: number;
+  /** Optional x-axis tick indices (defaults to start, step boundaries, and last card). */
+  xTicks?: number[];
+  /** Optional formatter for each x-axis tick index. */
+  xLabel?: (index: number) => string;
 }
 
 const W = 340;
@@ -35,7 +39,7 @@ const TOP = 14;
 const BOTTOM = 166;
 const INLINE_LABEL_MAX_CHARS = 11;
 
-export function LineChart({ title, note, series, yMax, yLabel, roundAt }: LineChartProps) {
+export function LineChart({ title, note, series, yMax, yLabel, roundAt, xTicks, xLabel }: LineChartProps) {
   const hasLongName = series.some((s) => s.name.length > INLINE_LABEL_MAX_CHARS);
   const right = hasLongName ? EXPANDED_RIGHT : INLINE_RIGHT;
   const steps = Math.max(1, ...series.map((s) => s.values.length - 1));
@@ -74,11 +78,11 @@ export function LineChart({ title, note, series, yMax, yLabel, roundAt }: LineCh
           </g>
         ))}
         <g className="text-text-secondary">
-          {[0, ...stepEnds, steps]
-            .filter((v, i, all) => v <= steps && all.indexOf(v) === i)
+          {(xTicks ?? [0, ...stepEnds, steps])
+            .filter((v, i, all) => v >= 0 && v <= steps && all.indexOf(v) === i)
             .map((card) => (
               <text key={card} x={x(card)} y={H - 8} textAnchor="middle" fontSize={9} fill="currentColor">
-                {card === 0 ? "start" : `card ${card}`}
+                {xLabel ? xLabel(card) : card === 0 ? "start" : `card ${card}`}
               </text>
             ))}
           {stepEnds.map((v) => (

@@ -242,7 +242,8 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-setup-default-390.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Who is playing?", "Deal ten cards"]
+            expectedWords: ["Who is playing?", "Deal ten cards"],
+            forbiddenWords: ["stay on this device"]
         )
 
         // 2) Guess phase on Card 4 with Standings (Drawing 4 parity) — default + AX5
@@ -275,7 +276,12 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-guess-default-390.png",
             dynamicType: .large,
             height: 1020,
-            expectedWords: ["Card 4 of 10", "Maya", "Devon", "Pure Luck", "Show the world"]
+            expectedWords: ["Card 4 of 10", "Maya", "Devon", "Pure Luck", "Show the world", "+1"],
+            forbiddenWords: ["stay on this device"],
+            expectedAccessibilityLabelCounts: [
+                "Down 1": 2,
+                "Up 1": 2,
+            ]
         )
         try renderAndVerify(
             view: ShowdownView14973(viewModel: guessVM),
@@ -295,22 +301,25 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-reveal-default-390.png",
             dynamicType: .large,
             height: 980,
-            expectedWords: ["Next card", "AFTER CARD 4", "AVERAGE MISS"]
+            expectedWords: ["Next card", "AFTER CARD 4", "CARDS", "CHANCE"]
         )
         try renderAndVerify(
             view: ShowdownStandingsBoardView14973(
                 title: ShowdownCopy14973.standingsAfterRevealTitle(cardNumber: 4),
-                rows: guessVM.standingsRows,
+                rows: guessVM.cardStandings,
                 said: guessVM.saidGuessesBySeat,
                 cardsRemain: true,
+                showSecond: guessVM.showSecondChanceColumn,
                 displayedChance: { guessVM.displayedChance(forSeat: $0) },
-                chanceDelta: { guessVM.chanceDelta(forSeat: $0) }
+                chanceDelta: { guessVM.chanceDelta(forSeat: $0) },
+                displayedSecondChance: { guessVM.displayedSecondChance(forSeat: $0) },
+                secondChanceDelta: { guessVM.secondChanceDelta(forSeat: $0) }
             )
             .padding(16),
             fileName: "showdown-board-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 1700,
-            expectedWords: ["AFTER CARD 4", "Maya", "Average miss:", "Chance to win:", "Pure Luck", "down 32"]
+            height: 2200,
+            expectedWords: ["AFTER CARD 4", "Maya", "Cards:", "Chance 1st:", "Chance 2nd:", "Pure Luck"]
         )
 
         // 4) Final phase
@@ -336,10 +345,27 @@ final class Showdown14973Tests: XCTestCase {
                 "Devon",
                 "Pure Luck",
                 "card 1",
-                "card 5",
-                "card 10",
-            ]
+            ],
+            forbiddenWords: ["stay on this device"]
         )
+        if let chartModel = guessVM.endChartModel {
+            try renderAndVerify(
+                view: ShowdownWinChanceChart15315(model: chartModel).padding(16),
+                fileName: "showdown-end-chart-default-390.png",
+                dynamicType: .large,
+                height: 360,
+                expectedWords: [
+                    "Chance of winning, card by card",
+                    "Our estimate after each card",
+                    "Maya",
+                    "Devon",
+                    "Pure Luck",
+                    "card 1",
+                    "card 5",
+                    "card 10",
+                ]
+            )
+        }
     }
 
     func testStep5EndChartBuildsTenPointsPerSeatAndHidesBeforeFinal() throws {
@@ -372,7 +398,7 @@ final class Showdown14973Tests: XCTestCase {
         let chart = try XCTUnwrap(vm.endChartModel)
         XCTAssertEqual(chart.cardCount, ShowdownRules14919.cardsPerRound)
         XCTAssertEqual(chart.series.count, 3)
-        XCTAssertEqual(chart.series.first?.name, "Maya")
+        XCTAssertEqual(chart.series.map(\.seatIndex), vm.cardStandings.map(\.seat))
 
         let expectedSnapshots = Array(vm.history.dropFirst())
         XCTAssertEqual(expectedSnapshots.count, ShowdownRules14919.cardsPerRound)
@@ -384,6 +410,50 @@ final class Showdown14973Tests: XCTestCase {
                 XCTAssertEqual(point.value, expectedSnapshots[idx][series.seatIndex], accuracy: 1e-9)
             }
         }
+
+        // Order follows cardStandings (Decision 743: A final standings), even when
+        // the winner on cards has a higher total miss than second place.
+        let syntheticSeats = [
+            ShowdownSeat14919(name: "Eli", misses: [5, 5, 5, 2], isLuck: false),
+            ShowdownSeat14919(name: "Tessa", misses: [1, 1, 1, 45], isLuck: false),
+            ShowdownSeat14919(name: ShowdownRules14919.pureLuck, misses: [20, 20, 20, 20], isLuck: true),
+        ]
+        let orderedChart = try XCTUnwrap(
+            ShowdownWinChanceChartModel15315.build(
+                seats: syntheticSeats,
+                history: [[33, 34, 33], [10, 80, 10]]
+            )
+        )
+        XCTAssertEqual(orderedChart.series.map(\.name), ["Tessa", "Eli", ShowdownRules14919.pureLuck])
+    }
+
+    func testStep2MinusOneAndPlusOneClampingAndBounds() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let vm = ShowdownViewModel14973(
+            randomSource: fixedRNG(),
+            winChanceRounds: 100,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeBank(count: 14)
+        )
+        vm.updateTypedName(at: 0, value: "Maya")
+        vm.updateTypedName(at: 1, value: "Devon")
+        vm.startRound()
+
+        vm.setGuess(42, forSeat: 0)
+        vm.setGuess(vm.guessValue(forSeat: 0) + 1, forSeat: 0)
+        XCTAssertEqual(vm.guessValue(forSeat: 0), 43)
+        vm.setGuess(vm.guessValue(forSeat: 0) - 1, forSeat: 0)
+        XCTAssertEqual(vm.guessValue(forSeat: 0), 42)
+
+        vm.setGuess(1, forSeat: 0)
+        vm.setGuess(vm.guessValue(forSeat: 0) - 1, forSeat: 0)
+        XCTAssertEqual(vm.guessValue(forSeat: 0), 1)
+
+        vm.setGuess(99, forSeat: 0)
+        vm.setGuess(vm.guessValue(forSeat: 0) + 1, forSeat: 0)
+        XCTAssertEqual(vm.guessValue(forSeat: 0), 99)
     }
 
     private func renderOutDir() -> URL? {
@@ -400,8 +470,11 @@ final class Showdown14973Tests: XCTestCase {
         fileName: String,
         dynamicType: DynamicTypeSize,
         height: CGFloat,
-        expectedWords: [String]
+        expectedWords: [String],
+        forbiddenWords: [String] = [],
+        expectedAccessibilityLabelCounts: [String: Int] = [:]
     ) throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let width: CGFloat = 390
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let wrapped = NavigationStack {
@@ -464,6 +537,19 @@ final class Showdown14973Tests: XCTestCase {
                 joined.localizedCaseInsensitiveContains(phrase),
                 "Missing '\(phrase)' in \(fileName) OCR: \(joined)"
             )
+        }
+        for bad in forbiddenWords {
+            XCTAssertFalse(
+                joined.localizedCaseInsensitiveContains(bad),
+                "Unexpected '\(bad)' in \(fileName) OCR: \(joined)"
+            )
+        }
+        if !expectedAccessibilityLabelCounts.isEmpty {
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            for (label, expectedCount) in expectedAccessibilityLabelCounts {
+                let actual = strings.filter { $0 == label }.count
+                XCTAssertEqual(actual, expectedCount, "Expected \(expectedCount) '\(label)' accessibility nodes in \(fileName), got \(actual): \(strings)")
+            }
         }
     }
     #endif

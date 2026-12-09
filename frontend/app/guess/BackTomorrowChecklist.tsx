@@ -82,12 +82,27 @@ export function saveChecklistDone(packId: string, patch: ChecklistDoneState): Ch
   return next;
 }
 
+export function ManualChallengeLink({ url }: { url: string }) {
+  return (
+    <label className="mt-2 block text-sm font-semibold text-text-primary">
+      Select and copy the game link
+      <input
+        readOnly
+        value={url}
+        onFocus={(event) => event.currentTarget.select()}
+        className="mt-1 block w-full rounded-xl border border-surface-border p-2"
+      />
+    </label>
+  );
+}
+
 export type ReminderEmailStatus = "unknown" | "off" | "saving" | "on";
 
 /** Call 247 / Decision 728 checklist opened in place after a "Yes" to "Back tomorrow?". */
 export function BackTomorrowChecklist({
   isAuthenticated,
   challengeDone,
+  manualLink,
   challengeCopied = false,
   getAppDone = false,
   showGetAppRow = SHOW_WEBSITE_GET_APP_ROW,
@@ -104,6 +119,7 @@ export function BackTomorrowChecklist({
 }: {
   isAuthenticated: boolean;
   challengeDone: boolean;
+  manualLink?: string;
   challengeCopied?: boolean;
   getAppDone?: boolean;
   showGetAppRow?: boolean;
@@ -206,6 +222,7 @@ export function BackTomorrowChecklist({
                 </span>
               ) : null}
             </div>
+            {row.id === "challenge" && !row.done && manualLink && <ManualChallengeLink url={manualLink} />}
             {row.id === "sign-in" && showDailyEmailReminder && (
               <div
                 className="border-t border-surface-border pt-2.5 space-y-2"
@@ -300,11 +317,16 @@ export function SoloBoardInviteCard({
   onSendChallenge,
   challengeCopied = false,
   checklistOpen = false,
+  ownScore = false,
 }: {
   onSendChallenge?: () => void;
   challengeCopied?: boolean;
   checklistOpen?: boolean;
+  ownScore?: boolean;
 }) {
+  if (!onSendChallenge && !checklistOpen) {
+    return <p className="text-sm text-text-secondary">One score on the board.</p>;
+  }
   if (checklistOpen) {
     return (
       <div
@@ -312,7 +334,7 @@ export function SoloBoardInviteCard({
         data-testid="solo-board-plain-note"
       >
         <p className="text-sm font-medium leading-snug text-text-primary">
-          You&apos;re the first score on today&apos;s board.
+          {ownScore ? "You're the first score on today's board." : "One score on the board."}
         </p>
       </div>
     );
