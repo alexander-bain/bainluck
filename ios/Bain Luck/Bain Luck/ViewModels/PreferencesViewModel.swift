@@ -66,6 +66,10 @@ final class PreferencesViewModel: ObservableObject {
         prefs?.favorites.filter { $0.relationType == "rival" } ?? []
     }
 
+    var uniqueTeamCount: Int {
+        Set((followTeams + localTeams + almaMaterTeams + rivalTeams).map(\.teamId)).count
+    }
+
     var hasAnyTeams: Bool {
         prefs?.favorites.isEmpty == false
     }

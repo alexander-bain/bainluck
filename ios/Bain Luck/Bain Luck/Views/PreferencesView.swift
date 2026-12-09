@@ -451,9 +451,12 @@ struct PreferencesView: View {
             HStack(spacing: 20) {
                 statBadge(
                     icon: "heart.fill",
-                    value: "\(viewModel.followTeams.count + viewModel.localTeams.count + viewModel.almaMaterTeams.count + viewModel.rivalTeams.count)",
+                    value: "\(viewModel.uniqueTeamCount)",
                     label: "Teams"
                 )
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(viewModel.uniqueTeamCount) Teams")
+                .accessibilityIdentifier("preferences.teamsBadge")
                 statBadge(
                     icon: "sparkles",
                     value: "\(viewModel.sportAffinities.filter { $0.value > 0 }.count)",
@@ -532,7 +535,7 @@ struct PreferencesView: View {
             sectionHeader(
                 emoji: "\u{1F3C6}", // trophy
                 title: "Your Teams",
-                count: viewModel.followTeams.count + viewModel.localTeams.count + viewModel.almaMaterTeams.count + viewModel.rivalTeams.count
+                count: viewModel.uniqueTeamCount
             )
 
             if !viewModel.hasAnyTeams {
