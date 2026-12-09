@@ -17,6 +17,7 @@ code-enforced checks:
 
 from __future__ import annotations
 
+import calendar
 import copy
 import hashlib
 import json
@@ -1465,7 +1466,94 @@ _FACTUAL_STOP_WORDS: frozenset[str] = frozenset(
         "thinks",
         "one",
         "just",
+        "could",
+        "might",
+        "may",
+        "can",
+        "would",
+        "should",
+        "whether",
+        "decided",
+        "either",
+        "way",
+        "still",
+        "yet",
+        "very",
+        "too",
+        "bit",
+        "really",
+        "likely",
+        "unlikely",
+        "possible",
+        "chances",
+        "chance",
+        "while",
+        "where",
+        "when",
+        "both",
+        "each",
+        "more",
+        "most",
+        "than",
+        "also",
+        "about",
     }
+)
+_NON_ENTITY_TITLE_WORDS: frozenset[str] = frozenset(
+    {
+        *_FACTUAL_STOP_WORDS,
+        *[m.lower() for m in calendar.month_name if m],
+        "will",
+        "yes",
+        "no",
+        "pro",
+        "football",
+        "basketball",
+        "hockey",
+        "baseball",
+        "cup",
+        "open",
+        "mvp",
+        "champion",
+        "champions",
+        "winner",
+        "winners",
+        "east",
+        "west",
+        "north",
+        "south",
+        "finals",
+        "season",
+        "seasons",
+        "week",
+        "month",
+        "year",
+        "years",
+        "trophy",
+        "award",
+        "title",
+        "conference",
+        "division",
+        "league",
+        "eastern",
+        "western",
+        "northern",
+        "southern",
+        "nba",
+        "nfl",
+        "nhl",
+        "mlb",
+    }
+)
+_PRESENT_FACT_CLAIM_RE = re.compile(
+    r"\b(?:is|are|was|were|has|have|had|became|remains|serves|plays|coaches|leads|holds|owns|runs)\s+"
+    r"(?:a|an|the|in|on|at|for|with|currently|now|still|free|former|current)\b",
+    re.IGNORECASE,
+)
+_ROAST_FACT_CLAIM_RE = re.compile(
+    r"\b(?:is|are|was|were)\s+(?:a|an|the)?\s*"
+    r"(?:free\s+agent|former|defending|reigning|all-star|mvp|champion|rookie|veteran|coach|manager|captain|founder|ceo|director|owner|president|senator|governor|mayor)\b",
+    re.IGNORECASE,
 )
 _FACTUAL_CLAIM_PREDICATE_RE = re.compile(
     r"\b(?:"
@@ -1500,15 +1588,53 @@ def _extract_fact_text_entries(raw: Any) -> list[str]:
     return out
 
 
+def _card_entity_tokens(
+    template: Mapping[str, Any],
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> set[str]:
+    """Extract proper-name entity tokens from the card's prompt, short line, and market names/outcomes."""
+    raw_tokens: set[str] = set()
+    for key in _card_subject_keys(template, market_details):
+        for tok in re.findall(r"[A-Za-z]+", key):
+            low = tok.casefold()
+            if len(low) >= 3 and low not in _NON_ENTITY_TITLE_WORDS:
+                raw_tokens.add(low)
+
+    texts: list[str] = [
+        str(template.get("prompt") or ""),
+        str(template.get("short") or ""),
+    ]
+    for mid in _referenced_market_ids(template):
+        detail = market_details.get(mid)
+        if not isinstance(detail, Mapping):
+            continue
+        if detail.get("name"):
+            texts.append(str(detail["name"]))
+        for out in detail.get("outcomes") or ():
+            if isinstance(out, Mapping) and out.get("name"):
+                oname = str(out["name"]).strip()
+                if oname.casefold() not in _YES_NO_OUTCOMES:
+                    texts.append(oname)
+
+    for txt in texts:
+        for phrase in re.findall(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b", txt):
+            for tok in re.findall(r"[A-Za-z]+", phrase):
+                low = tok.casefold()
+                if len(low) >= 3 and low not in _NON_ENTITY_TITLE_WORDS:
+                    raw_tokens.add(low)
+    return _fold_plural_variants(raw_tokens)
+
+
 def _card_supplied_fact_corpus(
     template: Mapping[str, Any],
     market_details: Mapping[int, Mapping[str, Any]],
-) -> tuple[set[str], set[int], set[int], set[str]]:
-    """Collect grounded tokens, years, months, and numbers from supplied market facts."""
+) -> tuple[set[str], set[int], set[int], set[str], set[str]]:
+    """Collect grounded tokens, years, months, numbers, and entity tokens from supplied market facts."""
     text_blobs: list[str] = []
     supported_years: set[int] = set()
     supported_months: set[int] = set()
     supported_numbers: set[str] = set()
+    supported_month_days: set[tuple[int, int]] = set()
 
     for mid in _referenced_market_ids(template):
         detail = market_details.get(mid)
@@ -1535,13 +1661,15 @@ def _card_supplied_fact_corpus(
             if isinstance(out, Mapping) and out.get("name"):
                 oname = str(out["name"])
                 text_blobs.append(oname)
-                m, y, _, _ = _market_supported_dates(detail, outcome_name=oname)
+                m, y, md, _ = _market_supported_dates(detail, outcome_name=oname)
                 supported_months.update(m)
                 supported_years.update(y)
+                supported_month_days.update(md)
 
-        m, y, _, _ = _market_supported_dates(detail, outcome_name="")
+        m, y, md, _ = _market_supported_dates(detail, outcome_name="")
         supported_months.update(m)
         supported_years.update(y)
+        supported_month_days.update(md)
 
     combined = " ".join(text_blobs)
     months_from_text, years_from_text = _extract_mentioned_months_and_years(combined)
@@ -1549,13 +1677,19 @@ def _card_supplied_fact_corpus(
     supported_years.update(years_from_text)
     for y in supported_years:
         supported_numbers.add(str(y))
+    for _, day in supported_month_days:
+        supported_numbers.add(str(day))
     for num in _STANDALONE_NUMBER_RE.findall(combined):
         supported_numbers.add(num.replace(",", ""))
 
     corpus_tokens = _fold_plural_variants(
         {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", combined)}
     )
-    return corpus_tokens, supported_years, supported_months, supported_numbers
+    for m in supported_months:
+        if 1 <= m <= 12:
+            corpus_tokens.add(calendar.month_name[m].lower())
+    entity_tokens = _card_entity_tokens(template, market_details)
+    return corpus_tokens, supported_years, supported_months, supported_numbers, entity_tokens
 
 
 def _strip_roast_placeholders(text: str) -> str:
@@ -1565,7 +1699,12 @@ def _strip_roast_placeholders(text: str) -> str:
     return " ".join(cleaned.split())
 
 
-def _clause_states_external_fact(clause: str, *, is_roast: bool = False) -> bool:
+def _clause_states_external_fact(
+    clause: str,
+    *,
+    entity_tokens: Optional[set[str]] = None,
+    is_roast: bool = False,
+) -> bool:
     src = _strip_roast_placeholders(clause) if is_roast else str(clause or "").strip()
     if not src:
         return False
@@ -1575,18 +1714,38 @@ def _clause_states_external_fact(clause: str, *, is_roast: bool = False) -> bool
         return True
     if _FACTUAL_CLAIM_PREDICATE_RE.search(src):
         return True
+    if is_roast:
+        if _ROAST_FACT_CLAIM_RE.search(src):
+            return True
+    elif _PRESENT_FACT_CLAIM_RE.search(src):
+        return True
+    if not is_roast:
+        if entity_tokens:
+            clause_tokens = _fold_plural_variants(
+                {tok.casefold() for tok in re.findall(r"[A-Za-z]+", src)}
+            )
+            if clause_tokens & entity_tokens:
+                return True
+        elif re.search(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b", src):
+            return True
     return False
 
 
 def _is_factual_clause_grounded(
     clause: str,
     *,
-    corpus: tuple[set[str], set[int], set[int], set[str]],
+    corpus: tuple[Any, ...],
     is_roast: bool = False,
 ) -> bool:
-    if not _clause_states_external_fact(clause, is_roast=is_roast):
+    if len(corpus) >= 5:
+        corpus_tokens, supported_years, supported_months, supported_numbers, entity_tokens = corpus[:5]
+    else:
+        corpus_tokens, supported_years, supported_months, supported_numbers = corpus[:4]
+        entity_tokens = set()
+    if not _clause_states_external_fact(
+        clause, entity_tokens=entity_tokens, is_roast=is_roast
+    ):
         return True
-    corpus_tokens, supported_years, supported_months, supported_numbers = corpus
     src = _strip_roast_placeholders(clause) if is_roast else str(clause or "").strip()
 
     mentioned_months, mentioned_years = _extract_mentioned_months_and_years(src)
@@ -1601,19 +1760,16 @@ def _is_factual_clause_grounded(
     if mentioned_numbers and not mentioned_numbers.issubset(supported_numbers):
         return False
 
-    content_tokens: list[str] = []
+    claim_tokens: list[str] = []
     for tok in re.findall(r"[A-Za-z]+", src):
         low = tok.casefold()
-        if low in _FACTUAL_STOP_WORDS or len(low) < 3:
+        if low in _FACTUAL_STOP_WORDS or low in entity_tokens or len(low) < 3:
             continue
-        content_tokens.append(low)
-    if not content_tokens:
-        return bool(mentioned_years or mentioned_numbers)
+        claim_tokens.append(low)
+    if not claim_tokens:
+        return True
 
-    matched = sum(
-        1 for tok in content_tokens if _fold_plural_variants({tok}) & corpus_tokens
-    )
-    return (matched / len(content_tokens)) >= 0.6
+    return all(_fold_plural_variants({tok}) & corpus_tokens for tok in claim_tokens)
 
 
 def _check_ancillary_fact_grounding(
@@ -1645,23 +1801,35 @@ def _check_ancillary_fact_grounding(
     return None
 
 
+def _fallback_decided_by_context(
+    template: Mapping[str, Any],
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> Optional[str]:
+    """Build a plain date-based context line from supplied resolution dates, or return None."""
+    end_dates: list[date] = []
+    for mid in _referenced_market_ids(template):
+        detail = market_details.get(mid)
+        if not isinstance(detail, Mapping):
+            return None
+        end_d = _market_end_date(detail)
+        if end_d is None:
+            return None
+        end_dates.append(end_d)
+    if not end_dates or len(set(end_dates)) != 1:
+        return None
+    end_d = end_dates[0]
+    return f"Decided by {calendar.month_name[end_d.month]} {end_d.day}, {end_d.year}."
+
+
 def ground_ancillary_copy(
     template: Mapping[str, Any],
     *,
     market_details: Mapping[int, Mapping[str, Any]],
-) -> dict[str, Any]:
-    """Return a copy where ungrounded context/roast factual claims fall back to neutral/nonfactual copy."""
+) -> Optional[dict[str, Any]]:
+    """Return a copy where ungrounded context falls back to supplied date (or None if unavailable) and ungrounded roasts use nonfactual copy."""
     updated = dict(template)
     corpus = _card_supplied_fact_corpus(updated, market_details)
     kind = str(updated.get("kind") or "").strip()
-
-    neutral_context_by_kind = {
-        "versus": "This card compares the listed market outcomes.",
-        "leader": "This card tracks the listed contenders in this market.",
-    }
-    neutral_context = neutral_context_by_kind.get(
-        kind, "This card resolves on the listed market outcome."
-    )
 
     context_raw = str(updated.get("context") or "").strip()
     if context_raw and any(
@@ -1669,7 +1837,10 @@ def ground_ancillary_copy(
         and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
         for clause in re.split(r"(?<=[.!?])\s+|\n+", context_raw)
     ):
-        updated["context"] = neutral_context
+        fallback_context = _fallback_decided_by_context(updated, market_details)
+        if fallback_context is None:
+            return None
+        updated["context"] = fallback_context
 
     sub_raw = str(updated.get("sub") or "").strip()
     if sub_raw and any(
@@ -4187,24 +4358,25 @@ async def write_guess_daily_day(
                 sanitized_card = ground_ancillary_copy(
                     card, market_details=market_details
                 )
-                claim_fp = card_claim_fingerprint(sanitized_card)
-                tmpl_fp = template_content_fingerprint(sanitized_card)
-                sanitized_card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
-                reasons = []
-                passed = validate_written_card(
-                    sanitized_card,
-                    expected_step=step_key,
-                    market_details=market_details,
-                    reference_time=reference_time,
-                    day_seed=target_day.isoformat(),
-                    played_fps=batch_seen_fps,
-                    allowed_candidate_outcomes=allowed_candidate_outcomes,
-                    used_market_ids=batch_seen_market_ids,
-                    used_subject_keys=batch_seen_subjects,
-                    reasons_out=reasons,
-                )
-                if passed:
-                    card = sanitized_card
+                if sanitized_card is not None:
+                    claim_fp = card_claim_fingerprint(sanitized_card)
+                    tmpl_fp = template_content_fingerprint(sanitized_card)
+                    sanitized_card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
+                    reasons = []
+                    passed = validate_written_card(
+                        sanitized_card,
+                        expected_step=step_key,
+                        market_details=market_details,
+                        reference_time=reference_time,
+                        day_seed=target_day.isoformat(),
+                        played_fps=batch_seen_fps,
+                        allowed_candidate_outcomes=allowed_candidate_outcomes,
+                        used_market_ids=batch_seen_market_ids,
+                        used_subject_keys=batch_seen_subjects,
+                        reasons_out=reasons,
+                    )
+                    if passed:
+                        card = sanitized_card
             if passed:
                 batch_seen_fps.add(claim_fp)
                 batch_seen_fps.add(tmpl_fp)

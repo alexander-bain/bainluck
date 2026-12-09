@@ -1679,12 +1679,18 @@ async def test_hand_written_day_completes_through_real_evening_task_with_recordi
     details[930001] = _detail_for(930001, [("Yes", 0.66), ("No", 0.34)], stamp=stamp, name="Will Boston Celtics win the NBA championship?")
     details[930002] = _detail_for(930002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Edmonton Oilers win the Stanley Cup championship?")
     details[930003] = _detail_for(930003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Will Kansas City win the Super Bowl championship?")
+    details[930003]["description"] = "Kansas City enters playoffs."
     details[930004] = _detail_for(930004, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune win Best Sound at the 2025 Oscars?")
+    details[930004]["description"] = "Sound branch members vote on nominees and winners."
     details[930005] = _detail_for(930005, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Severance win Best Drama at the 2025 Emmys?")
+    details[930005]["description"] = "Television Academy voters cast drama ballots in August."
     details[930006] = _detail_for(930006, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Wicked pass box office milestone?")
+    details[930006]["description"] = "Wicked plays theaters worldwide."
     details[930007] = _detail_for(930007, [("Yes", 0.64), ("No", 0.36)], stamp=stamp, name="Will Starship finish orbital test?")
     details[930008] = _detail_for(930008, [("Yes", 0.62), ("No", 0.38)], stamp=stamp, name="Will Portland finish above Seattle?")
+    details[930008]["description"] = "Portland faces Seattle in league play."
     details[930009] = _detail_for(930009, [("Yes", 0.35), ("No", 0.65)], stamp=stamp, name="Will The Bear win comedy trophy?")
+    details[930009]["description"] = "The Bear enters television voting."
     for offset in range(10, 26):
         details[930000 + offset] = _detail_for(
             930000 + offset,
