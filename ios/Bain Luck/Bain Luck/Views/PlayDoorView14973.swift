@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 enum PlayDoorRoute14973: Hashable {
     case daily
@@ -60,6 +61,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     let onClearAuthError: () -> Void
     let onAppleSignIn: () -> Void
     let onGoogleSignIn: () -> Void
+    let notificationAuthorizationStatus: UNAuthorizationStatus
+    let onRemindMeTomorrow: (() async -> Void)?
     let preloadedExamples: [GuessFirstScreenExample14966]?
     @ViewBuilder let dailyDestination: () -> DailyContent
     @ViewBuilder let rodeoDestination: () -> RodeoContent
@@ -71,6 +74,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @ScaledMetric(relativeTo: .caption) private var badgeHorizontalPadding: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var badgeVerticalPadding: CGFloat = 4
     @State private var showQuietSignInSheet = false
+    @State private var isReminderBusy15236 = false
     /// Locked once before the appearance's first frame so a late fetch never shifts this screen.
     @State private var lockedExamplesForAppearance: [GuessFirstScreenExample14966]
     @State private var inlinePlayButtonMaxY: CGFloat? = nil
@@ -85,6 +89,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         onClearAuthError: @escaping () -> Void = {},
         onAppleSignIn: @escaping () -> Void = {},
         onGoogleSignIn: @escaping () -> Void = {},
+        notificationAuthorizationStatus: UNAuthorizationStatus = .authorized,
+        onRemindMeTomorrow: (() async -> Void)? = nil,
         preloadedExamples: [GuessFirstScreenExample14966]? = nil,
         examplesStore: PlayDoorExamplesStore14966 = .shared,
         @ViewBuilder dailyDestination: @escaping () -> DailyContent,
@@ -99,6 +105,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.onClearAuthError = onClearAuthError
         self.onAppleSignIn = onAppleSignIn
         self.onGoogleSignIn = onGoogleSignIn
+        self.notificationAuthorizationStatus = notificationAuthorizationStatus
+        self.onRemindMeTomorrow = onRemindMeTomorrow
         self.preloadedExamples = preloadedExamples
         let initial = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
         self._lockedExamplesForAppearance = State(initialValue: initial)
@@ -419,6 +427,41 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("playDoor14973.seeToday")
+
+                if !GameAlertsPreference13083.isNotificationAuthorized(notificationAuthorizationStatus) {
+                    VStack(spacing: 8) {
+                        Text(PlayDoorCopy14973.reminderPromptLine)
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity)
+                        Button {
+                            guard !isReminderBusy15236 else { return }
+                            isReminderBusy15236 = true
+                            Task {
+                                defer { isReminderBusy15236 = false }
+                                await onRemindMeTomorrow?()
+                            }
+                        } label: {
+                            Text(PlayDoorCopy14973.reminderButton)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(DS.textOnAccent)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isReminderBusy15236)
+                        .accessibilityIdentifier("playDoor14973.remindMeTomorrow")
+                    }
+                    .padding(.top, 2)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("playDoor14973.reminderOffer")
+                }
             } else {
                 playTodayButtonView(isAccessibilityActive: !isButtonPinned)
                     .opacity(isButtonPinned ? 0 : 1)
