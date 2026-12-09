@@ -589,14 +589,21 @@ def test_bug_report_triage_roster_target_guard_and_line_format(tmp_path):
     gh_dir = tmp_path / ".github"
     gh_dir.mkdir(parents=True)
     (gh_dir / "now-lines-issue.txt").write_text("14725\n", encoding="utf-8")
+    sample_dir = tmp_path / "ios" / "Views"
+    sample_dir.mkdir(parents=True)
+    (sample_dir / "PreferencesView.swift").write_text(
+        "\n".join(f"line {idx}" for idx in range(1, 25)) + "\n",
+        encoding="utf-8",
+    )
 
-    def _run_triage_script(*, target_state: str, target_comments: int, triage_body: str):
+    def _run_triage_script(*, target_state: str, target_comments: int, triage_output: str):
         harness = f"""
+const os = require('os');
+process.env.TRIAGE_OUTPUT = {json.dumps(triage_output)};
 const posted = [];
 const addedLabels = [];
 const warnings = [];
 const github = {{
-  paginate: async () => [{{ user: {{ type: 'Bot' }}, body: {json.dumps(triage_body)} }}],
   rest: {{
     issues: {{
       getLabel: async () => ({{ data: {{}} }}),
@@ -635,44 +642,64 @@ const core = {{
             check=False,
         )
 
-    valid_triage = (
-        "**Triage (automatic, read-only).**\n"
-        "- Screen: Preferences -> Notifications.\n"
-        "- Likely cause: `toggleDailyReminder` unchecks when permission is denied.\n"
-        "- Owner: builder-f"
+    valid_triage = json.dumps(
+        {
+            "owner": "builder-f",
+            "reason_code": "apple-platform",
+            "references": ["ios/Views/PreferencesView.swift:10-20"],
+        }
     )
 
     # 1. Closed target issue fails loudly.
-    closed_res = _run_triage_script(target_state="closed", target_comments=100, triage_body=valid_triage)
+    closed_res = _run_triage_script(target_state="closed", target_comments=100, triage_output=valid_triage)
     assert closed_res.returncode != 0
     assert "closed" in closed_res.stderr
 
     # 2. Target issue with > 2400 comments fails loudly.
-    full_res = _run_triage_script(target_state="open", target_comments=2401, triage_body=valid_triage)
+    full_res = _run_triage_script(target_state="open", target_comments=2401, triage_output=valid_triage)
     assert full_res.returncode != 0
     assert "2401" in full_res.stderr
 
-    # 3. Open target issue <= 2400 comments labels owner and posts actionable job line on #14725.
-    ok_res = _run_triage_script(target_state="open", target_comments=2400, triage_body=valid_triage)
+    # 3. Open target issue <= 2400 comments composes issue comment, labels owner, and posts NOW-lines line.
+    ok_res = _run_triage_script(target_state="open", target_comments=2400, triage_output=valid_triage)
     assert ok_res.returncode == 0, ok_res.stderr
     payload = json.loads(ok_res.stdout.strip().splitlines()[-1])
-    assert payload["addedLabels"] == [{"owner": "alexander-bain", "repo": "bainluck", "issue_number": 15999, "labels": ["owner:builder-f"]}]
+    assert payload["addedLabels"] == [
+        {"owner": "alexander-bain", "repo": "bainluck", "issue_number": 15999, "labels": ["owner:builder-f"]}
+    ]
     assert payload["posted"] == [
+        {
+            "owner": "alexander-bain",
+            "repo": "bainluck",
+            "issue_number": 15999,
+            "body": (
+                "**Triage (automatic, read-only).**\n"
+                "- Owner: `builder-f` (Builder F)\n"
+                "- Reason: `apple-platform` — Apple platform surface (widget, Live Activity, Watch, Siri, Mac, or notifications)\n"
+                "- References: `ios/Views/PreferencesView.swift:10-20`"
+            ),
+        },
         {
             "owner": "alexander-bain",
             "repo": "bainluck",
             "issue_number": 14725,
             "body": (
-                "**Builder F: the owner's report #15999 is yours** (automatic triage): "
-                "`toggleDailyReminder` unchecks when permission is denied. "
+                "**Builder F: the owner's report #15999 is yours** (automatic triage, `apple-platform`): "
+                "Apple platform surface (widget, Live Activity, Watch, Siri, Mac, or notifications). "
                 "Start now; Fable confirms or corrects the lane within the hour."
             ),
-        }
+        },
     ]
 
     # 4. Retired lane (builder-b) is ignored without labelling or posting.
-    retired_triage = valid_triage.replace("Owner: builder-f", "Owner: builder-b")
-    retired_res = _run_triage_script(target_state="open", target_comments=100, triage_body=retired_triage)
+    retired_triage = json.dumps(
+        {
+            "owner": "builder-b",
+            "reason_code": "app-screen",
+            "references": ["ios/Views/PreferencesView.swift:10"],
+        }
+    )
+    retired_res = _run_triage_script(target_state="open", target_comments=100, triage_output=retired_triage)
     assert retired_res.returncode == 0, retired_res.stderr
     retired_payload = json.loads(retired_res.stdout.strip().splitlines()[-1])
     assert retired_payload["addedLabels"] == []
