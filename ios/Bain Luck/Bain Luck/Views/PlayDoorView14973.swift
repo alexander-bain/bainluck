@@ -156,9 +156,6 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
             viewportHeight = newHeight
         }
-        .onPreferenceChange(PlayDoorInlineButtonMaxYKey14973.self) { val in
-            inlinePlayButtonMaxY = val
-        }
         .overlay(alignment: .bottom) {
             if isPinned {
                 pinnedPlayTodayBar
@@ -424,14 +421,11 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                     .opacity(isButtonPinned ? 0 : 1)
                     .allowsHitTesting(!isButtonPinned)
                     .accessibilityHidden(isButtonPinned)
-                    .background(
-                        GeometryReader { buttonGeo in
-                            Color.clear.preference(
-                                key: PlayDoorInlineButtonMaxYKey14973.self,
-                                value: buttonGeo.frame(in: .named("playDoorScroll14973")).maxY
-                            )
-                        }
-                    )
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.frame(in: .named("playDoorScroll14973")).maxY
+                    } action: { newMaxY in
+                        inlinePlayButtonMaxY = newMaxY
+                    }
 
                 Text(PlayDoorCopy14973.freeNoAccountNote)
                     .font(.subheadline)
@@ -677,15 +671,5 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .stroke(DS.blueReadable, lineWidth: 1.5)
         )
         .accessibilityIdentifier("playDoor14973.signInCard")
-    }
-}
-
-private struct PlayDoorInlineButtonMaxYKey14973: PreferenceKey {
-    static let defaultValue: CGFloat? = nil
-
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-        if let next = nextValue() {
-            value = next
-        }
     }
 }

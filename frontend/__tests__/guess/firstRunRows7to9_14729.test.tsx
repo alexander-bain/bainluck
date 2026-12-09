@@ -230,7 +230,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
 
     expect(COIN_NAME).toBe("Pure Luck");
     expect(shareMessage([{ name: "Ann", points: 100 }], 80, "https://bainluck.com/guess")).toContain(
-      "That beats pure luck by 20.",
+      "That beats Pure Luck by 20.",
     );
 
     for (const rel of ["app/guess/ChanceGame.tsx", "lib/guess/engine.ts", "lib/guess/roast.ts", "lib/guess/link.ts"]) {
