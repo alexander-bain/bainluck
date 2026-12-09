@@ -2321,7 +2321,13 @@ struct DailyGameView12619: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("dailyGame12619.backTomorrow.notSavedRetry")
-                    } else if vm.backTomorrowSyncState != .saving {
+                    } else if vm.backTomorrowSyncState == .saving {
+                        Text("Saving")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("dailyGame12619.backTomorrow.saving")
+                    } else {
                         if chosen == .yes {
                             backTomorrowChecklistView
                         } else {

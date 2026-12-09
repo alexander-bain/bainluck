@@ -666,10 +666,10 @@ final class DailyGameViewModel12619: ObservableObject {
             do {
                 let result = try await sender(dayPT, choice)
                 guard !Task.isCancelled, self.backTomorrowChoice == choice else { return }
-                if result.recorded {
+                if result.recorded || result.isNotApplicable {
                     self.tracker.clearPendingBackTomorrowChoice(for: dayPT)
                     self.backTomorrowSyncState = .saved
-                    if let updatedPct = result.predictedPct, (0...100).contains(updatedPct) {
+                    if result.recorded, let updatedPct = result.predictedPct, (0...100).contains(updatedPct) {
                         self.liveReturnForecastPercent = updatedPct
                     }
                 } else if usesLegacyFallback {
@@ -677,7 +677,7 @@ final class DailyGameViewModel12619: ObservableObject {
                     self.backTomorrowSyncState = .saved
                     fallbackRecorder(choice)
                 } else {
-                    // Server returned recorded=false: keep pending on device and do NOT fall back to guest.
+                    // Server DB write failure or missing `recorded`: keep pending on device and do NOT fall back to guest.
                     self.backTomorrowSyncState = .failed
                 }
             } catch {

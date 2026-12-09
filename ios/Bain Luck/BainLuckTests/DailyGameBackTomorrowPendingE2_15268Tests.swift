@@ -70,11 +70,18 @@ final class DailyGameBackTomorrowPendingE2_15268Tests: XCTestCase {
         let notRecorded = Data(#"{"recorded":false,"predicted_pct":77}"#.utf8)
         let decodedFalse = try APIClient.decodeReturnForecastActivityResponse15268(from: notRecorded)
         XCTAssertFalse(decodedFalse.recorded)
+        XCTAssertFalse(decodedFalse.isNotApplicable)
         XCTAssertEqual(decodedFalse.predictedPct, 77)
+
+        let returningPlayerNoOp = Data(#"{"recorded":false,"day":"2026-12-04","stage":"signal_update"}"#.utf8)
+        let decodedReturning = try APIClient.decodeReturnForecastActivityResponse15268(from: returningPlayerNoOp)
+        XCTAssertFalse(decodedReturning.recorded)
+        XCTAssertTrue(decodedReturning.isNotApplicable)
 
         let missingRecorded = Data(#"{"predicted_pct":77}"#.utf8)
         let decodedMissing = try APIClient.decodeReturnForecastActivityResponse15268(from: missingRecorded)
         XCTAssertFalse(decodedMissing.recorded)
+        XCTAssertFalse(decodedMissing.isNotApplicable)
 
         let recordedOK = Data(#"{"recorded":true,"day":"2026-12-04","stage":"signal_update","predicted_pct":84}"#.utf8)
         let decodedTrue = try APIClient.decodeReturnForecastActivityResponse15268(from: recordedOK)
@@ -122,6 +129,48 @@ final class DailyGameBackTomorrowPendingE2_15268Tests: XCTestCase {
         XCTAssertEqual(tracker.loadPendingBackTomorrowChoice(for: "2026-12-04"), .yes)
         XCTAssertTrue(guestRecorded.isEmpty, "Signed-in write failure must NOT fall back to guest local funnel")
         XCTAssertNil(vm.liveReturnForecastPercent)
+    }
+
+    func testReturningPlayerRecordedFalseWithDayAndStageClearsPendingWithoutError() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let edition = try makeEdition()
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        var serverCalls = 0
+        var guestRecorded: [DailyGameBackTomorrowChoice12619] = []
+
+        let vm = DailyGameViewModel12619(
+            loader: { edition },
+            tracker: tracker,
+            signedInBackTomorrowSender: { _, _ in
+                await MainActor.run { serverCalls += 1 }
+                let returningPayload = Data(#"{"recorded":false,"day":"2026-12-04","stage":"signal_update"}"#.utf8)
+                return try APIClient.decodeReturnForecastActivityResponse15268(from: returningPayload)
+            },
+            anonymousBackTomorrowRecorder: { choice in
+                Task { @MainActor in guestRecorded.append(choice) }
+            },
+            runClockLoop: false,
+            todayDayPT: "2026-12-04"
+        )
+        vm.seedForTesting(edition, startAtIndex: 14, answers: completeAnswers, phase: .finished)
+
+        vm.selectBackTomorrow(.yes, isSignedIn: true)
+        for _ in 0..<30 where vm.backTomorrowSyncState == .saving {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        XCTAssertEqual(serverCalls, 1)
+        XCTAssertEqual(vm.backTomorrowChoice, .yes)
+        XCTAssertEqual(vm.backTomorrowSyncState, .saved)
+        XCTAssertNil(tracker.loadPendingBackTomorrowChoice(for: "2026-12-04"))
+        XCTAssertTrue(guestRecorded.isEmpty)
+        XCTAssertNil(vm.liveReturnForecastPercent)
+
+        vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(serverCalls, 1, "Terminal returning-player response must not trigger retries")
     }
 
     func testSignedInNetworkErrorKeepsPendingAndManualRetryClearsOnRecordedTrue() async throws {

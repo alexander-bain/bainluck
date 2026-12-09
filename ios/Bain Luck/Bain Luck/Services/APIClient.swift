@@ -2127,6 +2127,13 @@ actor APIClient {
     nonisolated struct ReturnForecastSelectionResult15268: Equatable, Sendable {
         let recorded: Bool
         let predictedPct: Int?
+        let isNotApplicable: Bool
+
+        init(recorded: Bool, predictedPct: Int?, isNotApplicable: Bool = false) {
+            self.recorded = recorded
+            self.predictedPct = predictedPct
+            self.isNotApplicable = isNotApplicable
+        }
     }
 
     private nonisolated struct ReturnForecastActivityBody14893: Encodable, Sendable {
@@ -2138,6 +2145,26 @@ actor APIClient {
     private nonisolated struct ReturnForecastActivityResponse14893: Decodable, Sendable {
         let recorded: Bool?
         let predictedPct: Int?
+        let day: String?
+        let stage: String?
+    }
+
+    private nonisolated static func buildReturnForecastSelectionResult15268(
+        from response: ReturnForecastActivityResponse14893
+    ) -> ReturnForecastSelectionResult15268 {
+        let recorded = response.recorded == true
+        let validPct = response.predictedPct.flatMap { (0...100).contains($0) ? $0 : nil }
+        let hasDay = !(response.day?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasStage = !(response.stage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        // `guess.py:1766-1768` returns `{recorded:false, day, stage}` as a terminal no-op for
+        // returning signed-in players without a first-session row; DB failures at `guess.py:1863`
+        // omit `day`/`stage` (`{recorded:false}`).
+        let isNotApplicable = (response.recorded == false) && hasDay && hasStage
+        return ReturnForecastSelectionResult15268(
+            recorded: recorded,
+            predictedPct: validPct,
+            isNotApplicable: isNotApplicable
+        )
     }
 
     nonisolated static func decodeReturnForecastActivityResponse15268(
@@ -2146,16 +2173,14 @@ actor APIClient {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let response = try decoder.decode(ReturnForecastActivityResponse14893.self, from: data)
-        let validPct = response.predictedPct.flatMap { (0...100).contains($0) ? $0 : nil }
-        return ReturnForecastSelectionResult15268(
-            recorded: response.recorded == true,
-            predictedPct: validPct
-        )
+        return buildReturnForecastSelectionResult15268(from: response)
     }
 
     /// Sends signed-in `"Back tomorrow?"` `self_forecast` selection matching
     /// `frontend/lib/guess/returnForecast.ts` (`POST /api/guess/return-forecast/activity`).
-    /// Checks `recorded == true` rather than trusting HTTP status alone (`#15268` Child E2).
+    /// Treats `{recorded:true}` as saved, `{recorded:false, day, stage}` (returning player
+    /// no-op from `guess.py:1766-1768`) as terminal without error, and missing/`{recorded:false}`
+    /// failures (`guess.py:1863`) as retryable (`#15268` Child E2).
     func recordGuessReturnForecastSelection(
         dayPT: String,
         selfForecast: String
@@ -2169,11 +2194,7 @@ actor APIClient {
             "/api/guess/return-forecast/activity",
             body: body
         )
-        let validPct = response.predictedPct.flatMap { (0...100).contains($0) ? $0 : nil }
-        return ReturnForecastSelectionResult15268(
-            recorded: response.recorded == true,
-            predictedPct: validPct
-        )
+        return Self.buildReturnForecastSelectionResult15268(from: response)
     }
 
     /// Saves a finished Daily game for the signed-in player (`POST /api/guess/me/games`, `#15290`).
