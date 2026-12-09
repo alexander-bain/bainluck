@@ -1252,7 +1252,6 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(
             in: image,
             ignoring: [
-                "Loading group standings...",
                 "The world thinks there's...",
                 "The world thinks there's…",
             ]
