@@ -85,7 +85,7 @@ final class AppleSignInButtonRow10_14822Tests: XCTestCase {
         let wrapped = NavigationStack { view }
             .frame(width: 390, height: 900, alignment: .top)
             .environment(\.colorScheme, .light)
-        let host = UIHostingController(rootView: wrapped)
+        let host = hostForMeasurement(wrapped, at: .large)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
         window.frame = bounds
