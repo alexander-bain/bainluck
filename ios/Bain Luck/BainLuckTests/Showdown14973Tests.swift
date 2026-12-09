@@ -242,7 +242,8 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-setup-default-390.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Who is playing?", "Deal ten cards"]
+            expectedWords: ["Who is playing?", "Deal ten cards"],
+            forbiddenWords: ["stay on this device"]
         )
 
         // 2) Guess phase on Card 4 with Standings (Drawing 4 parity) — default + AX5
@@ -275,7 +276,12 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-guess-default-390.png",
             dynamicType: .large,
             height: 1020,
-            expectedWords: ["Card 4 of 10", "Maya", "Devon", "Pure Luck", "Show the world"]
+            expectedWords: ["Card 4 of 10", "Maya", "Devon", "Pure Luck", "Show the world", "+1"],
+            forbiddenWords: ["stay on this device"],
+            expectedAccessibilityLabelCounts: [
+                "Down 1": 2,
+                "Up 1": 2,
+            ]
         )
         try renderAndVerify(
             view: ShowdownView14973(viewModel: guessVM),
@@ -327,8 +333,38 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-final-default-390.png",
             dynamicType: .large,
             height: 900,
-            expectedWords: ["FINAL STANDINGS", "Same players", "Change players"]
+            expectedWords: ["FINAL STANDINGS", "Same players", "Change players"],
+            forbiddenWords: ["stay on this device"]
         )
+    }
+
+    func testStep2MinusOneAndPlusOneClampingAndBounds() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let vm = ShowdownViewModel14973(
+            randomSource: fixedRNG(),
+            winChanceRounds: 100,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeBank(count: 14)
+        )
+        vm.updateTypedName(at: 0, value: "Maya")
+        vm.updateTypedName(at: 1, value: "Devon")
+        vm.startRound()
+
+        vm.setGuess(42, forSeat: 0)
+        vm.setGuess(vm.guessValue(forSeat: 0) + 1, forSeat: 0)
+        XCTAssertEqual(vm.guessValue(forSeat: 0), 43)
+        vm.setGuess(vm.guessValue(forSeat: 0) - 1, forSeat: 0)
+        XCTAssertEqual(vm.guessValue(forSeat: 0), 42)
+
+        vm.setGuess(1, forSeat: 0)
+        vm.setGuess(vm.guessValue(forSeat: 0) - 1, forSeat: 0)
+        XCTAssertEqual(vm.guessValue(forSeat: 0), 1)
+
+        vm.setGuess(99, forSeat: 0)
+        vm.setGuess(vm.guessValue(forSeat: 0) + 1, forSeat: 0)
+        XCTAssertEqual(vm.guessValue(forSeat: 0), 99)
     }
 
     private func renderOutDir() -> URL? {
@@ -345,8 +381,11 @@ final class Showdown14973Tests: XCTestCase {
         fileName: String,
         dynamicType: DynamicTypeSize,
         height: CGFloat,
-        expectedWords: [String]
+        expectedWords: [String],
+        forbiddenWords: [String] = [],
+        expectedAccessibilityLabelCounts: [String: Int] = [:]
     ) throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let width: CGFloat = 390
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let wrapped = NavigationStack {
@@ -409,6 +448,19 @@ final class Showdown14973Tests: XCTestCase {
                 joined.localizedCaseInsensitiveContains(phrase),
                 "Missing '\(phrase)' in \(fileName) OCR: \(joined)"
             )
+        }
+        for bad in forbiddenWords {
+            XCTAssertFalse(
+                joined.localizedCaseInsensitiveContains(bad),
+                "Unexpected '\(bad)' in \(fileName) OCR: \(joined)"
+            )
+        }
+        if !expectedAccessibilityLabelCounts.isEmpty {
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            for (label, expectedCount) in expectedAccessibilityLabelCounts {
+                let actual = strings.filter { $0 == label }.count
+                XCTAssertEqual(actual, expectedCount, "Expected \(expectedCount) '\(label)' accessibility nodes in \(fileName), got \(actual): \(strings)")
+            }
         }
     }
     #endif

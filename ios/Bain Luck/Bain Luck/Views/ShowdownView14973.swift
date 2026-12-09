@@ -42,7 +42,9 @@ struct ShowdownView14973: View {
                         finalSection
                     }
 
-                    privacyFooter
+                    if vm.numbersReadLine != nil {
+                        privacyFooter
+                    }
                     backLinkButton
                 }
                 .padding(.horizontal, 16)
@@ -309,17 +311,15 @@ struct ShowdownView14973: View {
                                     .accessibilityIdentifier("showdown14973.guessValue.\(idx)")
                             }
 
-                            Slider(
-                                value: Binding(
-                                    get: { Double(vm.guessValue(forSeat: idx)) },
-                                    set: { vm.setGuess(Int($0.rounded()), forSeat: idx) }
-                                ),
-                                in: 1...99,
-                                step: 1
-                            )
-                            .tint(DS.blueReadable)
-                            .accessibilityLabel(ShowdownCopy14973.sliderAccessibilityLabel(playerName: seat.name))
-                            .accessibilityIdentifier("showdown14973.slider.\(idx)")
+                            PercentSliderStepRow15315(
+                                value: vm.guessValue(forSeat: idx),
+                                sliderLabel: ShowdownCopy14973.sliderAccessibilityLabel(playerName: seat.name),
+                                sliderIdentifier: "showdown14973.slider.\(idx)",
+                                stepDownIdentifier: "showdown14973.stepDown.\(idx)",
+                                stepUpIdentifier: "showdown14973.stepUp.\(idx)"
+                            ) { next in
+                                vm.setGuess(next, forSeat: idx)
+                            }
                         }
                     }
                 }
@@ -463,22 +463,15 @@ struct ShowdownView14973: View {
         .buttonStyle(.plain)
     }
 
+    @ViewBuilder
     private var privacyFooter: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let numbersReadLine = vm.numbersReadLine {
-                Text(numbersReadLine)
-                    .font(.footnote)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("showdown14973.numbersRead")
-            }
-
-            Text(ShowdownCopy14973.localDevicePrivacyNote)
+        if let numbersReadLine = vm.numbersReadLine {
+            Text(numbersReadLine)
                 .font(.footnote)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("showdown14973.numbersRead")
         }
     }
 
