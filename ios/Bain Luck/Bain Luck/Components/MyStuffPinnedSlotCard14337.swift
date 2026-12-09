@@ -241,10 +241,33 @@ struct MyStuffPinnedSlotCard14337: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if let winner = winnerLabel {
-                Text(winner)
+                let wonText = FuturesRungDisplay.value(
+                    isWinner: true,
+                    marketResolved: true,
+                    probability: nil
+                )?.text ?? OutcomeVerdict.won.label
+                let nameView = Text(winner)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(namesWrap ? 2 : 1)
+                    .fixedSize(horizontal: false, vertical: namesWrap)
+                let wonView = Text(wonText)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
                     .lineLimit(1)
+                if namesWrap {
+                    VStack(alignment: .leading, spacing: 2) {
+                        nameView
+                        wonView
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        nameView
+                        Spacer(minLength: 8)
+                        wonView
+                    }
+                }
             } else if !rows.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(rows) { outcome in
