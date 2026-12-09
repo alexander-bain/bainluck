@@ -201,6 +201,8 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
       "Quick one before you start: can you bet on anything here?",
       "Nope. Nothing to bet, nothing to buy.",
       "Right. Nothing to bet, nothing to buy.",
+      "Nope: nothing to bet, nothing to buy. You just guess.",
+      "Right: nothing to bet, nothing to buy. You just guess.",
     ] as const;
 
     for (const html of [errHtml, noticesHtml]) {

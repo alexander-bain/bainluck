@@ -434,6 +434,7 @@ export function buildGuessSharePageUrl(input: {
   rawUtmCampaign?: string | string[] | null;
   rawContentType?: string | string[] | null;
   rawItemId?: string | string[] | null;
+  rawC?: string | string[] | null;
 }): string {
   const cleanGroup = firstParam(input.rawGroup)?.trim() ?? "";
   const validGroup = isValidGroupCode(cleanGroup) ? cleanGroup : null;
@@ -453,8 +454,10 @@ export function buildGuessSharePageUrl(input: {
   const contentType =
     rawContentType && OUTGOING_SHARE_CONTENT_TYPES.has(rawContentType) ? rawContentType : null;
   const itemId = cleanTagParam(input.rawItemId, ITEM_ID_RE);
+  const campaignParam = cleanTagParam(input.rawC, UTM_TAG_RE);
 
   const params = new URLSearchParams();
+  if (campaignParam) params.set("c", campaignParam);
   if (validGroup) params.set("group", validGroup);
   if (validDay) params.set("day", validDay);
   if (challenge.name !== null) params.set("n", challenge.name);
@@ -479,6 +482,7 @@ export function buildGuessShareMetadata(input: {
   rawUtmCampaign?: string | string[] | null;
   rawContentType?: string | string[] | null;
   rawItemId?: string | string[] | null;
+  rawC?: string | string[] | null;
 }): Metadata {
   const picked = input.pack ? pickPreviewSubjects(input.pack.cards) : null;
   const validatedChallenge = parseChallengeParams(
@@ -519,6 +523,7 @@ export function buildGuessShareMetadata(input: {
     rawUtmCampaign: input.rawUtmCampaign,
     rawContentType: input.rawContentType,
     rawItemId: input.rawItemId,
+    rawC: input.rawC,
   });
   const imageUrl = buildGuessShareImageUrl({ challenge, rawDay: input.rawDay });
 

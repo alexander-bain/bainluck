@@ -7694,6 +7694,72 @@ async def get_feed(
 
             feed_items = defer_odd_cards_from_first_seats(feed_items)
 
+        _is_daily_rotation_discover_deck = (
+            _feed_is_discover_deck(
+                mode=mode,
+                sport=sport,
+                category=category,
+                tags=tags,
+                my_teams_only=my_teams_only,
+                include_events=include_events,
+                include_futures=include_futures,
+            )
+            and not debug
+            and not exclude_reviewed
+        )
+        _daily_rot_today_key: str | None = None
+        if _is_daily_rotation_discover_deck and feed_items:
+            from app.utils.discover_daily_rotation import (
+                DAILY_SNAPSHOT_TTL_SECONDS,
+                apply_discover_daily_rotation,
+                apply_first_page_grouping_cap,
+                build_daily_first_page_snapshot,
+                daily_rotation_day_keys,
+            )
+
+            _daily_rot_today_key, _daily_rot_yesterday_key = daily_rotation_day_keys(now)
+            _yesterday_snapshot = None
+            if _shared_redis is not None:
+                try:
+                    _yday_res = await _rc.bounded_redis_call(
+                        lambda: _shared_redis.get(_daily_rot_yesterday_key)
+                    )
+                    if _yday_res.is_ok and _yday_res.value:
+                        _parsed_yday = _safe_cache_payload(_yday_res.value)
+                        if _parsed_yday is not None:
+                            _yesterday_snapshot = _parsed_yday
+                except Exception:
+                    logger.warning(
+                        "Discover daily rotation: yesterday snapshot read failed; continuing without rotation",
+                        exc_info=True,
+                    )
+            try:
+                feed_items, _daily_rot_meta = apply_discover_daily_rotation(
+                    feed_items,
+                    now=now,
+                    yesterday_snapshot=_yesterday_snapshot,
+                )
+                _previous_at = _record_feed_timing(
+                    _timings, _started_at, _previous_at, "daily_rotation"
+                )
+            except Exception as _rot_exc:
+                logger.warning(
+                    "Discover daily rotation failed (%s: %s); falling back to unrotated list",
+                    type(_rot_exc).__name__,
+                    _rot_exc,
+                    exc_info=True,
+                )
+                try:
+                    feed_items, _ = apply_first_page_grouping_cap(feed_items)
+                except Exception:
+                    logger.debug(
+                        "Discover daily rotation: fallback grouping cap failed",
+                        exc_info=True,
+                    )
+                _previous_at = _record_feed_timing(
+                    _timings, _started_at, _previous_at, "daily_rotation_error"
+                )
+
         # T4-B2 / #5102: the pin, on the BUILD path. Applied to ``feed_items``
         # before the slice below, which is the only placement that works —
         # reordering after the window has been taken would reorder twenty cards
@@ -7788,6 +7854,31 @@ async def get_feed(
         _previous_at = _record_feed_timing(
             _timings, _started_at, _previous_at, "opening_seating"
         )
+        if (
+            _is_daily_rotation_discover_deck
+            and _daily_rot_today_key
+            and _shared_redis is not None
+            and _served_items
+            and ctx == PersonalizationContext()
+            and not _edition_request
+        ):
+            try:
+                _today_snap_json = _json_module.dumps(
+                    build_daily_first_page_snapshot(_served_items, now=now)
+                )
+                await _rc.bounded_redis_call(
+                    lambda: _shared_redis.set(
+                        _daily_rot_today_key,
+                        _today_snap_json,
+                        nx=True,
+                        ex=DAILY_SNAPSHOT_TTL_SECONDS,
+                    )
+                )
+            except Exception:
+                logger.warning(
+                    "Discover daily rotation: today snapshot write failed",
+                    exc_info=True,
+                )
         total = len(_served_items)
         paginated = _served_items[offset : offset + limit]
 

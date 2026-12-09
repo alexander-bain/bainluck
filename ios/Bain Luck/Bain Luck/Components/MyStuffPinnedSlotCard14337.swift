@@ -13,6 +13,7 @@ struct MyStuffPinnedSlotCard14337: View {
     let onOpenMarket: (Int) -> Void
     let onRetry: () -> Void
     let onRemove: () -> Void
+    var applyFixedSlotHeight: Bool = true
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
@@ -47,20 +48,16 @@ struct MyStuffPinnedSlotCard14337: View {
                 Button {
                     onOpenMarket(futures.id)
                 } label: {
-                    Group {
-                        if MyStuffPinnedSlotLayout14337.usesExpandedMarketPreview(for: pin),
-                           futures.previewOutcomeLimit != nil {
-                            FuturesCardView(futures: futures)
-                        } else {
-                            marketSlotBody(futures)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    unframedMarketContent(futures)
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: applyFixedSlotHeight ? slotHeight : nil,
+                            maxHeight: applyFixedSlotHeight ? slotHeight : nil,
+                            alignment: .topLeading
+                        )
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
 
@@ -201,6 +198,20 @@ struct MyStuffPinnedSlotCard14337: View {
     }
 
     @ViewBuilder
+    private func unframedMarketContent(_ futures: FeedFuturesData) -> some View {
+        Group {
+            if MyStuffPinnedSlotLayout14337.usesExpandedMarketPreview(for: pin),
+               futures.previewOutcomeLimit != nil {
+                FuturesCardView(futures: futures)
+            } else {
+                marketSlotBody(futures)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
     private func marketSlotBody(_ futures: FeedFuturesData) -> some View {
         let winnerLabel = Self.settledWinnerLabel(for: futures)
         let rows = Self.displayedOptions(for: futures)
@@ -279,9 +290,25 @@ struct MyStuffPinnedSlotCard14337: View {
 
     @ViewBuilder
     private func pinnedOutcomeValue(_ outcome: FeedFuturesOutcome, in futures: FeedFuturesData) -> some View {
-        if let prob = outcome.probability {
+        let outcomeDisplay = FuturesRungDisplay.value(
+            isWinner: outcome.isWinner,
+            resolutionSource: outcome.resolutionSource,
+            marketResolved: futures.status == "resolved",
+            probability: outcome.probability,
+            renderedPercent: outcome.renderedPercent
+        )
+        if let verdict = outcomeDisplay?.verdict {
+            Text(verdict.label)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(
+                    verdict == .won
+                        ? (colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                        : DS.textSecondaryReadable
+                )
+                .lineLimit(1)
+        } else if let prob = outcome.probability {
             HStack(spacing: 4) {
-                Text(formatProbability(prob, renderedPercent: outcome.renderedPercent))
+                Text(outcomeDisplay?.text ?? formatProbability(prob, renderedPercent: outcome.renderedPercent))
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.primary)
                     .lineLimit(1)

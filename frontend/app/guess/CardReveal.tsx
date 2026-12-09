@@ -23,6 +23,89 @@ import { duoParts, fullGuess } from "@/lib/guess/engine";
 import type { ChanceCard, CountCard, DuoCard, FourCard, LeaderCard, PackCard, SideCard, VersusCard } from "@/lib/guess/types";
 import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
 
+/**
+ * Call 247 / Call 249 (#15232): white check or cross inside a filled circle sized
+ * in `em` so it scales with the surrounding heading/row typography.
+ */
+export function VerdictCircleMark({
+  outcome,
+  testId = "verdict-mark",
+}: {
+  outcome: "right" | "wrong";
+  testId?: string;
+}) {
+  const isRight = outcome === "right";
+  return (
+    <span
+      aria-hidden="true"
+      data-testid={testId}
+      className={`inline-flex h-[1.15em] w-[1.15em] shrink-0 items-center justify-center rounded-full text-white ${
+        isRight ? "bg-accent-brand" : "bg-accent-danger"
+      }`}
+    >
+      {isRight ? (
+        <svg
+          viewBox="0 0 16 16"
+          className="h-[0.65em] w-[0.65em]"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M3.5 8.5l3 3 6-7" />
+        </svg>
+      ) : (
+        <svg
+          viewBox="0 0 16 16"
+          className="h-[0.62em] w-[0.62em]"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
+          <path d="M4 4l8 8M12 4l-8 8" />
+        </svg>
+      )}
+    </span>
+  );
+}
+
+/**
+ * Call 249 (#15232): first line of a card's reveal result, at title size, with
+ * Call 247's filled mark and points (green on right, ordinary ink on not right).
+ */
+export function RevealVerdictBar({
+  outcome,
+  points,
+  label,
+}: {
+  outcome: "right" | "wrong";
+  points: number;
+  label?: string;
+}) {
+  const isRight = outcome === "right";
+  return (
+    <div
+      className="flex flex-wrap items-center gap-2 text-2xl font-black leading-tight"
+      data-testid="reveal-verdict"
+      data-outcome={outcome}
+    >
+      <VerdictCircleMark outcome={outcome} testId="verdict-mark" />
+      {label && <span className="text-text-primary">{label}</span>}
+      <span
+        data-testid="reveal-verdict-points"
+        className={`tabular-nums ${isRight ? "text-kit-accent" : "text-text-primary"}`}
+      >
+        +{points}
+      </span>
+      <span className="sr-only">{isRight ? `Right, +${points} points` : `Missed, +${points} points`}</span>
+    </div>
+  );
+}
+
 /** One player's answer on this card, with the color they wear everywhere on the page. */
 export interface RevealSlot {
   name: string;
@@ -102,7 +185,7 @@ function ChanceReveal({ card, slots }: { card: ChanceCard; slots: RevealSlot[] }
       <div className="text-center">
         <div className="text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>
         <div className="text-5xl font-black tabular-nums text-text-primary" data-testid="world-number">
-          {card.answer}%
+          {card.answer}% chance
         </div>
       </div>
       <Track
@@ -178,13 +261,15 @@ function DuoReveal({ card, slots }: { card: DuoCard; slots: RevealSlot[] }) {
       <div className="text-center text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>
       {card.parts.map((part, i) => (
         <div key={part.label} className="rounded-2xl border-2 border-surface-border bg-surface-card px-1 pb-2 pt-3">
-          <div className="flex items-center gap-2 px-2">
-            <span className="text-2xl" aria-hidden="true">
-              {part.emoji}
-            </span>
-            <span className="min-w-0 flex-1 text-sm font-bold leading-snug text-text-primary">{part.label}</span>
-            <span className="shrink-0 text-3xl font-black tabular-nums text-text-primary" data-testid={`world-number-${i + 1}`}>
-              {part.answer}%
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2">
+            <div className="flex min-w-[140px] flex-1 items-center gap-2">
+              <span className="text-2xl shrink-0" aria-hidden="true">
+                {part.emoji}
+              </span>
+              <span className="min-w-0 flex-1 text-sm font-bold leading-snug text-text-primary">{part.label}</span>
+            </div>
+            <span className="max-w-full text-3xl font-black leading-tight tabular-nums text-text-primary" data-testid={`world-number-${i + 1}`}>
+              {part.answer}% chance
             </span>
           </div>
           <Track
@@ -228,17 +313,28 @@ function ChoiceRows({ rows, right, slots }: { rows: ChoiceRow[]; right: number; 
             data-right={won ? "yes" : undefined}
             className={`rounded-2xl border-2 bg-surface-card px-3 py-2 ${won ? "border-text-primary" : "border-surface-border"}`}
           >
-            <div className="flex items-center gap-2">
-              {row.emoji && (
-                <span className="text-xl" aria-hidden="true">
-                  {row.emoji}
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <div className="flex min-w-[150px] flex-1 items-center gap-2">
+                {row.emoji && (
+                  <span className="text-xl shrink-0" aria-hidden="true">
+                    {row.emoji}
+                  </span>
+                )}
+                <span className={`min-w-0 flex-1 text-sm leading-snug text-text-primary ${won ? "font-black" : "font-semibold"}`}>
+                  {row.label}
+                  {won && (
+                    <span className="ml-1.5 inline-flex items-center gap-1 whitespace-nowrap align-middle text-sm font-black text-text-primary">
+                      <VerdictCircleMark outcome="right" testId="right-row-mark" />
+                      <span className="sr-only">right</span>
+                    </span>
+                  )}
+                </span>
+              </div>
+              {row.percent !== null && (
+                <span className="max-w-full text-base font-black tabular-nums text-text-primary">
+                  {row.percent}% chance
                 </span>
               )}
-              <span className={`min-w-0 flex-1 text-sm leading-snug text-text-primary ${won ? "font-black" : "font-semibold"}`}>
-                {row.label}
-                {won && <span className="ml-1.5 whitespace-nowrap text-sm font-black text-text-primary">✓ right</span>}
-              </span>
-              {row.percent !== null && <span className="shrink-0 text-base font-black tabular-nums text-text-primary">{row.percent}%</span>}
             </div>
             {row.percent !== null && (
               <span className="mt-1 block h-2 overflow-hidden rounded-full bg-surface-elevated" aria-hidden="true">
@@ -273,7 +369,7 @@ function WorldNumber({ percent }: { percent: number }) {
     <div className="text-center">
       <div className="text-sm font-bold uppercase tracking-wide text-text-secondary">The world says</div>
       <div className="text-5xl font-black tabular-nums text-text-primary" data-testid="world-number">
-        {percent}%
+        {percent}% chance
       </div>
     </div>
   );
@@ -325,7 +421,10 @@ function FourReveal({ card, slots }: { card: FourCard; slots: RevealSlot[] }) {
                 won ? "border-text-primary bg-text-primary text-white" : "border-surface-border bg-surface-card text-text-primary"
               }`}
             >
-              <span className="text-lg font-black tabular-nums">{percent}%</span>
+              <span className="inline-flex items-center gap-1 text-lg font-black tabular-nums">
+                {won && <VerdictCircleMark outcome="right" testId="right-row-mark" />}
+                <span>{percent}%</span>
+              </span>
               <span className="mt-1 flex flex-wrap items-center justify-center gap-0.5">
                 {who.map((s) =>
                   s.house ? (

@@ -345,6 +345,59 @@ final class PinnedMarketWholeCard13771Tests: XCTestCase {
         let ladderJoined = ladderStrings.joined(separator: " | ")
         XCTAssertTrue(ladderJoined.contains("3 or more") && ladderJoined.contains("5 or more") && ladderJoined.contains("8 or more"), "Top 3 ladder rungs must render: \(ladderStrings)")
         XCTAssertTrue(ladderJoined.contains("78%") && ladderJoined.contains("41%") && ladderJoined.contains("14%"), "Top 3 ladder chances must render: \(ladderStrings)")
+
+        let twoLineThreeRows = try decodeMarket(#"""
+        {
+          "id": 997106,
+          "name": "Will the coastal ferry dock renovation finish before November 2027?",
+          "sport": "politics",
+          "sport_name": "Civic",
+          "market_type": "winner",
+          "status": "open",
+          "outcome_count": 5,
+          "top_outcomes": [
+            {"id": 9971061, "name": "Summer Finish", "probability": 0.45, "rank": 1},
+            {"id": 9971062, "name": "Autumn Finish", "probability": 0.35, "rank": 2},
+            {"id": 9971063, "name": "Winter Delay", "probability": 0.20, "rank": 3}
+          ]
+        }
+        """#)
+        _ = try renderAndCapture(twoLineThreeRows, fileName: "13771-two-line-three-rows-390.png")
+        _ = try renderAndCapture(twoLineThreeRows, fileName: "13771-two-line-three-rows-ax5-390.png", dynamicType: .accessibility5)
+
+        let oneLineTwoRows = try decodeMarket(#"""
+        {
+          "id": 997107,
+          "name": "Harbor Bridge Lights Complete",
+          "sport": "other",
+          "sport_name": "Civic",
+          "market_type": "binary",
+          "status": "open",
+          "outcome_count": 2,
+          "top_outcomes": [
+            {"id": 9971071, "name": "Yes", "probability": 0.64, "rank": 1},
+            {"id": 9971072, "name": "No", "probability": 0.36, "rank": 2}
+          ]
+        }
+        """#)
+        _ = try renderAndCapture(oneLineTwoRows, fileName: "13771-one-line-two-rows-390.png")
+
+        let settled = try decodeMarket(#"""
+        {
+          "id": 997108,
+          "name": "2027 Regional Rail Punctuality Leader",
+          "sport": "other",
+          "sport_name": "Civic",
+          "market_type": "winner",
+          "status": "settled",
+          "winner": "Blue Line",
+          "outcome_count": 4,
+          "top_outcomes": [
+            {"id": 9971081, "name": "Blue Line", "probability": 1.0, "rank": 1}
+          ]
+        }
+        """#)
+        _ = try renderAndCapture(settled, fileName: "13771-settled-390.png")
     }
 
     func testPinnedMarketFitsSlotHeightAcrossAllDynamicTypeSizes() throws {
@@ -382,15 +435,17 @@ final class PinnedMarketWholeCard13771Tests: XCTestCase {
                     onOpenEvent: { _ in },
                     onOpenMarket: { _ in },
                     onRetry: {},
-                    onRemove: {}
+                    onRemove: {},
+                    applyFixedSlotHeight: false
                 )
                 .environmentObject(pinManager)
                 .environment(\.dynamicTypeSize, size)
             )
-            let measured = host.sizeThatFits(in: CGSize(width: 334, height: 2_500)).height
+            let intrinsic = host.sizeThatFits(in: CGSize(width: 358, height: 2_500)).height
             let reserved = MyStuffPinnedSlotLayout14337.slotHeight(for: pin, dynamicTypeSize: size)
-            XCTAssertGreaterThan(measured, 0)
-            XCTAssertLessThanOrEqual(measured, reserved + 1, "Pinned card height exceeded slotHeight at \(size)")
+            XCTAssertGreaterThan(intrinsic, 0)
+            XCTAssertLessThanOrEqual(intrinsic, reserved, "Pinned card height exceeded slotHeight at \(size) (intrinsic=\(intrinsic), reserved=\(reserved))")
+            XCTAssertLessThanOrEqual(reserved - intrinsic, 8.0, "Spare room under tallest pinned card must be <= 8 pt at \(size) (intrinsic=\(intrinsic), reserved=\(reserved))")
         }
     }
     #endif

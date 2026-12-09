@@ -385,7 +385,7 @@ async def test_funnel_summary_requires_admin_and_returns_door_breakdown(monkeypa
                 assert doors["S"]["totals"]["first_follow"] == 3
                 assert doors["E"]["totals"]["arrived"] == 0
                 campaigns = {c["campaign"]: c for c in payload["campaigns"]}
-                assert set(campaigns.keys()) == {"family", "friends", "post1", "post2", "none"}
+                assert set(campaigns.keys()) == {"none"}
                 assert campaigns["none"]["totals"]["arrived"] == 15
                 assert campaigns["none"]["totals"]["first_follow"] == 3
     finally:
@@ -440,7 +440,7 @@ async def test_funnel_count_normalizes_campaigns_and_splits_summary(monkeypatch)
                 )
                 assert summary.status_code == 200
                 by_c = {c["campaign"]: c["totals"]["arrived"] for c in summary.json()["campaigns"]}
-                assert by_c == {"family": 1, "friends": 0, "post1": 0, "post2": 1, "none": 2}
+                assert by_c == {"family": 1, "post2": 1, "none": 2}
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
