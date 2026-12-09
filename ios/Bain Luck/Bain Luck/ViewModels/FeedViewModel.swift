@@ -516,69 +516,84 @@ final class FeedViewModel: ObservableObject {
     }
 
     /// Fetch all pages of the Sports events backfill back to back until every server
-    /// item has been retrieved (`offset >= total` and `!hasMore`) or paging stops (#15300).
+    /// item has been retrieved (`uniqueItems.count >= total`) or paging stops (#15300).
     /// Keys items across pages by `"\(item.type):\(item.id)"` so an edition shift across
-    /// pages never drops or duplicates a game.
+    /// pages never drops or duplicates a game; if a clean first pass finishes short of
+    /// `reportedTotal`, re-reads pages once from the start and merges by key.
     private nonisolated static func fetchAllSportsEventBackfillPages(
         client: SportsFeedProviding,
         pageSize: Int
     ) async throws -> SportsEventBackfillResult15300 {
         let maxPages = 25
-        var offset = 0
-        var pageCount = 0
         var reportedTotal = 0
         var uniqueItems: [FeedItem] = []
         var seenKeys = Set<String>()
         var hitErrorAfterFirstPage = false
 
-        while pageCount < maxPages {
-            if Task.isCancelled {
-                return SportsEventBackfillResult15300(
-                    items: uniqueItems,
-                    serverTotal: reportedTotal,
-                    isComplete: false,
-                    hadError: true
-                )
-            }
-            let page: FeedResponse
-            do {
-                page = try await client.fetchSportsEventBackfill(limit: pageSize, offset: offset)
-            } catch {
-                if pageCount == 0 {
-                    throw error
-                }
-                hitErrorAfterFirstPage = true
-                break
-            }
+        for pass in 0..<2 {
+            var offset = 0
+            var pageCount = 0
 
-            pageCount += 1
-            reportedTotal = max(reportedTotal, page.total)
-            for item in page.items {
-                let key = itemIdentityKey(item)
-                if seenKeys.insert(key).inserted {
-                    uniqueItems.append(item)
+            while pageCount < maxPages {
+                if Task.isCancelled {
+                    return SportsEventBackfillResult15300(
+                        items: uniqueItems,
+                        serverTotal: reportedTotal,
+                        isComplete: false,
+                        hadError: true
+                    )
                 }
-            }
-            offset += page.items.count
-
-            if page.items.isEmpty {
-                break
-            }
-            if reportedTotal > 0 {
-                if offset >= reportedTotal && !page.hasMore {
+                let page: FeedResponse
+                do {
+                    page = try await client.fetchSportsEventBackfill(limit: pageSize, offset: offset)
+                } catch {
+                    if pass == 0 && pageCount == 0 {
+                        throw error
+                    }
+                    hitErrorAfterFirstPage = true
                     break
                 }
-            } else if !page.hasMore {
-                break
+
+                pageCount += 1
+                reportedTotal = max(reportedTotal, page.total)
+                for item in page.items {
+                    let key = itemIdentityKey(item)
+                    if seenKeys.insert(key).inserted {
+                        uniqueItems.append(item)
+                    }
+                }
+                offset += page.items.count
+
+                if pass > 0 && reportedTotal > 0 && uniqueItems.count >= reportedTotal {
+                    break
+                }
+                if page.items.isEmpty {
+                    break
+                }
+                if reportedTotal > 0 {
+                    if offset >= reportedTotal && !page.hasMore {
+                        break
+                    }
+                } else if !page.hasMore {
+                    break
+                }
+                if !page.hasMore && offset < reportedTotal {
+                    break
+                }
             }
-            if !page.hasMore && offset < reportedTotal {
+
+            let needsRecoveryPass = !Task.isCancelled
+                && !hitErrorAfterFirstPage
+                && reportedTotal > 0
+                && uniqueItems.count < reportedTotal
+            if !needsRecoveryPass {
                 break
             }
         }
 
         let isComplete = !Task.isCancelled
             && !hitErrorAfterFirstPage
-            && (reportedTotal == 0 || uniqueItems.count >= reportedTotal || offset >= reportedTotal)
+            && (reportedTotal == 0 || uniqueItems.count >= reportedTotal)
 
         return SportsEventBackfillResult15300(
             items: uniqueItems,

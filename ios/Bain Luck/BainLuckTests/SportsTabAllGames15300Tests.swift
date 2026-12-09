@@ -555,5 +555,112 @@ final class SportsTabAllGames15300Tests: XCTestCase {
             try data.write(to: dir.appendingPathComponent("15300-sports-short-50-of-120-390.png"))
         }
     }
+
+    func testShiftedDuplicateAcrossPagesReadsOnceMoreAndOnlyMarksCompleteAtAll120DistinctGames() async throws {
+        let all120 = Self.make120GamePayloads()
+        let mainResponse = try Self.decodeFeedResponse(
+            itemsJSON: Array(all120.prefix(20)),
+            total: 120,
+            limit: 50,
+            offset: 0,
+            hasMore: true
+        )
+        let page0 = try Self.decodeFeedResponse(
+            itemsJSON: Array(all120[0..<50]),
+            total: 120,
+            limit: 50,
+            offset: 0,
+            hasMore: true
+        )
+        // Page 1 repeats item 1 from page 0 and drops item 50 so 120 rows contain only 119 distinct games.
+        let shiftedPage1 = try Self.decodeFeedResponse(
+            itemsJSON: [all120[0]] + Array(all120[51..<100]),
+            total: 120,
+            limit: 50,
+            offset: 50,
+            hasMore: true
+        )
+        let page2 = try Self.decodeFeedResponse(
+            itemsJSON: Array(all120[100..<120]),
+            total: 120,
+            limit: 50,
+            offset: 100,
+            hasMore: false
+        )
+        let cleanPage1 = try Self.decodeFeedResponse(
+            itemsJSON: Array(all120[50..<100]),
+            total: 120,
+            limit: 50,
+            offset: 50,
+            hasMore: true
+        )
+
+        // 1) When the second pass still misses item 50, the list must remain incomplete (119 of 120) and render Try again.
+        let stillShortClient = PagedSportsClient(
+            mainResponse: mainResponse,
+            groupedResponse: try Self.emptyGroupedResponse()
+        ) { _, offset in
+            switch offset {
+            case 0: return page0
+            case 50: return shiftedPage1
+            case 100: return page2
+            default:
+                return try Self.decodeFeedResponse(itemsJSON: [], total: 120, limit: 50, offset: offset, hasMore: false)
+            }
+        }
+        let shortVM = FeedViewModel(
+            client: stillShortClient,
+            telemetry: nil,
+            clock: { Self.fixedNow },
+            autoRefreshEnabled: false,
+            backfillPageSize: 50
+        )
+        let shortRender = try await mountSportsFeedAndCaptureFooter(
+            vm: shortVM,
+            defaults: makeIsolatedDefaults(),
+            scrollToMatch: ["119 of 120 games"]
+        )
+        XCTAssertEqual(stillShortClient.backfillRequests.map(\.offset), [0, 50, 100, 0, 50, 100])
+        XCTAssertEqual(shortVM.serverGamesTotal, 120)
+        XCTAssertFalse(shortVM.isGamesListComplete, "119 distinct games of 120 must never be marked complete even after 120 rows")
+        let shortStrings = shortRender.strings.joined(separator: " | ")
+        XCTAssertFalse(shortStrings.contains("That's all for Today"), "Short 119/120 list must never say That's all for Today: \(shortStrings)")
+        XCTAssertTrue(shortStrings.contains("Showing 119 of 120 games"), "Short 119/120 list must show partial count: \(shortStrings)")
+
+        // 2) When the second pass from offset 0 returns the missing game (#50), the merged list hits 120 distinct games and completes.
+        let lock = NSLock()
+        var offset50Calls = 0
+        let recoveringClient = PagedSportsClient(
+            mainResponse: mainResponse,
+            groupedResponse: try Self.emptyGroupedResponse()
+        ) { _, offset in
+            switch offset {
+            case 0:
+                return page0
+            case 50:
+                lock.lock()
+                offset50Calls += 1
+                let callNumber = offset50Calls
+                lock.unlock()
+                return callNumber == 1 ? shiftedPage1 : cleanPage1
+            case 100:
+                return page2
+            default:
+                return try Self.decodeFeedResponse(itemsJSON: [], total: 120, limit: 50, offset: offset, hasMore: false)
+            }
+        }
+        let recoveredVM = FeedViewModel(
+            client: recoveringClient,
+            telemetry: nil,
+            clock: { Self.fixedNow },
+            autoRefreshEnabled: false,
+            backfillPageSize: 50
+        )
+        await recoveredVM.load()
+        XCTAssertEqual(recoveringClient.backfillRequests.map(\.offset), [0, 50, 100, 0, 50])
+        XCTAssertEqual(recoveredVM.serverGamesTotal, 120)
+        XCTAssertTrue(recoveredVM.isGamesListComplete, "Recovered 120 distinct games must mark the list complete")
+        XCTAssertEqual(recoveredVM.liveNow.count + recoveredVM.upcoming.count + recoveredVM.justHappened.count, 120)
+    }
     #endif
 }
