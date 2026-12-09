@@ -1112,7 +1112,7 @@ function SendTodaysGame({
   testId: string;
   onShared: (method: "native_share" | "copy") => void;
 }) {
-  const carriesAnswers = /#g=/.test(shareUrl) || /[?&]group=/.test(shareUrl);
+  const carriesAnswers = /#g=[a-z0-9]+\.[^&#]+/i.test(shareUrl) || /[?&]group=/.test(shareUrl);
   return (
     <details
       className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
@@ -3227,7 +3227,7 @@ export default function ChanceGame({
         n: shareSenderName,
         s: shareSenderScorePlayer ? String(totalPoints(pack, shareSenderScorePlayer)) : undefined,
       },
-      hash: !isLegacyPack && groupCode && game.phase === "results" ? undefined : hashPart,
+      hash: !isLegacyPack && groupCode && game.phase === "results" ? undefined : hashPart || (isLegacyPack ? `#g=${pack.code}` : undefined),
     });
   })();
 
@@ -4293,7 +4293,9 @@ export default function ChanceGame({
           </div>
           <p className="mt-1 text-sm text-text-secondary">
             {isLegacyPack
-              ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
+              ? hashPart
+                ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
+                : "Whoever opens the link plays the same cards."
               : isUnnamedSolo && !boardNickname
                 ? `Whoever opens this link plays ${dayPossessive} cards.`
                 : `Whoever opens this link plays ${dayPossessive} cards against this group board and lands on the same standings when finished.`}
