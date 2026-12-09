@@ -30,13 +30,15 @@ const TWO_WAYS = [
 
 export default function ResultsMoreWaysPanel({
   onBeforeSignIn,
+  hideSignInAsk = false,
 }: {
   onBeforeSignIn?: () => void;
+  hideSignInAsk?: boolean;
 }) {
   const auth = useOptionalAuthContext();
   const [choicesOpen, setChoicesOpen] = useState(false);
 
-  const showAsk = Boolean(auth && auth.isAuthAvailable && !auth.isLoading && !auth.isAuthenticated);
+  const showAsk = Boolean(!hideSignInAsk && auth && auth.isAuthAvailable && !auth.isLoading && !auth.isAuthenticated);
 
   return (
     <section className={`${PANEL} space-y-3`} data-testid="results-more-ways">

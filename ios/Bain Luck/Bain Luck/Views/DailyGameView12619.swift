@@ -1758,7 +1758,7 @@ struct DailyGameView12619: View {
                 reportController: boardReportController
             )
             .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)") {
-                await publicBoardVM.load(
+                await publicBoardVM.loadIfNeeded(
                     day: currentBoardDayPT,
                     page: publicBoardVM.currentPage,
                     entryId: currentPlayerPublicBoardEntryId
@@ -2064,7 +2064,7 @@ struct DailyGameView12619: View {
                     reportController: boardReportController
                 )
                 .task(id: currentBoardDayPT ?? "") {
-                    await publicBoardVM.load(day: currentBoardDayPT, page: 1, entryId: nil)
+                    await publicBoardVM.loadIfNeeded(day: currentBoardDayPT, page: 1, entryId: nil)
                 }
             }
         }
@@ -2820,15 +2820,18 @@ struct DailyGameView12619: View {
         let syncedCode: String
         let syncedNickname: String?
         let explicitEntryId: Int?
+        let wasAlreadySent: Bool
         switch outcome {
         case .sent(let code, let nickname, let entryId):
             syncedCode = code
             syncedNickname = nickname
             explicitEntryId = entryId
+            wasAlreadySent = false
         case .alreadySent(let code, let nickname):
             syncedCode = code
             syncedNickname = nickname
             explicitEntryId = nil
+            wasAlreadySent = true
         case .skippedIncomplete, .skippedNoSavedGame, .failed:
             return
         }
@@ -2837,13 +2840,29 @@ struct DailyGameView12619: View {
         activeBoardNicknameState = syncedNickname
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(syncedCode)|\(dayPT)"
-        await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
+        let hasLoadedGroupBoardForDay: Bool = {
+            if case .loaded(let existing) = groupBoardVM.state {
+                return existing.groupCode == syncedCode && existing.day == dayPT
+            }
+            return false
+        }()
+        if !wasAlreadySent || !hasLoadedGroupBoardForDay {
+            await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
+        }
         syncWinnerCrownFromLoadedBoard()
-        await publicBoardVM.load(
-            day: dayPT,
-            page: 1,
-            entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
-        )
+        if wasAlreadySent {
+            await publicBoardVM.loadIfNeeded(
+                day: dayPT,
+                page: publicBoardVM.currentPage,
+                entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
+            )
+        } else {
+            await publicBoardVM.load(
+                day: dayPT,
+                page: 1,
+                entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
+            )
+        }
     }
 
     @MainActor
