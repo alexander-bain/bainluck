@@ -300,11 +300,16 @@ export function SoloBoardInviteCard({
   onSendChallenge,
   challengeCopied = false,
   checklistOpen = false,
+  ownScore = false,
 }: {
   onSendChallenge?: () => void;
   challengeCopied?: boolean;
   checklistOpen?: boolean;
+  ownScore?: boolean;
 }) {
+  if (!onSendChallenge && !checklistOpen) {
+    return <p className="text-sm text-text-secondary">One score on the board.</p>;
+  }
   if (checklistOpen) {
     return (
       <div
@@ -312,7 +317,7 @@ export function SoloBoardInviteCard({
         data-testid="solo-board-plain-note"
       >
         <p className="text-sm font-medium leading-snug text-text-primary">
-          You&apos;re the first score on today&apos;s board.
+          {ownScore ? "You're the first score on today's board." : "One score on the board."}
         </p>
       </div>
     );
