@@ -149,9 +149,10 @@ final class PinnedMarketWholeCard13771Tests: XCTestCase {
         let multiStrings = try renderAndCapture(settledMulti)
         let multiJoined = multiStrings.joined(separator: " | ")
         XCTAssertTrue(multiJoined.contains("Boston Celtics"), "Settled winner missing: \(multiStrings)")
+        XCTAssertTrue(multiJoined.contains(OutcomeVerdict.won.label), "Settled multi-option card must show 'Won' beside winner: \(multiStrings)")
         XCTAssertFalse(multiStrings.contains("—"), "Settled market with winner must not render dashes: \(multiStrings)")
 
-        // 2. Settled binary market with winner "Yes" and unpriced outcomes renders "Yes" (never blank or dashes).
+        // 2. Settled binary market with winner "Yes" and unpriced outcomes renders "Yes" + "Won" (never blank or dashes).
         let settledBinary = try decodeMarket(#"""
         {
           "id": 997202,
@@ -173,6 +174,7 @@ final class PinnedMarketWholeCard13771Tests: XCTestCase {
         let binaryStrings = try renderAndCapture(settledBinary)
         let binaryJoined = binaryStrings.joined(separator: " | ")
         XCTAssertTrue(binaryJoined.contains("Yes"), "Settled binary winner missing: \(binaryStrings)")
+        XCTAssertTrue(binaryJoined.contains(OutcomeVerdict.won.label), "Settled binary card must show 'Won' beside winner: \(binaryStrings)")
         XCTAssertFalse(binaryStrings.contains("—"), "Settled binary market with winner must not render dashes: \(binaryStrings)")
     }
 
@@ -397,7 +399,13 @@ final class PinnedMarketWholeCard13771Tests: XCTestCase {
           ]
         }
         """#)
-        _ = try renderAndCapture(settled, fileName: "13771-settled-390.png")
+        let settledStrings = try renderAndCapture(settled, fileName: "13771-settled-390.png")
+        let settledJoined = settledStrings.joined(separator: " | ")
+        XCTAssertTrue(settledJoined.contains("Blue Line") && settledJoined.contains(OutcomeVerdict.won.label), "Settled 390pt card missing winner or Won: \(settledStrings)")
+
+        let settledAxStrings = try renderAndCapture(settled, fileName: "13771-settled-ax5-390.png", dynamicType: .accessibility5)
+        let settledAxJoined = settledAxStrings.joined(separator: " | ")
+        XCTAssertTrue(settledAxJoined.contains("Blue Line") && settledAxJoined.contains(OutcomeVerdict.won.label), "Settled AX5 card missing winner or Won: \(settledAxStrings)")
     }
 
     func testPinnedMarketFitsSlotHeightAcrossAllDynamicTypeSizes() throws {
