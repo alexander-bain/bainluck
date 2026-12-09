@@ -38,14 +38,10 @@ final class ContinueWithAppleBlack14822A7Tests: XCTestCase {
         .background(Color.pageBackground)
         .environment(\.colorScheme, .dark)
 
-        let lightRenderer = rendererForMeasurement(lightCard, at: .large)
-        lightRenderer.scale = 2
-        let lightImage = try XCTUnwrap(lightRenderer.uiImage)
+        let lightImage = renderInWindow(lightCard, style: .light, size: CGSize(width: 390, height: 844))
         XCTAssertEqual(lightImage.size.width, 390, accuracy: 0.5)
 
-        let darkRenderer = rendererForMeasurement(darkCard, at: .large)
-        darkRenderer.scale = 2
-        let darkImage = try XCTUnwrap(darkRenderer.uiImage)
+        let darkImage = renderInWindow(darkCard, style: .dark, size: CGSize(width: 390, height: 844))
         XCTAssertEqual(darkImage.size.width, 390, accuracy: 0.5)
 
         XCTAssertTrue(
@@ -79,13 +75,42 @@ final class ContinueWithAppleBlack14822A7Tests: XCTestCase {
         .background(Color.pageBackground)
         .environment(\.colorScheme, .light)
 
-        let earnedRenderer = rendererForMeasurement(earnedCard, at: .large)
-        earnedRenderer.scale = 2
-        let earnedImage = try XCTUnwrap(earnedRenderer.uiImage)
+        let earnedImage = renderInWindow(earnedCard, style: .light, size: CGSize(width: 390, height: 640))
         XCTAssertTrue(
             hasPureBlackBandPixel(in: earnedImage),
             "EarnedSignInCard212A Continue with Apple button should contain pure black (#000000) pixels"
         )
+    }
+
+    private func renderInWindow<V: View>(_ view: V, style: UIUserInterfaceStyle, size: CGSize) -> UIImage {
+        let bounds = CGRect(origin: .zero, size: size)
+        let host = hostForMeasurement(view, at: .large)
+        host.overrideUserInterfaceStyle = style
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = style
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.frame = bounds
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 2.0
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                host.view.layer.render(in: ctx.cgContext)
+            }
+        }
     }
 
     /// Scans the central vertical stripe for pure black (#000000) button fill pixels.

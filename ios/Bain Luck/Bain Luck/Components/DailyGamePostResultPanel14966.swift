@@ -103,6 +103,7 @@ struct DailyGamePostResultPanel14966<RodeoContent: View, ShowdownContent: View>:
                         signInChoiceButtons
                     }
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dailyGame14966.postResult.signInAsk")
             }
         }
@@ -144,28 +145,12 @@ struct DailyGamePostResultPanel14966<RodeoContent: View, ShowdownContent: View>:
 
     private var signInChoiceButtons: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button(action: onAppleSignIn) {
-                HStack(spacing: 8) {
-                    Image(systemName: "apple.logo")
-                        .font(.subheadline.weight(.semibold))
-                    Text(PlayDoorCopy14973.appleSignInButton)
-                        .font(.subheadline.weight(.semibold))
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .foregroundStyle(Color.white)
-                .background(Color.black, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
+            SystemAppleSignInButton14822(
+                minHeight: 48,
+                accessibilityIdentifier: "dailyGame14966.postResult.appleSignIn",
+                action: onAppleSignIn
+            )
             .disabled(isSigningIn)
-            .accessibilityIdentifier("dailyGame14966.postResult.appleSignIn")
 
             Button(action: onGoogleSignIn) {
                 HStack(spacing: 8) {
@@ -202,6 +187,7 @@ struct DailyGamePostResultPanel14966<RodeoContent: View, ShowdownContent: View>:
                     }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame14966.postResult.signInChoices")
     }
 }
