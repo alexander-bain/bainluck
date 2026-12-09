@@ -2338,7 +2338,13 @@ struct MyTeamFuturesCard: View {
                         Spacer()
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if let m = outcome.movement, abs(m) >= 0.005 {
+                        let matchedDisplay = FuturesRungDisplay.value(
+                            isWinner: outcome.isWinner,
+                            resolutionSource: outcome.resolutionSource,
+                            marketResolved: futures.status == "resolved",
+                            probability: outcome.probability
+                        )
+                        if matchedDisplay?.verdict == nil, let m = outcome.movement, abs(m) >= 0.005 {
                             HStack(spacing: 1) {
                                 Image(systemName: m > 0 ? "arrow.up" : "arrow.down")
                                     .font(.system(size: movementArrowSize12312))
@@ -2348,19 +2354,20 @@ struct MyTeamFuturesCard: View {
                             .foregroundStyle(m > 0 ? .green : .red)
                             .fixedSize(horizontal: true, vertical: false)
                         }
-                        if let prob = outcome.probability {
+                        if let matchedDisplay {
                             let resolvedMark = outcome.sourceMark
                                 ?? futures.resolvedSourceMark(
                                     for: futures.topOutcomes?.first(where: { $0.name == outcome.name })
                                 )
                             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                                Text(formatProbability(prob))
+                                Text(matchedDisplay.text)
                                     .font(.subheadline)
                                     .fontWeight(.bold)
                                     .monospacedDigit()
+                                    .foregroundStyle(matchedDisplay.verdict == .won ? DS.emerald : (matchedDisplay.verdict == .lost ? Color.secondary : .primary))
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
-                                if let mark = SourceMarkButton(
+                                if matchedDisplay.verdict == nil, let prob = outcome.probability, let mark = SourceMarkButton(
                                     resolvedMark,
                                     number: prob,
                                     subject: outcome.name,
@@ -2385,6 +2392,13 @@ struct MyTeamFuturesCard: View {
             if let leader = futures.topOutcomes?.first,
                !matchedOutcomes.contains(where: { $0.name == leader.name }) {
                 let leaderMark = futures.resolvedSourceMark(for: leader)
+                let leaderDisplay = FuturesRungDisplay.value(
+                    isWinner: leader.isWinner,
+                    resolutionSource: leader.resolutionSource,
+                    marketResolved: futures.status == "resolved",
+                    probability: leader.probability,
+                    renderedPercent: leader.renderedPercent
+                )
                 if isAX {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Leader: \(leader.name)")
@@ -2392,16 +2406,16 @@ struct MyTeamFuturesCard: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
-                        if let prob = leader.probability {
+                        if let leaderDisplay {
                             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                Text(formatProbability(prob))
+                                Text(leaderDisplay.text)
                                     .font(.caption)
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(leaderDisplay.verdict == .won ? DS.emerald : .secondary)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
-                                if let mark = SourceMarkButton(
+                                if leaderDisplay.verdict == nil, let prob = leader.probability, let mark = SourceMarkButton(
                                     leaderMark,
                                     number: prob,
                                     subject: leader.name,
@@ -2423,14 +2437,14 @@ struct MyTeamFuturesCard: View {
                             .font(.caption)
                             .lineLimit(1)
                         Spacer()
-                        if let prob = leader.probability {
+                        if let leaderDisplay {
                             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                Text(formatProbability(prob))
+                                Text(leaderDisplay.text)
                                     .font(.caption)
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                if let mark = SourceMarkButton(
+                                    .foregroundStyle(leaderDisplay.verdict == .won ? DS.emerald : .secondary)
+                                if leaderDisplay.verdict == nil, let prob = leader.probability, let mark = SourceMarkButton(
                                     leaderMark,
                                     number: prob,
                                     subject: leader.name,

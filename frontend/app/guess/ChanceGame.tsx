@@ -144,13 +144,16 @@ import {
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
 import { buildOutgoingShareUrl } from "@/lib/share";
 import {
+  ACCOUNT_SAVE_RETRY_COPY,
   buildDailySyncPayload,
   carryInMyGuessGames,
   fetchMyGuessGames,
+  flushPendingGuessSaves,
   hasCarriedInDay,
   hydrateDailyFromSyncedGame,
+  loadPendingGuessSaves,
   markCarriedInDay,
-  saveMyGuessGame,
+  saveOrQueueGuessGame,
 } from "@/lib/guess/sync";
 import {
   clearGame,
@@ -171,6 +174,8 @@ import {
   defaultReturnForecastConfig,
   evaluateReturnForecast,
   fetchReturnForecast,
+  flushPendingReturnForecastSelection,
+  loadPendingReturnForecastSelection,
   readFirstSessionSelections,
   recordReturnForecastPlayActivity,
   recordReturnForecastSelection,
@@ -238,7 +243,7 @@ interface Game {
 const FRESH: Game = { phase: "home", index: 0, turn: 0, here: [], link: [] };
 
 const PRIMARY =
-  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95 disabled:opacity-40";
+  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white disabled:opacity-40";
 const QUIET =
   "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95";
 const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
@@ -247,6 +252,8 @@ function ReturnForecastCard({
   forecast,
   selfForecast,
   onChooseSelf,
+  selfForecastPending = false,
+  onRetrySelfForecast,
   showSelfForecast = false,
   checklist = null,
   className = PANEL,
@@ -254,6 +261,8 @@ function ReturnForecastCard({
   forecast: { pct: number | null; basis: string };
   selfForecast: ReturnSelfForecast | null;
   onChooseSelf: (val: ReturnSelfForecast) => void;
+  selfForecastPending?: boolean;
+  onRetrySelfForecast?: () => void;
   showSelfForecast?: boolean;
   checklist?: React.ReactNode;
   className?: string;
@@ -293,6 +302,16 @@ function ReturnForecastCard({
           );
         })}
       </div>
+      {selfForecastPending && onRetrySelfForecast && (
+        <button
+          type="button"
+          onClick={onRetrySelfForecast}
+          data-testid="return-forecast-sync-retry"
+          className="mt-2 min-h-[44px] text-xs font-bold text-accent-danger underline underline-offset-2"
+        >
+          {ACCOUNT_SAVE_RETRY_COPY}
+        </button>
+      )}
     </>
   );
 
@@ -456,21 +475,30 @@ function Board({
       aria-label="The board"
     >
       {rows.map((row, idx) => {
+        const isLong = row.name.length > 14;
         const chipContent = twoUp ? (
           <>
-            <span className="flex w-full items-center justify-between gap-1.5">
-              <span className="flex min-w-0 items-center gap-1.5">
+            <span className="flex w-full flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5">
+              <span className={isLong ? "flex min-w-0 items-center gap-1.5" : "flex items-center gap-1.5"}>
                 {row.pureLuckPose ? (
                   <PureLuckFace pose={row.pureLuckPose} size={22} />
                 ) : (
                   <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
                 )}
-                <span className="truncate text-sm font-bold text-text-primary">{row.name}</span>
+                <span
+                  className={
+                    isLong
+                      ? "min-w-0 [overflow-wrap:anywhere] text-sm font-bold text-text-primary"
+                      : "text-sm font-bold text-text-primary"
+                  }
+                >
+                  {row.name}
+                </span>
               </span>
               <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
             </span>
             {row.chance !== null && (
-              <span className="whitespace-nowrap pl-4 text-xs font-bold tabular-nums text-text-secondary">
+              <span className="pl-4 text-xs font-bold tabular-nums text-text-secondary">
                 {percent(row.chance)} to win
               </span>
             )}
@@ -480,12 +508,26 @@ function Board({
             {row.pureLuckPose ? (
               <PureLuckFace pose={row.pureLuckPose} size={22} />
             ) : (
-              <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
             )}
-            <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
-            <span className="text-sm font-black tabular-nums text-text-primary">{row.points}</span>
+            <span
+              className={
+                isLong
+                  ? "min-w-0 [overflow-wrap:anywhere] text-sm font-bold text-text-primary"
+                  : "text-sm font-bold text-text-primary"
+              }
+            >
+              {row.name}
+            </span>
+            <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
             {row.chance !== null && (
-              <span className="whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary">
+              <span
+                className={
+                  isLong
+                    ? "text-xs font-bold tabular-nums text-text-secondary"
+                    : "whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary"
+                }
+              >
                 {percent(row.chance)} to win
               </span>
             )}
@@ -493,13 +535,16 @@ function Board({
         );
         const chipBase = twoUp
           ? "flex min-h-[44px] flex-col items-start justify-center gap-0.5 rounded-2xl border-2 bg-surface-card px-2.5 py-1.5 text-left"
-          : "flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3";
+          : isLong
+            ? "flex min-h-[44px] min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border-2 bg-surface-card py-1.5 pl-2.5 pr-3"
+            : "flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3";
         const borderTone = row.turn ? "border-text-primary" : "border-surface-border";
+        const itemLayout = twoUp ? "flex-1 basis-0 min-w-0" : isLong ? "min-w-0 max-w-full" : "shrink-0";
         if (onToggleGraphs) {
           return (
             <li
               key={row.name}
-              className={twoUp ? "flex-1 basis-0 min-w-0" : "shrink-0"}
+              className={itemLayout}
               data-turn={row.turn ? "yes" : undefined}
             >
               <button
@@ -507,7 +552,7 @@ function Board({
                 onClick={onToggleGraphs}
                 aria-expanded={Boolean(graphsOpen)}
                 data-testid={idx === 0 ? "board-chip-toggle" : `board-chip-${idx}`}
-                className={`${chipBase} ${twoUp ? "w-full " : ""}${borderTone} cursor-pointer transition-transform active:scale-95`}
+                className={`${chipBase} ${twoUp ? "w-full " : ""}${borderTone} cursor-pointer`}
               >
                 {chipContent}
               </button>
@@ -1713,6 +1758,8 @@ export default function ChanceGame({
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
   const [accountStreak, setAccountStreak] = useState<number>(0);
+  const [dailyAccountSyncPending, setDailyAccountSyncPending] = useState(false);
+  const [returnForecastSyncPending, setReturnForecastSyncPending] = useState(false);
   const syncedDailyKeyRef = useRef<string | null>(null);
   const gameRef = useRef(game);
   gameRef.current = game;
@@ -1745,7 +1792,16 @@ export default function ChanceGame({
     const localSel = readFirstSessionSelections(pack.id);
     setReturnSelfForecast(localSel.selfForecast);
     setReturnAsksAccepted(localSel.asksAccepted);
+    setReturnForecastSyncPending(Boolean(loadPendingReturnForecastSelection(pack.id)));
     setChecklistDoneState(loadChecklistDone(pack.id));
+    if (auth?.isAuthenticated) {
+      void flushPendingReturnForecastSelection(pack.id, {
+        isAuthenticated: true,
+        getToken: auth.getToken,
+      }).then((res) => {
+        if (!cancelled) setReturnForecastSyncPending(res.pending);
+      });
+    }
     void fetchReturnForecast(pack.id).then((cfg) => {
       if (cancelled) return;
       setReturnConfig(cfg);
@@ -1763,7 +1819,7 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [pack.id, isLegacyPack]);
+  }, [pack.id, isLegacyPack, auth?.isAuthenticated, auth?.getToken]);
 
   useEffect(() => {
     recordFunnelStep("G", "arrived");
@@ -1849,10 +1905,28 @@ export default function ChanceGame({
       if (isLegacyPack || effectiveReturnStage !== "first_session") return;
       setReturnSelfForecast(choice);
       saveFirstSessionSelfForecast(pack.id, choice);
-      void recordReturnForecastSelection(pack.id, { self_forecast: choice });
+      void recordReturnForecastSelection(
+        pack.id,
+        { self_forecast: choice },
+        { isAuthenticated: Boolean(auth?.isAuthenticated), getToken: auth?.getToken },
+      ).then((res) => {
+        if (res.mode === "account") {
+          setReturnForecastSyncPending(!res.ok);
+        }
+      });
     },
-    [isLegacyPack, effectiveReturnStage, pack.id],
+    [isLegacyPack, effectiveReturnStage, pack.id, auth],
   );
+
+  const retryReturnForecastSync = useCallback(() => {
+    if (isLegacyPack) return;
+    void flushPendingReturnForecastSelection(pack.id, {
+      isAuthenticated: Boolean(auth?.isAuthenticated),
+      getToken: auth?.getToken,
+    }).then((res) => {
+      setReturnForecastSyncPending(res.pending);
+    });
+  }, [isLegacyPack, pack.id, auth]);
 
   const acceptReturnAsk = useCallback(
     (ask: ReturnAskKind) => {
@@ -2781,6 +2855,25 @@ export default function ChanceGame({
 
     (async () => {
       try {
+        const pendingDaily = loadPendingGuessSaves(authUserKey).filter(
+          (item) => item.game_kind === "daily" && item.day_pt === pack.id,
+        );
+        if (pendingDaily.length > 0) {
+          setDailyAccountSyncPending(true);
+          const flushRes = await flushPendingGuessSaves(authUserKey, {
+            gameKind: "daily",
+            getToken: auth.getToken,
+          });
+          if (!cancelled) {
+            const stillPending = flushRes.remaining.some((item) => item.day_pt === pack.id);
+            setDailyAccountSyncPending(stillPending);
+            if (stillPending) {
+              syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:pending`;
+            } else if (flushRes.flushed.some((g) => g.day_pt === pack.id)) {
+              markCarriedInDay(authUserKey, pack.id);
+            }
+          }
+        }
         const resp = await fetchMyGuessGames(pack.id, {
           includeAnswers: true,
           getToken: auth.getToken,
@@ -2789,6 +2882,7 @@ export default function ChanceGame({
         setAccountStreak(resp.daily_streak ?? 0);
         if (resp.daily_played && resp.daily_game) {
           syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${resp.daily_game.board_entry_id ?? 0}`;
+          setDailyAccountSyncPending(false);
           const localMatches =
             gameRef.current.phase === "results" &&
             resp.daily_game.board_entry_id !== null &&
@@ -2837,12 +2931,46 @@ export default function ChanceGame({
     };
   }, [hydrated, isLegacyPack, auth, authUserKey, pack, loadBoard]);
 
+  const flushDailyAndForecastPending = useCallback(async () => {
+    if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) return;
+    const flushRes = await flushPendingGuessSaves(authUserKey, {
+      gameKind: "daily",
+      getToken: auth.getToken,
+    });
+    const stillPending = flushRes.remaining.some((item) => item.day_pt === pack.id);
+    setDailyAccountSyncPending(stillPending);
+    if (flushRes.flushed.some((g) => g.day_pt === pack.id)) {
+      markCarriedInDay(authUserKey, pack.id);
+      syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${boardEntryIdRef.current ?? 0}`;
+      setAccountStreak((s) => Math.max(s, 1));
+    }
+    const rfRes = await flushPendingReturnForecastSelection(pack.id, {
+      isAuthenticated: true,
+      getToken: auth.getToken,
+    });
+    setReturnForecastSyncPending(rfRes.pending);
+  }, [isLegacyPack, auth, authUserKey, pack.id]);
+
+  useEffect(() => {
+    if (isLegacyPack || !auth?.isAuthenticated || !authUserKey || typeof window === "undefined") return;
+    const onOnline = () => {
+      void flushDailyAndForecastPending();
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+    };
+  }, [isLegacyPack, auth?.isAuthenticated, authUserKey, flushDailyAndForecastPending]);
+
   useEffect(() => {
     if (!hydrated || isLegacyPack || !auth || auth.isLoading || !auth.isAuthenticated || !authUserKey) return;
     if (!accountHydrateDone || hydratedFromAccount || game.phase !== "results") return;
     const primary = game.here[0];
     if (!primary) return;
     if (!pendingJoinBoard && saveStatus !== "saved" && saveStatus !== "error" && saveStatus !== "conflict") {
+      return;
+    }
+    if (loadPendingGuessSaves(authUserKey).some((item) => item.game_kind === "daily" && item.day_pt === pack.id)) {
       return;
     }
     const syncKey = `${authUserKey}:${pack.id}:${boardEntryId ?? 0}`;
@@ -2854,20 +2982,15 @@ export default function ChanceGame({
       groupCode,
       source: "live",
     });
-    void saveMyGuessGame(payload, { getToken: auth.getToken })
-      .then((res) => {
-        if (!res) {
-          if (syncedDailyKeyRef.current === syncKey) syncedDailyKeyRef.current = null;
-          return;
-        }
+    void saveOrQueueGuessGame(authUserKey, payload, { getToken: auth.getToken }).then((res) => {
+      if (res.saved) {
         markCarriedInDay(authUserKey, pack.id);
-        if (res.status === "saved") {
-          setAccountStreak((s) => Math.max(s, 1));
-        }
-      })
-      .catch(() => {
-        if (syncedDailyKeyRef.current === syncKey) syncedDailyKeyRef.current = null;
-      });
+        setDailyAccountSyncPending(false);
+        setAccountStreak((s) => Math.max(s, 1));
+      } else {
+        setDailyAccountSyncPending(true);
+      }
+    });
   }, [
     hydrated,
     isLegacyPack,
@@ -3603,6 +3726,8 @@ export default function ChanceGame({
               forecast={liveReturnForecast}
               selfForecast={returnSelfForecast}
               onChooseSelf={chooseReturnSelfForecast}
+              selfForecastPending={returnForecastSyncPending}
+              onRetrySelfForecast={retryReturnForecastSync}
               className={`${PANEL} mt-2`}
             />
           )}
@@ -3851,6 +3976,8 @@ export default function ChanceGame({
               forecast={liveReturnForecast}
               selfForecast={returnSelfForecast}
               onChooseSelf={chooseReturnSelfForecast}
+              selfForecastPending={returnForecastSyncPending}
+              onRetrySelfForecast={retryReturnForecastSync}
             />
           )}
         </div>
@@ -4203,6 +4330,16 @@ export default function ChanceGame({
             {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
           </p>
         )}
+        {!isLegacyPack && auth?.isAuthenticated && dailyAccountSyncPending && (
+          <button
+            type="button"
+            onClick={() => void flushDailyAndForecastPending()}
+            data-testid="daily-account-sync-retry"
+            className="min-h-[44px] px-1 text-xs font-bold text-accent-danger underline underline-offset-2"
+          >
+            {ACCOUNT_SAVE_RETRY_COPY}
+          </button>
+        )}
 
         <StepTable
           pack={pack}
@@ -4297,6 +4434,8 @@ export default function ChanceGame({
             forecast={liveReturnForecast}
             selfForecast={returnSelfForecast}
             onChooseSelf={chooseReturnSelfForecast}
+            selfForecastPending={returnForecastSyncPending}
+            onRetrySelfForecast={retryReturnForecastSync}
             showSelfForecast
             checklist={
               returnSelfForecast === "yes" ? (

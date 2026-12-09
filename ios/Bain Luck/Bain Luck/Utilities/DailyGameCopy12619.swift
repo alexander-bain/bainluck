@@ -118,12 +118,15 @@ enum DailyGameCopy12619 {
         }
     }
 
-    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619) -> String {
+    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619, yesPercent: Int? = nil) -> String {
         switch choice {
         case .yes:
-            return "Nope. Nothing to bet, nothing to buy."
+            if let yesPercent, (10...100).contains(yesPercent) {
+                return "Many people say yes (\(yesPercent)% so far). Nope: nothing to bet, nothing to buy. You just guess."
+            }
+            return "Nope: nothing to bet, nothing to buy. You just guess."
         case .no:
-            return "Right. Nothing to bet, nothing to buy."
+            return "Right: nothing to bet, nothing to buy. You just guess."
         }
     }
 
@@ -172,14 +175,16 @@ enum DailyGameCopy12619 {
 
     static let likedCardsHeading = "Which of these were good? Tap any you liked."
 
-    static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int) -> String {
+    static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int, maxPoints: Int) -> String {
+        let comparison: String
         if yourTotal > pureLuckTotal {
-            return "You beat Pure Luck, \(yourTotal) to \(pureLuckTotal)."
+            comparison = "You beat Pure Luck by \(yourTotal - pureLuckTotal)."
         } else if yourTotal < pureLuckTotal {
-            return "Pure Luck beat you, \(pureLuckTotal) to \(yourTotal)."
+            comparison = "Pure Luck beat you by \(pureLuckTotal - yourTotal)."
         } else {
-            return "You and Pure Luck tied at \(yourTotal)."
+            comparison = "You tied Pure Luck."
         }
+        return "You \(yourTotal) of \(maxPoints), Pure Luck \(pureLuckTotal). \(comparison)"
     }
 
     static let easyMilestoneHeadline = "Played today unlocked"

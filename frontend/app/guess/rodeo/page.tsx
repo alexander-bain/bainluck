@@ -42,7 +42,14 @@ import { isServedRodeoCardId } from "@/lib/guess/api";
 import { useRodeoDeck } from "@/lib/guess/rodeoServed";
 import { clearRodeo, loadRodeo, loadShowdownSeen, saveRodeo } from "@/lib/guess/rodeoStorage";
 import { pacificTodayPackId } from "@/lib/guess/storage";
-import { buildRodeoRunSyncPayload, newClientGameToken, saveMyGuessGame } from "@/lib/guess/sync";
+import {
+  ACCOUNT_SAVE_RETRY_COPY,
+  buildRodeoRunSyncPayload,
+  flushPendingGuessSaves,
+  loadPendingGuessSaves,
+  newClientGameToken,
+  saveOrQueueGuessGame,
+} from "@/lib/guess/sync";
 
 import CardRatingBar from "../CardRatingBar";
 import SignInGate from "../SignInGate";
@@ -99,6 +106,7 @@ function WindowTrack({ answer, guess }: { answer: number; guess: number }) {
 /** The game itself, on one deck for the whole visit. */
 function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
   const auth = useOptionalAuthContext();
+  const authUserKey = auth?.user?.uid ?? null;
   const [order, setOrder] = useState<number[]>(() => bank.map((_, i) => i));
   const [position, setPosition] = useState(0);
   const [guess, setGuess] = useState(50);
@@ -107,8 +115,41 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
   const [runPlays, setRunPlays] = useState<RodeoPlay[]>([]);
   const [best, setBest] = useState(0);
   const [run, setRun] = useState(0);
+  const [accountSyncPending, setAccountSyncPending] = useState(false);
   const runIdRef = useRef<string>(newClientGameToken("r"));
   const ratingDay = useMemo(() => pacificTodayPackId(), []);
+
+  const flushRodeoPending = useCallback(async () => {
+    if (!auth?.isAuthenticated || auth.isLoading || !authUserKey) return;
+    if (loadPendingGuessSaves(authUserKey).filter((item) => item.game_kind === "rodeo").length === 0) {
+      setAccountSyncPending(false);
+      return;
+    }
+    const res = await flushPendingGuessSaves(authUserKey, {
+      gameKind: "rodeo",
+      getToken: auth.getToken,
+    });
+    setAccountSyncPending(res.remaining.length > 0);
+  }, [auth, authUserKey]);
+
+  useEffect(() => {
+    if (!auth?.isAuthenticated || auth.isLoading || !authUserKey) {
+      setAccountSyncPending(false);
+      return;
+    }
+    setAccountSyncPending(
+      loadPendingGuessSaves(authUserKey).some((item) => item.game_kind === "rodeo"),
+    );
+    void flushRodeoPending();
+    if (typeof window === "undefined") return;
+    const onOnline = () => {
+      void flushRodeoPending();
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+    };
+  }, [auth?.isAuthenticated, auth?.isLoading, authUserKey, flushRodeoPending]);
 
   // What the device remembers arrives after the first paint, so the server's
   // page and the browser's first page are the same page.
@@ -162,20 +203,23 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
         cards_played: nextPlays.length,
         handicap: currentHandicap !== null ? Math.round(currentHandicap * 10) / 10 : miss,
       });
-      if (auth?.isAuthenticated && !auth.isLoading) {
+      if (auth?.isAuthenticated && !auth.isLoading && authUserKey) {
         const finishedRunId = runIdRef.current;
-        void saveMyGuessGame(
+        void saveOrQueueGuessGame(
+          authUserKey,
           buildRodeoRunSyncPayload(nextRunPlays, run, finishedRunId, {
             dayPt: pacificTodayPackId(),
             source: "live",
           }),
           { getToken: auth.getToken },
-        ).catch(() => {});
+        ).then((res) => {
+          setAccountSyncPending(!res.saved);
+        });
       }
       setRunPlays([]);
       runIdRef.current = newClientGameToken("r");
     }
-  }, [auth, best, card, guess, plays, run, runPlays]);
+  }, [auth, authUserKey, best, card, guess, plays, run, runPlays]);
 
   const next = useCallback(() => {
     if (!safe) {
@@ -272,10 +316,31 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
               <button type="button" className={PRIMARY} onClick={next} data-testid="rodeo-next">
                 {safe ? "Next card" : "Ride again"}
               </button>
+              {auth?.isAuthenticated && accountSyncPending && (
+                <button
+                  type="button"
+                  onClick={() => void flushRodeoPending()}
+                  data-testid="rodeo-account-sync-retry"
+                  className="min-h-[44px] text-xs font-bold text-accent-danger underline underline-offset-2"
+                >
+                  {ACCOUNT_SAVE_RETRY_COPY}
+                </button>
+              )}
               {isServedRodeoCardId(card.id) && <CardRatingBar day={ratingDay} cardId={card.id} />}
             </>
           )}
         </div>
+
+        {!revealing && auth?.isAuthenticated && accountSyncPending && (
+          <button
+            type="button"
+            onClick={() => void flushRodeoPending()}
+            data-testid="rodeo-account-sync-retry"
+            className="min-h-[44px] text-xs font-bold text-accent-danger underline underline-offset-2"
+          >
+            {ACCOUNT_SAVE_RETRY_COPY}
+          </button>
+        )}
 
         <div className={`${PANEL} space-y-3`} data-testid="rodeo-scorecard">
           <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">Your handicap</h2>
