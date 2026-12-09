@@ -266,7 +266,8 @@ enum DailyGameCopy12619 {
     }
 
     static let checklistSignInTitle = "Sign in"
-    static let checklistSignInLine = "Unlocks the Rodeo and Showdown, and keeps your scores day to day."
+    // Kept as one constant until #15290 adds signed-in Daily score sync on the app.
+    static let checklistSignInLine = "Unlocks the Rodeo and Showdown."
     static let checklistSignInCTA = "Sign in"
 
     static let checklistNotificationsTitle = "Turn on notifications"

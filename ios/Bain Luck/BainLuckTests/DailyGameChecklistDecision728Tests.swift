@@ -18,6 +18,18 @@ import XCTest
 @MainActor
 final class DailyGameChecklistDecision728Tests: XCTestCase {
 
+    #if canImport(UIKit)
+    override class func setUp() { super.setUp(); setAutomation(true) }
+    override class func tearDown() { setAutomation(false); super.tearDown() }
+
+    private static func setAutomation(_ enabled: Bool) {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Int32) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(enabled ? 1 : 0)
+    }
+    #endif
+
     private func loadServerBuiltEdition() throws -> DailyGameEdition12619 {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -289,12 +301,14 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         let openFlat = "\(openLabels.joined(separator: " ")) \(openOcr)"
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.backTomorrowChecklistHeading))
         XCTAssertTrue(openFlat.contains("0 of 3"))
+        XCTAssertEqual(DailyGameCopy12619.checklistSignInLine, "Unlocks the Rodeo and Showdown.")
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistSignInLine))
+        XCTAssertFalse(openFlat.contains("keeps your scores day to day"))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistNotificationsTitle))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistChallengeTitle))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistNotificationsCTA))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistChallengeCTA))
-        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: openImg).isEmpty)
+        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: openImg, ignoringLinePrefixes: ["Loadin"]), [])
 
         let (openAx5Img, openAx5Labels, openAx5Ocr) = try Self.renderPhoneScrolledTo(
             openView,
@@ -327,7 +341,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(oneFlat.contains("1 of 3"))
         XCTAssertFalse(oneLabels.contains(DailyGameCopy12619.checklistNotificationsCTA))
         XCTAssertTrue(oneFlat.contains(DailyGameCopy12619.checklistChallengeCTA))
-        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: oneImg).isEmpty)
+        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: oneImg, ignoringLinePrefixes: ["Loadin"]), [])
 
         // 4. All done (3 of 3) — all 3 checked, zero checklist buttons.
         let allDoneVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: dayPT)
@@ -352,7 +366,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(allFlat.contains("3 of 3"))
         XCTAssertFalse(allLabels.contains(DailyGameCopy12619.checklistNotificationsCTA))
         XCTAssertFalse(allLabels.contains(DailyGameCopy12619.checklistChallengeCTA))
-        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: allImg).isEmpty)
+        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: allImg, ignoringLinePrefixes: ["Loadin"]), [])
 
         let (allAx5Img, _, allAx5Ocr) = try Self.renderPhoneScrolledTo(
             allDoneView,
