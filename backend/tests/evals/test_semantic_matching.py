@@ -8,6 +8,8 @@ import pytest
 
 from scripts.evals.probe_registry import validate_registry
 from scripts.evals.semantic_relationship_eval import (
+    _production_conservative_near,
+    _production_normalize_exact,
     evaluate_semantic_probes,
     load_semantic_probes,
 )
@@ -98,9 +100,9 @@ def test_evaluator_reports_honest_executable_and_nonexec_census(probes: list[dic
     assert report["executable"] == 10
     assert report["executable_rate"] == 10 / 32
     assert report["lifecycle_counts"] == {
-        "pass": 6,
+        "pass": 8,
         "fail": 0,
-        "xfail": 4,
+        "xfail": 2,
         "xpass": 0,
         "regression": 0,
         "non_executable": 22,
@@ -114,8 +116,6 @@ def test_evaluator_reports_honest_executable_and_nonexec_census(probes: list[dic
 @pytest.mark.parametrize(
     ("key", "expected", "observed"),
     [
-        ("false-exact-hyphen-digit-collapse", "distinct_contract", "same_contract"),
-        ("false-exact-decimal-collapse", "distinct_contract", "same_contract"),
         ("miss-short-paraphrase", "same_contract", "distinct_contract"),
         ("miss-country-alias", "same_contract", "distinct_contract"),
     ],
@@ -215,3 +215,35 @@ def test_unmapped_legacy_case_is_rejected(tmp_path: Path) -> None:
     path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="SEMANTIC_LEGACY_UNACCOUNTED"):
         load_semantic_probes(LEGACY_PATH, path)
+
+
+def test_numeric_mark_normalization_guards_both_exact_and_near_adapters(probes: list[dict]) -> None:
+    details = _details(evaluate_semantic_probes(probes))
+    for key in ("false-exact-hyphen-digit-collapse", "false-exact-decimal-collapse"):
+        detail = details[key]
+        assert detail["disposition"] == "pass"
+        assert detail["observed"] == "distinct_contract"
+
+    distinct_pairs = [
+        ({"question": "Will CPI be 3.2%?"}, {"question": "Will CPI be 32%?"}),
+        ({"question": "Will the match finish 2-0?"}, {"question": "Will the match finish 20?"}),
+    ]
+    for left, right in distinct_pairs:
+        assert _production_normalize_exact(left, right) == "distinct_contract"
+        assert _production_conservative_near(left, right) == "distinct_contract"
+
+    exact_equivalent_pairs = [
+        ({"question": "Will CPI be 3.2%?"}, {"question": "Will CPI be 3.2"}),
+        ({"question": "Will the match finish 2-0?"}, {"question": "Will the match finish 2\u20130?"}),
+        ({"question": "Will BTC hit $100,000?"}, {"question": "Will BTC hit $100000?"}),
+        ({"question": "Which party will win the U.S. House?"}, {"question": "Which party will win the US House?"}),
+    ]
+    for left, right in exact_equivalent_pairs:
+        assert _production_normalize_exact(left, right) == "same_contract"
+
+    near_equivalent_pairs = [
+        ({"question": "Will CPI exceed 3.2%?"}, {"question": "Will CPI be above 3.2%?"}),
+        ({"question": "Will the match finish 2-0?"}, {"question": "Will the match finish 2\u20130?"}),
+    ]
+    for left, right in near_equivalent_pairs:
+        assert _production_conservative_near(left, right) == "same_contract"
