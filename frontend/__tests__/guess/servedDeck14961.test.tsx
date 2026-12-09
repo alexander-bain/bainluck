@@ -319,7 +319,7 @@ describe("the pages on the served deck", () => {
     expect(note).toContain(`The numbers on these cards were read at ${READ_LABEL}.`);
     expect(note).not.toContain("do not update");
     expect(note).not.toContain("A prototype");
-    expect(note).toContain("Your finished games are saved to your account. Your handicap stays on this device.");
+    expect(note).toContain("Your finished games are saved to your account. Your handicap is saved on this device.");
     expect(findBannedCopy(host.textContent, ALL_COPY_BANS)).toEqual([]);
   });
 

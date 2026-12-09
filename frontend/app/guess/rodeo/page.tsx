@@ -404,7 +404,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
             ? `The numbers on these cards were read at ${readLabel}.`
             : `A prototype. The numbers on these cards were read at ${readLabel} and do not update.`}{" "}
           {auth?.isAuthenticated
-            ? "Your finished games are saved to your account. Your handicap stays on this device."
+            ? "Your finished games are saved to your account. Your handicap is saved on this device."
             : "Your runs and your handicap are saved on this device."}{" "}
           Plays are counted with no name on them.
         </p>

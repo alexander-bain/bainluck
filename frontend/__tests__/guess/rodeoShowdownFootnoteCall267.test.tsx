@@ -191,8 +191,9 @@ describe("#15092 / Call 267 — Rodeo and Showdown storage footnotes respect sig
 
     const signedInFootnote = host.querySelector('[data-testid="rodeo-footnote"]')?.textContent ?? "";
     expect(signedInFootnote).toContain(
-      "Your finished games are saved to your account. Your handicap stays on this device. Plays are counted with no name on them.",
+      "Your finished games are saved to your account. Your handicap is saved on this device. Plays are counted with no name on them.",
     );
     expect(signedInFootnote).not.toContain("Your runs and your handicap are saved on this device.");
+    expect(signedInFootnote).not.toContain("stays on this device");
   });
 });
