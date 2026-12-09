@@ -98,6 +98,25 @@ _BANNED_BAIT_RE = re.compile(
 )
 _BANNED_JUST_RE = re.compile(r"\bjust\s+(?:settled|won|finished|closed)\b", re.IGNORECASE)
 
+_EXCLUDED_CATEGORY_TOKENS = frozenset(
+    {
+        "politic",
+        "politics",
+        "political",
+        "geopolitic",
+        "geopolitics",
+        "geopolitical",
+        "election",
+        "elections",
+        "war",
+        "wars",
+        "warfare",
+        "conflict",
+        "conflicts",
+    }
+)
+_CAT_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
 # Call 261: Daily reminder emails leave out the same subjects the Daily's writer
 # leaves out (wars/ceasefires/attacks, elections/officeholders, criminal
 # charges/trials, deaths/illness/disasters).
@@ -120,7 +139,7 @@ _EXCLUDED_ELECTION_OFFICE_RE = re.compile(
     r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
     r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
     r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
-    r"\b(?:prime\s+minister|chancellor|governor|(?<!ottawa\s)senators?|congress(?:man|woman|ional)|parliament|mayor)\b|"
+    r"\b(?:prime\s+minister|chancellor|governor|senate|(?<!ottawa\s)senator|(?:u\.?s\.?|us|state|federal)\s+senators?|congress(?:man|woman|ional)|parliament|mayor)\b|"
     r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
     r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
     r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
@@ -494,6 +513,10 @@ def _join_name_and_tail(raw_name: str, tail: str) -> str:
     return f"{cleaned}. {tail}"
 
 
+def _tokenize_category(val: str) -> set[str]:
+    return set(_CAT_TOKEN_RE.findall(val.lower()))
+
+
 def check_disallowed_email_subject(d: Mapping[str, Any]) -> str | None:
     """Call 261: reject Discover cards on subjects the Daily's writer leaves out."""
     cat_tokens: list[str] = []
@@ -502,7 +525,7 @@ def check_disallowed_email_subject(d: Mapping[str, Any]) -> str | None:
         if isinstance(val, str) and val.strip():
             cat_tokens.append(val.strip().lower())
     cat_blob = " ".join(cat_tokens)
-    if any(tok in cat_blob for tok in ("politic", "geopolitic", "election", "war", "conflict")):
+    if _tokenize_category(cat_blob) & _EXCLUDED_CATEGORY_TOKENS:
         return "excluded_subject_politics_or_war"
 
     text_parts: list[str] = []
@@ -524,10 +547,14 @@ def check_disallowed_email_subject(d: Mapping[str, Any]) -> str | None:
                 val = cd.get(txt_key)
                 if isinstance(val, str) and val.strip():
                     text_parts.append(val.strip())
-            c_cat = str(cd.get("llm_sport_category") or cd.get("category") or "").strip().lower()
+            c_cat = " ".join(
+                str(cd.get(k) or "").strip().lower()
+                for k in ("llm_sport_category", "category", "sport_key", "topic", "section", "slug")
+                if cd.get(k)
+            )
             if c_cat:
                 cat_blob = f"{cat_blob} {c_cat}".strip()
-                if any(tok in c_cat for tok in ("politic", "geopolitic", "election", "war", "conflict")):
+                if _tokenize_category(c_cat) & _EXCLUDED_CATEGORY_TOKENS:
                     return "excluded_subject_politics_or_war"
 
     combined = " ".join(text_parts)
@@ -547,7 +574,7 @@ def check_disallowed_email_subject(d: Mapping[str, Any]) -> str | None:
             combined,
             re.IGNORECASE,
         ):
-            if any(tok in cat_blob for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
+            if _tokenize_category(cat_blob) & {"nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"}:
                 return None
         return "excluded_subject_death_illness_disaster"
     return None
@@ -635,10 +662,6 @@ def _build_market_candidate(
     parent_card_id: Any,
     member_position: int | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    subj_reason = check_disallowed_email_subject(d)
-    if subj_reason:
-        return None, subj_reason
-
     card_id = d.get("id")
     if card_id is None:
         return None, "missing_card_id"
@@ -949,9 +972,6 @@ def _build_group_candidate(
     now: datetime,
     feed_rank: int,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    subj_reason = check_disallowed_email_subject(d)
-    if subj_reason:
-        return None, subj_reason
     settled_reason = _has_settled_or_result_claim(d)
     if settled_reason:
         return None, settled_reason
@@ -1127,9 +1147,6 @@ def _build_game_candidate(
     parent_card_id: Any,
     member_position: int | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    subj_reason = check_disallowed_email_subject(d)
-    if subj_reason:
-        return None, subj_reason
     settled_reason = _has_settled_or_result_claim(d)
     if settled_reason:
         return None, settled_reason

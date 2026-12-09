@@ -865,6 +865,77 @@ class TestVerbatimNamesFixedTailsCall261AndRealFeed:
         assert reasons[1303] == "excluded_subject_criminal"
         assert reasons[1304] == "excluded_subject_death_illness_disaster"
 
+        # False-positive regression guards: awards, warriors, software, and NHL Senators group child stay IN.
+        awards_card = _binary_item(
+            1307,
+            "Harbor Film Prize Best Picture winner in 2024",
+            0.55,
+            0.45,
+            category="awards",
+            slug="oscars-award-winners",
+        )
+        warriors_card = _binary_item(
+            1308,
+            "Golden State Warriors reach playoffs in 2024",
+            0.60,
+            0.40,
+            category="nba",
+            slug="golden-state-warriors-title",
+        )
+        software_card = _binary_item(
+            1309,
+            "Cedar Cloud releases v4 upgrade in 2024",
+            0.65,
+            0.35,
+            topic="software",
+        )
+        senators_group = {
+            "type": "roundup",
+            "data": {
+                "id": "roundup:stanley-cup-2024",
+                "title": "Stanley Cup roundups",
+                "status": "open",
+                "category": "hockey",
+                "collection_ref": {"href": "/collections/stanley-cup-2024", "revision": 5},
+                "items": [
+                    {"type": "futures", "data": {"id": 13101, "name": "Maple Leafs"}},
+                    {"type": "futures", "data": {"id": 13102, "name": "Senators"}},
+                ],
+                "roundup": {
+                    "rows": [
+                        {
+                            "label": "Maple Leafs",
+                            "percent": 62,
+                            "market_id": 13101,
+                            "outcome_id": 131011,
+                            "observed_at": _iso(NOW_UTC - timedelta(minutes=10)),
+                        },
+                        {
+                            "label": "Senators",
+                            "percent": 38,
+                            "market_id": 13102,
+                            "outcome_id": 131021,
+                            "observed_at": _iso(NOW_UTC - timedelta(minutes=10)),
+                        },
+                    ]
+                },
+            },
+        }
+        senate_political = _binary_item(
+            1311,
+            "Will Senator Jane Doe win the State Senate race in 2024?",
+            0.52,
+            0.48,
+        )
+
+        res_fp1 = build_public_reminder_edition(_feed(awards_card, warriors_card), now=NOW_UTC)
+        assert [s["card_id"] for s in res_fp1["slots"]] == [1307, 1308]
+
+        res_fp2 = build_public_reminder_edition(_feed(senate_political, software_card, senators_group), now=NOW_UTC)
+        assert [s["card_id"] for s in res_fp2["slots"]] == [1309, "roundup:stanley-cup-2024"]
+        reasons_fp2 = {r["card_id"]: r["reason"] for r in res_fp2["skipped"]}
+        assert reasons_fp2[1311] == "excluded_subject_election_or_office"
+
     def test_real_feed_page_proof_walks_40_plus_cards_and_holds_fixed_forms(self):
         feed_path = pathlib.Path(__file__).resolve().parents[2] / "artifacts" / "d393-7872" / "feed-2315Z.json"
         if not feed_path.exists():
