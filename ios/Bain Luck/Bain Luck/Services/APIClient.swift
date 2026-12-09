@@ -2124,6 +2124,11 @@ actor APIClient {
         }
     }
 
+    nonisolated struct ReturnForecastSelectionResult15268: Equatable, Sendable {
+        let recorded: Bool
+        let predictedPct: Int?
+    }
+
     private nonisolated struct ReturnForecastActivityBody14893: Encodable, Sendable {
         let dayPt: String
         let stage: String
@@ -2131,12 +2136,30 @@ actor APIClient {
     }
 
     private nonisolated struct ReturnForecastActivityResponse14893: Decodable, Sendable {
+        let recorded: Bool?
         let predictedPct: Int?
+    }
+
+    nonisolated static func decodeReturnForecastActivityResponse15268(
+        from data: Data
+    ) throws -> ReturnForecastSelectionResult15268 {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let response = try decoder.decode(ReturnForecastActivityResponse14893.self, from: data)
+        let validPct = response.predictedPct.flatMap { (0...100).contains($0) ? $0 : nil }
+        return ReturnForecastSelectionResult15268(
+            recorded: response.recorded == true,
+            predictedPct: validPct
+        )
     }
 
     /// Sends signed-in `"Back tomorrow?"` `self_forecast` selection matching
     /// `frontend/lib/guess/returnForecast.ts` (`POST /api/guess/return-forecast/activity`).
-    func recordGuessReturnForecastSelection(dayPT: String, selfForecast: String) async throws -> Int? {
+    /// Checks `recorded == true` rather than trusting HTTP status alone (`#15268` Child E2).
+    func recordGuessReturnForecastSelection(
+        dayPT: String,
+        selfForecast: String
+    ) async throws -> ReturnForecastSelectionResult15268 {
         let body = ReturnForecastActivityBody14893(
             dayPt: dayPT,
             stage: "signal_update",
@@ -2146,10 +2169,11 @@ actor APIClient {
             "/api/guess/return-forecast/activity",
             body: body
         )
-        if let pct = response.predictedPct, (0...100).contains(pct) {
-            return pct
-        }
-        return nil
+        let validPct = response.predictedPct.flatMap { (0...100).contains($0) ? $0 : nil }
+        return ReturnForecastSelectionResult15268(
+            recorded: response.recorded == true,
+            predictedPct: validPct
+        )
     }
 
     /// Fetches one Pacific day's paged public standings (`GET /api/guess/board`).
