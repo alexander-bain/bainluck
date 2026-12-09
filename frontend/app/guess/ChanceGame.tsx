@@ -1101,6 +1101,8 @@ function PublicBoardPanel({
   onPageChange,
   onRetry,
   onSendChallenge,
+  challengeCopied = false,
+  checklistOpen = false,
   adminModeration,
   boardReport,
 }: {
@@ -1115,6 +1117,8 @@ function PublicBoardPanel({
   onPageChange: (nextPage: number) => void;
   onRetry: () => void;
   onSendChallenge?: () => void;
+  challengeCopied?: boolean;
+  checklistOpen?: boolean;
   adminModeration?: BoardAdminModerationProps;
   boardReport?: BoardReportProps;
 }) {
@@ -1247,7 +1251,11 @@ function PublicBoardPanel({
       )}
 
       {readyBoard && isSoloBoard ? (
-        <SoloBoardInviteCard onSendChallenge={onSendChallenge} />
+        <SoloBoardInviteCard
+          onSendChallenge={onSendChallenge}
+          challengeCopied={challengeCopied}
+          checklistOpen={checklistOpen}
+        />
       ) : (
         readyBoard &&
         (readyBoard.entries.length > 0 || Boolean(readyBoard.pure_luck)) && (
@@ -1662,6 +1670,7 @@ export default function ChanceGame({
   const [returnSelfForecast, setReturnSelfForecast] = useState<ReturnSelfForecast | null>(null);
   const [returnAsksAccepted, setReturnAsksAccepted] = useState<ReturnAskKind[]>([]);
   const [checklistDoneState, setChecklistDoneState] = useState<ChecklistDoneState>({});
+  const [checklistLinkCopied, setChecklistLinkCopied] = useState(false);
   const [settledOnHomeThisVisit, setSettledOnHomeThisVisit] = useState(false);
   const resolvedPackRef = useRef<string | null>(null);
   const returnActivityRef = useRef<Set<string>>(new Set());
@@ -3792,30 +3801,43 @@ export default function ChanceGame({
 
     const inviteSenderName =
       people.filter((p) => p.from !== "here").map((p) => p.name)[0] ?? inviteSenderFromUrl;
-    const handleSendChallenge = () => {
-      setChecklistDoneState(saveChecklistDone(pack.id, { challenge: true }));
-      acceptReturnAsk("challenge");
-      recordFunnelStep("G", "invite_sent", { flushImmediately: true });
-      trackGuessLinkShare({
-        guess_day: pack.id,
-        share_method: canShare ? "native_share" : "copy",
-        share_surface: "results",
-        has_group: Boolean(groupCode),
-        is_legacy_pack: isLegacyPack,
-      });
+    const handleSendChallenge = async () => {
+      let method: "native_share" | "copy" | null = null;
       if (canShare && typeof navigator !== "undefined" && typeof navigator.share === "function") {
-        void navigator
-          .share({
+        try {
+          await navigator.share({
             url,
             text:
               winners.length === 1
                 ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
                 : "Play today's Oddly Fun.",
-          })
-          .catch(() => {});
+          });
+          method = "native_share";
+        } catch {
+          return;
+        }
       } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(url).catch(() => {});
+        try {
+          await navigator.clipboard.writeText(url);
+          method = "copy";
+          setChecklistLinkCopied(true);
+        } catch {
+          return;
+        }
+      } else {
+        return;
       }
+
+      setChecklistDoneState(saveChecklistDone(pack.id, { challenge: true }));
+      acceptReturnAsk("challenge");
+      recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+      trackGuessLinkShare({
+        guess_day: pack.id,
+        share_method: method,
+        share_surface: "results",
+        has_group: Boolean(groupCode),
+        is_legacy_pack: isLegacyPack,
+      });
     };
     const boardContextLine = inviteSenderName
       ? `See how you and ${inviteSenderName} did.`
@@ -4129,7 +4151,15 @@ export default function ChanceGame({
               herePlayerCount={game.here.length}
               onPageChange={(nextPage) => setPublicPage(nextPage)}
               onRetry={() => setPublicRefreshTick((t) => t + 1)}
-              onSendChallenge={handleSendChallenge}
+              onSendChallenge={() => {
+                void handleSendChallenge();
+              }}
+              challengeCopied={checklistLinkCopied}
+              checklistOpen={
+                !isLegacyPack &&
+                effectiveReturnStage === "first_session" &&
+                returnSelfForecast === "yes"
+              }
               adminModeration={boardAdminModeration}
               boardReport={boardReport}
             />
@@ -4147,10 +4177,13 @@ export default function ChanceGame({
                 <BackTomorrowChecklist
                   isAuthenticated={Boolean(auth?.isAuthenticated)}
                   challengeDone={Boolean(checklistDoneState.challenge) || returnAsksAccepted.includes("challenge")}
+                  challengeCopied={checklistLinkCopied}
                   onSignIn={() => {
                     void auth?.signInWithGoogle();
                   }}
-                  onSendChallenge={handleSendChallenge}
+                  onSendChallenge={() => {
+                    void handleSendChallenge();
+                  }}
                 />
               ) : null
             }

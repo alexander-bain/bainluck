@@ -109,11 +109,23 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
   const origFetch = globalThis.fetch;
   const origMatchMedia = window.matchMedia;
   const origScrollTo = window.scrollTo;
+  const origClipboard = navigator.clipboard;
+  const origShare = (navigator as unknown as { share?: unknown }).share;
+  let mockClipboardWriteText: jest.Mock;
 
   beforeEach(() => {
     window.localStorage.clear();
     recordedSteps.length = 0;
     mockSignInGoogle.mockClear();
+    mockClipboardWriteText = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: mockClipboardWriteText },
+    });
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: undefined,
+    });
     mockAuth = {
       user: null,
       isAuthenticated: false,
@@ -148,6 +160,14 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     globalThis.fetch = origFetch;
     window.matchMedia = origMatchMedia;
     window.scrollTo = origScrollTo;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: origClipboard,
+    });
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: origShare,
+    });
   });
 
   function mockPublicBoard(entriesCount: number) {
@@ -262,18 +282,20 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     expect(checklist.querySelector('[data-testid="checklist-row-get-app"]')).toBeNull();
     expect(checklist.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("0 of 2");
 
-    // Click Send -> Challenge row checks off with green Call 247 circle and count becomes "1 of 2".
+    // Click Send (copies link when no native share sheet) -> checks off, shows "Link copied", count "1 of 2".
     const sendBtn = checklist.querySelector<HTMLButtonElement>('[data-testid="checklist-btn-challenge"]')!;
     await act(async () => {
       sendBtn.click();
     });
     await flushUi();
 
+    expect(mockClipboardWriteText).toHaveBeenCalledTimes(1);
     expect(container!.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("1 of 2");
     const challengeRow = container!.querySelector('[data-testid="checklist-row-challenge"]')!;
     expect(challengeRow.getAttribute("data-done")).toBe("yes");
     expect(challengeRow.querySelector('[data-testid="checklist-mark-challenge"]')?.getAttribute("class") ?? "").toContain("bg-accent-brand");
     expect(challengeRow.querySelector('[data-testid="checklist-btn-challenge"]')).toBeNull();
+    expect(challengeRow.querySelector('[data-testid="checklist-copied-challenge"]')?.textContent).toBe("Link copied");
 
     // Simulate reload while signed in -> both rows checked ("2 of 2") and zero buttons inside checklist.
     mockAuth = {
@@ -313,5 +335,45 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     expect(soloInvite.textContent).toContain("Challenge a friend");
     expect(soloInvite.textContent).toContain("Same 15 cards. Bragging rights.");
     expect(soloInvite.querySelector('[data-testid="solo-board-invite-button"]')?.textContent).toBe("Send");
+
+    // Item 2 (#15253 CHANGES): after clicking Yes, solo board replaces duplicate Challenge card with one plain line.
+    const yesBtn = container!.querySelector<HTMLButtonElement>('[data-testid="return-self-yes"]')!;
+    await act(async () => {
+      yesBtn.click();
+    });
+    await flushUi();
+
+    expect(boardSection.querySelector('[data-testid="solo-board-invite"]')).toBeNull();
+    expect(boardSection.querySelector('[data-testid="solo-board-invite-button"]')).toBeNull();
+    expect(boardSection.querySelector('[data-testid="solo-board-plain-note"]')).not.toBeNull();
+    const challengeMatches = (container!.textContent ?? "").match(/Challenge a friend/g) ?? [];
+    expect(challengeMatches).toHaveLength(1);
+  });
+
+  it("leaves the checklist row unticked when navigator.share is cancelled or rejects", async () => {
+    const mockShare = jest.fn().mockRejectedValue(new DOMException("Share canceled", "AbortError"));
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: mockShare,
+    });
+    mockPublicBoard(2);
+    await finishGameToResults();
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="return-self-yes"]')!.click();
+    });
+    await flushUi();
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="checklist-btn-challenge"]')!.click();
+    });
+    await flushUi();
+
+    expect(mockShare).toHaveBeenCalledTimes(1);
+    expect(container!.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("0 of 2");
+    const challengeRow = container!.querySelector('[data-testid="checklist-row-challenge"]')!;
+    expect(challengeRow.getAttribute("data-done")).toBe("no");
+    expect(challengeRow.querySelector('[data-testid="checklist-btn-challenge"]')).not.toBeNull();
+    expect(challengeRow.querySelector('[data-testid="checklist-copied-challenge"]')).toBeNull();
   });
 });

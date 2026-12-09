@@ -69,6 +69,7 @@ export function saveChecklistDone(packId: string, patch: ChecklistDoneState): Ch
 export function BackTomorrowChecklist({
   isAuthenticated,
   challengeDone,
+  challengeCopied = false,
   getAppDone = false,
   showGetAppRow = SHOW_WEBSITE_GET_APP_ROW,
   onSignIn,
@@ -77,6 +78,7 @@ export function BackTomorrowChecklist({
 }: {
   isAuthenticated: boolean;
   challengeDone: boolean;
+  challengeCopied?: boolean;
   getAppDone?: boolean;
   showGetAppRow?: boolean;
   onSignIn: () => void;
@@ -152,7 +154,7 @@ export function BackTomorrowChecklist({
                 </p>
               </div>
             </div>
-            {!row.done && (
+            {!row.done ? (
               <button
                 type="button"
                 onClick={row.onAction}
@@ -161,7 +163,14 @@ export function BackTomorrowChecklist({
               >
                 {row.button}
               </button>
-            )}
+            ) : row.id === "challenge" && challengeCopied ? (
+              <span
+                className="shrink-0 text-sm font-black text-accent-brand"
+                data-testid="checklist-copied-challenge"
+              >
+                Link copied
+              </span>
+            ) : null}
           </li>
         ))}
       </ul>
@@ -172,9 +181,25 @@ export function BackTomorrowChecklist({
 /** #15234 / Decision 728: a board with one player draws no table, showing row 3's invitation once. */
 export function SoloBoardInviteCard({
   onSendChallenge,
+  challengeCopied = false,
+  checklistOpen = false,
 }: {
   onSendChallenge?: () => void;
+  challengeCopied?: boolean;
+  checklistOpen?: boolean;
 }) {
+  if (checklistOpen) {
+    return (
+      <div
+        className="flex min-h-[68px] items-center rounded-2xl border border-surface-border bg-surface-elevated/50 px-3 py-2.5"
+        data-testid="solo-board-plain-note"
+      >
+        <p className="text-sm font-medium leading-snug text-text-primary">
+          You&apos;re the first score on today&apos;s board.
+        </p>
+      </div>
+    );
+  }
   return (
     <div
       className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-surface-border bg-surface-elevated/50 px-3 py-2.5"
@@ -188,14 +213,23 @@ export function SoloBoardInviteCard({
           {BACK_TOMORROW_CHECKLIST_COPY.challenge.line}
         </p>
       </div>
-      <button
-        type="button"
-        onClick={onSendChallenge}
-        data-testid="solo-board-invite-button"
-        className="min-h-[44px] shrink-0 rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
-      >
-        {BACK_TOMORROW_CHECKLIST_COPY.challenge.button}
-      </button>
+      {challengeCopied ? (
+        <span
+          className="shrink-0 text-sm font-black text-accent-brand"
+          data-testid="solo-board-copied"
+        >
+          Link copied
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={onSendChallenge}
+          data-testid="solo-board-invite-button"
+          className="min-h-[44px] shrink-0 rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
+        >
+          {BACK_TOMORROW_CHECKLIST_COPY.challenge.button}
+        </button>
+      )}
     </div>
   );
 }
