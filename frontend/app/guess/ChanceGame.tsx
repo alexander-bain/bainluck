@@ -1066,13 +1066,18 @@ function SendTodaysGame({
   testId: string;
   onShared: (method: "native_share" | "copy") => void;
 }) {
+  const carriesAnswers = /#g=/.test(shareUrl) || /[?&]group=/.test(shareUrl);
   return (
     <details
       className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
       data-testid={testId}
     >
       <summary className="min-h-[28px] cursor-pointer font-bold">Send today&apos;s game</summary>
-      <p className="mt-1 text-text-secondary">They play the same cards and see your answers if you have played any so far.</p>
+      <p className="mt-1 text-text-secondary">
+        {carriesAnswers
+          ? "They play the same cards and see your answers if you have played any so far."
+          : "They play the same cards."}
+      </p>
       <SharePanel message={message} shareUrl={shareUrl} shareText={shareText} canShare={canShare} testId={`${testId}-panel`} onShared={onShared} />
     </details>
   );
@@ -1128,7 +1133,7 @@ function PublicBoardPanel({
   const stepNames = pack.steps.map((s) => s.name);
   const dayLabel = formatDayLabel(pack.id);
   const dayPossessive = isToday ? "today's" : `${dayLabel}'s`;
-  const headingText = isToday ? "Everyone who played today" : `Everyone who played on ${dayLabel}`;
+  const headingText = isToday ? "Today's saved scores" : `Saved scores for ${dayLabel}`;
   const readyBoard =
     board && typeof board.total_count === "number" && Array.isArray(board.entries) ? board : null;
   const isSoloBoard = Boolean(readyBoard && readyBoard.total_count === 1 && readyBoard.entries.length === 1);
@@ -1765,6 +1770,9 @@ export default function ChanceGame({
     checkAndRecordFunnelReturn("G");
   }, [pack.id]);
 
+  const saveInFlightRef = useRef(false);
+  const [browserSaved, setBrowserSaved] = useState(false);
+
   const doneCardsCount = game.here[0]?.guesses.filter((g) => g !== null).length ?? 0;
   const liveReturnForecast = useMemo(
     () =>
@@ -2004,16 +2012,20 @@ export default function ChanceGame({
 
   useEffect(() => {
     if (game.phase !== "home") {
-      saveGame({
-        packId: pack.id,
-        groupCode: pendingJoinBoard ? (joinedGroups[0] ?? null) : groupCode,
-        joinedGroups,
-        boardNickname,
-        boardEntryId,
-        boardEntryKey,
-        linkSenderName,
-        ...game,
-      });
+      setBrowserSaved(
+        saveGame({
+          packId: pack.id,
+          groupCode: pendingJoinBoard ? (joinedGroups[0] ?? null) : groupCode,
+          joinedGroups,
+          boardNickname,
+          boardEntryId,
+          boardEntryKey,
+          linkSenderName,
+          ...game,
+        }),
+      );
+    } else {
+      setBrowserSaved(false);
     }
   }, [game, pack.id, groupCode, joinedGroups, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName]);
 
@@ -2068,7 +2080,7 @@ export default function ChanceGame({
       return {
         name: s.entry.name,
         points: s.points,
-        chance: board.length > 1 && done < total ? (chanceOf.get(s.entry.name) ?? null) : null,
+        chance: done > 0 && board.length > 1 && done < total ? (chanceOf.get(s.entry.name) ?? null) : null,
         dot: s.entry.from === "house" ? HOUSE_DOT : dotOf(s.entry.name),
         pureLuckPose,
         turn: game.phase === "play" && game.here.length > 1 && game.here[game.turn]?.name === s.entry.name,
@@ -2363,44 +2375,52 @@ export default function ChanceGame({
     [cardVotes, isLegacyPack, pack.id, voteKey],
   );
 
+  const recordAllFifteenFinished = useCallback(() => {
+    const primary = game.here[0];
+    const scorePoints = primary ? totalPoints(pack, primary) : 0;
+    const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
+    justFinishedRef.current = true;
+    recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
+    trackGuessGameFinish({
+      guess_day: pack.id,
+      total_cards: total,
+      total_seconds: totalSeconds,
+      score_points: scorePoints,
+      player_count: game.here.length,
+      has_group: Boolean(groupCode),
+      is_legacy_pack: isLegacyPack,
+    });
+  }, [total, game.here, pack, groupCode, isLegacyPack]);
+
   const next = useCallback(
     (rating: number) => {
       if (game.index + 1 === pack.perRound) {
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
+      if (game.index + 1 >= total) {
+        recordAllFifteenFinished();
+      }
       setGame((g) => {
         const here = g.here.map((p, i) => (i === 0 && rating > 0 ? { ...p, ratings: p.ratings.map((v, c) => (c === g.index ? rating : v)) } : p));
+        if (g.index + 1 >= total) return { ...g, here, phase: "results" };
         if ((g.index + 1) % pack.perRound === 0) return { ...g, here, phase: "round" };
         return { ...g, here, index: g.index + 1, phase: "play", turn: 0 };
       });
       window.scrollTo(0, 0);
     },
-    [game.index, pack.perRound],
+    [game.index, pack.perRound, total, recordAllFifteenFinished],
   );
 
   const leaveRound = useCallback(() => {
     if (game.index + 1 >= total) {
-      const primary = game.here[0];
-      const scorePoints = primary ? totalPoints(pack, primary) : 0;
-      const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
-      justFinishedRef.current = true;
-      recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
-      trackGuessGameFinish({
-        guess_day: pack.id,
-        total_cards: total,
-        total_seconds: totalSeconds,
-        score_points: scorePoints,
-        player_count: game.here.length,
-        has_group: Boolean(groupCode),
-        is_legacy_pack: isLegacyPack,
-      });
+      recordAllFifteenFinished();
     }
     setGame((g) => {
       if (g.index + 1 >= total) return { ...g, phase: "results" };
       return { ...g, index: g.index + 1, phase: "play", turn: 0 };
     });
     window.scrollTo(0, 0);
-  }, [total, game.index, game.here, pack, groupCode, isLegacyPack]);
+  }, [total, game.index, recordAllFifteenFinished]);
 
   useEffect(() => {
     if (game.phase !== "results") {
@@ -2422,6 +2442,7 @@ export default function ChanceGame({
 
   const submitFinishedPlayers = useCallback(
     async (code: string, herePlayers: PlayerEntry[]) => {
+      if (saveInFlightRef.current) return;
       const complete = herePlayers.filter(
         (p) => p.guesses.length === pack.cards.length && p.guesses.every((g) => typeof g === "number"),
       );
@@ -2454,104 +2475,109 @@ export default function ChanceGame({
         return;
       }
 
+      saveInFlightRef.current = true;
       setSaveStatus("saving");
       setSaveError(null);
-      for (const player of unsaved) {
-        const isUnnamed = player.name.trim().toLowerCase() === "you";
-        const roundedTimes = pack.steps.map((_, s) =>
-          Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(player.times[s] ?? 0))),
-        );
-        const answers = player.guesses.map((g) => (typeof g === "number" ? g : 0));
+      try {
+        for (const player of unsaved) {
+          const isUnnamed = player.name.trim().toLowerCase() === "you";
+          const roundedTimes = pack.steps.map((_, s) =>
+            Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(player.times[s] ?? 0))),
+          );
+          const answers = player.guesses.map((g) => (typeof g === "number" ? g : 0));
 
-        if (isUnnamed) {
-          const taken = new Set(
-            [
-              ...storedEntries.map((p) => p.name),
-              ...game.link.map((p) => p.name),
-              COIN_NAME,
-              TOGETHER_NAME,
-              "you",
-            ].map((n) => n.toLowerCase()),
-          );
-          let candidateNick = pickAvailableDefaultBoardName(
-            boardNickname ?? loadOrCreateDeviceDefaultPlayerName(),
-            taken,
-          );
-          let savedOk = false;
-          for (let attempt = 0; attempt < 5; attempt += 1) {
-            try {
-              const resp = await submitGroupEntry(code, {
-                day: pack.id,
-                nickname: candidateNick,
-                answers,
-                step_times: roundedTimes,
-              });
-              setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-              recordSavedEntryIds(resp.entries);
-              const matched =
-                resp.entries.find((e) => typeof resp.entry_id === "number" && e.entry_id === resp.entry_id) ??
-                resp.entries.find((e) => e.nickname.toLowerCase() === candidateNick.toLowerCase());
-              const finalNick = matched?.nickname ?? candidateNick;
-              const finalId = resp.entry_id ?? matched?.entry_id ?? null;
-              setBoardNickname(finalNick);
-              setBoardEntryId(finalId);
-              setBoardEntryKey(resp.entry_key ?? null);
-              if (finalId) {
-                setSavedEntryIds((prev) => ({
-                  ...prev,
-                  you: finalId,
-                  [finalNick.trim().toLowerCase()]: finalId,
-                }));
+          if (isUnnamed) {
+            const taken = new Set(
+              [
+                ...storedEntries.map((p) => p.name),
+                ...game.link.map((p) => p.name),
+                COIN_NAME,
+                TOGETHER_NAME,
+                "you",
+              ].map((n) => n.toLowerCase()),
+            );
+            let candidateNick = pickAvailableDefaultBoardName(
+              boardNickname ?? loadOrCreateDeviceDefaultPlayerName(),
+              taken,
+            );
+            let savedOk = false;
+            for (let attempt = 0; attempt < 5; attempt += 1) {
+              try {
+                const resp = await submitGroupEntry(code, {
+                  day: pack.id,
+                  nickname: candidateNick,
+                  answers,
+                  step_times: roundedTimes,
+                });
+                setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
+                recordSavedEntryIds(resp.entries);
+                const matched =
+                  resp.entries.find((e) => typeof resp.entry_id === "number" && e.entry_id === resp.entry_id) ??
+                  resp.entries.find((e) => e.nickname.toLowerCase() === candidateNick.toLowerCase());
+                const finalNick = matched?.nickname ?? candidateNick;
+                const finalId = resp.entry_id ?? matched?.entry_id ?? null;
+                setBoardNickname(finalNick);
+                setBoardEntryId(finalId);
+                setBoardEntryKey(resp.entry_key ?? null);
+                if (finalId) {
+                  setSavedEntryIds((prev) => ({
+                    ...prev,
+                    you: finalId,
+                    [finalNick.trim().toLowerCase()]: finalId,
+                  }));
+                }
+                savedKeysRef.current.add("you");
+                savedOk = true;
+                break;
+              } catch (err) {
+                if (err instanceof GuessApiError && err.status === 409 && attempt < 4) {
+                  taken.add(candidateNick.toLowerCase());
+                  candidateNick = pickAvailableDefaultBoardName(candidateNick, taken);
+                  continue;
+                }
+                setSaveStatus("error");
+                setSaveError(readerSafeBoardError(err, "Could not save your finished game right now."));
+                return;
               }
-              savedKeysRef.current.add("you");
-              savedOk = true;
-              break;
-            } catch (err) {
-              if (err instanceof GuessApiError && err.status === 409 && attempt < 4) {
-                taken.add(candidateNick.toLowerCase());
-                candidateNick = pickAvailableDefaultBoardName(candidateNick, taken);
-                continue;
-              }
+            }
+            if (!savedOk) {
               setSaveStatus("error");
-              setSaveError(readerSafeBoardError(err, "Could not save your finished game right now."));
+              setSaveError("Could not save your finished game right now.");
               return;
             }
+            continue;
           }
-          if (!savedOk) {
-            setSaveStatus("error");
-            setSaveError("Could not save your finished game right now.");
+
+          try {
+            const resp = await submitGroupEntry(code, {
+              day: pack.id,
+              nickname: player.name,
+              answers,
+              step_times: roundedTimes,
+            });
+            setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
+            recordSavedEntryIds(resp.entries);
+            savedKeysRef.current.add(player.name.toLowerCase());
+          } catch (err) {
+            if (err instanceof GuessApiError && (err.status === 409 || err.reason === "nickname_refused")) {
+              setSaveStatus("conflict");
+              setSaveError(err.message);
+              setConflictOldName(player.name);
+              setConflictName("");
+            } else {
+              setSaveStatus("error");
+              setSaveError(readerSafeBoardError(err, "Could not save your finished game right now."));
+            }
             return;
           }
-          continue;
         }
-
-        try {
-          const resp = await submitGroupEntry(code, {
-            day: pack.id,
-            nickname: player.name,
-            answers,
-            step_times: roundedTimes,
-          });
-          setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-          recordSavedEntryIds(resp.entries);
-          savedKeysRef.current.add(player.name.toLowerCase());
-        } catch (err) {
-          if (err instanceof GuessApiError && (err.status === 409 || err.reason === "nickname_refused")) {
-            setSaveStatus("conflict");
-            setSaveError(err.message);
-            setConflictOldName(player.name);
-            setConflictName("");
-          } else {
-            setSaveStatus("error");
-            setSaveError(readerSafeBoardError(err, "Could not save your finished game right now."));
-          }
-          return;
-        }
+        setJoinedGroups((prev) => (prev.includes(code) ? prev : [...prev, code]));
+        setPendingJoinBoard(false);
+        setSaveStatus("saved");
+        setPublicRefreshTick((t) => t + 1);
+      } finally {
+        saveInFlightRef.current = false;
       }
-      setJoinedGroups((prev) => (prev.includes(code) ? prev : [...prev, code]));
-      setPendingJoinBoard(false);
-      setSaveStatus("saved");
-      setPublicRefreshTick((t) => t + 1);
     },
     [pack, storedEntries, game.link, boardEntryId, boardNickname, boardEntryKey, recordSavedEntryIds],
   );
@@ -3030,7 +3056,7 @@ export default function ChanceGame({
   }, [cleanDraftName, conflictName, conflictOldName, storedEntries, game.link]);
 
   const retrySave = useCallback(() => {
-    if (!groupCode) return;
+    if (!groupCode || saveInFlightRef.current) return;
     autoSubmittedRef.current = null;
     setSaveStatus("idle");
     setSaveError(null);
@@ -3070,7 +3096,7 @@ export default function ChanceGame({
       params: {
         c: "invite",
         group: !isLegacyPack && groupCode ? groupCode : undefined,
-        day: !isLegacyPack && groupCode ? pack.id : undefined,
+        day: !isLegacyPack ? pack.id : undefined,
         n: shareSenderName,
         s: shareSenderScorePlayer ? String(totalPoints(pack, shareSenderScorePlayer)) : undefined,
       },
@@ -3601,8 +3627,9 @@ export default function ChanceGame({
             : undefined,
       }))
       .sort((a, b) => b.points - a.points);
+    const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
-    const nextWord = lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
+    const nextWord = lastOfGame ? "See today's result" : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
     const answered = people.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(
@@ -3677,7 +3704,7 @@ export default function ChanceGame({
               </button>
             </div>
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
-            {!isLegacyPack && game.index === 0 && (
+            {!isLegacyPack && browserSaved && game.index === 0 && (
               <p className="text-center text-sm text-text-primary" data-testid="in-progress-browser-save-note">
                 Your answers are saved in this browser. Come back here to finish.
               </p>
@@ -3804,11 +3831,6 @@ export default function ChanceGame({
               {formatNextRoundInstruction(pack.steps[step + 1])}
             </p>
           )}
-          {!isLegacyPack && !last && (
-            <p className="text-center text-sm text-text-primary" data-testid="in-progress-browser-save-note">
-              Your answers are saved in this browser. Come back here to finish.
-            </p>
-          )}
           {!last && (() => {
             const chartData = buildChartData(pack, people, board, game.index + 1);
             return (
@@ -3927,11 +3949,20 @@ export default function ChanceGame({
         is_legacy_pack: isLegacyPack,
       });
     };
+    const selfConfirmedOnBoard =
+      !isLegacyPack &&
+      !pendingJoinBoard &&
+      saveStatus !== "saving" &&
+      saveStatus !== "conflict" &&
+      saveStatus !== "error" &&
+      (Boolean(publicBoard?.me) || (saveStatus === "saved" && (myEntryIds.size > 0 || Boolean(boardEntryId))));
     const boardContextLine = inviteSenderName
       ? `See how you and ${inviteSenderName} did.`
-      : isToday
-        ? "Your score is on today's board."
-        : `Your score is on ${dayPossessive} board.`;
+      : selfConfirmedOnBoard
+        ? isToday
+          ? "Your score is on today's board."
+          : `Your score is on ${dayPossessive} board.`
+        : null;
 
   return (
     <div className="px-1 pb-4">
@@ -4001,7 +4032,12 @@ export default function ChanceGame({
                 </button>
               </div>
             ) : (
-              <button type="button" onClick={retrySave} data-testid="save-retry-button" className={`${QUIET} mt-3`}>
+              <button
+                type="button"
+                onClick={retrySave}
+                data-testid="save-retry-button"
+                className={`${QUIET} mt-3`}
+              >
                 Try saving again
               </button>
             )}
@@ -4156,9 +4192,11 @@ export default function ChanceGame({
           />
         </section>
 
-        <p className="px-1 text-sm font-black text-text-primary" data-testid="results-board-context">
-          {boardContextLine}
-        </p>
+        {boardContextLine && (
+          <p className="px-1 text-sm font-black text-text-primary" data-testid="results-board-context">
+            {boardContextLine}
+          </p>
+        )}
         {!isLegacyPack && auth?.isAuthenticated && accountStreak > 0 && (
           <p className="px-1 text-xs font-bold text-text-secondary" data-testid="account-daily-streak">
             {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
@@ -4332,7 +4370,9 @@ export default function ChanceGame({
               );
             })}
           </div>
-          <p className="mt-2 text-sm text-text-secondary">Your pick travels with the link you send.</p>
+          {Boolean(hashPart) && !(!isLegacyPack && groupCode && game.phase === "results") && (
+            <p className="mt-2 text-sm text-text-secondary">Your pick travels with the link you send.</p>
+          )}
         </section>
 
         {checkInState.status !== "skipped" && (
