@@ -23,8 +23,9 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,10 +103,27 @@ class _FakeAsyncRedisBatch:
         return True
 
 
-def _fake_card(slug: str, idx: int, *, commence_time_iso: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
-    card_inner: dict[str, Any] = {"id": 5000 + idx, "status": "scheduled"}
+def _fake_card(
+    slug: str,
+    idx: int,
+    *,
+    commence_time_iso: str | None = None,
+    observed_at_ts: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    base = 5000 + idx * 10
+    obs_iso = (
+        datetime.fromtimestamp(observed_at_ts, tz=timezone.utc).isoformat()
+        if observed_at_ts is not None
+        else datetime.now(timezone.utc).isoformat()
+    )
+    card_inner: dict[str, Any] = {"id": base, "status": "scheduled"}
     if commence_time_iso is not None:
         card_inner["commence_time"] = commence_time_iso
+    rows = [
+        {"label": f"Alpha {idx}", "probability": 0.55, "market_id": base},
+        {"label": f"Beta {idx}", "probability": 0.45, "market_id": base + 1},
+        {"label": f"Gamma {idx}", "probability": 0.35, "market_id": base + 2},
+    ]
     fi = {
         "type": "bundle",
         "score": 95.0 - idx,
@@ -117,8 +135,24 @@ def _fake_card(slug: str, idx: int, *, commence_time_iso: str | None = None) -> 
             "kind": "roundup",
             "story_key": f"roundup:{slug}",
             "item_count": 3,
-            "member_ids": [5000 + idx],
-            "items": [],
+            "member_ids": [base, base + 1, base + 2],
+            "items": [
+                {
+                    "type": "futures",
+                    "data": {
+                        "id": mid,
+                        "name": f"{name} {idx}",
+                        "status": "open",
+                        "probability": prob,
+                        "price_observed_at": obs_iso,
+                    },
+                }
+                for mid, name, prob in (
+                    (base, "Alpha", 0.55),
+                    (base + 1, "Beta", 0.45),
+                    (base + 2, "Gamma", 0.35),
+                )
+            ],
             "collection_ref": {
                 "slug": slug,
                 "href": f"/collections/{slug}",
@@ -126,13 +160,23 @@ def _fake_card(slug: str, idx: int, *, commence_time_iso: str | None = None) -> 
                 "revision": 1,
                 "collection_count": 3,
             },
-            "roundup": {"kicker": "TEST", "footer": "", "rows": []},
+            "roundup": {
+                "kicker": "TEST",
+                "footer": "",
+                "rows": rows,
+                "machinery_card": {
+                    "slug": slug,
+                    "stage": "public",
+                    "form_id": "contender_spotlight",
+                    "rows": rows,
+                },
+            },
         },
     }
     cp = {
         "slug": slug,
         "sections": [
-            {"members": [{"type": "event", "id": 5000 + idx, "card": card_inner}]}
+            {"members": [{"type": "event", "id": base, "card": card_inner}]}
         ],
     }
     return fi, cp
@@ -161,8 +205,8 @@ async def test_out_of_time_branch_reads_shared_copies_together_and_honors_quiet_
     now_ts = 1_800_000_000.0
 
     slugs = ["machinery-alpha", "machinery-beta", "machinery-gamma"]
-    fi_a, cp_a = _fake_card("machinery-alpha", 1)
-    fi_b, cp_b = _fake_card("machinery-beta", 2)
+    fi_a, cp_a = _fake_card("machinery-alpha", 1, observed_at_ts=now_ts - 60)
+    fi_b, cp_b = _fake_card("machinery-beta", 2, observed_at_ts=now_ts - 60)
 
     sync_rc = _FakeSyncRedis()
     store_roundup_cache_sync(sync_rc, "machinery-alpha", now_ts - 60, fi_a, cp_a)
@@ -191,6 +235,7 @@ async def test_out_of_time_branch_reads_shared_copies_together_and_honors_quiet_
     )
 
     fake_db = MagicMock(spec=AsyncSession)
+    fake_db.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
     # Stage budget 0.0 forces immediate out-of-time branch on all 3 producers
     base_items = [
         {"type": "futures", "score": 50.0, "data": {"id": 999 + i, "name": f"Base {i}"}}
@@ -268,6 +313,7 @@ async def test_out_of_time_branch_treats_plain_web_refusal_note_as_incomplete(
     )
 
     fake_db = MagicMock(spec=AsyncSession)
+    fake_db.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
     base_items = [
         {"type": "futures", "score": 50.0, "data": {"id": 999 + i, "name": f"Base {i}"}}
         for i in range(6)
@@ -323,6 +369,7 @@ async def test_clock_rule_applies_to_groupings_own_kept_copies_after_tipoff(
         produce=_produce,
     )
     fake_db = MagicMock(spec=AsyncSession)
+    fake_db.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
 
     # Seed shared Redis with the pre-tipoff copy (stored stale_ttl_s=1800 because non-live at build)
     sync_rc = _FakeSyncRedis()
