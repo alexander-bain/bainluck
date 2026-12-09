@@ -23,8 +23,10 @@ Route-level for the ship (the #6863 lesson: a unit guard on a helper passes just
 as happily when the call site never asks it), unit-level for the count.
 """
 
+import ast
 import json
-from datetime import datetime, timedelta, timezone
+from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -60,8 +62,43 @@ _ELIGIBLE = {
 }
 
 
-def _offset() -> timedelta:
-    return datetime.now(UTC).replace(second=0, microsecond=0) - _STORED_ANCHOR
+def _offset(now: datetime | None = None) -> timedelta:
+    return (now or datetime.now(UTC)).replace(second=0, microsecond=0) - _STORED_ANCHOR
+
+
+@pytest.fixture
+def fixed_route_clock() -> Iterator[datetime]:
+    captured_now = datetime.now(UTC)
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return captured_now.astimezone(tz) if tz else captured_now.replace(tzinfo=None)
+
+    # Use a separate patch so undoing a floor override keeps the clock fixed.
+    with pytest.MonkeyPatch.context() as clock_patch:
+        clock_patch.setattr("app.routes.events.datetime", FixedClock)
+        yield captured_now
+
+
+def test_repeated_history_reads_hold_the_route_clock():
+    """Both plays of a fixture must share a clock before their results are compared."""
+    unfrozen = []
+    for test in ast.walk(ast.parse(Path(__file__).read_text(encoding="utf-8"))):
+        if not isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not test.name.startswith("test_"):
+            continue
+        reads = sum(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"_serve", "get_event_odds_history"}
+            for node in ast.walk(test)
+        )
+        fixture_names = {arg.arg for arg in (*test.args.args, *test.args.kwonlyargs)}
+        if reads > 1 and "fixed_route_clock" not in fixture_names:
+            unfrozen.append(test.name)
+    assert not unfrozen, f"Use fixed_route_clock for both history reads in {unfrozen}"
 
 
 def _at(stamp: str | None, offset: timedelta) -> datetime | None:
@@ -272,7 +309,7 @@ def _terminal_event(offset, odds, status):
 
 @pytest.mark.parametrize("status", ["completed", "suspended"])
 async def test_a_finished_or_suspended_row_keeps_the_refusal_it_held_live(
-    status, monkeypatch
+    status, monkeypatch, fixed_route_clock
 ):
     """lane1b R1 on 34b1cca7: a terminal row DISCARDED the open span.
 
@@ -283,7 +320,7 @@ async def test_a_finished_or_suspended_row_keeps_the_refusal_it_held_live(
     again — the whole chart redrawn at the final. Held through the last stamp,
     every in-game minute is Polymarket's reading, exactly as while live.
     """
-    offset = _offset()
+    offset = _offset(fixed_route_clock)
     wp, odds = _specimen(offset)
     event = _terminal_event(offset, odds, status)
     payload = await _serve(event, wp, odds)
@@ -336,7 +373,7 @@ def _narrow_tail_event(kickoff, wp, status):
 
 @pytest.mark.parametrize("status", ["live", "completed", "suspended"])
 async def test_a_narrow_tail_the_hero_counts_is_not_refused_at_the_final(
-    status, monkeypatch
+    status, monkeypatch, fixed_route_clock
 ):
     """lane1b N1 on eea6b000: the terminal tail dropped the "counted" escape.
 
@@ -347,7 +384,7 @@ async def test_a_narrow_tail_the_hero_counts_is_not_refused_at_the_final(
     had read 0.574 — a refusal the hero never made, redrawn at the final. The
     hero counting the books wins over the terminal tail, as while live.
     """
-    kickoff = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(minutes=70)
+    kickoff = fixed_route_clock.replace(second=0, microsecond=0) - timedelta(minutes=70)
     wp, odds = _narrow_tail_rows(kickoff)
     event = _narrow_tail_event(kickoff, wp, status)
     payload = await _serve(event, wp, odds)
@@ -394,19 +431,11 @@ def _body(payload):
 
 
 async def test_a_game_with_three_or_more_books_draws_exactly_the_line_it_drew(
-    monkeypatch,
+    monkeypatch, fixed_route_clock,
 ):
     # Both replays change only the floor. A minute rollover between calls adds
     # a whole bucket, even after _body removes each call's live-edge point.
-    captured_now = datetime.now(UTC)
-
-    class FixedClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return captured_now.astimezone(tz) if tz else captured_now.replace(tzinfo=None)
-
-    monkeypatch.setattr("app.routes.events.datetime", FixedClock)
-    offset = captured_now.replace(second=0, microsecond=0) - _STORED_ANCHOR
+    offset = _offset(fixed_route_clock)
     wp, odds = _specimen(offset)
     odds = _with_more_books(odds)
     admitted = {
@@ -435,13 +464,15 @@ async def test_the_sportsbook_series_itself_is_untouched():
     assert set(payload["bookmaker_history"]) == {"draftkings", "betrivers"}
 
 
-async def test_a_pre_match_tail_the_hero_still_counts_keeps_its_line(monkeypatch):
+async def test_a_pre_match_tail_the_hero_still_counts_keeps_its_line(
+    monkeypatch, fixed_route_clock
+):
     """#5426: a narrow caller can thin the tail while the hero keeps the books.
 
     The hero is the authority for "now": while it counts the sportsbooks, a thin
     thin tail is not applied, and the line is the line it was.
     """
-    offset = _offset()
+    offset = _offset(fixed_route_clock)
     wp, odds = _specimen(offset)
     admitted = {"value": 0.19, "updated_at": odds[-1].captured_at.isoformat()}
     event = _event(offset, betting=admitted, book_count=3)
@@ -452,7 +483,7 @@ async def test_a_pre_match_tail_the_hero_still_counts_keeps_its_line(monkeypatch
     assert _body(after) == _body(before)
 
 
-async def test_a_folded_event_fails_open_to_the_line_it_drew(monkeypatch):
+async def test_a_folded_event_fails_open_to_the_line_it_drew(monkeypatch, fixed_route_clock):
     """lane1b R2 on 34b1cca7: the count ran on #6399's richest-row-per-book filter.
 
     A stale twin holds books A and B's rich pre-match history, ending five
@@ -467,7 +498,7 @@ async def test_a_folded_event_fails_open_to_the_line_it_drew(monkeypatch):
     from app.utils.proven_duplicates import series_row_for_each_source
 
     ghost_id = _SPECIMEN_ID + 1
-    kickoff = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(minutes=61)
+    kickoff = fixed_route_clock.replace(second=0, microsecond=0) - timedelta(minutes=61)
     odds = []
     for bookmaker in ("A", "B"):
         for i in range(100):
@@ -505,13 +536,15 @@ async def test_a_folded_event_fails_open_to_the_line_it_drew(monkeypatch):
     assert after["aggregate_line"] and _body(after) == _body(before)
 
 
-async def test_a_raise_inside_the_floor_fails_open_to_the_line_it_drew(monkeypatch):
+async def test_a_raise_inside_the_floor_fails_open_to_the_line_it_drew(
+    monkeypatch, fixed_route_clock
+):
     """lane1b P2: the withholding runs inside the floor's own fail-open guard.
 
     Outside it, a raise would reach the blend block's catch-all and serve
     `aggregate_line: []` — the reader loses the Bain Luck line, unlogged.
     """
-    offset = _offset()
+    offset = _offset(fixed_route_clock)
     wp, odds = _specimen(offset)
     event = _event(offset)
     _without_the_floor(monkeypatch)
