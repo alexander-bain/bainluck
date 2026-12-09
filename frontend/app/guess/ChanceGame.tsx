@@ -235,7 +235,7 @@ interface Game {
 const FRESH: Game = { phase: "home", index: 0, turn: 0, here: [], link: [] };
 
 const PRIMARY =
-  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95 disabled:opacity-40";
+  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white disabled:opacity-40";
 const QUIET =
   "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95";
 const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
@@ -462,12 +462,12 @@ function Board({
                 ) : (
                   <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
                 )}
-                <span className="truncate text-sm font-bold text-text-primary">{row.name}</span>
+                <span className="min-w-0 break-words text-sm font-bold text-text-primary">{row.name}</span>
               </span>
               <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
             </span>
             {row.chance !== null && (
-              <span className="whitespace-nowrap pl-4 text-xs font-bold tabular-nums text-text-secondary">
+              <span className="pl-4 text-xs font-bold tabular-nums text-text-secondary">
                 {percent(row.chance)} to win
               </span>
             )}
@@ -477,12 +477,12 @@ function Board({
             {row.pureLuckPose ? (
               <PureLuckFace pose={row.pureLuckPose} size={22} />
             ) : (
-              <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
             )}
-            <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
-            <span className="text-sm font-black tabular-nums text-text-primary">{row.points}</span>
+            <span className="min-w-0 break-words text-sm font-bold text-text-primary">{row.name}</span>
+            <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
             {row.chance !== null && (
-              <span className="whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary">
+              <span className="text-xs font-bold tabular-nums text-text-secondary">
                 {percent(row.chance)} to win
               </span>
             )}
@@ -490,13 +490,13 @@ function Board({
         );
         const chipBase = twoUp
           ? "flex min-h-[44px] flex-col items-start justify-center gap-0.5 rounded-2xl border-2 bg-surface-card px-2.5 py-1.5 text-left"
-          : "flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3";
+          : "flex min-h-[44px] min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border-2 bg-surface-card py-1.5 pl-2.5 pr-3";
         const borderTone = row.turn ? "border-text-primary" : "border-surface-border";
         if (onToggleGraphs) {
           return (
             <li
               key={row.name}
-              className={twoUp ? "flex-1 basis-0 min-w-0" : "shrink-0"}
+              className={twoUp ? "flex-1 basis-0 min-w-0" : "min-w-0 max-w-full"}
               data-turn={row.turn ? "yes" : undefined}
             >
               <button
@@ -504,7 +504,7 @@ function Board({
                 onClick={onToggleGraphs}
                 aria-expanded={Boolean(graphsOpen)}
                 data-testid={idx === 0 ? "board-chip-toggle" : `board-chip-${idx}`}
-                className={`${chipBase} ${twoUp ? "w-full " : ""}${borderTone} cursor-pointer transition-transform active:scale-95`}
+                className={`${chipBase} ${twoUp ? "w-full " : ""}${borderTone} cursor-pointer`}
               >
                 {chipContent}
               </button>
