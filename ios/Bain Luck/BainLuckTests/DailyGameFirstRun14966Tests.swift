@@ -473,7 +473,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Easy · 1 of 15",
                     "Card 1: in play",
                     "Card 15: not played yet",
-                    "Right. Nothing to bet, nothing to buy.",
+                    "Right: nothing to bet, nothing to buy. You just guess.",
                     "You're up against Pure Luck, which picks at random. Beat it.",
                     "Home side wins opening match"
                 ],
@@ -489,7 +489,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 expected: [
                     "Easy",
                     "1 of 15",
-                    "Right. Nothing to bet, nothing to buy.",
+                    "Right: nothing to bet, nothing to buy. You just guess.",
                     "You're up against Pure Luck"
                 ],
                 forbidden: ["Start card 1"]

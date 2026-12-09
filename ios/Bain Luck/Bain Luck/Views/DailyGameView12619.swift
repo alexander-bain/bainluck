@@ -158,7 +158,10 @@ struct DailyGameView12619: View {
                                 )
                             }
                             if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
-                                card1IntroBanner(betCheckChoice: vm.betCheckBannerChoice)
+                                card1IntroBanner(
+                                    betCheckChoice: vm.betCheckBannerChoice,
+                                    yesPercent: vm.edition?.betCheckYesPct
+                                )
                             }
                             cardPlaySection(card: card, pack: pack)
                             if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
@@ -506,10 +509,10 @@ struct DailyGameView12619: View {
         .accessibilityIdentifier("dailyGame12619.progressMarks")
     }
 
-    private func card1IntroBanner(betCheckChoice: DailyGameBetCheckChoice12619?) -> some View {
+    private func card1IntroBanner(betCheckChoice: DailyGameBetCheckChoice12619?, yesPercent: Int? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let choice = betCheckChoice {
-                Text(DailyGameCopy12619.betCheckReply(choice))
+                Text(DailyGameCopy12619.betCheckReply(choice, yesPercent: yesPercent))
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -118,12 +118,15 @@ enum DailyGameCopy12619 {
         }
     }
 
-    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619) -> String {
+    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619, yesPercent: Int? = nil) -> String {
         switch choice {
         case .yes:
-            return "Nope. Nothing to bet, nothing to buy."
+            if let yesPercent, (10...100).contains(yesPercent) {
+                return "Many people say yes (\(yesPercent)% so far). Nope: nothing to bet, nothing to buy. You just guess."
+            }
+            return "Nope: nothing to bet, nothing to buy. You just guess."
         case .no:
-            return "Right. Nothing to bet, nothing to buy."
+            return "Right: nothing to bet, nothing to buy. You just guess."
         }
     }
 
