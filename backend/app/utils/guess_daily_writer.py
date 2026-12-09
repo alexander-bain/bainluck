@@ -1410,6 +1410,291 @@ def _check_exact_outcome_names(
     return None
 
 
+_HISTORICAL_YEAR_RE = re.compile(r"\b(1[89]\d{2}|20\d{2})\b")
+_STANDALONE_NUMBER_RE = re.compile(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b")
+_FACTUAL_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "the",
+        "was",
+        "were",
+        "is",
+        "are",
+        "be",
+        "been",
+        "being",
+        "has",
+        "have",
+        "had",
+        "a",
+        "an",
+        "in",
+        "on",
+        "at",
+        "of",
+        "to",
+        "for",
+        "by",
+        "and",
+        "or",
+        "with",
+        "from",
+        "as",
+        "it",
+        "its",
+        "this",
+        "that",
+        "they",
+        "them",
+        "their",
+        "he",
+        "she",
+        "his",
+        "her",
+        "since",
+        "until",
+        "before",
+        "after",
+        "during",
+        "between",
+        "over",
+        "under",
+        "through",
+        "into",
+        "said",
+        "think",
+        "thinks",
+        "one",
+        "just",
+    }
+)
+_FACTUAL_CLAIM_PREDICATE_RE = re.compile(
+    r"\b(?:"
+    r"(?:was|were)\s+(?:built|founded|created|invented|born|elected|drafted|traded|named|opened|closed|launched|released|directed|written|designed|constructed|established|formed|signed|hired|fired|banned|suspended|inducted|crowned|awarded)"
+    r"|(?:built|founded|created|invented|directed|written|designed|constructed|established|starred|coached)\s+by"
+    r"|(?:born|founded|established|opened|closed|launched|released|debuted|retired|created)\s+(?:in|on|at)"
+    r"|(?:starred|played|coached|competed|appeared)\s+(?:in|for)"
+    r"|(?:set|sets|holds|held|broke|broken)\s+(?:the\s+)?(?:all-time\s+)?record"
+    r"|last\s+(?:won|reached|appeared|hosted|made|finished|played|met|beat|lost)"
+    r"|previously|formerly|historically|in\s+history|on\s+record|all-time|career\s+(?:high|low|total|record|wins|goals|points|titles)"
+    r"|(?:won|lost|scored|threw|rushed|ran|hit|averaged|recorded|tallied|posted|claimed|captured|earned)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|many|straight|consecutive|back-to-back)\b"
+    r"|went\s+\d+\s*-\s*\d+"
+    r"|turned\s+\d+|aged\s+\d+|\d+\s+years?\s+old|\d+\s+(?:years?|seasons?|decades?)\s+ago|since\s+\d{4}"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_fact_text_entries(raw: Any) -> list[str]:
+    out: list[str] = []
+    if isinstance(raw, str):
+        s = " ".join(raw.split())
+        if s:
+            out.append(s)
+    elif isinstance(raw, (list, tuple, set)):
+        for item in raw:
+            out.extend(_extract_fact_text_entries(item))
+    elif isinstance(raw, Mapping):
+        for key in ("text", "span", "fact", "value", "summary", "claim"):
+            if key in raw:
+                out.extend(_extract_fact_text_entries(raw.get(key)))
+    return out
+
+
+def _card_supplied_fact_corpus(
+    template: Mapping[str, Any],
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> tuple[set[str], set[int], set[int], set[str]]:
+    """Collect grounded tokens, years, months, and numbers from supplied market facts."""
+    text_blobs: list[str] = []
+    supported_years: set[int] = set()
+    supported_months: set[int] = set()
+    supported_numbers: set[str] = set()
+
+    for mid in _referenced_market_ids(template):
+        detail = market_details.get(mid)
+        if not isinstance(detail, Mapping):
+            continue
+        for key in ("name", "description", "group_title"):
+            if detail.get(key):
+                text_blobs.append(str(detail[key]))
+        rules_text = _extract_market_rules_text(detail)
+        if rules_text:
+            text_blobs.append(rules_text)
+        text_blobs.extend(_extract_fact_text_entries(detail.get("facts")))
+        text_blobs.extend(_extract_fact_text_entries(detail.get("source_spans")))
+
+        meta = detail.get("market_metadata")
+        if isinstance(meta, Mapping):
+            for key in ("event_title", "title", "subtitle", "description"):
+                if meta.get(key):
+                    text_blobs.append(str(meta[key]))
+            text_blobs.extend(_extract_fact_text_entries(meta.get("facts")))
+            text_blobs.extend(_extract_fact_text_entries(meta.get("source_spans")))
+
+        for out in detail.get("outcomes") or ():
+            if isinstance(out, Mapping) and out.get("name"):
+                oname = str(out["name"])
+                text_blobs.append(oname)
+                m, y, _, _ = _market_supported_dates(detail, outcome_name=oname)
+                supported_months.update(m)
+                supported_years.update(y)
+
+        m, y, _, _ = _market_supported_dates(detail, outcome_name="")
+        supported_months.update(m)
+        supported_years.update(y)
+
+    combined = " ".join(text_blobs)
+    months_from_text, years_from_text = _extract_mentioned_months_and_years(combined)
+    supported_months.update(months_from_text)
+    supported_years.update(years_from_text)
+    for y in supported_years:
+        supported_numbers.add(str(y))
+    for num in _STANDALONE_NUMBER_RE.findall(combined):
+        supported_numbers.add(num.replace(",", ""))
+
+    corpus_tokens = _fold_plural_variants(
+        {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", combined)}
+    )
+    return corpus_tokens, supported_years, supported_months, supported_numbers
+
+
+def _strip_roast_placeholders(text: str) -> str:
+    cleaned = str(text or "")
+    cleaned = cleaned.replace("{n}", " ").replace("{g}", " ").replace("{has}", " ")
+    cleaned = cleaned.replace("{s}", "s")
+    return " ".join(cleaned.split())
+
+
+def _clause_states_external_fact(clause: str, *, is_roast: bool = False) -> bool:
+    src = _strip_roast_placeholders(clause) if is_roast else str(clause or "").strip()
+    if not src:
+        return False
+    if _HISTORICAL_YEAR_RE.search(src):
+        return True
+    if _STANDALONE_NUMBER_RE.search(src):
+        return True
+    if _FACTUAL_CLAIM_PREDICATE_RE.search(src):
+        return True
+    return False
+
+
+def _is_factual_clause_grounded(
+    clause: str,
+    *,
+    corpus: tuple[set[str], set[int], set[int], set[str]],
+    is_roast: bool = False,
+) -> bool:
+    if not _clause_states_external_fact(clause, is_roast=is_roast):
+        return True
+    corpus_tokens, supported_years, supported_months, supported_numbers = corpus
+    src = _strip_roast_placeholders(clause) if is_roast else str(clause or "").strip()
+
+    mentioned_months, mentioned_years = _extract_mentioned_months_and_years(src)
+    for yr_str in _HISTORICAL_YEAR_RE.findall(src):
+        mentioned_years.add(int(yr_str))
+    if mentioned_years and not mentioned_years.issubset(supported_years):
+        return False
+    if mentioned_months and not mentioned_months.issubset(supported_months):
+        return False
+
+    mentioned_numbers = {num.replace(",", "") for num in _STANDALONE_NUMBER_RE.findall(src)}
+    if mentioned_numbers and not mentioned_numbers.issubset(supported_numbers):
+        return False
+
+    content_tokens: list[str] = []
+    for tok in re.findall(r"[A-Za-z]+", src):
+        low = tok.casefold()
+        if low in _FACTUAL_STOP_WORDS or len(low) < 3:
+            continue
+        content_tokens.append(low)
+    if not content_tokens:
+        return bool(mentioned_years or mentioned_numbers)
+
+    matched = sum(
+        1 for tok in content_tokens if _fold_plural_variants({tok}) & corpus_tokens
+    )
+    return (matched / len(content_tokens)) >= 0.6
+
+
+def _check_ancillary_fact_grounding(
+    template: Mapping[str, Any],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> Optional[str]:
+    """Ensure factual claims in context/sub and roasts are grounded in supplied facts."""
+    corpus = _card_supplied_fact_corpus(template, market_details)
+    for line in _context_lines(template):
+        for clause in re.split(r"(?<=[.!?])\s+|\n+", line):
+            clause_str = clause.strip()
+            if clause_str and not _is_factual_clause_grounded(
+                clause_str, corpus=corpus, is_roast=False
+            ):
+                return "context_ungrounded_fact"
+
+    if str(template.get("kind") or "").strip() == "chance":
+        for field_name in ("roastHigh", "roastLow"):
+            raw = str(template.get(field_name) or "").strip()
+            if not raw:
+                continue
+            for clause in re.split(r"(?<=[.!?])\s+|\n+", raw):
+                clause_str = clause.strip()
+                if clause_str and not _is_factual_clause_grounded(
+                    clause_str, corpus=corpus, is_roast=True
+                ):
+                    return "roast_ungrounded_fact"
+    return None
+
+
+def ground_ancillary_copy(
+    template: Mapping[str, Any],
+    *,
+    market_details: Mapping[int, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Return a copy where ungrounded context/roast factual claims fall back to neutral/nonfactual copy."""
+    updated = dict(template)
+    corpus = _card_supplied_fact_corpus(updated, market_details)
+    kind = str(updated.get("kind") or "").strip()
+
+    neutral_context_by_kind = {
+        "versus": "This card compares the listed market outcomes.",
+        "leader": "This card tracks the listed contenders in this market.",
+    }
+    neutral_context = neutral_context_by_kind.get(
+        kind, "This card resolves on the listed market outcome."
+    )
+
+    context_raw = str(updated.get("context") or "").strip()
+    if context_raw and any(
+        clause.strip()
+        and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
+        for clause in re.split(r"(?<=[.!?])\s+|\n+", context_raw)
+    ):
+        updated["context"] = neutral_context
+
+    sub_raw = str(updated.get("sub") or "").strip()
+    if sub_raw and any(
+        clause.strip()
+        and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=False)
+        for clause in re.split(r"(?<=[.!?])\s+|\n+", sub_raw)
+    ):
+        updated.pop("sub", None)
+
+    if kind == "chance":
+        fallback_roasts = {
+            "roastHigh": "{n} said {g}%. Bold call on this one.",
+            "roastLow": "{n} said {g}%. Not buying the hype on this one.",
+        }
+        for field_name, fallback in fallback_roasts.items():
+            raw = str(updated.get(field_name) or "").strip()
+            if raw and any(
+                clause.strip()
+                and not _is_factual_clause_grounded(clause.strip(), corpus=corpus, is_roast=True)
+                for clause in re.split(r"(?<=[.!?])\s+|\n+", raw)
+            ):
+                updated[field_name] = fallback
+    return updated
+
+
 def validate_written_card(
     template: Mapping[str, Any],
     *,
@@ -1530,6 +1815,12 @@ def validate_written_card(
     )
     if truth_err:
         return _reject(truth_err)
+
+    ancillary_err = _check_ancillary_fact_grounding(
+        template, market_details=market_details
+    )
+    if ancillary_err:
+        return _reject(ancillary_err)
 
     exact_err = _check_exact_outcome_names(
         template,
@@ -3878,7 +4169,7 @@ async def write_guess_daily_day(
             tmpl_fp = template_content_fingerprint(card)
             card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
             reasons: list[str] = []
-            if validate_written_card(
+            passed = validate_written_card(
                 card,
                 expected_step=step_key,
                 market_details=market_details,
@@ -3889,7 +4180,32 @@ async def write_guess_daily_day(
                 used_market_ids=batch_seen_market_ids,
                 used_subject_keys=batch_seen_subjects,
                 reasons_out=reasons,
+            )
+            if not passed and reasons and set(reasons).issubset(
+                {"context_ungrounded_fact", "roast_ungrounded_fact"}
             ):
+                sanitized_card = ground_ancillary_copy(
+                    card, market_details=market_details
+                )
+                claim_fp = card_claim_fingerprint(sanitized_card)
+                tmpl_fp = template_content_fingerprint(sanitized_card)
+                sanitized_card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
+                reasons = []
+                passed = validate_written_card(
+                    sanitized_card,
+                    expected_step=step_key,
+                    market_details=market_details,
+                    reference_time=reference_time,
+                    day_seed=target_day.isoformat(),
+                    played_fps=batch_seen_fps,
+                    allowed_candidate_outcomes=allowed_candidate_outcomes,
+                    used_market_ids=batch_seen_market_ids,
+                    used_subject_keys=batch_seen_subjects,
+                    reasons_out=reasons,
+                )
+                if passed:
+                    card = sanitized_card
+            if passed:
                 batch_seen_fps.add(claim_fp)
                 batch_seen_fps.add(tmpl_fp)
                 batch_seen_market_ids.update(_referenced_market_ids(card))

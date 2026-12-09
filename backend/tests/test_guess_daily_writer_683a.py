@@ -509,6 +509,7 @@ def test_count_ladder_middle_bracket_rejected_but_threshold_allowed_683a():
             resolution_date=end_iso,
         ),
     }
+    ladder_details[970003]["description"] = "Launches include Falcon 9 and Falcon Heavy missions in calendar 2025."
 
     # 1. Single middle bracket on side, four, and chance is refused with ladder_slice.
     for step_key, kind, extra in (
@@ -1823,6 +1824,7 @@ def test_market_series_colon_prefix_and_league_labels_do_not_collide_684a():
     details = _past_details()
     stamp = (now - timedelta(hours=1)).isoformat()
     details[940001] = _detail_for(940001, [("Yes", 0.34), ("No", 0.66)], stamp=stamp, name="Pro Football: 2025 Champion")
+    details[940001]["description"] = "Single-elimination playoffs follow a 17-game regular season."
     details[940002] = _detail_for(940002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Pro Football: MVP")
     details[940003] = _detail_for(940003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Pro Football: AFC North Winner")
 
