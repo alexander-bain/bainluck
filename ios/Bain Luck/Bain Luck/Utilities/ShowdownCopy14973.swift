@@ -126,7 +126,6 @@ nonisolated enum ShowdownCopy14973 {
     static let playAgainMoreCardsButton = "Same players, ten more cards"
     static let changePlayersButton = "Change players"
 
-    // MARK: - Privacy & Navigation Footer
-    static let localDevicePrivacyNote = "The names and the guesses stay on this device."
+    // MARK: - Navigation Footer
     static let backToOddlyFunButton = "Back to Oddly Fun"
 }
