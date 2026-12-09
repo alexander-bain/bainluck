@@ -3333,6 +3333,83 @@ def _hydrate_event_visual_item(
     }
 
 
+def _event_item_team_keys(item: Mapping[str, Any]) -> frozenset[str]:
+    """Return normalized team names appearing in an event visual item."""
+    keys = {
+        str(item.get(field) or "").strip().lower()
+        for field in ("home_team", "away_team")
+    }
+    return frozenset(k for k in keys if k)
+
+
+def _is_multi_day_event_slate(
+    aq: Mapping[str, Any],
+    items: Sequence[Mapping[str, Any]],
+) -> bool:
+    """True when an event slate query spans multiple days (Call 254)."""
+    raw_window = aq.get("window_days_ahead")
+    if isinstance(raw_window, (int, float)) and not isinstance(raw_window, bool) and raw_window > 1:
+        return True
+    days = {
+        str(it.get("commence_time") or "").strip()[:10]
+        for it in items
+        if len(str(it.get("commence_time") or "").strip()) >= 10
+    }
+    return len(days) >= 2
+
+
+def _prioritize_distinct_teams_for_front_rows(
+    items: Sequence[dict[str, Any]],
+    *,
+    front_count: int = 3,
+) -> list[dict[str, Any]]:
+    """Put distinct-team events into the first ``front_count`` rows while preserving order.
+
+    When fewer than ``front_count`` team-disjoint games exist, remaining games
+    backfill in original order so the slate still fills its rows (Call 254).
+    """
+    if front_count <= 1 or len(items) <= 1:
+        return list(items)
+    front: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
+    seen_teams: set[str] = set()
+    for it in items:
+        teams = _event_item_team_keys(it)
+        if len(front) < front_count and teams and not (teams & seen_teams):
+            front.append(it)
+            seen_teams.update(teams)
+        else:
+            deferred.append(it)
+    return front + deferred
+
+
+def _select_event_section_items(
+    pool: Sequence[dict[str, Any]],
+    *,
+    aq: Mapping[str, Any],
+    min_items: int,
+    max_items: int,
+    initial_visible: int,
+) -> tuple[list[dict[str, Any]] | None, Any]:
+    """Apply Call 254 multi-day team diversity and Check-2 league repair to an event pool."""
+    ordered = (
+        _prioritize_distinct_teams_for_front_rows(
+            pool,
+            front_count=min(max_items, max(1, initial_visible)),
+        )
+        if _is_multi_day_event_slate(aq, pool)
+        else list(pool)
+    )
+    return repair_lopsided_group(
+        ordered[:max_items],
+        fallback_pool=ordered[max_items:],
+        traits=("league",),
+        min_members=min(2, min_items),
+        target_count=max_items,
+        id_fn=lambda it: it["event_id"],
+    )
+
+
 def _downsample_points(points: Sequence[dict[str, Any]], limit: int = 20) -> list[dict[str, Any]]:
     pts = list(points)
     if len(pts) <= limit:
@@ -5674,13 +5751,12 @@ async def produce_container_machinery(
                 # web both show clean matchup rows with zero TOSS-UP badges).
                 in_band_items = [it for it in ev_items if _is_event_toss_up(it)]
                 if len(in_band_items) >= TOSS_UP_MIN_SECTION_COUNT:
-                    repaired_ev, repaired_ev_hit = repair_lopsided_group(
-                        in_band_items[:max_items],
-                        fallback_pool=in_band_items[max_items:],
-                        traits=("league",),
-                        min_members=min(2, min_items),
-                        target_count=max_items,
-                        id_fn=lambda it: it["event_id"],
+                    repaired_ev, repaired_ev_hit = _select_event_section_items(
+                        in_band_items,
+                        aq=aq,
+                        min_items=min_items,
+                        max_items=max_items,
+                        initial_visible=initial_visible,
                     )
                     if repaired_ev is None:
                         assert repaired_ev_hit is not None
@@ -5691,13 +5767,12 @@ async def produce_container_machinery(
                     for it in ev_items:
                         it["show_toss_up_tag"] = True
                 else:
-                    repaired_ev, repaired_ev_hit = repair_lopsided_group(
-                        ev_items[:max_items],
-                        fallback_pool=ev_items[max_items:],
-                        traits=("league",),
-                        min_members=min(2, min_items),
-                        target_count=max_items,
-                        id_fn=lambda it: it["event_id"],
+                    repaired_ev, repaired_ev_hit = _select_event_section_items(
+                        ev_items,
+                        aq=aq,
+                        min_items=min_items,
+                        max_items=max_items,
+                        initial_visible=initial_visible,
                     )
                     if repaired_ev is None:
                         assert repaired_ev_hit is not None
@@ -5711,13 +5786,12 @@ async def produce_container_machinery(
                         it["show_toss_up_tag"] = False
             else:
                 ev_items.sort(key=lambda x: x["commence_time"])
-                repaired_ev, repaired_ev_hit = repair_lopsided_group(
-                    ev_items[:max_items],
-                    fallback_pool=ev_items[max_items:],
-                    traits=("league",),
-                    min_members=min(2, min_items),
-                    target_count=max_items,
-                    id_fn=lambda it: it["event_id"],
+                repaired_ev, repaired_ev_hit = _select_event_section_items(
+                    ev_items,
+                    aq=aq,
+                    min_items=min_items,
+                    max_items=max_items,
+                    initial_visible=initial_visible,
                 )
                 if repaired_ev is None:
                     assert repaired_ev_hit is not None
