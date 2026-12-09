@@ -29,6 +29,16 @@ export const BACK_TOMORROW_CHECKLIST_COPY = {
     line: "Same 15 cards. Bragging rights.",
     button: "Send",
   },
+  reminder: {
+    label: "One email a day from Pure Luck",
+    appleButton: "Continue with Apple",
+    googleButton: "Continue with Google",
+    turnOnButton: "Remind me tomorrow",
+    confirmedLine: "One email a day from pureluck@bainluck.com.",
+    turnOffButton: "Turn off",
+    cancelledError: "Sign-in was cancelled. Try again when ready.",
+    failedError: "Could not save that right now. Try again.",
+  },
 } as const;
 
 export interface ChecklistDoneState {
@@ -65,6 +75,8 @@ export function saveChecklistDone(packId: string, patch: ChecklistDoneState): Ch
   return next;
 }
 
+export type ReminderEmailStatus = "unknown" | "off" | "saving" | "on";
+
 /** Call 247 / Decision 728 checklist opened in place after a "Yes" to "Back tomorrow?". */
 export function BackTomorrowChecklist({
   isAuthenticated,
@@ -72,18 +84,30 @@ export function BackTomorrowChecklist({
   challengeCopied = false,
   getAppDone = false,
   showGetAppRow = SHOW_WEBSITE_GET_APP_ROW,
+  reminderStatus = "unknown",
+  reminderError = null,
   onSignIn,
   onGetApp,
   onSendChallenge,
+  onRemindWithApple,
+  onRemindWithGoogle,
+  onTurnOnReminder,
+  onTurnOffReminder,
 }: {
   isAuthenticated: boolean;
   challengeDone: boolean;
   challengeCopied?: boolean;
   getAppDone?: boolean;
   showGetAppRow?: boolean;
+  reminderStatus?: ReminderEmailStatus;
+  reminderError?: string | null;
   onSignIn: () => void;
   onGetApp?: () => void;
   onSendChallenge: () => void;
+  onRemindWithApple?: () => void;
+  onRemindWithGoogle?: () => void;
+  onTurnOnReminder?: () => void;
+  onTurnOffReminder?: () => void;
 }) {
   const rows = [
     {
@@ -130,47 +154,131 @@ export function BackTomorrowChecklist({
             key={row.id}
             data-testid={`checklist-row-${row.id}`}
             data-done={row.done ? "yes" : "no"}
-            className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-surface-border bg-surface-elevated/50 px-3 py-2.5"
+            className="rounded-2xl border border-surface-border bg-surface-elevated/50 px-3 py-2.5 space-y-2.5"
           >
-            <div className="flex min-w-[180px] flex-1 items-start gap-2.5">
-              {row.done ? (
-                <VerdictCircleMark
-                  outcome="right"
-                  testId={`checklist-mark-${row.id}`}
-                />
-              ) : (
-                <span
-                  aria-hidden="true"
-                  data-testid={`checklist-mark-${row.id}`}
-                  className="mt-[0.15em] inline-flex h-[1.15em] w-[1.15em] shrink-0 rounded-full border-2 border-surface-border bg-surface-card"
-                />
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-black leading-snug text-text-primary">
-                  {row.title}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex min-w-[180px] flex-1 items-start gap-2.5">
+                {row.done ? (
+                  <VerdictCircleMark
+                    outcome="right"
+                    testId={`checklist-mark-${row.id}`}
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    data-testid={`checklist-mark-${row.id}`}
+                    className="mt-[0.15em] inline-flex h-[1.15em] w-[1.15em] shrink-0 rounded-full border-2 border-surface-border bg-surface-card"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-black leading-snug text-text-primary">
+                    {row.title}
+                  </div>
+                  <p className="mt-0.5 text-sm font-medium leading-snug text-text-primary">
+                    {row.line}
+                  </p>
                 </div>
-                <p className="mt-0.5 text-sm font-medium leading-snug text-text-primary">
-                  {row.line}
-                </p>
               </div>
+              {!row.done ? (
+                <button
+                  type="button"
+                  onClick={row.onAction}
+                  data-testid={`checklist-btn-${row.id}`}
+                  className="min-h-[44px] shrink-0 rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
+                >
+                  {row.button}
+                </button>
+              ) : row.id === "challenge" && challengeCopied ? (
+                <span
+                  className="shrink-0 text-sm font-black text-accent-brand"
+                  data-testid="checklist-copied-challenge"
+                >
+                  Link copied
+                </span>
+              ) : null}
             </div>
-            {!row.done ? (
-              <button
-                type="button"
-                onClick={row.onAction}
-                data-testid={`checklist-btn-${row.id}`}
-                className="min-h-[44px] shrink-0 rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
+            {row.id === "sign-in" && (
+              <div
+                className="border-t border-surface-border pt-2.5 space-y-2"
+                data-testid="checklist-reminder-section"
               >
-                {row.button}
-              </button>
-            ) : row.id === "challenge" && challengeCopied ? (
-              <span
-                className="shrink-0 text-sm font-black text-accent-brand"
-                data-testid="checklist-copied-challenge"
-              >
-                Link copied
-              </span>
-            ) : null}
+                {!isAuthenticated ? (
+                  <>
+                    <p
+                      className="text-sm font-bold leading-snug text-text-primary"
+                      data-testid="checklist-reminder-label"
+                    >
+                      {BACK_TOMORROW_CHECKLIST_COPY.reminder.label}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={reminderStatus === "saving"}
+                        onClick={onRemindWithApple}
+                        data-testid="checklist-remind-apple"
+                        className="min-h-[44px] flex-1 basis-[140px] rounded-xl bg-text-primary px-3 text-sm font-black text-white active:scale-95 disabled:opacity-50"
+                      >
+                        {BACK_TOMORROW_CHECKLIST_COPY.reminder.appleButton}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reminderStatus === "saving"}
+                        onClick={onRemindWithGoogle}
+                        data-testid="checklist-remind-google"
+                        className="min-h-[44px] flex-1 basis-[140px] rounded-xl border-2 border-surface-border bg-surface-card px-3 text-sm font-black text-text-primary active:scale-95 disabled:opacity-50"
+                      >
+                        {BACK_TOMORROW_CHECKLIST_COPY.reminder.googleButton}
+                      </button>
+                    </div>
+                  </>
+                ) : reminderStatus === "on" ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p
+                      className="min-w-[160px] max-w-full flex-1 break-words text-sm font-medium leading-snug text-text-primary"
+                      data-testid="checklist-reminder-confirmed"
+                    >
+                      {BACK_TOMORROW_CHECKLIST_COPY.reminder.confirmedLine.split("@")[0]}@<wbr />
+                      {BACK_TOMORROW_CHECKLIST_COPY.reminder.confirmedLine.split("@")[1]}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onTurnOffReminder}
+                      data-testid="checklist-remind-off"
+                      className="min-h-[44px] max-w-full rounded-xl border-2 border-surface-border bg-surface-card px-4 py-2 text-center text-sm font-black leading-snug text-text-primary active:scale-95"
+                    >
+                      {BACK_TOMORROW_CHECKLIST_COPY.reminder.turnOffButton}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p
+                      className="min-w-[160px] flex-1 text-sm font-medium leading-snug text-text-primary"
+                      data-testid="checklist-reminder-label"
+                    >
+                      {BACK_TOMORROW_CHECKLIST_COPY.reminder.label}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={reminderStatus === "saving"}
+                      onClick={onTurnOnReminder}
+                      data-testid="checklist-remind-on"
+                      className="min-h-[44px] max-w-full rounded-xl bg-text-primary px-4 py-2 text-center text-sm font-black leading-snug text-white active:scale-95 disabled:opacity-50"
+                    >
+                      {BACK_TOMORROW_CHECKLIST_COPY.reminder.turnOnButton}
+                    </button>
+                  </div>
+                )}
+                {reminderError && (
+                  <p
+                    role="alert"
+                    data-testid="checklist-reminder-error"
+                    className="text-sm font-bold text-accent-danger"
+                  >
+                    {reminderError}
+                  </p>
+                )}
+              </div>
+            )}
           </li>
         ))}
       </ul>
