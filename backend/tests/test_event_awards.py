@@ -579,3 +579,379 @@ async def test_cached_nominee_board_replaces_the_old_discovery_row_once():
     replacements = await grammy_nominee_fields(db, [old, other, nominee], available=[nominee, other])
     assert prefer_grammy_nominee_fields([old, other, nominee], replacements) == [nominee, other]
     db.execute.assert_not_awaited()
+
+
+def _game_awards_lead_pair(*, now_iso: str = "2026-12-09T17:00:00+00:00") -> list[dict]:
+    return [
+        {
+            "id": 109614,
+            "name": "The Game Awards: Game of the Year",
+            "status": "open",
+            "source": "kalshi",
+            "external_id": "KXGAMEAWARDS-2026",
+            "group_id": "kalshi:KXGAMEAWARDS-2026",
+            "category": "entertainment",
+            "resolution_date": "2026-12-31T15:00:00+00:00",
+            "newest_outcome_updated_at": now_iso,
+            "outcomes": [
+                {"id": 9101, "name": "Studio Alpha", "probability": 0.62, "last_updated": now_iso},
+                {"id": 9102, "name": "Studio Beta", "probability": 0.22, "last_updated": now_iso},
+            ],
+        },
+        {
+            "id": 58321581,
+            "name": "The Game Awards: Game of the Year",
+            "status": "open",
+            "source": "polymarket",
+            "external_id": "797729",
+            "group_id": "polymarket:797729",
+            "category": "entertainment",
+            "resolution_date": "2027-01-01T04:59:00+00:00",
+            "newest_outcome_updated_at": now_iso,
+            "outcomes": [
+                {"id": 9201, "name": "Studio Alpha", "probability": 0.66, "last_updated": now_iso},
+                {"id": 9202, "name": "Studio Beta", "probability": 0.18, "last_updated": now_iso},
+                {"id": 9203, "name": "Studio Gamma", "probability": 0.09, "last_updated": now_iso},
+            ],
+        },
+    ]
+
+
+def _game_awards_six_categories_and_twins(
+    *, now_iso: str = "2026-12-09T17:00:00+00:00", include_twins: bool = True
+) -> list[dict]:
+    markets = [
+        {
+            "id": 58399979,
+            "name": "The Game Awards: Best Game Direction",
+            "status": "open",
+            "source": "polymarket",
+            "external_id": "800697",
+            "group_id": "polymarket:800697",
+            "category": "entertainment",
+            "newest_outcome_updated_at": now_iso,
+            "outcomes": [
+                {"id": 9301, "name": "Studio Alpha", "probability": 0.60, "last_updated": now_iso},
+                {"id": 9302, "name": "Studio Beta", "probability": 0.30, "last_updated": now_iso},
+            ],
+        },
+        {
+            "id": 58399941,
+            "name": "The Game Awards: Best Narrative",
+            "status": "open",
+            "source": "polymarket",
+            "external_id": "800698",
+            "group_id": "polymarket:800698",
+            "category": "entertainment",
+            "newest_outcome_updated_at": now_iso,
+            "outcomes": [
+                {"id": 9311, "name": "Studio Alpha", "probability": 0.56, "last_updated": now_iso},
+                {"id": 9312, "name": "Studio Gamma", "probability": 0.24, "last_updated": now_iso},
+            ],
+        },
+        {
+            "id": 58399980,
+            "name": "The Game Awards: Best Audio Design",
+            "status": "open",
+            "source": "polymarket",
+            "external_id": "800688",
+            "group_id": "polymarket:800688",
+            "category": "entertainment",
+            "newest_outcome_updated_at": now_iso,
+            "outcomes": [
+                {"id": 9321, "name": "Studio Alpha", "probability": 0.52, "last_updated": now_iso},
+                {"id": 9322, "name": "Studio Delta", "probability": 0.18, "last_updated": now_iso},
+            ],
+        },
+        {
+            "id": 58399978,
+            "name": "The Game Awards: Best Multiplayer",
+            "status": "open",
+            "source": "polymarket",
+            "external_id": "800696",
+            "group_id": "polymarket:800696",
+            "category": "entertainment",
+            "newest_outcome_updated_at": now_iso,
+            "outcomes": [
+                {"id": 9331, "name": "Indie Alpha", "probability": 0.48, "last_updated": now_iso},
+                {"id": 9332, "name": "Studio Delta", "probability": 0.32, "last_updated": now_iso},
+            ],
+        },
+        {
+            "id": 58399939,
+            "name": "The Game Awards: Best Mobile Game",
+            "status": "open",
+            "source": "polymarket",
+            "external_id": "800699",
+            "group_id": "polymarket:800699",
+            "category": "entertainment",
+            "newest_outcome_updated_at": now_iso,
+            "outcomes": [
+                {"id": 9341, "name": "Mobile Alpha", "probability": 0.44, "last_updated": now_iso},
+                {"id": 9342, "name": "Mobile Beta", "probability": 0.26, "last_updated": now_iso},
+            ],
+        },
+        {
+            "id": 58399977,
+            "name": "The Game Awards: Best Independent Game",
+            "status": "open",
+            "source": "polymarket",
+            "external_id": "800700",
+            "group_id": "polymarket:800700",
+            "category": "entertainment",
+            "newest_outcome_updated_at": now_iso,
+            "outcomes": [
+                {"id": 9351, "name": "Indie Alpha", "probability": 0.42, "last_updated": now_iso},
+                {"id": 9352, "name": "Indie Beta", "probability": 0.36, "last_updated": now_iso},
+            ],
+        },
+    ]
+    if include_twins:
+        markets.extend(
+            [
+                {
+                    "id": 61484880,
+                    "name": "Game Awards: Best Game Direction",
+                    "status": "open",
+                    "source": "kalshi",
+                    "external_id": "KXGAMEAWARDSBGD-2026",
+                    "group_id": "kalshi:KXGAMEAWARDSBGD-2026",
+                    "category": "entertainment",
+                    "newest_outcome_updated_at": now_iso,
+                    "outcomes": [
+                        {"id": 9401, "name": "Studio Alpha", "probability": 0.64, "last_updated": now_iso},
+                        {"id": 9402, "name": "Studio Beta", "probability": 0.28, "last_updated": now_iso},
+                    ],
+                },
+                {
+                    "id": 61484876,
+                    "name": "Game Awards: Best Narrative",
+                    "status": "open",
+                    "source": "kalshi",
+                    "external_id": "KXGAMEAWARDS-BNAR",
+                    "group_id": "kalshi:KXGAMEAWARDS-BNAR",
+                    "category": "entertainment",
+                    "newest_outcome_updated_at": now_iso,
+                    "outcomes": [
+                        {"id": 9411, "name": "Studio Alpha", "probability": 0.60, "last_updated": now_iso},
+                        {"id": 9412, "name": "Studio Gamma", "probability": 0.22, "last_updated": now_iso},
+                    ],
+                },
+                {
+                    "id": 61484881,
+                    "name": "Game Awards: Best Audio Design",
+                    "status": "open",
+                    "source": "kalshi",
+                    "external_id": "KXGAMEAWARDS-BAD",
+                    "group_id": "kalshi:KXGAMEAWARDS-BAD",
+                    "category": "entertainment",
+                    "newest_outcome_updated_at": now_iso,
+                    "outcomes": [
+                        {"id": 9421, "name": "Studio Alpha", "probability": 0.56, "last_updated": now_iso},
+                        {"id": 9422, "name": "Studio Delta", "probability": 0.16, "last_updated": now_iso},
+                    ],
+                },
+                {
+                    # Unpriced twin (0.0 rows): must be covered as a twin without duplicating or failing.
+                    "id": 61484877,
+                    "name": "Game Awards: Best Multiplayer",
+                    "status": "open",
+                    "source": "kalshi",
+                    "external_id": "KXGAMEAWARDS-BMUL",
+                    "group_id": "kalshi:KXGAMEAWARDS-BMUL",
+                    "category": "entertainment",
+                    "newest_outcome_updated_at": now_iso,
+                    "outcomes": [
+                        {"id": 9431, "name": "Studio Delta", "probability": 0.0, "last_updated": now_iso},
+                    ],
+                },
+                {
+                    "id": 61484878,
+                    "name": "Game Awards: Best Mobile Game",
+                    "status": "open",
+                    "source": "kalshi",
+                    "external_id": "KXGAMEAWARDS-BMOB",
+                    "group_id": "kalshi:KXGAMEAWARDS-BMOB",
+                    "category": "entertainment",
+                    "newest_outcome_updated_at": now_iso,
+                    "outcomes": [
+                        {"id": 9441, "name": "Mobile Alpha", "probability": 0.48, "last_updated": now_iso},
+                        {"id": 9442, "name": "Mobile Beta", "probability": 0.24, "last_updated": now_iso},
+                    ],
+                },
+                {
+                    "id": 61484879,
+                    "name": "Game Awards: Best Independent Game",
+                    "status": "open",
+                    "source": "kalshi",
+                    "external_id": "KXGAMEAWARDS-BIG",
+                    "group_id": "kalshi:KXGAMEAWARDS-BIG",
+                    "category": "entertainment",
+                    "newest_outcome_updated_at": now_iso,
+                    "outcomes": [
+                        {"id": 9451, "name": "Indie Alpha", "probability": 0.46, "last_updated": now_iso},
+                        {"id": 9452, "name": "Indie Beta", "probability": 0.34, "last_updated": now_iso},
+                    ],
+                },
+            ]
+        )
+    return markets
+
+
+async def test_game_awards_lead_award_first_and_blends_both_venues_with_six_categories():
+    from datetime import datetime, timezone
+
+    from app.utils.container_machinery import (
+        _compute_member_number_parity,
+        build_container_machinery_producer,
+        discover_machinery_candidate_paths,
+        load_machinery_definition,
+        produce_container_machinery,
+    )
+    from app.utils.discover_image_policy import sanitize_discover_feed_item
+    from app.utils.roundup_containers import compose_roundup_container, compose_roundup_feed_item
+
+    paths = {p.stem: p for p in discover_machinery_candidate_paths()}
+    defn = load_machinery_definition(paths["machinery-game-awards-2026"])
+    now = datetime(2026, 12, 9, 17, 5, tzinfo=timezone.utc)
+
+    db = {
+        "events": [],
+        "markets": [*_game_awards_lead_pair(), *_game_awards_six_categories_and_twins()],
+        "paired_sets": {},
+        "market_histories": {},
+    }
+    prod = build_container_machinery_producer(defn)
+    res = await produce_container_machinery(db, defn, now=now)
+
+    assert len(res.sections) == 2
+    lead_sec, cat_sec = res.sections
+    assert lead_sec["class"] == "game_awards_2026_lead"
+    assert cat_sec["class"] == "game_awards_2026"
+
+    # Lead award produces one field from both listings with blended probabilities.
+    assert len(lead_sec["members"]) == 1
+    lead_items = lead_sec["visual_block"]["items"]
+    assert len(lead_items) == 1
+    assert lead_items[0].get("blended_sources") == ["kalshi", "polymarket"]
+
+    outcomes_by_name = {o["name"]: o for o in lead_items[0]["outcomes"]}
+    assert outcomes_by_name["Studio Alpha"]["probability"] == pytest.approx(0.64)
+    assert outcomes_by_name["Studio Alpha"]["source_mark"]["state"] == "blend"
+    assert outcomes_by_name["Studio Beta"]["probability"] == pytest.approx(0.20)
+    assert outcomes_by_name["Studio Beta"]["source_mark"]["state"] == "blend"
+    assert outcomes_by_name["Studio Gamma"]["probability"] == pytest.approx(0.09)
+    assert outcomes_by_name["Studio Gamma"]["source_mark"]["state"] == "single"
+
+    # All six categories remain present once each, and twins join without duplicating rows.
+    assert len(cat_sec["members"]) == 6
+    cat_ids = [int(m["id"]) for m in cat_sec["members"]]
+    assert cat_ids == [58399979, 58399941, 58399980, 58399978, 58399939, 58399977]
+
+    cat_items = {int(it["market_id"]): it for it in cat_sec["visual_block"]["items"]}
+    assert cat_items[58399979]["outcomes"][0]["probability"] == pytest.approx(0.62)
+    assert cat_items[58399941]["outcomes"][0]["probability"] == pytest.approx(0.58)
+    assert cat_items[58399980]["outcomes"][0]["probability"] == pytest.approx(0.54)
+    assert cat_items[58399978]["outcomes"][0]["probability"] == pytest.approx(0.48)
+    assert cat_items[58399939]["outcomes"][0]["probability"] == pytest.approx(0.46)
+    assert cat_items[58399977]["outcomes"][0]["probability"] == pytest.approx(0.44)
+
+    # All second-venue twins (both lead and category) are tracked as covered IDs.
+    covered = set(res.covered_market_ids)
+    assert {61484876, 61484877, 61484878, 61484879, 61484880, 61484881}.issubset(covered)
+    assert len({int(lead_items[0]["market_id"])} | covered & {109614, 58321581}) == 2
+
+    fi = sanitize_discover_feed_item(compose_roundup_feed_item(prod, res))
+    cp = compose_roundup_container(prod, res)
+    card_parity, page_parity = _compute_member_number_parity(fi, cp)
+    assert card_parity["passes"] is True
+    assert page_parity["passes"] is True
+
+
+async def test_game_awards_year_or_title_only_listing_does_not_join_ruling_048():
+    from datetime import datetime, timezone
+
+    from app.utils.container_machinery import (
+        discover_machinery_candidate_paths,
+        load_machinery_definition,
+        produce_container_machinery,
+    )
+    from app.utils.event_awards import (
+        awards_edition_provider_keys,
+        resolve_awards_edition_listing,
+    )
+    from app.utils.roundup_containers import RoundupRefusal
+
+    assert ("kalshi", "KXGAMEAWARDS-2026") in awards_edition_provider_keys("game-awards", 2026, role="lead")
+    assert ("polymarket", "797729") in awards_edition_provider_keys("game-awards", 2026, role="lead")
+    assert ("kalshi", "KXGAMEAWARDSBGD-2026") in awards_edition_provider_keys("game-awards", 2026, role="category")
+
+    # Made-up listings carrying only the ceremony name or year (no valid award+edition id) must never join.
+    name_only_lead = {
+        "id": 9990001,
+        "name": "The Game Awards 2026: Game of the Year",
+        "status": "open",
+        "source": "kalshi",
+        "external_id": None,
+        "resolution_date": "2026-12-31T15:00:00+00:00",
+        "outcomes": [{"id": 9901, "name": "Fake Entry", "probability": 0.88}],
+    }
+    wrong_edition_lead = {
+        "id": 9990002,
+        "name": "The Game Awards 2026: Game of the Year",
+        "status": "open",
+        "source": "kalshi",
+        "external_id": "KXGAMEAWARDS-2025",
+        "outcomes": [{"id": 9902, "name": "Fake Prior Year", "probability": 0.89}],
+    }
+    made_up_cat = {
+        "id": 9990003,
+        "name": "2026 Game Awards: Best Narrative",
+        "status": "open",
+        "source": "polymarket",
+        "external_id": "99999999",
+        "outcomes": [{"id": 9903, "name": "Fake Category Lead", "probability": 0.91}],
+    }
+    assert resolve_awards_edition_listing(name_only_lead, ceremony="game-awards", edition=2026) is None
+    assert resolve_awards_edition_listing(wrong_edition_lead, ceremony="game-awards", edition=2026) is None
+    assert resolve_awards_edition_listing(made_up_cat, ceremony="game-awards", edition=2026) is None
+
+    paths = {p.stem: p for p in discover_machinery_candidate_paths()}
+    defn = load_machinery_definition(paths["machinery-game-awards-2026"])
+    now = datetime(2026, 12, 9, 17, 5, tzinfo=timezone.utc)
+
+    # Without true lead listings, name/year-only impostors cannot satisfy the lead section.
+    refused = await produce_container_machinery(
+        {
+            "events": [],
+            "markets": [name_only_lead, wrong_edition_lead, made_up_cat, *_game_awards_six_categories_and_twins(include_twins=False)],
+            "paired_sets": {},
+            "market_histories": {},
+        },
+        defn,
+        now=now,
+    )
+    assert isinstance(refused, RoundupRefusal)
+
+    # With true lead listings, made-up listings still stay completely off the page.
+    built = await produce_container_machinery(
+        {
+            "events": [],
+            "markets": [
+                name_only_lead,
+                wrong_edition_lead,
+                made_up_cat,
+                *_game_awards_lead_pair(),
+                *_game_awards_six_categories_and_twins(include_twins=False),
+            ],
+            "paired_sets": {},
+            "market_histories": {},
+        },
+        defn,
+        now=now,
+    )
+    all_member_ids = {int(m["id"]) for sec in built.sections for m in sec["members"]}
+    assert all_member_ids.isdisjoint({9990001, 9990002, 9990003})
+    assert {int(m["id"]) for m in built.sections[1]["members"]} == {
+        58399979, 58399941, 58399980, 58399978, 58399939, 58399977,
+    }

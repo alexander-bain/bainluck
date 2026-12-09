@@ -1905,7 +1905,46 @@ def _market_matches_query(
                 return False
 
     fun_sub_tag = str(query.get("fun_sub_tag") or "").strip()
-    if fun_sub_tag:
+    awards_ceremony = str(query.get("awards_ceremony") or "").strip().lower()
+    raw_awards_edition = query.get("awards_edition")
+    awards_edition: Optional[int] = None
+    if awards_ceremony and raw_awards_edition is not None and not isinstance(raw_awards_edition, bool):
+        try:
+            awards_edition = int(raw_awards_edition)
+        except (TypeError, ValueError):
+            return False
+    awards_role = str(query.get("awards_role") or "").strip().lower() or None
+
+    matched_award_spec = None
+    if awards_ceremony and awards_edition is not None:
+        from app.utils.event_awards import (
+            awards_listing_provider_key,
+            resolve_awards_edition_listing,
+        )
+
+        matched_award_spec = resolve_awards_edition_listing(
+            market,
+            ceremony=awards_ceremony,
+            edition=awards_edition,
+            role=awards_role,
+        )
+        if matched_award_spec is None:
+            # Strict Ruling 048 guard: any listing carrying an unrecognized or wrong-edition
+            # provider key, or any query without a fun_sub_tag fallback, never joins by name/year.
+            if not fun_sub_tag or awards_listing_provider_key(market) is not None:
+                return False
+
+    if matched_award_spec is not None:
+        # Admitted by explicit award + edition provider identity; run only taste guard.
+        from app.utils.discover_fun_tags import check_fun_taste_guard
+
+        taste_ok, _ = check_fun_taste_guard(
+            str(market.get("name") or market.get("title") or ""),
+            market.get("description"),
+        )
+        if not taste_ok:
+            return False
+    elif fun_sub_tag:
         from app.utils.discover_fun_tags import (
             check_fun_real_trading,
             check_fun_taste_guard,
@@ -2848,19 +2887,20 @@ def _hydrate_market_visual_item(
                 for fk_alias in (_norm_key(o_name), _ascii_fold_key(o_name)):
                     if fk_alias and fk_alias not in canon_by_key:
                         canon_by_key[fk_alias] = pct_val
-                outcomes_out.append(
-                    {
-                        "outcome_id": oid,
-                        "name": o_name,
-                        "probability": p,
-                        "rendered_percent": pct_val,
-                        "unfloored_percent": o.get("unfloored_percent"),
-                        "opening_probability": (
-                            o.get("opening_probability") if openings_ok else None
-                        ),
-                        "art": art,
-                    }
-                )
+                out_row: dict[str, Any] = {
+                    "outcome_id": oid,
+                    "name": o_name,
+                    "probability": p,
+                    "rendered_percent": pct_val,
+                    "unfloored_percent": o.get("unfloored_percent"),
+                    "opening_probability": (
+                        o.get("opening_probability") if openings_ok else None
+                    ),
+                    "art": art,
+                }
+                if isinstance(o.get("source_mark"), Mapping):
+                    out_row["source_mark"] = copy.deepcopy(dict(o["source_mark"]))
+                outcomes_out.append(out_row)
             # Direction 228 (#12885): numerical-scale markets run ascending by value, never by probability.
             scale_idx = numerical_scale_order_indices(outcomes_out)
             if scale_idx is not None:
@@ -2893,8 +2933,19 @@ def _hydrate_market_visual_item(
         )
         or ""
     )
+    _STRIP_CARD_KEYS = frozenset(
+        {
+            "market_metadata",
+            "_division_all_outcomes",
+            "external_id",
+            "group_id",
+            "_twin_market_ids",
+            "_awards_spec_label",
+            "blended_sources",
+        }
+    )
     card_copy = {
-        k: v for k, v in market.items() if k not in ("market_metadata", "_division_all_outcomes")
+        k: v for k, v in market.items() if k not in _STRIP_CARD_KEYS
     }
     card_copy["name"] = clean_raw_name
     card_copy["content_kind"] = effective_kind
@@ -2910,6 +2961,9 @@ def _hydrate_market_visual_item(
 
         base_title = fun_market_short_label(mid, sub_tag=fun_sub_tag)
         plain_base_title = fun_market_plain_short_label(mid, sub_tag=fun_sub_tag)
+    elif market.get("_awards_spec_label"):
+        base_title = str(market["_awards_spec_label"]).strip() or None
+        plain_base_title = base_title
     fallback_clean_title = clean_card_face_title(_clean_section_market_label(clean_raw_name))
     if not base_title:
         base_title = fallback_clean_title
@@ -3117,6 +3171,14 @@ def _hydrate_market_visual_item(
     }
     if unpriced_outcomes_out:
         hydrated["unpriced_outcomes"] = unpriced_outcomes_out
+    if market.get("_twin_market_ids"):
+        hydrated["_twin_market_ids"] = [
+            int(tid)
+            for tid in market["_twin_market_ids"]
+            if isinstance(tid, int) and not isinstance(tid, bool)
+        ]
+    if market.get("blended_sources"):
+        hydrated["blended_sources"] = list(market["blended_sources"])
     return hydrated
 
 
@@ -4009,11 +4071,19 @@ async def _load_snapshot_from_db(
         division_race_mids: set[int] = set()
         if needs_markets and market_sections:
             fun_tag_sections: list[Mapping[str, Any]] = []
+            awards_edition_sections: list[Mapping[str, Any]] = []
             non_fun_sections: list[Mapping[str, Any]] = []
             for aq in market_sections:
-                if str(aq.get("fun_sub_tag") or "").strip():
+                has_fun = bool(str(aq.get("fun_sub_tag") or "").strip())
+                has_awards = bool(
+                    str(aq.get("awards_ceremony") or "").strip()
+                    and aq.get("awards_edition") is not None
+                )
+                if has_fun:
                     fun_tag_sections.append(aq)
-                else:
+                if has_awards:
+                    awards_edition_sections.append(aq)
+                if not has_fun and not has_awards:
                     non_fun_sections.append(aq)
             if fun_tag_sections:
                 from app.utils.discover_fun_tags import fun_market_ids_for_sub_tag
@@ -4024,6 +4094,64 @@ async def _load_snapshot_from_db(
                     title_matched_mids.update(tag_ints)
                     if aq.get("include_all_division_teams"):
                         division_race_mids.update(tag_ints)
+            if awards_edition_sections:
+                from app.utils.event_awards import awards_edition_provider_keys
+
+                kalshi_event_tickers: set[str] = set()
+                poly_event_ids: set[str] = set()
+                for aq in awards_edition_sections:
+                    ceremony_val = str(aq.get("awards_ceremony") or "").strip()
+                    try:
+                        edition_val = int(aq.get("awards_edition"))
+                    except (TypeError, ValueError):
+                        continue
+                    role_val = str(aq.get("awards_role") or "").strip() or None
+                    for src, eid in awards_edition_provider_keys(
+                        ceremony_val, edition_val, role=role_val
+                    ):
+                        if src == "kalshi":
+                            kalshi_event_tickers.add(eid)
+                        elif src == "polymarket":
+                            poly_event_ids.add(eid)
+                award_clauses = []
+                if kalshi_event_tickers:
+                    k_list = sorted(kalshi_event_tickers)
+                    k_groups = [f"kalshi:{k}" for k in k_list]
+                    award_clauses.append(
+                        and_(
+                            FuturesMarket.source == "kalshi",
+                            or_(
+                                FuturesMarket.external_id.in_(k_list),
+                                FuturesMarket.group_id.in_(k_groups),
+                                FuturesMarket.market_metadata["kalshi_event_ticker"].astext.in_(k_list),
+                            ),
+                        )
+                    )
+                if poly_event_ids:
+                    p_list = sorted(poly_event_ids)
+                    p_groups = [f"polymarket:{p}" for p in p_list]
+                    award_clauses.append(
+                        and_(
+                            FuturesMarket.source == "polymarket",
+                            or_(
+                                FuturesMarket.external_id.in_(p_list),
+                                FuturesMarket.group_id.in_(p_groups),
+                                FuturesMarket.market_metadata["polymarket_event_id"].astext.in_(p_list),
+                            ),
+                        )
+                    )
+                if award_clauses:
+                    aw_stmt = select(
+                        FuturesMarket.id, FuturesMarket.name, FuturesMarket.volume
+                    ).where(
+                        FuturesMarket.event_id.is_(None),
+                        FuturesMarket.status.in_(("open", "active")),
+                        or_(*award_clauses),
+                    )
+                    for mid_val, _nm_val, vol_val in (await db.execute(aw_stmt)).all():
+                        mid_i = int(mid_val)
+                        title_matched_mids.add(mid_i)
+                        title_volume_by_mid.setdefault(mid_i, float(vol_val or 0.0))
 
             cat_pool = (
                 _category_llm_pool_for_definition(definition)
@@ -4174,6 +4302,9 @@ async def _load_snapshot_from_db(
                     "name": fm.name,
                     "status": fm.status,
                     "source": fm.source,
+                    "external_id": getattr(fm, "external_id", None),
+                    "group_id": getattr(fm, "group_id", None),
+                    "market_metadata": getattr(fm, "market_metadata", None),
                     "mutually_exclusive": bool(getattr(fm, "mutually_exclusive", True)),
                     "market_type": getattr(fm, "market_type", None),
                     "volume": _effective_market_volume(
@@ -4420,6 +4551,12 @@ async def _load_snapshot_from_db(
                 continue
             screened_outs = detail_by_mid[mid]["top_outcomes"]
             if not screened_outs:
+                from app.utils.event_awards import resolve_awards_edition_listing
+
+                if resolve_awards_edition_listing(pm) is None:
+                    continue
+                pm["top_outcomes"] = []
+                markets_out.append(pm)
                 continue
             pm["top_outcomes"] = screened_outs
             if "division_all_outcomes" in detail_by_mid[mid]:
@@ -6057,6 +6194,70 @@ async def produce_container_machinery(
         date_ladder_pick_val = str(aq.get("date_ladder_pick") or "").strip() or None
         include_all_div = bool(aq.get("include_all_division_teams"))
         append_res_date = bool(rule.get("append_resolution_date_if_missing")) if isinstance(rule, Mapping) else False
+
+        awards_cer_val = str(aq.get("awards_ceremony") or "").strip().lower() or None
+        raw_awards_ed = aq.get("awards_edition")
+        awards_role_val = str(aq.get("awards_role") or "").strip().lower() or None
+        raw_section_markets: list[Mapping[str, Any]]
+        if awards_cer_val and raw_awards_ed is not None and not isinstance(raw_awards_ed, bool):
+            from app.utils.event_awards import (
+                AwardsEditionListingSpec,
+                blend_awards_edition_markets,
+                resolve_awards_edition_listing,
+            )
+
+            awards_ed_int = int(raw_awards_ed)
+            preferred_fun_ids: set[int] = set()
+            if fun_sub_tag_val:
+                from app.utils.discover_fun_tags import fun_market_ids_for_sub_tag
+
+                preferred_fun_ids = set(fun_market_ids_for_sub_tag(fun_sub_tag_val))
+
+            grouped_specs: dict[str, AwardsEditionListingSpec] = {}
+            grouped_valid: dict[str, list[Mapping[str, Any]]] = {}
+            grouped_twins: dict[str, list[Mapping[str, Any]]] = {}
+            passthrough_markets: list[Mapping[str, Any]] = []
+            for m in all_markets:
+                m_id = m.get("id")
+                if not isinstance(m_id, int) or isinstance(m_id, bool):
+                    continue
+                if (MEMBER_MARKET, int(m_id)) in seen_member_keys:
+                    continue
+                spec = resolve_awards_edition_listing(
+                    m,
+                    ceremony=awards_cer_val,
+                    edition=awards_ed_int,
+                    role=awards_role_val,
+                )
+                if spec is not None:
+                    grouped_specs[spec.award_key] = spec
+                    if _market_matches_query(m, aq, now_dt=now_dt):
+                        grouped_valid.setdefault(spec.award_key, []).append(m)
+                    else:
+                        status_low = str(m.get("status") or "open").lower()
+                        if status_low in {"open", "active"} and not m.get("is_settled") and not m.get("settled_winner"):
+                            grouped_twins.setdefault(spec.award_key, []).append(m)
+                elif _market_matches_query(m, aq, now_dt=now_dt):
+                    passthrough_markets.append(m)
+
+            blended_awards_markets: list[Mapping[str, Any]] = []
+            for award_key, valid_list in grouped_valid.items():
+                blended = blend_awards_edition_markets(
+                    [*valid_list, *grouped_twins.get(award_key, ())],
+                    grouped_specs[award_key],
+                    preferred_ids=preferred_fun_ids,
+                )
+                if blended is not None:
+                    blended_awards_markets.append(blended)
+            raw_section_markets = [*blended_awards_markets, *passthrough_markets]
+        else:
+            raw_section_markets = [
+                m
+                for m in all_markets
+                if (MEMBER_MARKET, int(m["id"])) not in seen_member_keys
+                and _market_matches_query(m, aq, now_dt=now_dt)
+            ]
+
         matched = [
             _hydrate_market_visual_item(
                 m,
@@ -6072,9 +6273,7 @@ async def produce_container_machinery(
                 include_all_division_teams=include_all_div,
                 append_resolution_date_if_missing=append_res_date,
             )
-            for m in all_markets
-            if (MEMBER_MARKET, int(m["id"])) not in seen_member_keys
-            and _market_matches_query(m, aq, now_dt=now_dt)
+            for m in raw_section_markets
         ]
         matched = _filter_unseen_twins(_dedupe_twin_markets(matched))
         order_by = str(aq.get("order_by") or "lead_prob_desc")

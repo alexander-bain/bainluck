@@ -13,7 +13,7 @@
   "name": "Game Awards 2026",
   "category": "entertainment",
   "tag": "ENTERTAINMENT",
-  "section_title": "Category Favorites",
+  "section_title": "Game of the Year",
   "footer": "",
   "rule": {
     "producer": "container_machinery",
@@ -24,7 +24,7 @@
       "tech"
     ],
     "card_rows": 3,
-    "card_section_key": "game_awards_2026",
+    "card_section_key": "game_awards_2026_lead",
     "suppress_card_photo": true,
     "card_image_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ec/Keyboard_%28Unsplash%29.jpg/960px-Keyboard_%28Unsplash%29.jpg",
     "card_image_alt": "Backlit mechanical gaming keyboard glowing in magenta and blue",
@@ -34,6 +34,24 @@
     "card_image_source_page": "https://commons.wikimedia.org/wiki/File:Keyboard_(Unsplash).jpg",
     "sections": [
       {
+        "key": "game_awards_2026_lead",
+        "title": "Game of the Year",
+        "item_noun": "nominees",
+        "note": "Leading nominees for The Game Awards' top prize.",
+        "atom_query": {
+          "kind": "markets",
+          "awards_ceremony": "game-awards",
+          "awards_edition": 2026,
+          "awards_role": "lead",
+          "shape": "any",
+          "order_by": "lead_prob_desc",
+          "min_items": 1,
+          "max_items": 1,
+          "max_outcomes": 8,
+          "initial_visible_limit": 3
+        }
+      },
+      {
         "key": "game_awards_2026",
         "title": "Category Favorites",
         "item_noun": "awards",
@@ -41,6 +59,9 @@
         "atom_query": {
           "kind": "markets",
           "fun_sub_tag": "batch4-game-awards-2026",
+          "awards_ceremony": "game-awards",
+          "awards_edition": 2026,
+          "awards_role": "category",
           "shape": "any",
           "order_by": "lead_prob_desc",
           "min_items": 3,
