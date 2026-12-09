@@ -1310,6 +1310,7 @@ function PublicBoardPanel({
           onSendChallenge={onSendChallenge}
           challengeCopied={challengeCopied}
           checklistOpen={checklistOpen}
+          ownScore={myRankedEntries.some((entry) => entry.entry_id === readyBoard.entries[0]?.entry_id)}
         />
       ) : (
         readyBoard &&
@@ -4023,6 +4024,13 @@ export default function ChanceGame({
     me ? pack.steps.map((info, i) => `${info.name} ${stepScoreLabel(pack, me, i)}`) : [],
   );
 
+  const resultShareText =
+    solo && me
+      ? `I scored ${challengeScore} on Oddly Fun. Can you beat me?`
+      : winners.length === 1
+        ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
+        : "Play today's Oddly Fun.";
+
   const together = report.together;
   const togetherLine =
     report.together > report.best
@@ -4050,10 +4058,7 @@ export default function ChanceGame({
         try {
           await navigator.share({
             url,
-            text:
-              winners.length === 1
-                ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
-                : "Play today's Oddly Fun.",
+            text: resultShareText,
           });
           method = "native_share";
         } catch {
@@ -4303,11 +4308,7 @@ export default function ChanceGame({
           <SharePanel
             message={message}
             shareUrl={url}
-            shareText={
-              winners.length === 1
-                ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
-                : "Play today's Oddly Fun."
-            }
+            shareText={resultShareText}
             canShare={canShare}
             testId="share-panel"
             onShared={(method) => {
