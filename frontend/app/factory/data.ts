@@ -1,9 +1,10 @@
 import { builderLanes, factoryEventKinds, factoryMoods, isBuilder, type Change, type ChecksQueue, type CrewHabits, type FactoryData, type FactoryPicture, type FloorEvent, type ServerDockSignal, type TestWaitDay } from "./types";
-import { pacificDay, recentLaneUpdate, stationNames, stations, transferId } from "./activity";
+import { pacificDay, readerBehind, recentLaneUpdate, stationNames, stations, transferId } from "./activity";
 
 export const FACTORY_DATA_URL =
   "https://github.com/alexander-bain/bainluck/releases/download/factory-data/factory.json";
 export const FACTORY_PICTURE_BASE = FACTORY_DATA_URL.slice(0, FACTORY_DATA_URL.lastIndexOf("/") + 1);
+export const FACTORY_CACHE_SECONDS = 60;
 const MAX_CACHE_AGE_MS = 2 * 60_000;
 
 export interface FactoryRead {
@@ -476,12 +477,13 @@ export function createFactoryReader(
       if (!lastGood || order > 0 || (order === 0 && read.checkedAt >= lastGood.checkedAt)) {
         lastGood = read;
       }
-      // Next can return its old entry while refreshing. Wait for that same
-      // refresh before rendering after a quiet spell.
-      const verified =
-        Date.now() - lastGood.checkedAt > MAX_CACHE_AGE_MS
-          ? await refresh()
-          : lastGood;
+      const now = Date.now();
+      const checkedAgo = now - lastGood.checkedAt;
+      // Next can return its old entry while refreshing. An expired publication
+      // waits for that shared refresh as soon as the cache is due.
+      const expiredAndDue = checkedAgo >= FACTORY_CACHE_SECONDS * 1_000 &&
+        readerBehind(lastGood.data, new Date(now).toISOString());
+      const verified = checkedAgo > MAX_CACHE_AGE_MS || expiredAndDue ? await refresh() : lastGood;
       readFailed =
         lastFailureAt !== null && lastFailureAt >= verified.checkedAt;
     } catch {
