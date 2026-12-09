@@ -9,7 +9,6 @@ persists only the small public story set via CAS on ``durable_state_snapshots``
 
 from __future__ import annotations
 
-import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -30,14 +29,11 @@ from app.utils.durable_state import DurableEnvelope
 from app.utils.oddly_fun_spoiler_guard import (
     GAME_DAY_RESERVATION_SCHEMA_VERSION,
     GameDayClueSet,
-    PublicStoryReservation,
     build_reservation_from_candidates,
     build_two_day_clue_set,
     check_candidate_against_clues,
     scan_email_artifacts,
 )
-
-logger = logging.getLogger(__name__)
 
 __all__ = [
     "load_two_day_clues_for_mail",
