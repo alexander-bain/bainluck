@@ -195,8 +195,8 @@ struct DailyGamePublicBoardCard12619: View {
         let pointsText = "\(entry.points) points"
         let canReport = DailyGameBoardReportPayload15010.isReportableRow(
             isCurrentPlayer: isMine,
-            entryId: entry.entryId,
-            nickname: entry.nickname
+            isHouseRow: false,
+            entryId: entry.entryId
         )
         let reportState = canReport ? reportController.state(for: entry.entryId, day: day) : .idle
 

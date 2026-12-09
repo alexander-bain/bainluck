@@ -354,8 +354,8 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         window.rootViewController = nil
         let mountJoined = mountLines.joined(separator: " | ")
         XCTAssertTrue(mountJoined.contains("Group standings"), "DailyGameView finished state should mount group board: \(mountJoined)")
-        // Decision 728 / #15234: 1-person solo board omits the 1-row points table and shows the invite instead.
-        XCTAssertFalse(mountJoined.contains("175 points"), "Solo mounted group board should not draw 1-person points row: \(mountJoined)")
+        // #14822 Row 09: 1-person solo board still shows that player's row alongside the invite.
+        XCTAssertTrue(mountJoined.contains("175 points"), "Solo mounted group board should still draw 1-person points row: \(mountJoined)")
         XCTAssertTrue(mountJoined.contains(DailyGameCopy12619.checklistChallengeTitle), "Solo mounted group board should invite a friend: \(mountJoined)")
 
         // When 2+ players are on the board, the mounted group board displays points.
