@@ -87,7 +87,7 @@ def test_search_keeps_the_ranked_board_for_one_player(
         ("Taylor Reed Next Team", 5),
     ],
 )
-def test_search_lists_same_close_date_once(second_title, second_tier):
+def test_search_keeps_one_next_team_board_across_titles_and_tiers(second_title, second_tier):
     first = _market(1, "kalshi", "Taylor Reed's Next Team", FIRST_CLOSE, (0.5, 0.3, 0.2))
     # These are different UTC days and the same Eastern calendar day.
     second = _market(
