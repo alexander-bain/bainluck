@@ -513,6 +513,8 @@ class AwardsEventAdapter:
         from app.utils.futures_price_screen import (
             _board_has_a_verdict,
             _fleet_newest_observation,
+            dated_trade_points,
+            project_dated_trade_market,
             withheld_price_outcome_ids_for_markets,
         )
         from app.utils.market_staleness import (
@@ -614,6 +616,7 @@ class AwardsEventAdapter:
         settled_by_id = {m.id: market_assigned_settled(m) for m in edition_markets}
         open_markets = [m for m in edition_markets if not settled_by_id[m.id]]
         priced_by_market = {}
+        trade_backed_markets = set()
         if open_markets:
             withheld_by_market = await withheld_price_outcome_ids_for_markets(
                 db, open_markets
@@ -623,9 +626,12 @@ class AwardsEventAdapter:
                 withheld = withheld_by_market.get(m.id)
                 if withheld is None:
                     continue
-                observations = [(o.id, o.last_updated) for o in m.outcomes]
-                withheld = withheld | stale_observation_keys(observations)
-                withheld = withheld | unobserved_board_keys(
+                trades = dated_trade_points(withheld)
+                if trades:
+                    trade_backed_markets.add(m.id)
+                observations = [(o.id, o.last_updated) for o in m.outcomes if o.id not in trades]
+                withheld |= stale_observation_keys(observations)
+                withheld |= unobserved_board_keys(
                     observations,
                     board_touched_at=board_touched_at(m),
                     fleet_newest_observation=fleet_stamp,
@@ -633,7 +639,7 @@ class AwardsEventAdapter:
                 )
                 priced_by_market[m.id] = [
                     o
-                    for o in _real_outcomes(m)
+                    for o in _real_outcomes(project_dated_trade_market(m, withheld))
                     if o.id not in withheld and o.current_probability is not None
                 ]
 
@@ -668,7 +674,7 @@ class AwardsEventAdapter:
                 for o in (m.outcomes or [])
                 if o.name
                 and bool(getattr(o, "is_winner", False))
-                and not any(o is shown for shown in displayed)
+                and not any(o.id == shown.id for shown in displayed)
             )
             return displayed
 
@@ -700,7 +706,10 @@ class AwardsEventAdapter:
         marquee_res = getattr(marquee, "resolution_date", None)
 
         normalize_display_probs(
-            competitors, field_complete=len(competitors) == _real_count(marquee)
+            competitors, field_complete=(
+                marquee.id not in trade_backed_markets
+                and len(competitors) == _real_count(marquee)
+            )
         )
         competitors.sort(key=lambda c: (c["probability"] or -1), reverse=True)
 

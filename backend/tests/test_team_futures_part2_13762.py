@@ -197,6 +197,9 @@ def _route_pg_sql(
     wave_markets = wave_markets or {}
     wave_outcomes = wave_outcomes or {}
     stats_rows = stats_rows or {}
+    external_ids = {
+        outcome.id: outcome.external_id for outcome, _, _ in (q1_rows or ())
+    }
 
     async def _execute(stmt, *_a, **_k):
         if hasattr(stmt, "compile") and not isinstance(stmt, str):
@@ -226,7 +229,7 @@ def _route_pg_sql(
             wids = _extract_bind_ints(compiled)
             rows = []
             for mid in wids:
-                rows.extend(wave_outcomes.get(mid, ()))
+                rows.extend((*row, external_ids.get(row[0])) for row in wave_outcomes.get(mid, ()))
             return _scalar_result(rows)
         if "group by futures_outcomes.market_id" in low and compiled is not None:
             mids_in = _extract_bind_ints(compiled)

@@ -54,6 +54,53 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         return (DailyGameGroupStore12619(defaults: defaults), defaults, suiteName)
     }
 
+    private func makePreloadedBoards(
+        dayPT: String,
+        editionCode: String,
+        groupStore: DailyGameGroupStore12619,
+        tracker: DailyGameReturnPing12619
+    ) async -> (DailyGameGroupBoardViewModel12619, DailyGamePublicBoardViewModel12619, DailyGameBoardAutoSenderCall211) {
+        let soloBoard = DailyGameGroupBoardResponse12619(
+            day: dayPT,
+            editionCode: editionCode,
+            groupCode: "solo728xyz",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 901, nickname: "Sam", points: 135, totalTimeSeconds: 40),
+            ]
+        )
+        let publicBoard = DailyGamePublicBoardResponse12619(
+            day: dayPT,
+            editionCode: editionCode,
+            totalCount: 0,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [],
+            me: nil
+        )
+        groupStore.saveBoardName("Sam")
+        groupStore.saveKeptGroupCode("solo728xyz")
+        groupStore.recordSubmitted(groupCode: "solo728xyz", dayPT: dayPT, nickname: "Sam")
+
+        let soloBoardVM = DailyGameGroupBoardViewModel12619(
+            loader: { _, _ in soloBoard },
+            submitter: { _, _ in soloBoard }
+        )
+        await soloBoardVM.load(groupCode: "solo728xyz", day: dayPT)
+
+        let publicBoardVM = DailyGamePublicBoardViewModel12619(
+            loader: { _, _, _, _ in publicBoard }
+        )
+        await publicBoardVM.load(day: dayPT, page: 1, entryId: 901)
+
+        let autoSender = DailyGameBoardAutoSenderCall211(
+            store: groupStore,
+            tracker: tracker,
+            submitter: { _, _ in soloBoard }
+        )
+        return (soloBoardVM, publicBoardVM, autoSender)
+    }
+
     func testBackTomorrowYesAndChallengeSentPersistAcrossReload() async throws {
         let edition = try loadServerBuiltEdition()
         let (tracker, defaults, suiteName) = makeIsolatedTracker()
@@ -176,6 +223,12 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
 
         let answers = [0, 0, 1, 1, 0, 1, 3, 0, 0, 2, 58, 44, 67, 73, 49]
         let dayPT = edition.day
+        let (soloBoardVM, publicBoardVM, boardAutoSender) = await makePreloadedBoards(
+            dayPT: dayPT,
+            editionCode: edition.pack.code,
+            groupStore: groupStore,
+            tracker: tracker
+        )
         let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: dayPT)
         vm.seedForTesting(edition, startAtIndex: 14, answers: answers, phase: .finished, backTomorrowChoice: .yes, hasSentChallengeToday: false, postResultAsk: .done)
 
@@ -185,7 +238,11 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
                 vm: vm,
                 isSignedIn: false,
                 playerName: "Sam",
+                groupCode: "solo728xyz",
+                groupBoardVM: soloBoardVM,
                 groupStore: groupStore,
+                publicBoardVM: publicBoardVM,
+                boardAutoSender: boardAutoSender,
                 morningReminder: reminder,
                 initialNotificationsAuthorized: true
             )
@@ -226,7 +283,11 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
                 vm: vm,
                 isSignedIn: false,
                 playerName: "Sam",
+                groupCode: "solo728xyz",
+                groupBoardVM: soloBoardVM,
                 groupStore: groupStore,
+                publicBoardVM: publicBoardVM,
+                boardAutoSender: boardAutoSender,
                 morningReminder: reminder,
                 initialNotificationsAuthorized: true
             )
@@ -254,6 +315,12 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
 
         let answers = [0, 0, 1, 1, 0, 1, 3, 0, 0, 2, 58, 44, 67, 73, 49]
         let dayPT = edition.day
+        let (soloBoardVM, publicBoardVM, boardAutoSender) = await makePreloadedBoards(
+            dayPT: dayPT,
+            editionCode: edition.pack.code,
+            groupStore: groupStore,
+            tracker: tracker
+        )
         let exportDir = ProcessInfo.processInfo.environment["EXPORT_15229_DIR"]
             ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15229_DIR"]
 
@@ -265,7 +332,11 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
                 vm: noVM,
                 isSignedIn: false,
                 playerName: "Sam",
+                groupCode: "solo728xyz",
+                groupBoardVM: soloBoardVM,
                 groupStore: groupStore,
+                publicBoardVM: publicBoardVM,
+                boardAutoSender: boardAutoSender,
                 initialNotificationsAuthorized: false
             )
         }
@@ -288,7 +359,11 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
                 vm: openVM,
                 isSignedIn: false,
                 playerName: "Sam",
+                groupCode: "solo728xyz",
+                groupBoardVM: soloBoardVM,
                 groupStore: groupStore,
+                publicBoardVM: publicBoardVM,
+                boardAutoSender: boardAutoSender,
                 initialNotificationsAuthorized: false
             )
         }
@@ -308,7 +383,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistChallengeTitle))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistNotificationsCTA))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistChallengeCTA))
-        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: openImg, ignoringLinePrefixes: ["Loadin"]), [])
+        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: openImg), [])
 
         let (openAx5Img, openAx5Labels, openAx5Ocr) = try Self.renderPhoneScrolledTo(
             openView,
@@ -326,7 +401,11 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
                 vm: openVM,
                 isSignedIn: false,
                 playerName: "Sam",
+                groupCode: "solo728xyz",
+                groupBoardVM: soloBoardVM,
                 groupStore: groupStore,
+                publicBoardVM: publicBoardVM,
+                boardAutoSender: boardAutoSender,
                 initialNotificationsAuthorized: true,
                 initialMorningReminderEnabled: true
             )
@@ -341,7 +420,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(oneFlat.contains("1 of 3"))
         XCTAssertFalse(oneLabels.contains(DailyGameCopy12619.checklistNotificationsCTA))
         XCTAssertTrue(oneFlat.contains(DailyGameCopy12619.checklistChallengeCTA))
-        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: oneImg, ignoringLinePrefixes: ["Loadin"]), [])
+        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: oneImg), [])
 
         // 4. All done (3 of 3) — all 3 checked, zero checklist buttons.
         let allDoneVM = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: dayPT)
@@ -351,7 +430,11 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
                 vm: allDoneVM,
                 isSignedIn: true,
                 playerName: "Sam",
+                groupCode: "solo728xyz",
+                groupBoardVM: soloBoardVM,
                 groupStore: groupStore,
+                publicBoardVM: publicBoardVM,
+                boardAutoSender: boardAutoSender,
                 initialNotificationsAuthorized: true,
                 initialMorningReminderEnabled: true
             )
@@ -366,7 +449,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(allFlat.contains("3 of 3"))
         XCTAssertFalse(allLabels.contains(DailyGameCopy12619.checklistNotificationsCTA))
         XCTAssertFalse(allLabels.contains(DailyGameCopy12619.checklistChallengeCTA))
-        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: allImg, ignoringLinePrefixes: ["Loadin"]), [])
+        XCTAssertEqual(try DailyGameAXTreeCall227.drawnEllipsisLines(in: allImg), [])
 
         let (allAx5Img, _, allAx5Ocr) = try Self.renderPhoneScrolledTo(
             allDoneView,
@@ -376,17 +459,6 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         )
         XCTAssertTrue(allAx5Ocr.contains("3 of 3") || allLabels.contains("3 of 3"))
 
-        // 5. #15234: 1-person board draws no standings table and draws Row 3 invitation once.
-        let soloBoard = DailyGameGroupBoardResponse12619(
-            day: dayPT,
-            editionCode: edition.pack.code,
-            groupCode: "solo728xyz",
-            entries: [
-                DailyGameGroupBoardEntry12619(entryId: 901, nickname: "Sam", points: 135, totalTimeSeconds: 40),
-            ]
-        )
-        let soloBoardVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in soloBoard })
-        await soloBoardVM.load(groupCode: "solo728xyz", day: dayPT)
         let soloCard = VStack(alignment: .leading, spacing: 12) {
             DailyGameGroupBoardCard12619(
                 vm: soloBoardVM,
@@ -425,6 +497,8 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
                 groupCode: "solo728xyz",
                 groupBoardVM: soloBoardVM,
                 groupStore: groupStore,
+                publicBoardVM: publicBoardVM,
+                boardAutoSender: boardAutoSender,
                 initialNotificationsAuthorized: false
             )
         }
@@ -449,10 +523,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
             1,
             "Send CTA should appear exactly once for Challenge a friend when checklist is open: \(wholeLabels)"
         )
-        let wholeEllipsis = try DailyGameAXTreeCall227.drawnEllipsisLines(
-            in: wholeImg,
-            ignoring: ["Loading today's board…", "Loading today's board..."]
-        )
+        let wholeEllipsis = try DailyGameAXTreeCall227.drawnEllipsisLines(in: wholeImg)
         XCTAssertTrue(wholeEllipsis.isEmpty, "Unexpected ellipsis lines: \(wholeEllipsis)")
 
         if let exportDir {

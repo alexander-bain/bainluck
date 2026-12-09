@@ -63,7 +63,11 @@ from app.utils.futures_history_basis import (
     carry_forward_quotes,
     devigged_consensus_by_time,
 )
-from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
+from app.utils.futures_price_screen import (
+    MarketPriceScreen,
+    dated_trade_points,
+    withheld_price_outcome_ids_for_markets,
+)
 from app.utils.futures_unsupported_price import (
     market_is_proved_exclusive_field,
     row_carries_a_verdict,
@@ -374,8 +378,18 @@ def _build_market_outcome_series(
     if not cleaned_outcomes:
         return {}
 
+    trades = dated_trade_points(market_withheld_ids)
+    trade_series = {
+        oid: [
+            (p.observed_at, p.probability, whole_rendered_percent(p.probability))
+            for p in market_withheld_ids.history.get(oid, ())
+            if window_start <= p.observed_at <= now
+        ]
+        for oid in requested_outcome_ids
+        if isinstance(market_withheld_ids, MarketPriceScreen) and oid in trades
+    }
     sorted_rows = sorted(
-        market_rows,
+        (row for row in market_rows if row.outcome_id not in trades),
         key=lambda r: (_as_utc(r.captured_at) or now, int(getattr(r, "id", 0) or 0)),
     )
     for row in sorted_rows:
@@ -392,7 +406,7 @@ def _build_market_outcome_series(
         align_interior_to_grid=True,
     )
     if not expanded_rows:
-        return {}
+        return trade_series
 
     in_exclusive_field_ids = (
         {int(o.id) for o in cleaned_outcomes}
@@ -406,7 +420,7 @@ def _build_market_outcome_series(
         expanded_rows, cleaned_outcomes, in_exclusive_field_ids
     )
     if not supported_rows:
-        return {}
+        return trade_series
 
     stale_outcome_ids: set[int] = set()
     if getattr(market, "status", None) == "open":
@@ -423,13 +437,13 @@ def _build_market_outcome_series(
     no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
         market, cleaned_outcomes, stale_outcome_ids=stale_outcome_ids
     )
-    field_complete = display_field_is_complete(
+    field_complete = not trades and display_field_is_complete(
         market,
         cleaned_outcomes,
         withheld_ids=withheld_ids,
         stale_outcome_ids=stale_outcome_ids,
     )
-    board_uses_scaled = board_uses_scaled_display(
+    board_uses_scaled = not trades and board_uses_scaled_display(
         market,
         cleaned_outcomes,
         withheld_ids=withheld_ids,
@@ -587,6 +601,7 @@ def _build_market_outcome_series(
                     series.append((closing[0], closing_rendered[0], closing_rendered[1]))
 
         per_outcome[oid] = series
+    per_outcome.update(trade_series)
     return per_outcome
 
 
@@ -683,9 +698,11 @@ async def load_rodeo_outcome_history(
     missing_views: list[_MarketView] = []
     for mid, m_view in market_views_by_id.items():
         if withheld_ids_by_market is not None and mid in withheld_ids_by_market:
-            resolved_withheld_by_market[mid] = {
-                int(oid) for oid in withheld_ids_by_market[mid]
-            }
+            supplied = withheld_ids_by_market[mid]
+            resolved_withheld_by_market[mid] = (
+                supplied if isinstance(supplied, MarketPriceScreen)
+                else {int(oid) for oid in supplied}
+            )
         elif m_view.outcomes:
             missing_views.append(m_view)
         else:
@@ -696,7 +713,7 @@ async def load_rodeo_outcome_history(
         )
         for m_view in missing_views:
             if m_view.id in computed_withheld:
-                resolved_withheld_by_market[m_view.id] = set(computed_withheld[m_view.id])
+                resolved_withheld_by_market[m_view.id] = computed_withheld[m_view.id]
             else:
                 failed_withheld_markets.add(m_view.id)
                 logger.warning(

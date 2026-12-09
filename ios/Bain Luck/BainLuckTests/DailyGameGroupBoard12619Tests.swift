@@ -288,12 +288,42 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         gameVM.advanceAfterReveal()
         XCTAssertEqual(gameVM.phase, .finished)
 
+        let suite = "MountTestGroup.\(UUID().uuidString)"
+        let groupDefaults = UserDefaults(suiteName: suite)!
+        groupDefaults.removePersistentDomain(forName: suite)
+        defer { groupDefaults.removePersistentDomain(forName: suite) }
+        let groupStore = DailyGameGroupStore12619(defaults: groupDefaults)
+        groupStore.saveBoardName("Sam")
+        groupStore.saveKeptGroupCode("crew8f2a99")
+        groupStore.recordSubmitted(groupCode: "crew8f2a99", dayPT: "2026-12-04", nickname: "Sam")
+
+        let pubBoard = DailyGamePublicBoardResponse12619(
+            day: "2026-12-04",
+            editionCode: "4M",
+            totalCount: 0,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [],
+            me: nil
+        )
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoard })
+        await pubVM.load(day: "2026-12-04", page: 1, entryId: 1)
+        let autoSender = DailyGameBoardAutoSenderCall211(
+            store: groupStore,
+            tracker: tracker,
+            submitter: { _, _ in soloBoard }
+        )
+
         let finishedView = NavigationStack {
             DailyGameView12619(
                 vm: gameVM,
                 playerName: "Sam",
                 groupCode: "crew8f2a99",
-                groupBoardVM: soloVM
+                groupBoardVM: soloVM,
+                groupStore: groupStore,
+                publicBoardVM: pubVM,
+                boardAutoSender: autoSender
             )
         }
         .environment(\.colorScheme, .light)
@@ -303,11 +333,11 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 1150)
         let host = hostForMeasurement(finishedView.frame(width: 390, height: 1150), at: .large)
         host.safeAreaRegions = []
-        host.overrideUserInterfaceStyle = .light
+        host.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
         window.frame = bounds
-        window.overrideUserInterfaceStyle = .light
+        window.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
         window.rootViewController = host
         window.isHidden = false
         window.makeKeyAndVisible()
@@ -324,7 +354,55 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         window.rootViewController = nil
         let mountJoined = mountLines.joined(separator: " | ")
         XCTAssertTrue(mountJoined.contains("Group standings"), "DailyGameView finished state should mount group board: \(mountJoined)")
-        XCTAssertTrue(mountJoined.contains("175 points"), "Mounted group board should show player points: \(mountJoined)")
+        // Decision 728 / #15234: 1-person solo board omits the 1-row points table and shows the invite instead.
+        XCTAssertFalse(mountJoined.contains("175 points"), "Solo mounted group board should not draw 1-person points row: \(mountJoined)")
+        XCTAssertTrue(mountJoined.contains(DailyGameCopy12619.checklistChallengeTitle), "Solo mounted group board should invite a friend: \(mountJoined)")
+
+        // When 2+ players are on the board, the mounted group board displays points.
+        let twoPlayerBoard = DailyGameGroupBoardResponse12619(
+            day: "2026-12-04",
+            editionCode: "4M",
+            groupCode: "crew8f2a99",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 1, nickname: "Sam", points: 175, totalTimeSeconds: 45),
+                DailyGameGroupBoardEntry12619(entryId: 2, nickname: "Quinn", points: 150, totalTimeSeconds: 60),
+            ]
+        )
+        let twoVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in twoPlayerBoard })
+        await twoVM.load(groupCode: "crew8f2a99", day: "2026-12-04")
+        let twoView = NavigationStack {
+            DailyGameView12619(
+                vm: gameVM,
+                playerName: "Sam",
+                groupCode: "crew8f2a99",
+                groupBoardVM: twoVM,
+                groupStore: groupStore,
+                publicBoardVM: pubVM,
+                boardAutoSender: autoSender
+            )
+        }
+        .environment(\.colorScheme, .light)
+        .environment(\.horizontalSizeClass, .compact)
+        .environment(\.dynamicTypeSize, .large)
+        let twoHost = hostForMeasurement(twoView.frame(width: 390, height: 1150), at: .large)
+        twoHost.safeAreaRegions = []
+        twoHost.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
+        let twoWindow: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        twoWindow.frame = bounds
+        twoWindow.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
+        twoWindow.rootViewController = twoHost
+        twoWindow.isHidden = false
+        twoWindow.makeKeyAndVisible()
+        twoHost.view.frame = bounds
+        twoHost.view.setNeedsLayout()
+        twoHost.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let twoLines = DailyGameAXTreeCall227.collectScrollAwareStrings(in: twoHost)
+        twoWindow.isHidden = true
+        twoWindow.rootViewController = nil
+        let twoJoined = twoLines.joined(separator: " | ")
+        XCTAssertTrue(twoJoined.contains("Group standings"), "Mounted 2-player board should show Group standings: \(twoJoined)")
+        XCTAssertTrue(twoJoined.contains("175 points"), "Mounted 2-player group board should show player points: \(twoJoined)")
     }
 
     func testGuessUniversalAndNativeLinksRouteToPlayTabWithGroupWhenEnabled() throws {
@@ -413,11 +491,11 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
         let host = hostForMeasurement(view.frame(width: 390, height: 844), at: .large)
         host.safeAreaRegions = []
-        host.overrideUserInterfaceStyle = .light
+        host.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
         window.frame = bounds
-        window.overrideUserInterfaceStyle = .light
+        window.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
         window.rootViewController = host
         window.isHidden = false
         window.makeKeyAndVisible()

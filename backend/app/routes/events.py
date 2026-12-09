@@ -32710,7 +32710,11 @@ async def _related_futures_withheld_ids(
     from app.routes.league_futures import _board_has_a_verdict, _page_withheld_outcome_ids
 
     _league_futures_mod = sys.modules["app.routes.league_futures"]
-    from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import (
+        MarketPriceScreen,
+        project_dated_trade_market,
+        withheld_price_outcome_ids_for_markets,
+    )
     from app.utils.futures_unsupported_price import (
         print_is_unanchored_during_live_play,
     )
@@ -32748,7 +32752,7 @@ async def _related_futures_withheld_ids(
             )
         }
 
-    withheld: set[int] = set()
+    withheld = MarketPriceScreen()
     batched_ok = False
     if _can_batch_related_futures_withheld(_league_futures_mod, _page_withheld_outcome_ids):
         try:
@@ -32761,9 +32765,13 @@ async def _related_futures_withheld_ids(
             for idx, board in enumerate(boards):
                 if idx and idx % _RELATED_FUTURES_YIELD_EVERY == 0:
                     await asyncio.sleep(0)
-                withheld |= set(by_market.get(board.id, ()))
+                prices = by_market.get(board.id, set())
+                withheld.include(prices)
                 outcomes = getattr(board, "outcomes", None) or ()
-                observations = [(o.id, getattr(o, "last_updated", None)) for o in outcomes]
+                observations = [
+                    (o.id, getattr(o, "last_updated", None))
+                    for o in outcomes if o.id not in withheld.trades
+                ]
                 status = getattr(board, "status", None)
                 if status == "open":
                     withheld |= stale_observation_keys(observations)
@@ -32774,18 +32782,20 @@ async def _related_futures_withheld_ids(
                         fleet_newest_observation=fleet_newest,
                         board_has_a_verdict=_board_has_a_verdict(outcomes),
                     )
-                withheld |= _live_play_ids(board)
+                withheld |= _live_play_ids(project_dated_trade_market(board, prices))
             batched_ok = True
         except Exception:  # noqa: BLE001 — fall back to per-board isolation so one bad board never affects the rest
             withheld.clear()
+            withheld.trades.clear()
 
     if not batched_ok:
         for idx, board in enumerate(boards):
             if idx and idx % _RELATED_FUTURES_YIELD_EVERY == 0:
                 await asyncio.sleep(0)
             try:
-                withheld |= await _page_withheld_outcome_ids(db, board)
-                withheld |= _live_play_ids(board)
+                prices = await _page_withheld_outcome_ids(db, board)
+                withheld.include(prices)
+                withheld |= _live_play_ids(project_dated_trade_market(board, prices))
             except Exception:  # noqa: BLE001 - one board never un-refuses the rest
                 logger.warning(
                 "related futures: could not evaluate the price refusal for market %s; "
@@ -34084,6 +34094,31 @@ async def _build_related_futures(
     if rail_withheld:
         home_futures = [f for f in home_futures if f["outcome_id"] not in rail_withheld]
         away_futures = [f for f in away_futures if f["outcome_id"] not in rail_withheld]
+    from app.utils.futures_price_screen import dated_trade_points, served_outcome_probability
+    from app.utils.source_mark import quote_source_mark
+
+    rail_trades = dated_trade_points(rail_withheld)
+    for entry in home_futures + away_futures:
+        oid = entry["outcome_id"]
+        if oid in rail_trades:
+            selected = served_outcome_probability(oid, None, rail_withheld)
+            probability = float(selected) if selected is not None else None
+            trade = rail_trades[oid]
+            market = row_markets[entry["market_id"]]
+            entry.update(
+                probability=probability,
+                probability_change_24h=None,
+                opening_probability=None,
+                last_updated=trade.observed_at.isoformat() if trade is not None else None,
+                source_mark=quote_source_mark([{
+                    "key": market.source,
+                    "probability": probability,
+                    "observed_at": trade.observed_at.isoformat(),
+                }])
+                if trade is not None and probability is not None else None,
+            )
+            tier, _, _, resolution_days = _score_inputs_by_oid[oid]
+            _score_inputs_by_oid[oid] = (tier, probability, None, resolution_days)
     _mark_stage("withheld")
 
     surviving_entries = home_futures + away_futures
@@ -34398,6 +34433,16 @@ async def _build_related_futures(
             # null and printed "---". The league and hub cards' own rule decides
             # it (#3868), over the WHOLE field, so a retraction or an unlicensed
             # FALSE never reads Lost. `is_winner` passes through raw.
+            from app.utils.futures_price_screen import project_dated_trade_outcome
+
+            series_trades = dated_trade_points(series_withheld)
+            traded_series = any(o.id in series_trades for o in outcomes_list)
+            if traded_series:
+                outcomes_list = sorted(
+                    (project_dated_trade_outcome(o, series_withheld) for o in outcomes_list),
+                    key=lambda o: float(o.current_probability or 0),
+                    reverse=True,
+                )
             field_has_winner = _field_has_a_winner(outcomes_list)
             top_outcomes = []
             for so in outcomes_list[:10]:  # cap outcomes per market
@@ -34432,7 +34477,7 @@ async def _build_related_futures(
                 top_outcomes,
                 exclusive=(
                     getattr(mkt, "mutually_exclusive", None)
-                    if _mkt_series_family != FAMILY_SERIES_TOTAL_GAMES
+                    if not traded_series and _mkt_series_family != FAMILY_SERIES_TOTAL_GAMES
                     else False
                 ),
                 decided_lost={so.id for so in outcomes_list if so.is_winner is False},
@@ -43965,6 +44010,9 @@ def _futures_card_has_no_answer(
     prices stopped (`_search_market_is_past_and_frozen`). Its numbers are real
     but they answer a question that already closed, printed as if it were open.
     """
+    from app.utils.futures_price_screen import project_dated_trade_market
+
+    market = project_dated_trade_market(market, withheld)
     return (
         _futures_market_has_no_outcome_rows(market)
         or _futures_market_is_wholly_unpriced(market)
@@ -44732,8 +44780,10 @@ def _build_search_top_outcomes(
         normalized_field_comparisons,
         reader_change_24h,
     )
+    from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_market
 
-    source_market = market
+    trade_backed = bool(dated_trade_points(withheld))
+    source_market = market = project_dated_trade_market(market, withheld)
     source_outcomes = {o.id: o for o in market.outcomes}
     _verified_changed = False
     if verified is not None:
@@ -45089,7 +45139,7 @@ def _build_search_top_outcomes(
     comparisons = None if _verified_changed else normalized_field_comparisons(
         market,
         full_display,
-        field_complete=not _withheld_ids,
+        field_complete=not _withheld_ids and not trade_backed,
     )
     if _verified_changed:
         for row in out:
@@ -45101,7 +45151,7 @@ def _build_search_top_outcomes(
     if changed is None:
         changed = _normalize_search_outcome_probs(
             full_display, mutually_exclusive=getattr(market, "mutually_exclusive", True),
-            field_complete=not _withheld_ids, question=getattr(market, "name", None),
+            field_complete=not _withheld_ids and not trade_backed, question=getattr(market, "name", None),
         )
     by_id = {o["id"]: o for o in full_display}
     selected_ids = {name: o.id for o, name in named}
@@ -45216,6 +45266,9 @@ async def _search_withheld_price_ids(
 
     try:
         withheld = await _withheld_price_outcome_ids(db, market)
+        from app.utils.futures_price_screen import dated_trade_points
+
+        trades = dated_trade_points(withheld)
         # #8661 — AND THE SIXTH ARM, WHICH THE HELPER DOES NOT CARRY.
         #
         # `?q=nfl mvp` at 390px (2026-09-25) drew *NFL Championship MVP?* —
@@ -45236,7 +45289,7 @@ async def _search_withheld_price_ids(
         # keeps its result by construction.
         outcomes = getattr(market, "outcomes", None) or []
         withheld |= unobserved_board_keys(
-            ((o.id, o.last_updated) for o in outcomes),
+            ((o.id, o.last_updated) for o in outcomes if o.id not in trades),
             board_touched_at=board_touched_at(market),
             fleet_newest_observation=await _fleet_newest_observation(db, market),
             board_has_a_verdict=_board_has_a_verdict(outcomes),
@@ -45308,7 +45361,10 @@ async def _batch_search_withheld_prices(
     if shed:
         return {m.id: _fail_closed_withheld_market(m, shed) for m in eval_markets}
 
-    from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import (
+        dated_trade_points,
+        withheld_price_outcome_ids_for_markets,
+    )
 
     savepoint = await db.begin_nested() if hasattr(db, "begin_nested") else None
 
@@ -45324,9 +45380,10 @@ async def _batch_search_withheld_prices(
         out: dict[int, set[int]] = {}
         for market in eval_markets:
             outcomes = getattr(market, "outcomes", None) or []
-            withheld = set(by_market.get(market.id, ()))
+            withheld = by_market.get(market.id, set())
+            trades = dated_trade_points(withheld)
             withheld |= unobserved_board_keys(
-                ((o.id, o.last_updated) for o in outcomes),
+                ((o.id, o.last_updated) for o in outcomes if o.id not in trades),
                 board_touched_at=board_touched_at(market),
                 fleet_newest_observation=fleet_newest,
                 board_has_a_verdict=_board_has_a_verdict(outcomes),
@@ -46866,6 +46923,9 @@ def _format_futures_for_search(
     # 236) per card — measured, ~0.2 ms on a 20-card response worst case. The
     # single-pass win (filter once, hand the same list to both call sites) is
     # latency's under notice 41 and is named in #5516's remainder.
+    from app.utils.futures_price_screen import project_dated_trade_market
+
+    market = project_dated_trade_market(market, withheld)
     real_count = len(_search_surviving_legs(market))
 
     _TIER_LABELS_SEARCH = {1: "Championship", 2: "Conference", 3: "Award", 4: "Division", 5: "Prop"}
