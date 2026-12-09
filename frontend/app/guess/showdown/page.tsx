@@ -421,7 +421,10 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
           {served
             ? `The numbers on these cards were read at ${readLabel}.`
             : `A prototype. The numbers on these cards were read at ${readLabel} and do not update.`}{" "}
-          The names and the guesses stay on this device. Games are counted with no name on them.
+          {auth?.isAuthenticated
+            ? "Your finished games are saved to your account. The other players' names and guesses stay on this device."
+            : "The names and the guesses stay on this device."}{" "}
+          Games are counted with no name on them.
         </p>
     </>
   );
