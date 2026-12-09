@@ -153,6 +153,7 @@ struct PreferencesView: View {
     @State private var telemetryPersistence = TelemetryConsent.shared.persistence
     @State private var groupingMachineryEnabled = false
     @State private var gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
+    @State private var dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
     @State private var labelerReminderEnabled = false
     @State private var labelerReminderTime: LabelerDailyReminder14562.ReminderTimeOfDay = .defaultTime
     @State private var labelerReminderPermissionNotGranted = false
@@ -192,10 +193,12 @@ struct PreferencesView: View {
             #if DEBUG
             if !pinGameAlertsStateForTest {
                 gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
+                dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
                 notificationAuthStatus = await notificationStatusReader()
             }
             #else
             gameAlertsEnabled = GameAlertsPreference13083.shared.isEnabled
+            dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
             notificationAuthStatus = await notificationStatusReader()
             #endif
             if authManager.isAuthenticated {
@@ -206,12 +209,15 @@ struct PreferencesView: View {
             }
             AnalyticsService.trackScreen(name: "preferences", type: "preferences")
             refreshLabelerReminderState()
+            dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
         }
         .onAppear {
             refreshLabelerReminderState()
+            dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
         }
         .onChange(of: authManager.user?.id) { _, _ in
             refreshLabelerReminderState()
+            dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -244,6 +250,7 @@ struct PreferencesView: View {
                 #endif
                 Task {
                     notificationAuthStatus = await notificationStatusReader()
+                    dailyReminderEnabled = DailyGameMorningReminder14725.shared.isEnabled
                 }
             default:
                 break
@@ -1280,6 +1287,10 @@ struct PreferencesView: View {
             sectionHeader(emoji: "\u{1F514}", title: "Notifications", count: nil)
             gameAlertsRow
                 .padding(.horizontal)
+            if ReleaseSurfaces.dailyGameEnabled {
+                dailyReminderRow
+                    .padding(.horizontal)
+            }
             if Self.shouldShowMorningDigestRow14224(
                 isAuthenticated: authManager.isAuthenticated,
                 user: authManager.user
@@ -1351,6 +1362,58 @@ struct PreferencesView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("preferences.gameAlertsOpenSettings")
             }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(Color.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.4), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
+    }
+
+    private var dailyReminderRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            preferenceSwitchContent(
+                title: "Daily reminder",
+                subtitle: "9:00 AM reminder when today's game is ready.",
+                subtitleColor: DS.textSecondaryReadable,
+                iconName: "alarm.fill",
+                iconAlignment: .top,
+                isOn: Binding(
+                    get: { dailyReminderEnabled },
+                    set: { enabled in
+                        dailyReminderEnabled = enabled
+                        if enabled {
+                            Task {
+                                let status = await DailyGameMorningReminder14725.shared.optInAndRequestPermission()
+                                notificationAuthStatus = status
+                                let granted = DailyGameMorningReminder14725.shared.isEnabled
+                                dailyReminderEnabled = granted
+                                let dayPT = DailyGameBadge625A.pacificDayString()
+                                let playedToday = DailyGameReturnPing12619.shared.isPlayedToday(dayPT: dayPT)
+                                if granted {
+                                    await DailyGameMorningReminder14725.shared.syncFromDeviceState()
+                                }
+                                await DailyGameBadge625A.syncAppIconBadge(
+                                    isPlayedToday: playedToday,
+                                    dailyReminderEnabled: granted
+                                )
+                            }
+                        } else {
+                            DailyGameMorningReminder14725.shared.setEnabled(false)
+                            Task {
+                                let dayPT = DailyGameBadge625A.pacificDayString()
+                                let playedToday = DailyGameReturnPing12619.shared.isPlayedToday(dayPT: dayPT)
+                                await DailyGameBadge625A.syncAppIconBadge(
+                                    isPlayedToday: playedToday,
+                                    dailyReminderEnabled: false
+                                )
+                            }
+                        }
+                    }
+                ),
+                accessibilityIdentifier: "preferences.dailyReminderToggle"
+            )
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
