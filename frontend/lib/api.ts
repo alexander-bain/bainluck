@@ -1975,6 +1975,19 @@ export async function fetchUserPreferences(): Promise<UserPreferencesResponse> {
   return promise;
 }
 
+/** Update email opt-in preferences (#15245 Child B: `oddly_fun`). */
+export async function updateEmailPreferences(
+  updates: {
+    digest?: boolean;
+    bug_updates?: boolean;
+    market_alerts?: boolean;
+    oddly_fun?: boolean;
+  },
+  directToken?: string | null,
+): Promise<{ status: string; email_preferences?: Record<string, boolean> }> {
+  return apiMutate("/api/me/preferences/email", "PATCH", updates, directToken);
+}
+
 /**
  * Submit complete onboarding data (location, teams, sport affinities).
  * Accepts an optional direct token to ensure the freshest auth token is used.
