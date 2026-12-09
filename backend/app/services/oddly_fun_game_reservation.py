@@ -1,10 +1,10 @@
-"""Lock-coordinated two-day spoiler check & tomorrow story reservation (#15245 Child C).
+"""Two-day spoiler check & tomorrow story reservation (#15245 Child C, Call 262).
 
-Coordinates morning reminder mail selection with tomorrow's /guess game day under
-the exact same per-day Postgres transaction advisory lock (``_EDITION_LOCK_NS`` +
-``YYYYMMDD``) used by ``get_or_freeze_daily_edition`` and ``stage_written_daily_draft``.
-Persists only the small public story set in ``durable_state_snapshots`` via CAS
-(zero new DB tables or migrations).
+Under Call 262, the morning reminder mail gives way to the Daily game, never the
+other way around. The mail builder checks today's frozen game plus tomorrow's
+set (frozen/staged/scheduled/spares/stock), refuses any colliding candidate, and
+persists only the small public story set via CAS on ``durable_state_snapshots``
+(zero new DB tables/migrations, zero advisory lock blocking tomorrow's game freeze).
 """
 
 from __future__ import annotations
@@ -119,16 +119,11 @@ async def reserve_public_stories_for_mail(
     market_details: Mapping[int, Mapping[str, Any]] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Verify against D + D+1 clues and reserve chosen stories under tomorrow's game lock."""
-    from app.utils.guess_daily import _EDITION_LOCK_NS, _acquire_advisory_lock
-
+    """Verify against D + D+1 clues and reserve chosen public stories via CAS."""
     tomorrow_day = mail_day_pt + timedelta(days=1)
     stamp = now or datetime.now(timezone.utc)
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=timezone.utc)
-
-    # Lock tomorrow's game day so concurrent draft/freeze/replacement cannot race.
-    await _acquire_advisory_lock(db, _EDITION_LOCK_NS, int(tomorrow_day.strftime("%Y%m%d")))
 
     clues = await load_two_day_clues_for_mail(
         db,

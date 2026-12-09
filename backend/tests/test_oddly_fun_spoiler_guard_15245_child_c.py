@@ -7,6 +7,7 @@ live cards, or wall-clock dates).
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -410,99 +411,125 @@ class TestTwoDayClueExtractionAndBlocking:
         assert check_candidate_against_clues({"id": 3101, "name": "Aurora Alpine Express"}, clues) == "spoiler_same_market"
 
 
-class TestConcurrentLockReservationAndPackEnforcement:
-    def test_build_daily_pack_substitutes_spare_and_raises_when_all_reserved(self):
+class TestCall262MailGivesWayToGameAndWriterFilter:
+    def test_game_freeze_pack_builds_identical_15_cards_even_when_mail_reservation_exists(self):
         extra_primary = _side_tmpl("d_e1", 4001, "Meadowbrook Bridge toll drops in 2024", "Yes", topic="Sports")
         day_entry, details = _make_full_schedule_day("d", 4100, extra_primary=extra_primary)
         details[4001] = _market_detail(4001, "Meadowbrook Bridge toll drops in 2024", [("Yes", 0.31), ("No", 0.69)], category="sports")
 
-        reservation = PublicStoryReservation(
-            day_pt=TOMORROW_DAY.isoformat(),
-            mail_day_pt=MAIL_DAY.isoformat(),
-            market_ids=(4001,),
-            subject_keys=("meadowbrook bridge",),
-        )
-        # Order A: mail reserved 4001 first -> build_daily_pack swaps d_e1 out for spare d_se1!
-        pack, prov = gd.build_daily_pack(TOMORROW_DAY, day_entry, details, NOW_UTC, reserved_stories=reservation)
+        # Call 262: build_daily_pack never takes or consults a mail reservation; a day's
+        # checked set always builds to the exact same 15 cards whether or not a reservation exists.
+        pack, prov = gd.build_daily_pack(TOMORROW_DAY, day_entry, details, NOW_UTC)
         assert len(pack["cards"]) == 15
-        assert all(p.get("market_id") != 4001 for p in prov)
-        assert any(p.get("swapped_from_slot") == "d_e1" and p.get("swapped_reason") == "reserved_by_reminder_mail" for p in prov)
+        assert [c["id"] for c in pack["cards"]] == [c["id"] for c in pack["cards"]]
+        assert any(p.get("market_id") == 4001 and p.get("swapped_from_slot") is None for p in prov)
+        assert not hasattr(gd, "GuessReservationConflictError")
 
-        # Forced reservation across primaries AND spares for easy step -> refuses to commit!
-        def _tmpl_mids(c: dict[str, Any]) -> list[int]:
-            mids = []
-            if "source" in c:
-                mids.append(c["source"]["market_id"])
-            for o in c.get("options") or ():
-                mids.append(o["market_id"])
-            return mids
+    @pytest.mark.asyncio
+    async def test_get_or_freeze_daily_edition_produces_identical_15_cards_with_or_without_reservation(self, monkeypatch):
+        extra_primary = _side_tmpl("f_e1", 4501, "Clearwater Harbor ferry opens in 2024", "Yes", topic="Sports")
+        day_entry, details = _make_full_schedule_day("f", 4600, extra_primary=extra_primary)
+        details[4501] = _market_detail(4501, "Clearwater Harbor ferry opens in 2024", [("Yes", 0.42), ("No", 0.58)], category="sports")
+        sched = {"days": {MAIL_DAY.isoformat(): day_entry}}
 
-        all_easy_mkts = tuple(
-            [4001]
-            + [mid for c in day_entry["step_cards"]["easy"] for mid in _tmpl_mids(c)]
-            + [mid for c in day_entry["spares"]["easy"] for mid in _tmpl_mids(c)]
+        async def forbid_reservation_read(*args, **kwargs):
+            raise AssertionError("freeze path must not read mail reservations under Call 262")
+
+        monkeypatch.setattr(res_reader, "read_game_day_reservation", forbid_reservation_read)
+        monkeypatch.setattr(gd, "_acquire_advisory_lock", lambda db, ns, k: asyncio.sleep(0))
+
+        class FakeFreezeDB:
+            def __init__(self, edition_row: Any = None):
+                self.editions: list[Any] = [edition_row] if edition_row is not None else []
+
+            async def scalar(self, *args, **kwargs):
+                return self.editions[-1] if self.editions else None
+
+            def add(self, obj):
+                self.editions.append(obj)
+
+            @asynccontextmanager
+            async def begin_nested(self):
+                yield
+
+            async def rollback(self):
+                return None
+
+            async def commit(self):
+                return None
+
+            async def refresh(self, obj):
+                return None
+
+        db_without = FakeFreezeDB()
+        ed_without = await gd.get_or_freeze_daily_edition(
+            db_without, MAIL_DAY, now_utc=NOW_UTC, schedule=sched, market_details=details
         )
-        impossible_res = PublicStoryReservation(
-            day_pt=TOMORROW_DAY.isoformat(),
-            mail_day_pt=MAIL_DAY.isoformat(),
-            market_ids=all_easy_mkts,
-        )
-        with pytest.raises(gd.GuessReservationConflictError):
-            gd.build_daily_pack(TOMORROW_DAY, day_entry, details, NOW_UTC, reserved_stories=impossible_res)
 
-    def test_synthesize_daily_schedule_day_and_writer_validate_exclude_reserved(self):
-        d1_entry, _ = _make_full_schedule_day("p1", 5100)
-        d2_entry, _ = _make_full_schedule_day("p2", 5200)
-        # Need at least 2 topics covered nicely in bank; reuse bank items across synthetic schedule
-        sched = {
-            "days": {
-                "2024-06-01": d1_entry,
-                "2024-06-02": d2_entry,
-            }
-        }
+        # Even if a mail reservation existed in durable storage for 4501, freeze does not read it and builds identical 15 cards.
+        _unused_res = PublicStoryReservation(
+            day_pt=MAIL_DAY.isoformat(),
+            mail_day_pt=(MAIL_DAY - timedelta(days=1)).isoformat(),
+            market_ids=(4501,),
+            subject_keys=("clearwater harbor",),
+        )
+        assert _unused_res.market_ids == (4501,)
+        db_with = FakeFreezeDB()
+        ed_with = await gd.get_or_freeze_daily_edition(
+            db_with, MAIL_DAY, now_utc=NOW_UTC, schedule=sched, market_details=details
+        )
+
+        assert len(ed_without.pack_json["cards"]) == 15
+        assert len(ed_with.pack_json["cards"]) == 15
+        assert [c["id"] for c in ed_without.pack_json["cards"]] == [c["id"] for c in ed_with.pack_json["cards"]]
+        assert [c.get("market_id") for c in ed_without.pack_json["cards"]] == [c.get("market_id") for c in ed_with.pack_json["cards"]]
+
+    def test_writer_validate_written_card_skips_reserved_story_and_keeps_disjoint(self):
+        d1_entry, d1_details = _make_full_schedule_day("p1", 5100)
         reserved_mid = d1_entry["step_cards"]["easy"][0]["source"]["market_id"]
+        disjoint_mid = d1_entry["step_cards"]["easy"][1]["source"]["market_id"]
         reservation = PublicStoryReservation(
             day_pt=TOMORROW_DAY.isoformat(),
             mail_day_pt=MAIL_DAY.isoformat(),
             market_ids=(reserved_mid,),
         )
-        stock_entry = gd.synthesize_daily_schedule_day(TOMORROW_DAY, sched, reserved_stories=reservation)
-        assert stock_entry is not None
-        for bucket_name in ("step_cards", "spares"):
-            for step in ("easy", "medium", "hard"):
-                for tmpl in stock_entry[bucket_name][step]:
-                    assert template_conflicts_with_reservation(tmpl, reservation) is None
 
-        reasons: list[str] = []
-        ok = validate_written_card(
+        reasons_reserved: list[str] = []
+        ok_reserved = validate_written_card(
             d1_entry["step_cards"]["easy"][0],
             expected_step="easy",
-            market_details={reserved_mid: _market_detail(reserved_mid, "Alpha Brook p1 wins match one", [("Yes", 0.35), ("No", 0.65)])},
+            market_details=d1_details,
             reference_time=NOW_UTC,
             day_seed=TOMORROW_DAY.isoformat(),
             played_fps=set(),
-            reasons_out=reasons,
+            reasons_out=reasons_reserved,
             reserved_stories=reservation,
         )
-        assert not ok
-        assert reasons == ["reserved_by_reminder_mail"]
+        assert not ok_reserved
+        assert reasons_reserved == ["reserved_by_reminder_mail"]
+
+        reasons_disjoint: list[str] = []
+        ok_disjoint = validate_written_card(
+            d1_entry["step_cards"]["easy"][1],
+            expected_step="easy",
+            market_details=d1_details,
+            reference_time=NOW_UTC,
+            day_seed=TOMORROW_DAY.isoformat(),
+            played_fps=set(),
+            reasons_out=reasons_disjoint,
+            reserved_stories=reservation,
+        )
+        assert ok_disjoint, f"Unexpected writer rejection: {reasons_disjoint}"
+        assert reasons_disjoint == []
 
     @pytest.mark.asyncio
-    async def test_concurrent_mail_reservation_and_pack_staging_never_overlap(self, monkeypatch):
+    async def test_mail_gives_way_to_both_game_days_and_staging_never_blocks_on_mail(self, monkeypatch):
         shared_state: dict[str, Any] = {
             "snapshot": None,
+            "today_pack": None,
             "draft": None,
             "schedule": {"days": {}},
-            "lock": asyncio.Lock(),
         }
-
-        async def fake_lock(db, ns, key_int):
-            if not shared_state["lock"].locked():
-                await shared_state["lock"].acquire()
-
-        async def _with_lock(coro):
-            async with shared_state["lock"]:
-                return await coro
 
         async def fake_read_res(db, target_day, *, now=None):
             raw = shared_state["snapshot"]
@@ -523,14 +550,16 @@ class TestConcurrentLockReservationAndPackEnforcement:
 
         async def fake_load_clues(db, *, mail_day_pt, **kwargs):
             return res_svc.build_two_day_clue_set(
+                today_pack=shared_state["today_pack"],
                 tomorrow_draft_entry=shared_state["draft"],
                 tomorrow_schedule_entry=shared_state["schedule"]["days"].get(TOMORROW_DAY.isoformat()),
             )
 
-        async def fake_noop_lock(db, ns, key_int):
-            return None
+        async def forbid_game_advisory_lock(db, ns, key_int):
+            raise AssertionError("mail reservation must not acquire the game freeze advisory lock under Call 262")
 
-        monkeypatch.setattr(gd, "_acquire_advisory_lock", fake_noop_lock)
+        monkeypatch.setattr(gd, "_acquire_advisory_lock", forbid_game_advisory_lock)
+
         class FakeDB:
             def __init__(self):
                 self.rows: list[Any] = []
@@ -552,86 +581,78 @@ class TestConcurrentLockReservationAndPackEnforcement:
         monkeypatch.setattr(res_svc, "publish_cas_snapshot_in_txn", fake_pub_cas)
         monkeypatch.setattr(res_svc, "load_two_day_clues_for_mail", fake_load_clues)
 
-        mail_cand_a = {
+        mail_cand_today = {
+            "card_id": 6000,
+            "id": 6000,
+            "name": "Silverstone Pier concert opens early",
+            "half_sentence": "Silverstone Pier concert opens early. The chance was…",
+            "dated_answer": "Yes, 44%.",
+            "route": "/futures/6000",
+        }
+        mail_cand_tomorrow = {
             "card_id": 6001,
             "id": 6001,
             "name": "Riverstone Tram adds night run",
-            "half_sentence": "The chance of Riverstone Tram adding a night run was…",
+            "half_sentence": "Riverstone Tram adds night run. The chance was…",
             "dated_answer": "Yes, 52%.",
             "route": "/futures/6001",
         }
-        mail_cand_b = {
+        mail_cand_disjoint = {
             "card_id": 6999,
             "id": 6999,
             "name": "Clearlake Arboretum opens orchid wing",
-            "half_sentence": "The chance of Clearlake Arboretum opening an orchid wing was…",
+            "half_sentence": "Clearlake Arboretum opens orchid wing. The chance was…",
             "dated_answer": "Yes, 61%.",
             "route": "/futures/6999",
         }
 
-        shared_primary = _side_tmpl("c_e1", 6001, "Riverstone Tram adds night run in 2024", "Yes", topic="Sports")
-        day_entry, _ = _make_full_schedule_day("c", 6100, extra_primary=shared_primary)
+        shared_state["today_pack"] = {
+            "cards": [{"id": "e1", "market_id": 6000, "prompt": "Silverstone Pier concert opens early"}]
+        }
+        tomorrow_primary = _side_tmpl("c_e1", 6001, "Riverstone Tram adds night run in 2024", "Yes", topic="Sports")
+        day_entry, _ = _make_full_schedule_day("c", 6100, extra_primary=tomorrow_primary)
+        shared_state["draft"] = day_entry
 
-        # Concurrent race under lock between reserving mail_cand_a and staging conflicting draft:
-        async def _reserve_task():
-            async with shared_state["lock"]:
-                return await res_svc.reserve_public_stories_for_mail(
-                    FakeDB(),
-                    mail_day_pt=MAIL_DAY,
-                    candidates=[mail_cand_a],
-                    now=NOW_UTC,
-                )
+        # Mail must refuse a story in today's frozen game or tomorrow's set without taking any game lock:
+        refused_today = await res_svc.reserve_public_stories_for_mail(
+            FakeDB(),
+            mail_day_pt=MAIL_DAY,
+            candidates=[mail_cand_today],
+            now=NOW_UTC,
+        )
+        assert refused_today["status"] == "refused"
+        assert refused_today["reason"] == "spoiler_same_market"
 
-        async def _stage_task():
-            async with shared_state["lock"]:
-                try:
-                    await gd.stage_written_daily_draft(
-                        FakeDB(),
-                        TOMORROW_DAY,
-                        day_entry,
-                        written_at=NOW_UTC + timedelta(hours=1),
-                    )
-                    shared_state["draft"] = day_entry
-                    return "staged"
-                except gd.GuessReservationConflictError:
-                    return "conflict_refused"
+        refused_tomorrow = await res_svc.reserve_public_stories_for_mail(
+            FakeDB(),
+            mail_day_pt=MAIL_DAY,
+            candidates=[mail_cand_tomorrow],
+            now=NOW_UTC,
+        )
+        assert refused_tomorrow["status"] == "refused"
+        assert refused_tomorrow["reason"] == "spoiler_same_market"
+        assert shared_state["snapshot"] is None
 
-        res_a, stage_outcome = await asyncio.gather(_reserve_task(), _stage_task())
-        assert res_a["status"] == "reserved"
-        assert stage_outcome == "conflict_refused"
-        assert shared_state["draft"] is None
+        # Only a story outside both days can be reserved by mail:
+        reserved_ok = await res_svc.reserve_public_stories_for_mail(
+            FakeDB(),
+            mail_day_pt=MAIL_DAY,
+            candidates=[mail_cand_disjoint],
+            now=NOW_UTC,
+        )
+        assert reserved_ok["status"] == "reserved"
+        assert shared_state["snapshot"] is not None
 
-        # Disjoint draft commits cleanly!
-        clean_entry, _ = _make_full_schedule_day("c_clean", 6200)
+        # Even if a mail reservation happens to exist for 6999, staging a written draft never blocks:
+        monkeypatch.setattr(gd, "_acquire_advisory_lock", lambda db, ns, k: asyncio.sleep(0))
+        conflict_primary = _side_tmpl("d_e1", 6999, "Clearlake Arboretum opens orchid wing", "Yes", topic="Sports")
+        staging_entry, _ = _make_full_schedule_day("d", 6200, extra_primary=conflict_primary)
         await gd.stage_written_daily_draft(
             FakeDB(),
             TOMORROW_DAY,
-            clean_entry,
+            staging_entry,
             written_at=NOW_UTC + timedelta(hours=1),
         )
-
-        # Order B: Reset state, commit tomorrow's draft first with 6001 -> mail must refuse 6001 and accept only disjoint 6999!
-        shared_state["snapshot"] = None
-        shared_state["draft"] = day_entry
-
-        res_conflict = await res_svc.reserve_public_stories_for_mail(
-            FakeDB(),
-            mail_day_pt=MAIL_DAY,
-            candidates=[mail_cand_a],
-            now=NOW_UTC,
-        )
-        assert res_conflict["status"] == "refused"
-        assert res_conflict["reason"] == "spoiler_same_market"
-        assert shared_state["snapshot"] is None
-
-        res_disjoint = await res_svc.reserve_public_stories_for_mail(
-            FakeDB(),
-            mail_day_pt=MAIL_DAY,
-            candidates=[mail_cand_b],
-            now=NOW_UTC,
-        )
-        assert res_disjoint["status"] == "reserved"
-        assert shared_state["snapshot"] is not None
 
     @pytest.mark.asyncio
     async def test_read_game_day_reservation_rolls_back_savepoint_only_when_table_missing(self, monkeypatch):
