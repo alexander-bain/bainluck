@@ -36,7 +36,7 @@ struct MyStuffPinnedSlotCard14337: View {
                     )
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -57,7 +57,7 @@ struct MyStuffPinnedSlotCard14337: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -68,7 +68,7 @@ struct MyStuffPinnedSlotCard14337: View {
                 loadingSlotBody
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -79,7 +79,7 @@ struct MyStuffPinnedSlotCard14337: View {
                 fallbackSlotBody(isFailed: false)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -89,7 +89,7 @@ struct MyStuffPinnedSlotCard14337: View {
                 fallbackSlotBody(isFailed: true)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -159,10 +159,13 @@ struct MyStuffPinnedSlotCard14337: View {
             let partnerName = lower == "yes" ? "No" : "Yes"
             if let prob = only.probability {
                 let partnerProb = max(0.0, min(1.0, 1.0 - prob))
-                let fitted = renderedCardPercents([prob, partnerProb])
+                let isYesOnly = (lower == "yes")
+                let orderedProbs = isYesOnly ? [prob, partnerProb] : [partnerProb, prob]
+                let fitted = renderedCardPercents(orderedProbs)
                 var adjustedOnly = only
-                if adjustedOnly.renderedPercent == nil, fitted.indices.contains(0) {
-                    adjustedOnly.renderedPercent = fitted[0]
+                if adjustedOnly.renderedPercent == nil {
+                    let onlyIdx = isYesOnly ? 0 : 1
+                    adjustedOnly.renderedPercent = fitted.indices.contains(onlyIdx) ? fitted[onlyIdx] : renderedPercent(prob)
                 }
                 var partner = FeedFuturesOutcome(
                     id: -abs(only.id == 0 ? 1 : only.id),
@@ -171,11 +174,28 @@ struct MyStuffPinnedSlotCard14337: View {
                     rank: 2,
                     movement: nil
                 )
-                partner.renderedPercent = fitted.indices.contains(1) ? fitted[1] : renderedPercent(partnerProb)
-                return [adjustedOnly, partner]
+                let partnerIdx = isYesOnly ? 1 : 0
+                partner.renderedPercent = fitted.indices.contains(partnerIdx) ? fitted[partnerIdx] : renderedPercent(partnerProb)
+                return isYesOnly ? [adjustedOnly, partner] : [partner, adjustedOnly]
             }
             // Priceless single Yes/No outcome: withhold bare solitary side row.
             return []
+        }
+        if rows.count == 2 {
+            let n0 = rows[0].name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let n1 = rows[1].name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let l0 = n0.lowercased()
+            let l1 = n1.lowercased()
+            let p0 = rows[0].probability ?? 0
+            let p1 = rows[1].probability ?? 0
+            if (l0 == "yes" && l1 == "no") || (l0 == "no" && l1 == "yes") {
+                if l0 == "no" { rows = [rows[1], rows[0]] }
+            } else if isBinarySideLabel(n0) || isBinarySideLabel(n1) {
+                // Non-standard pair falls back to likelier first, preserving order on ties.
+                if p1 > p0 { rows = [rows[1], rows[0]] }
+            } else if isComplementPair([p0, p1]), p1 > p0 {
+                rows = [rows[1], rows[0]]
+            }
         }
         return rows
     }
@@ -238,7 +258,7 @@ struct MyStuffPinnedSlotCard14337: View {
     ) -> some View {
         let labelView = Text(outcome.name)
             .font(.subheadline)
-            .foregroundStyle(DS.textSecondaryReadable)
+            .foregroundStyle(.primary)
             .lineLimit(namesWrap ? 2 : 1)
             .fixedSize(horizontal: false, vertical: namesWrap)
 

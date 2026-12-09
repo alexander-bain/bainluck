@@ -37,8 +37,8 @@ final class PinnedMarketWholeCard13771Tests: XCTestCase {
         }
         """#)
         let binaryRows = MyStuffPinnedSlotCard14337.displayedOptions(for: binary)
-        XCTAssertEqual(binaryRows.map(\.name), ["No", "Yes"])
-        XCTAssertEqual(binaryRows.compactMap(\.probability), [0.73, 0.27])
+        XCTAssertEqual(binaryRows.map(\.name), ["Yes", "No"])
+        XCTAssertEqual(binaryRows.compactMap(\.probability), [0.27, 0.73])
 
         // 2. Degenerate single-row "Yes" payload: derives partner so never 1 solitary "Yes" row.
         let solitaryYes = try decodeMarket(#"""
