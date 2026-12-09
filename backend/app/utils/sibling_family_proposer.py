@@ -366,6 +366,19 @@ _UNIT_INTERROGATIVE_LEAD: dict[str, str] = {
     "contenders": "Who",
     "subjects": "Who",
 }
+_UNIT_PLURAL_INTERROGATIVE_LEAD: dict[str, str] = {
+    "cities": "Which cities",
+    "movies": "Which movies",
+    "teams": "Which teams",
+    "clubs": "Which clubs",
+}
+_MULTI_QUALIFY_SUFFIX_RE = re.compile(
+    r"\b(?:make\s+the\s+(?:[\w'’-]+\s+){0,4}(?:playoffs?|postseason|tournament|field)|"
+    r"make\s+(?:playoffs?|postseason)|"
+    r"qualify\s+for\b|"
+    r"finish\s+(?:in\s+the\s+)?top\s+\d+)\b",
+    re.IGNORECASE,
+)
 
 
 def _build_default_heading(
@@ -422,7 +435,12 @@ def _build_default_heading(
                 if suffix_raw.lower().startswith("next fight "):
                     stem_heading = f"Whose {suffix_raw}"
                 else:
-                    stem_heading = f"{interrogative_lead} will {suffix_raw}"
+                    lead = (
+                        _UNIT_PLURAL_INTERROGATIVE_LEAD.get(subject_unit, interrogative_lead)
+                        if _MULTI_QUALIFY_SUFFIX_RE.search(suffix_raw)
+                        else interrogative_lead
+                    )
+                    stem_heading = f"{lead} will {suffix_raw}"
                 return f"{stem_heading} {{deadline}}?" if has_stated_deadline else f"{stem_heading}?"
 
             if prefix_lower.startswith("will ") and suffix_raw:
@@ -479,7 +497,12 @@ def _build_default_heading(
     base = re.sub(r"\s+", " ", template_key.replace("*", "").strip())
     if base.lower().startswith("will "):
         rest = re.sub(r"^(?:will\s+(?:the|a|an)\s+|will\s+)", "", base, flags=re.IGNORECASE).strip()
-        base = f"{interrogative_lead} will {rest}"
+        lead = (
+            _UNIT_PLURAL_INTERROGATIVE_LEAD.get(subject_unit, interrogative_lead)
+            if _MULTI_QUALIFY_SUFFIX_RE.search(rest)
+            else interrogative_lead
+        )
+        base = f"{lead} will {rest}"
         return f"{base} {{deadline}}?" if has_stated_deadline else f"{base}?"
     return f"{base.capitalize()} {{deadline}}" if has_stated_deadline else base.capitalize()
 
