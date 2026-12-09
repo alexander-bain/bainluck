@@ -24,13 +24,17 @@ struct DailyGameView12619: View {
     private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
     private let boardAutoSender: DailyGameBoardAutoSenderCall211
+    private let initialNotificationsAuthorized: Bool?
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.followManager295A) private var followManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var finishedScoreFontSize: CGFloat = 32
     @Environment(\.scenePhase) private var scenePhase
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
+    @State private var notificationsAuthorizedState = false
+    @State private var showChecklistSignInChoices = false
     @State private var lastLoadedBoardKey: String?
     @State private var canReloadExistingBoard = false
     @State private var keptGroupCodeState: String?
@@ -81,7 +85,8 @@ struct DailyGameView12619: View {
         boardReportController: DailyGameBoardReportController15010? = nil,
         cardRatingController: DailyGameCardRatingController15018? = nil,
         boardAutoSender: DailyGameBoardAutoSenderCall211? = nil,
-        initialShowInPlayGraphsCall218: Bool = false
+        initialShowInPlayGraphsCall218: Bool = false,
+        initialNotificationsAuthorized: Bool? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -101,6 +106,8 @@ struct DailyGameView12619: View {
         self.groupStore = groupStore
         self.crownSwitch = crownSwitch
         self.boardAutoSender = boardAutoSender ?? DailyGameBoardAutoSenderCall211(store: groupStore)
+        self.initialNotificationsAuthorized = initialNotificationsAuthorized
+        self._notificationsAuthorizedState = State(initialValue: initialNotificationsAuthorized ?? false)
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
         self._savedBoardNameState = State(initialValue: groupStore.boardName)
         self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
@@ -233,6 +240,19 @@ struct DailyGameView12619: View {
                 keptGroupCodeState = incoming
             }
         }
+        .task {
+            await refreshNotificationAuthorizationState()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await refreshNotificationAuthorizationState() }
+            }
+        }
+        .onChange(of: isSignedIn) { _, signedIn in
+            if signedIn {
+                showChecklistSignInChoices = false
+            }
+        }
         .onChange(of: groupCode) { _, newCode in
             if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(newCode) ? newCode : nil {
                 groupStore.saveKeptGroupCode(incoming)
@@ -272,7 +292,9 @@ struct DailyGameView12619: View {
                 vm.advancePostResultAsk(isSignedIn: isSignedIn)
             }
         ) { item in
-            DailyGameShareSheet12619(text: item.text)
+            DailyGameShareSheet12619(text: item.text) { completed in
+                Self.handleChallengeShareCompletion728(completed: completed, vm: vm)
+            }
                 .onAppear {
                     AnalyticsService.trackShareOpened(
                         contentType: OutgoingShareContentType14758.game.rawValue,
@@ -1477,7 +1499,12 @@ struct DailyGameView12619: View {
                     nameSavedNote: boardNameSavedNote,
                     onJoinFriendInput: { rawInput in
                         await joinFriendBoard(rawInput: rawInput, pack: pack)
-                    }
+                    },
+                    onChallengeFriend: {
+                        triggerChecklistChallengeSend()
+                    },
+                    isChallengeBusy: isPreparingChallenge || groupBoardVM.isSubmitting,
+                    isChecklistOpen: vm.backTomorrowChoice == .yes
                 )
                 .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
                     await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
@@ -2041,16 +2068,20 @@ struct DailyGameView12619: View {
                 }
 
                 if let chosen = vm.backTomorrowChoice {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(DS.blueReadable)
-                        Text(DailyGameCopy12619.backTomorrowConfirmation(for: chosen))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if chosen == .yes {
+                        backTomorrowChecklistView
+                    } else {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(DS.blueReadable)
+                            Text(DailyGameCopy12619.backTomorrowConfirmation(for: chosen))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityIdentifier("dailyGame12619.backTomorrow.confirmation")
                     }
-                    .accessibilityIdentifier("dailyGame12619.backTomorrow.confirmation")
                 }
             }
         }
@@ -2090,6 +2121,194 @@ struct DailyGameView12619: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("dailyGame12619.backTomorrow.\(choice.rawValue)")
         }
+    }
+
+    private var backTomorrowChecklistDoneCount: Int {
+        (isSignedIn ? 1 : 0)
+            + (notificationsAuthorizedState ? 1 : 0)
+            + (vm.hasSentChallengeToday ? 1 : 0)
+    }
+
+    @ViewBuilder
+    private var backTomorrowChecklistView: some View {
+        let doneCount = backTomorrowChecklistDoneCount
+        let allDone = doneCount == 3
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+                .overlay(DS.border)
+
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(DailyGameCopy12619.backTomorrowChecklistHeading)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(DailyGameCopy12619.backTomorrowChecklistCount(done: doneCount))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistCount")
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(DailyGameCopy12619.backTomorrowChecklistHeading)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Text(DailyGameCopy12619.backTomorrowChecklistCount(done: doneCount))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistCount")
+                    }
+                }
+            }
+
+            DailyGameChecklistRowView728(
+                showStatusCircle: true,
+                isDone: isSignedIn,
+                showActionButton: !allDone && !isSignedIn,
+                title: DailyGameCopy12619.checklistSignInTitle,
+                line: DailyGameCopy12619.checklistSignInLine,
+                cta: DailyGameCopy12619.checklistSignInCTA,
+                isBusy: isSignInBusy || isSigningIn,
+                isEnabled: true,
+                buttonAccessibilityId: "dailyGame12619.backTomorrow.checklist.signIn",
+                onTap: triggerChecklistSignIn
+            )
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.signIn")
+
+            if showChecklistSignInChoices && !isSignedIn && !allDone {
+                checklistSignInProviderButtons
+            }
+
+            DailyGameChecklistRowView728(
+                showStatusCircle: true,
+                isDone: notificationsAuthorizedState,
+                showActionButton: !allDone && !notificationsAuthorizedState,
+                title: DailyGameCopy12619.checklistNotificationsTitle,
+                line: DailyGameCopy12619.checklistNotificationsLine,
+                cta: DailyGameCopy12619.checklistNotificationsCTA,
+                isBusy: isReminderBusy,
+                isEnabled: true,
+                buttonAccessibilityId: "dailyGame12619.backTomorrow.checklist.notifications",
+                onTap: triggerChecklistReminderOptIn
+            )
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.notifications")
+
+            DailyGameChecklistRowView728(
+                showStatusCircle: true,
+                isDone: vm.hasSentChallengeToday,
+                showActionButton: !allDone && !vm.hasSentChallengeToday,
+                title: DailyGameCopy12619.checklistChallengeTitle,
+                line: DailyGameCopy12619.checklistChallengeLine,
+                cta: DailyGameCopy12619.checklistChallengeCTA,
+                isBusy: isPreparingChallenge || groupBoardVM.isSubmitting,
+                isEnabled: true,
+                buttonAccessibilityId: "dailyGame12619.backTomorrow.checklist.challenge",
+                onTap: triggerChecklistChallengeSend
+            )
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.challenge")
+        }
+        .accessibilityIdentifier("dailyGame12619.backTomorrow.checklist")
+    }
+
+    private var checklistSignInProviderButtons: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onAppleSignIn) {
+                HStack(spacing: 8) {
+                    Image(systemName: "apple.logo")
+                        .font(.subheadline.weight(.semibold))
+                    Text(PlayDoorCopy14973.appleSignInButton)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(Color.white)
+                .background(Color.black, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isSigningIn)
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklist.appleSignIn")
+
+            Button(action: onGoogleSignIn) {
+                HStack(spacing: 8) {
+                    Image(systemName: "g.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Text(PlayDoorCopy14973.googleSignInButton)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(DS.textPrimary)
+                .background(DS.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isSigningIn)
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklist.googleSignIn")
+        }
+        .padding(.leading, 28)
+    }
+
+    @MainActor
+    private func refreshNotificationAuthorizationState() async {
+        guard initialNotificationsAuthorized == nil else { return }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        notificationsAuthorizedState = GameAlertsPreference13083.isNotificationAuthorized(settings.authorizationStatus)
+    }
+
+    private func triggerChecklistSignIn() {
+        if onRequestSignIn != nil {
+            triggerAccountSignIn()
+        } else {
+            showChecklistSignInChoices.toggle()
+        }
+    }
+
+    private func triggerChecklistReminderOptIn() {
+        guard !isReminderBusy else { return }
+        isReminderBusy = true
+        Task {
+            defer { isReminderBusy = false }
+            let accepted = await Self.performReminderOptIn14725(
+                vm: vm,
+                isSignedIn: isSignedIn,
+                playedToday: vm.isPlayedToday,
+                onRequestReminder: onRequestReminder
+            )
+            if accepted {
+                notificationsAuthorizedState = true
+            }
+        }
+    }
+
+    private func triggerChecklistChallengeSend() {
+        let shareName = activeBoardDisplayNickname()
+            ?? groupStore.effectiveBoardName()
+        Task {
+            await runChallengeSend(usingName: shareName, persistExplicitName: groupStore.hasExplicitBoardName)
+        }
+    }
+
+    @MainActor
+    static func handleChallengeShareCompletion728(
+        completed: Bool,
+        vm: DailyGameViewModel12619
+    ) {
+        guard completed else { return }
+        vm.recordChallengeInviteSent()
     }
 
     private func returnForecastBanner(percent: Int) -> some View {
@@ -2407,7 +2626,6 @@ struct DailyGameView12619: View {
             day: dayPT,
             groupCode: shareCode
         )
-        vm.recordChallengeInviteSent()
         let shareItem = DailyGameShareItem12619(text: shareText, dayPT: dayPT)
         if boardNamePromptPurpose != nil {
             queuedShareItemAfterNameSheet = shareItem
@@ -2846,16 +3064,31 @@ private struct DailyGameLockInButtonStyle: ButtonStyle {
 }
 
 #if os(iOS)
-private struct DailyGameShareSheet12619: UIViewControllerRepresentable {
+struct DailyGameShareSheet12619: UIViewControllerRepresentable {
     let text: String
+    var onCompletion: (@MainActor (Bool) -> Void)? = nil
+
+    func makeActivityViewController() -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        let completionHandler = onCompletion
+        controller.completionWithItemsHandler = { _, completed, _, _ in
+            guard let completionHandler else { return }
+            Task { @MainActor in
+                completionHandler(completed)
+            }
+        }
+        return controller
+    }
+
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        makeActivityViewController()
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
 #else
-private struct DailyGameShareSheet12619: View {
+struct DailyGameShareSheet12619: View {
     let text: String
+    var onCompletion: (@MainActor (Bool) -> Void)? = nil
     var body: some View {
         VStack(spacing: 12) {
             Text(DailyGameCopy12619.challengeShareCTA)
