@@ -25,7 +25,14 @@ import { oneDecimal, type RodeoCard } from "@/lib/guess/rodeo";
 import { useRodeoDeck } from "@/lib/guess/rodeoServed";
 import { loadRodeo, loadShowdownSeen, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
 import { pacificTodayPackId } from "@/lib/guess/storage";
-import { buildShowdownSyncPayload, newClientGameToken, saveMyGuessGame } from "@/lib/guess/sync";
+import {
+  ACCOUNT_SAVE_RETRY_COPY,
+  buildShowdownSyncPayload,
+  flushPendingGuessSaves,
+  loadPendingGuessSaves,
+  newClientGameToken,
+  saveOrQueueGuessGame,
+} from "@/lib/guess/sync";
 import {
   averageMiss,
   dealRound,
@@ -123,6 +130,7 @@ function Board({
 /** The game itself, on one deck for the whole visit. */
 function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
   const auth = useOptionalAuthContext();
+  const authUserKey = auth?.user?.uid ?? null;
   // What saying 50% costs on each card of this deck, and the deck's ids.
   const pool = useMemo(() => luckPool(bank.map((c) => c.answer)), [bank]);
   const bankIds = useMemo(() => bank.map((c) => c.id), [bank]);
@@ -135,8 +143,41 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const [index, setIndex] = useState(0);
   const [guesses, setGuesses] = useState<number[]>([]);
   const [history, setHistory] = useState<number[][]>([]);
+  const [accountSyncPending, setAccountSyncPending] = useState(false);
   const roundIdRef = useRef<string>(newClientGameToken("s"));
   const primaryGuessesRef = useRef<number[]>([]);
+
+  const flushShowdownPending = useCallback(async () => {
+    if (!auth?.isAuthenticated || auth.isLoading || !authUserKey) return;
+    if (loadPendingGuessSaves(authUserKey).filter((item) => item.game_kind === "showdown").length === 0) {
+      setAccountSyncPending(false);
+      return;
+    }
+    const res = await flushPendingGuessSaves(authUserKey, {
+      gameKind: "showdown",
+      getToken: auth.getToken,
+    });
+    setAccountSyncPending(res.remaining.length > 0);
+  }, [auth, authUserKey]);
+
+  useEffect(() => {
+    if (!auth?.isAuthenticated || auth.isLoading || !authUserKey) {
+      setAccountSyncPending(false);
+      return;
+    }
+    setAccountSyncPending(
+      loadPendingGuessSaves(authUserKey).some((item) => item.game_kind === "showdown"),
+    );
+    void flushShowdownPending();
+    if (typeof window === "undefined") return;
+    const onOnline = () => {
+      void flushShowdownPending();
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+    };
+  }, [auth?.isAuthenticated, auth?.isLoading, authUserKey, flushShowdownPending]);
   // Every card this device has been dealt, in Showdown or in the Rodeo, so a
   // round deals the ones it has not seen first (#14964). What the device
   // remembers arrives after the first paint, as on the Rodeo's page, and well
@@ -193,8 +234,9 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
       const bestAvg = Math.min(...seats.map((s) => averageMiss(s.misses) ?? Infinity));
       const pureLuckWon = luckAvg !== null && Math.abs(luckAvg - bestAvg) < 1e-9;
       trackGuessShowdownFinish({ player_count: players, pure_luck_won: pureLuckWon });
-      if (auth?.isAuthenticated && !auth.isLoading) {
-        void saveMyGuessGame(
+      if (auth?.isAuthenticated && !auth.isLoading && authUserKey) {
+        void saveOrQueueGuessGame(
+          authUserKey,
           buildShowdownSyncPayload(
             cards,
             primaryGuessesRef.current,
@@ -203,12 +245,14 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
             { dayPt: pacificTodayPackId(), source: "live" },
           ),
           { getToken: auth.getToken },
-        ).catch(() => {});
+        ).then((res) => {
+          setAccountSyncPending(!res.saved);
+        });
       }
       setPhase("final");
     }
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [auth, cards, guesses, index, players, seats]);
+  }, [auth, authUserKey, cards, guesses, index, players, seats]);
 
   const chances = history[history.length - 1] ?? [];
   const before = history.length > 1 ? history[history.length - 2] : null;
@@ -257,6 +301,16 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
             <button type="button" className={PRIMARY} onClick={start} data-testid="showdown-start">
               Deal ten cards
             </button>
+            {auth?.isAuthenticated && accountSyncPending && (
+              <button
+                type="button"
+                onClick={() => void flushShowdownPending()}
+                data-testid="showdown-account-sync-retry"
+                className="min-h-[44px] text-xs font-bold text-accent-danger underline underline-offset-2"
+              >
+                {ACCOUNT_SAVE_RETRY_COPY}
+              </button>
+            )}
           </div>
         )}
 
@@ -342,6 +396,16 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                 {wonAverage !== null ? ` with an average miss of ${oneDecimal(wonAverage)}` : ""}
               </h2>
               <p className="text-base text-text-primary">The lowest average wins.</p>
+              {auth?.isAuthenticated && accountSyncPending && (
+                <button
+                  type="button"
+                  onClick={() => void flushShowdownPending()}
+                  data-testid="showdown-account-sync-retry"
+                  className="min-h-[44px] text-xs font-bold text-accent-danger underline underline-offset-2"
+                >
+                  {ACCOUNT_SAVE_RETRY_COPY}
+                </button>
+              )}
               <button type="button" className={PRIMARY} onClick={start} data-testid="showdown-again">
                 {unseenCount(bankIds, seen) >= SHOWDOWN_CARDS ? "Same players, ten new cards" : "Same players, ten more cards"}
               </button>
