@@ -87,7 +87,15 @@ def leader_prompt_is_valid(prompt: str) -> bool:
 def versus_prompt_is_valid(prompt: str) -> bool:
     """Return True iff a ``versus`` prompt uses the pinned 'Which is more likely?' phrasing (ruling 714)."""
     return str(prompt or "").strip() == VERSUS_REQUIRED_PROMPT
-_RESERVED_NICKNAMES = frozenset({"the coin", "together"})
+_RESERVED_NICKNAMES = frozenset({"the coin", "together", "pure luck"})
+_RESERVED_NICKNAME_KEYS = frozenset(
+    re.sub(r"\s+", "", name.casefold()) for name in _RESERVED_NICKNAMES
+)
+
+
+def _is_reserved_nickname(clipped: str) -> bool:
+    """Return True when `clipped` matches a reserved house name after folding case and spaces."""
+    return re.sub(r"\s+", "", clipped.casefold()) in _RESERVED_NICKNAME_KEYS
 _EXTRA_LATIN_FOLDS = str.maketrans(
     {
         "ø": "o",
@@ -294,7 +302,7 @@ def _normalize_nickname_input(raw: Any) -> str:
 def clean_nickname(raw: Any) -> str:
     """Mirror daily nickname cleanup while preserving accented Latin letters and periods."""
     clipped = _normalize_nickname_input(raw)
-    if not clipped or clipped.lower() in _RESERVED_NICKNAMES:
+    if not clipped or _is_reserved_nickname(clipped):
         return ""
     return clipped
 
@@ -376,7 +384,7 @@ def validate_nickname(raw: Any) -> tuple[str, Optional[str]]:
     clipped = _normalize_nickname_input(raw)
     if not clipped:
         return "", "Please type a valid nickname."
-    if clipped.lower() in _RESERVED_NICKNAMES:
+    if _is_reserved_nickname(clipped):
         return "", "That name is taken by the house. Please pick another nickname."
     if not is_allowed_nickname_chars(clipped):
         return (
