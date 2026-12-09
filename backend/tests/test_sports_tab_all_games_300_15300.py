@@ -41,11 +41,10 @@ def _array_on_sqlite(type_, compiler, **kw):  # pragma: no cover - DDL shim
 
 
 import app.routes.feed as feed_mod  # noqa: E402
+import app.utils.highlights as highlights_mod  # noqa: E402
 from app.models import Event, Sport  # noqa: E402
 from app.models.models import Base  # noqa: E402
 from app.utils.personalization import PersonalizationContext  # noqa: E402
-
-NOW = datetime.now(timezone.utc)
 
 SPORT_DEFS = (
     (1, "basketball_nba", "NBA"),
@@ -73,17 +72,17 @@ def _as_utc(dt: datetime | None) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-def _priced_sources(home_prob: float) -> dict:
-    return {"betting": {"value": home_prob, "updated_at": NOW.isoformat()}}
+def _priced_sources(home_prob: float, now: datetime) -> dict:
+    return {"betting": {"value": home_prob, "updated_at": now.isoformat()}}
 
 
-def _build_300_game_slate() -> tuple[list[Event], set[int], set[int], set[int]]:
+def _build_300_game_slate(now: datetime) -> tuple[list[Event], set[int], set[int], set[int]]:
     """Build 300 unique valid games in the Sports tab window plus viewer sets."""
     events: list[Event] = []
 
     for idx, eid in enumerate(LIVE_IDS):
         sport_id = (idx % 4) + 1
-        commence = NOW - timedelta(minutes=45 + (idx % 90))
+        commence = now - timedelta(minutes=45 + (idx % 90))
         events.append(
             Event(
                 id=eid,
@@ -101,7 +100,7 @@ def _build_300_game_slate() -> tuple[list[Event], set[int], set[int], set[int]]:
                 game_clock="05:12",
                 opening_home_probability=0.56,
                 opening_away_probability=0.44,
-                win_probability_sources=_priced_sources(0.56),
+                win_probability_sources=_priced_sources(0.56, now),
                 raw_ei=74.0,
                 llm_importance="regular",
                 event_tags=[],
@@ -113,24 +112,24 @@ def _build_300_game_slate() -> tuple[list[Event], set[int], set[int], set[int]]:
         # 15 priced NHL (hits sport_suppress / min_score 55 on Discover).
         if idx < 150:
             sport_id = (idx % 4) + 1 if (idx % 4) != 2 else 5
-            sources = _priced_sources(0.55)
+            sources = _priced_sources(0.55, now)
             opening_home = 0.55
             opening_away = 0.45
             raw_ei = 66.0
         elif idx < 165:
             sport_id = 5
-            sources = _priced_sources(0.55)
+            sources = _priced_sources(0.55, now)
             opening_home = 0.55
             opening_away = 0.45
             raw_ei = 15.0
         else:
             sport_id = 3  # icehockey_nhl -> sport_suppress
-            sources = _priced_sources(0.54)
+            sources = _priced_sources(0.54, now)
             opening_home = 0.54
             opening_away = 0.46
             raw_ei = 40.0
 
-        commence = NOW + timedelta(minutes=60 + idx * 3)
+        commence = now + timedelta(minutes=60 + idx * 3)
         events.append(
             Event(
                 id=eid,
@@ -153,7 +152,7 @@ def _build_300_game_slate() -> tuple[list[Event], set[int], set[int], set[int]]:
 
     for idx, eid in enumerate(COMPLETED_IDS):
         sport_id = (idx % 4) + 1
-        commence = NOW - timedelta(hours=3, minutes=20 + idx * 2)
+        commence = now - timedelta(hours=3, minutes=20 + idx * 2)
         completed_at = commence + timedelta(hours=2, minutes=15)
         events.append(
             Event(
@@ -171,7 +170,7 @@ def _build_300_game_slate() -> tuple[list[Event], set[int], set[int], set[int]]:
                 away_score=98,
                 opening_home_probability=0.61,
                 opening_away_probability=0.39,
-                win_probability_sources=_priced_sources(0.61),
+                win_probability_sources=_priced_sources(0.61, now),
                 raw_ei=69.0,
                 llm_importance="regular",
                 event_tags=[],
@@ -188,7 +187,7 @@ def _build_300_game_slate() -> tuple[list[Event], set[int], set[int], set[int]]:
             away_team_id=UNPRICED_CONTROL_ID * 10 + 2,
             home_team_name=f"UnpricedCity {UNPRICED_CONTROL_ID}",
             away_team_name=f"UnpricedRival {UNPRICED_CONTROL_ID}",
-            commence_time=NOW + timedelta(minutes=90),
+            commence_time=now + timedelta(minutes=90),
             status="scheduled",
             opening_home_probability=None,
             opening_away_probability=None,
@@ -204,7 +203,7 @@ def _build_300_game_slate() -> tuple[list[Event], set[int], set[int], set[int]]:
     return events, seen_ids, dismissed_ids, ALL_GAME_IDS
 
 
-def _make_futures_shelf(count: int = 30) -> list[dict]:
+def _make_futures_shelf(count: int = 30, *, now: datetime) -> list[dict]:
     items = []
     for i in range(count):
         fid = 99000 + i
@@ -213,7 +212,7 @@ def _make_futures_shelf(count: int = 30) -> list[dict]:
                 "type": "futures",
                 "score": 95.0 - (i * 0.05),
                 "_rank_score": 95.0 - (i * 0.05),
-                "_sort_time": NOW.timestamp() + 3600 - i,
+                "_sort_time": now.timestamp() + 3600 - i,
                 "data": {
                     "id": fid,
                     "title": f"League Championship #{i + 1}",
@@ -299,12 +298,22 @@ async def _fetch_feed_page(
     *,
     viewer_id: int,
     session_id: str,
+    frozen_now: datetime,
 ) -> dict:
     from app.dependencies.auth import get_optional_user
     from app.main import app
     from app.services.database import get_db, get_db_rw
     from app.utils import request_cache as rc
     from app.utils.principal_independent_cache import clear_shared_builds
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (
+                frozen_now.astimezone(tz)
+                if tz is not None
+                else frozen_now.replace(tzinfo=None)
+            )
 
     clear_shared_builds()
     signed_in_user = MagicMock()
@@ -349,6 +358,9 @@ async def _fetch_feed_page(
             patch("app.main.init_db", new_callable=AsyncMock),
             patch.dict("os.environ", {"BYPASS_RATE_LIMITS": "1"}),
             patch.object(rc, "get_shared_async_redis", new=AsyncMock(return_value=None)),
+            patch.object(feed_mod, "datetime", _FrozenDatetime),
+            patch.object(highlights_mod, "datetime", _FrozenDatetime),
+            patch.object(feed_mod.time, "time", lambda: frozen_now.timestamp()),
             patch.object(feed_mod, "_load_personalization_context", side_effect=_mock_ctx),
             patch.object(feed_mod, "_score_futures", side_effect=_mock_futures),
             patch.object(feed_mod, "_score_sports_mode_futures", side_effect=_mock_futures),
@@ -383,6 +395,7 @@ async def _collect_all_pages(
     page_limit: int,
     viewer_id: int,
     session_id: str,
+    frozen_now: datetime,
 ) -> tuple[set[int], int]:
     collected_event_ids: set[int] = set()
     offset = 0
@@ -395,6 +408,7 @@ async def _collect_all_pages(
             {**base_params, "limit": page_limit, "offset": offset},
             viewer_id=viewer_id,
             session_id=session_id,
+            frozen_now=frozen_now,
         )
         reported_total = int(payload.get("total", 0))
         items = payload.get("items", [])
@@ -423,9 +437,10 @@ def _viewer_ctx(seen_ids: set[int], dismissed_ids: set[int]) -> PersonalizationC
 @pytest.mark.asyncio
 async def test_sports_tab_reaches_all_300_games_across_history_shelf_and_caps():
     """Call 266 / #15300: Sports tab keeps all 300 priced games whole across history, shelf, and caps."""
-    events, seen_ids, dismissed_ids, expected_ids = _build_300_game_slate()
+    now = datetime.now(timezone.utc)
+    events, seen_ids, dismissed_ids, expected_ids = _build_300_game_slate(now)
     db = _mock_db_backed_by_sqlite(events)
-    futures_shelf = _make_futures_shelf(30)
+    futures_shelf = _make_futures_shelf(30, now=now)
     ctx = _viewer_ctx(seen_ids, dismissed_ids)
 
     # 1. Sports tab main contract (`mode=sports`, paged 50 at a time, with crowded futures shelf)
@@ -437,6 +452,7 @@ async def test_sports_tab_reaches_all_300_games_across_history_shelf_and_caps():
         page_limit=50,
         viewer_id=153001,
         session_id="t15300-viewer",
+        frozen_now=now,
     )
 
     # 2. Sports tab games-only backfill (`include_futures=false`, paged 200 at a time)
@@ -448,6 +464,7 @@ async def test_sports_tab_reaches_all_300_games_across_history_shelf_and_caps():
         page_limit=200,
         viewer_id=153001,
         session_id="t15300-viewer",
+        frozen_now=now,
     )
 
     lost_sports_mode = expected_ids - sports_mode_ids
@@ -475,10 +492,11 @@ async def test_sports_tab_reaches_all_300_games_across_history_shelf_and_caps():
 @pytest.mark.asyncio
 async def test_discover_still_suppresses_seen_and_dismissed_games_on_same_slate():
     """Opposite direction (gotcha 43): Discover still drops dismissed, non-live seen, hidden-sport, and unpriced games."""
-    events, seen_ids, dismissed_ids, _ = _build_300_game_slate()
+    now = datetime.now(timezone.utc)
+    events, seen_ids, dismissed_ids, _ = _build_300_game_slate(now)
     ncaab_ids = {e.id for e in events if e.sport_id == 2}
     db = _mock_db_backed_by_sqlite(events)
-    futures_shelf = _make_futures_shelf(30)
+    futures_shelf = _make_futures_shelf(30, now=now)
     ctx = _viewer_ctx(seen_ids, dismissed_ids)
 
     discover_payload = await _fetch_feed_page(
@@ -488,6 +506,7 @@ async def test_discover_still_suppresses_seen_and_dismissed_games_on_same_slate(
         {"limit": 200},
         viewer_id=153001,
         session_id="t15300-viewer-discover",
+        frozen_now=now,
     )
     discover_event_ids = {
         int(item["data"]["id"])
