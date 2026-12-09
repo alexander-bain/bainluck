@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from app.routes import futures
@@ -74,6 +74,7 @@ async def test_cold_page_does_not_add_a_query_per_market(page_size):
 
     assert len(page["items"]) == page_size
     assert len(db.statements) == 2  # The page statement and one venue snapshot read.
+    assert "futures_odds_snapshots" not in db.statements[0]
     assert "futures_odds_snapshots" in db.statements[1]
     for item in page["items"]:
         assert [(row["name"], row["probability"]) for row in item["top_outcomes"]] == [
@@ -81,6 +82,36 @@ async def test_cold_page_does_not_add_a_query_per_market(page_size):
             ("North Harbor", None),
         ]
 
+
+
+@pytest.mark.asyncio
+async def test_default_page_cancels_a_snapshot_read_at_the_screen_deadline(monkeypatch):
+    market = _market_with_a_midpoint_to_check(1)
+    db = _QueryCountingBrowseDB([market])
+    execute = db.execute
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def stall_snapshot(statement, *args, **kwargs):
+        if "futures_odds_snapshots" not in str(statement):
+            return await execute(statement, *args, **kwargs)
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(db, "execute", stall_snapshot)
+    monkeypatch.setattr(futures, "_BROWSE_PRICE_SCREEN_TIMEOUT_SECONDS", 0.0)
+
+    with pytest.raises(HTTPException) as error:
+        await asyncio.wait_for(
+            futures.browse_futures(None, None, None, 30, 0, db),
+            timeout=2,
+        )
+
+    assert error.value.status_code == 504
+    assert started.is_set()
+    assert stopped.is_set()
 
 
 def _page(*, first_probability=0.30, closes=None, trade_at=None):
