@@ -6082,7 +6082,7 @@
             "emoji": "📚",
             "prompt": "East of Eden wins best limited TV series outright at the 84th Golden Globes",
             "short": "A John Steinbeck story wins on TV",
-            "context": "John Steinbeck wrote the book. This award is for the TV series, and the acting awards have their own lists.",
+            "context": "John Steinbeck wrote the novel. This award is for the TV series, and the acting awards have their own lists.",
             "extras": [
               "🌾",
               "📺"
@@ -8003,7 +8003,7 @@
             "emoji": "📖",
             "prompt": "Florence Pugh wins best actress in a limited TV series outright at the 84th Golden Globes",
             "short": "A TV Globe for Florence Pugh",
-            "context": "She plays Cathy Ames in East of Eden. John Steinbeck wrote the book.",
+            "context": "She plays Cathy Ames in East of Eden. John Steinbeck wrote the novel.",
             "extras": [
               "📺",
               "🌾"
