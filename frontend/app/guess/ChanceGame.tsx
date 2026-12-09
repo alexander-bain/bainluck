@@ -1063,13 +1063,18 @@ function SendTodaysGame({
   testId: string;
   onShared: (method: "native_share" | "copy") => void;
 }) {
+  const carriesAnswers = /#g=/.test(shareUrl) || /[?&]group=/.test(shareUrl);
   return (
     <details
       className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
       data-testid={testId}
     >
       <summary className="min-h-[28px] cursor-pointer font-bold">Send today&apos;s game</summary>
-      <p className="mt-1 text-text-secondary">They play the same cards and see your answers if you have played any so far.</p>
+      <p className="mt-1 text-text-secondary">
+        {carriesAnswers
+          ? "They play the same cards and see your answers if you have played any so far."
+          : "They play the same cards."}
+      </p>
       <SharePanel message={message} shareUrl={shareUrl} shareText={shareText} canShare={canShare} testId={`${testId}-panel`} onShared={onShared} />
     </details>
   );
@@ -3003,7 +3008,7 @@ export default function ChanceGame({
       params: {
         c: "invite",
         group: !isLegacyPack && groupCode ? groupCode : undefined,
-        day: !isLegacyPack && groupCode ? pack.id : undefined,
+        day: !isLegacyPack ? pack.id : undefined,
         n: shareSenderName,
         s: shareSenderScorePlayer ? String(totalPoints(pack, shareSenderScorePlayer)) : undefined,
       },
@@ -4256,7 +4261,9 @@ export default function ChanceGame({
               );
             })}
           </div>
-          <p className="mt-2 text-sm text-text-secondary">Your pick travels with the link you send.</p>
+          {Boolean(hashPart) && !(!isLegacyPack && groupCode && game.phase === "results") && (
+            <p className="mt-2 text-sm text-text-secondary">Your pick travels with the link you send.</p>
+          )}
         </section>
 
         {checkInState.status !== "skipped" && (
