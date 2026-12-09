@@ -50,6 +50,10 @@ def normalize_edition_day(day_pt: date | str) -> str | None:
     return None
 
 
+class PublicEditionUnavailableError(RuntimeError):
+    """Raised when durable edition storage cannot be read (distinct from absent)."""
+
+
 def public_edition_identity(day_pt: date | str) -> str:
     """Canonical ``durable_state_snapshots.identity`` for one send day's public edition."""
     day_str = normalize_edition_day(day_pt)
@@ -63,6 +67,7 @@ async def read_public_reminder_edition(
     day_pt: date | str,
     *,
     now: datetime | None = None,
+    raise_on_unavailable: bool = False,
 ) -> dict[str, Any] | None:
     """Read the saved public reminder edition for ``day_pt``, or ``None``."""
     day_str = normalize_edition_day(day_pt)
@@ -76,6 +81,8 @@ async def read_public_reminder_edition(
         max_age_s=PUBLIC_EDITION_MAX_AGE_S,
         now=now,
     )
+    if read.unavailable and raise_on_unavailable:
+        raise PublicEditionUnavailableError(read.error_class or "durable_read_unavailable")
     if not read.ok or read.envelope is None:
         return None
     payload = read.envelope.payload

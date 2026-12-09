@@ -668,20 +668,30 @@ class TestStoreImmutabilityAndPublicRoute:
         assert re_read is not None
         assert re_read["slots"][0]["dated_answer"] == first_answer
 
-    def test_public_route_validates_day_slot_and_route(self, monkeypatch):
+    def test_public_route_validates_day_slot_route_and_db_outage(self, monkeypatch):
+        from sqlalchemy.exc import OperationalError
+
+        from app.utils.durable_state import failed_read
+
         sample_ed = build_public_reminder_edition(
             _feed(_valid_fallback_a(101), _valid_fallback_b(102)),
             now=NOW_UTC,
         )
 
-        async def fake_read(db, day_pt, *, now=None):
+        async def fake_read(db, day_pt, *, now=None, raise_on_unavailable=False):
             return sample_ed if day_pt == DAY_PT else None
 
         monkeypatch.setattr(edition_store, "read_public_reminder_edition", fake_read)
 
         app = FastAPI()
         app.include_router(guess_routes.router)
-        app.dependency_overrides[get_db] = lambda: object()
+        rolled_back: list[bool] = []
+
+        class StubDB:
+            async def rollback(self):
+                rolled_back.append(True)
+
+        app.dependency_overrides[get_db] = lambda: StubDB()
         client = TestClient(app)
 
         ok = client.get(f"/api/guess/reminder-edition/{DAY_PT}")
@@ -701,3 +711,25 @@ class TestStoreImmutabilityAndPublicRoute:
         assert client.get(f"/api/guess/reminder-edition/{DAY_PT}", params={"slot": "of1", "path": "/futures/999"}).status_code == 404
         assert client.get("/api/guess/reminder-edition/2024-06-16").status_code == 404
         assert client.get("/api/guess/reminder-edition/not-a-date").status_code == 404
+
+        # Direct OperationalError -> 503 no-store (never masquerades as 404)
+        async def failing_read(db, day_pt, *, now=None, raise_on_unavailable=False):
+            raise OperationalError("stmt", {}, Exception("db down"))
+
+        monkeypatch.setattr(edition_store, "read_public_reminder_edition", failing_read)
+        outage_resp = client.get(f"/api/guess/reminder-edition/{DAY_PT}")
+        assert outage_resp.status_code == 503
+        assert outage_resp.headers.get("cache-control") == "no-store"
+        assert len(rolled_back) == 1
+
+        # Durable read_snapshot unavailable classification -> 503 no-store too
+        monkeypatch.undo()
+
+        async def unavailable_snapshot(db, identity, *, expected_version=None, max_age_s=0, now=None):
+            return failed_read("durable", RuntimeError("conn lost"))
+
+        monkeypatch.setattr(edition_store, "read_snapshot", unavailable_snapshot)
+        outage_resp_2 = client.get(f"/api/guess/reminder-edition/{DAY_PT}")
+        assert outage_resp_2.status_code == 503
+        assert outage_resp_2.headers.get("cache-control") == "no-store"
+        assert len(rolled_back) == 2

@@ -2209,6 +2209,7 @@ async def get_guess_reminder_edition(
 ):
     """Serve the saved read-only public reminder edition for one Pacific day (#15245 Child D)."""
     from app.services.oddly_fun_public_edition_store import (
+        PublicEditionUnavailableError,
         normalize_edition_day,
         read_public_reminder_edition,
         resolve_public_reminder_slot,
@@ -2219,13 +2220,19 @@ async def get_guess_reminder_edition(
         raise HTTPException(status_code=404, detail="Reminder edition not found")
 
     try:
-        edition = await read_public_reminder_edition(db, day_str)
-    except (OperationalError, ProgrammingError) as exc:
+        edition = await read_public_reminder_edition(
+            db, day_str, raise_on_unavailable=True
+        )
+    except (OperationalError, ProgrammingError, PublicEditionUnavailableError) as exc:
         rollback_fn = getattr(db, "rollback", None)
         if callable(rollback_fn):
             await rollback_fn()
         logger.warning("GET /api/guess/reminder-edition database failure: %s", type(exc).__name__)
-        raise HTTPException(status_code=404, detail="Reminder edition not found")
+        raise HTTPException(
+            status_code=503,
+            detail="Reminder edition temporarily unavailable",
+            headers={"Cache-Control": "no-store"},
+        )
 
     if edition is None:
         raise HTTPException(status_code=404, detail="Reminder edition not found")
