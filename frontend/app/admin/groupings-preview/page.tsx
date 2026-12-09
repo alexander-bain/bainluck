@@ -20,6 +20,8 @@ import {
 import {
   describeProposalChangesSinceVerdict,
   extractProposedGroupingsFromFeed,
+  shouldReaskKeptProposal,
+  sortProposalsNewestFirst,
   type ExtractedProposedGrouping,
   type MachineryProposalVerdict,
 } from "@/lib/machineryProposals";
@@ -101,7 +103,7 @@ function buildClientErrorEntry(
 function GroupingsPreviewBody() {
   const { secret, clearSecret } = useAdminAuth();
   const [tab, setTab] = useState<"proposals" | "diversity">("proposals");
-  const [filterMode, setFilterMode] = useState<"all" | "unanswered">("all");
+  const [filterMode, setFilterMode] = useState<"all" | "unanswered">("unanswered");
   const [viewport, setViewport] = useState<"390" | "1280">("390");
 
   const [proposals, setProposals] = useState<ExtractedProposedGrouping[]>([]);
@@ -213,19 +215,17 @@ function GroupingsPreviewBody() {
   const answeredCount = useMemo(
     () =>
       proposals.filter(
-        (p) => Boolean(verdicts[p.grouping_id]) && !changeByGrouping[p.grouping_id]?.changed
+        (p) => Boolean(verdicts[p.grouping_id]) && !shouldReaskKeptProposal(p, verdicts[p.grouping_id])
       ).length,
-    [proposals, verdicts, changeByGrouping]
+    [proposals, verdicts]
   );
-  const visibleProposals = useMemo(
-    () =>
+  const visibleProposals = useMemo(() => {
+    const filtered =
       filterMode === "unanswered"
-        ? proposals.filter(
-            (p) => !verdicts[p.grouping_id] || Boolean(changeByGrouping[p.grouping_id]?.changed)
-          )
-        : proposals,
-    [filterMode, proposals, verdicts, changeByGrouping]
-  );
+        ? proposals.filter((p) => shouldReaskKeptProposal(p, verdicts[p.grouping_id]))
+        : proposals;
+    return sortProposalsNewestFirst(filtered, verdicts);
+  }, [filterMode, proposals, verdicts]);
 
   function handleVerdictSaved(saved: MachineryProposalVerdict) {
     setVerdicts((prev) => {
@@ -419,7 +419,7 @@ function GroupingsPreviewBody() {
                   const paired = proposal.contract.paired_metric_set;
                   const saved = verdicts[proposal.grouping_id];
                   const change = changeByGrouping[proposal.grouping_id];
-                  const needsReanswer = Boolean(saved && change?.changed);
+                  const needsReanswer = Boolean(saved && shouldReaskKeptProposal(proposal, saved));
                   const activeVerdict = saved && !needsReanswer ? saved : null;
                   return (
                     <section

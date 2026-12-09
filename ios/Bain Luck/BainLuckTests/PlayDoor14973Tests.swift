@@ -15,6 +15,12 @@ import UIKit
 /// - `390pt` default + `.accessibility5` renders across all three states.
 @MainActor
 final class PlayDoor14973Tests: XCTestCase {
+    #if canImport(UIKit)
+    override class func setUp() {
+        super.setUp()
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+    }
+    #endif
 
     #if os(iOS)
     override func setUp() async throws {
@@ -616,6 +622,24 @@ final class PlayDoor14973Tests: XCTestCase {
                 host.view.setNeedsLayout()
                 host.view.layoutIfNeeded()
                 RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+            if let outDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_229_DIR"],
+               !outDir.isEmpty {
+                let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+                try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                let fmt = UIGraphicsImageRendererFormat()
+                fmt.scale = 2.0
+                fmt.opaque = true
+                let image = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { ctx in
+                    if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                        host.view.layer.render(in: ctx.cgContext)
+                    }
+                    UIColor.systemGray4.setFill()
+                    ctx.fill(CGRect(x: 0, y: height - botInset, width: width, height: botInset))
+                }
+                try XCTUnwrap(image.pngData()).write(
+                    to: dirURL.appendingPathComponent("play-door-229-se-375x667-0ex.png")
+                )
             }
             let frames = Self.findAccessibilityFrames(identifier: "playDoor14973.playToday", in: host, window: window)
             XCTAssertEqual(frames.count, 1)

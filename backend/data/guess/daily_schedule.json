@@ -4544,7 +4544,7 @@
             "emoji": "🌡️",
             "prompt": "Which is more likely?",
             "short": "2026 goes down as the hottest year on record, or Myspace relaunches before the year is out",
-            "context": "November was the hottest month ever measured. Myspace’s owners said in August that they want to bring it back.",
+            "context": "November was further above normal than any month ever measured. Myspace’s owners said in August that they want to bring it back.",
             "options": [
               {
                 "market_id": 109358,

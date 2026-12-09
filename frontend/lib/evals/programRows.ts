@@ -419,6 +419,12 @@ export interface FunnelDoorSummary {
   }[];
 }
 
+export interface FunnelCampaignSummary {
+  campaign: string;
+  totals: Record<string, number>;
+  by_door?: Record<string, Record<string, number>>;
+}
+
 export interface FunnelSummaryInput {
   window_days: number;
   start_day: string;
@@ -427,6 +433,7 @@ export interface FunnelSummaryInput {
   error?: string | null;
   steps: string[];
   doors: FunnelDoorSummary[];
+  campaigns?: FunnelCampaignSummary[];
 }
 
 export interface BuildAdminEvalsInput {

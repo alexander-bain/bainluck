@@ -418,17 +418,18 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
       await flushUi(6);
     };
 
-    // Case 1: Pure Luck above a player (Pure Luck 54 rank 1, player 30 rank 1)
+    // Case 1: Pure Luck above players (Pure Luck 54 rank 1, Cedar Wren 30 rank 1, Maple Finch 20 rank 2)
     await mountWithBoard({
       day: todayId,
       edition_code: "p145",
       steps: packWithSliders.steps.map((s) => ({ name: s.name })),
-      total_count: 1,
+      total_count: 2,
       page: 1,
       page_size: 20,
       total_pages: 1,
       entries: [
         { entry_id: 202, rank: 1, nickname: "Cedar Wren", points: 30, step_points: [10, 10, 10], step_labels: ["1/5", "1/5", "10"], total_time_seconds: 22 },
+        { entry_id: 205, rank: 2, nickname: "Maple Finch", points: 20, step_points: [10, 5, 5], step_labels: ["1/5", "0/5", "5"], total_time_seconds: 28 },
       ],
       me: null,
       pure_luck: {
@@ -442,15 +443,17 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
       },
     });
 
-    expect(host.querySelector('[data-testid="public-board-count"]')?.textContent).toBe("1 game");
+    expect(host.querySelector('[data-testid="public-board-count"]')?.textContent).toBe("2 games");
     const aboveRows = Array.from(host.querySelectorAll('[data-testid="public-board-table"] tbody tr'));
-    expect(aboveRows).toHaveLength(2);
+    expect(aboveRows).toHaveLength(3);
     expect(aboveRows[0].textContent).toContain("Pure Luck");
     expect(aboveRows[0].textContent).toContain("Random");
     expect(aboveRows[0].textContent).not.toContain("House");
     expect(aboveRows[0].querySelector("td")?.textContent).toBe("");
     expect(aboveRows[1].textContent).toContain("Cedar Wren");
     expect(aboveRows[1].querySelector("td")?.textContent).toBe("1");
+    expect(aboveRows[2].textContent).toContain("Maple Finch");
+    expect(aboveRows[2].querySelector("td")?.textContent).toBe("2");
 
     // Case 2: Pure Luck below a player (Harbor Gull 180 rank 1, Pure Luck 95 rank 2, Cedar Wren 40 rank 3)
     await mountWithBoard({

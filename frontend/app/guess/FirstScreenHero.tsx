@@ -22,6 +22,33 @@ interface FirstScreenHeroProps {
 }
 
 /**
+ * Call 247 (#15230): draw a solid danger-color line at least 3pt tall (scaling with
+ * text size) across ordinary-ink words, wrapping cleanly across lines at 200% text.
+ */
+function CrossedOutWords({ text }: { text: string }) {
+  const words = text.split(" ");
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="identity-word"
+      className="inline-flex flex-wrap text-lg font-medium text-text-primary"
+    >
+      {words.map((word, idx) => (
+        <span key={`${word}-${idx}`} className="relative inline-block whitespace-pre">
+          {word}
+          {idx < words.length - 1 ? " " : ""}
+          <span
+            aria-hidden="true"
+            data-testid="identity-strike-line"
+            className="pointer-events-none absolute inset-x-0 top-1/2 h-[max(3px,0.16em)] -translate-y-1/2 bg-accent-danger"
+          />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/**
  * Shared first-screen hero for `/guess/start` and `/guess` home (`709: D and B`).
  * Keeps one source of truth across both start surfaces using light-mode tokens only.
  */
@@ -41,62 +68,72 @@ export default function FirstScreenHero({
         className="mx-auto mt-3.5 inline-flex flex-col items-start gap-1.5 text-left"
         data-testid="first-screen-identity"
       >
-        <li className="flex items-center gap-2.5" data-testid="identity-row-not-gambling">
-          <svg
-            viewBox="0 0 16 16"
-            className="h-4 w-4 shrink-0 text-accent-danger"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            aria-hidden="true"
-          >
-            <path d="M4 4l8 8M12 4l-8 8" />
-          </svg>
+        <li className="flex items-start gap-2.5" data-testid="identity-row-not-gambling">
           <span
             aria-hidden="true"
-            className="text-lg font-medium text-text-primary line-through decoration-accent-danger decoration-2"
+            data-testid="identity-mark"
+            className="mt-[0.15em] inline-flex h-[1.15em] w-[1.15em] shrink-0 items-center justify-center rounded-full bg-accent-danger text-lg text-white"
           >
-            Gambling
+            <svg
+              viewBox="0 0 16 16"
+              className="h-[0.62em] w-[0.62em]"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
           </span>
+          <CrossedOutWords text="Gambling" />
           <span className="sr-only">Not gambling</span>
         </li>
 
-        <li className="flex items-center gap-2.5" data-testid="identity-row-not-market">
-          <svg
-            viewBox="0 0 16 16"
-            className="h-4 w-4 shrink-0 text-accent-danger"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            aria-hidden="true"
-          >
-            <path d="M4 4l8 8M12 4l-8 8" />
-          </svg>
+        <li className="flex items-start gap-2.5" data-testid="identity-row-not-market">
           <span
             aria-hidden="true"
-            className="text-lg font-medium text-text-primary line-through decoration-accent-danger decoration-2"
+            data-testid="identity-mark"
+            className="mt-[0.15em] inline-flex h-[1.15em] w-[1.15em] shrink-0 items-center justify-center rounded-full bg-accent-danger text-lg text-white"
           >
-            A prediction market
+            <svg
+              viewBox="0 0 16 16"
+              className="h-[0.62em] w-[0.62em]"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
           </span>
+          <CrossedOutWords text="A prediction market" />
           <span className="sr-only">Not a prediction market</span>
         </li>
 
-        <li className="flex items-center gap-2.5" data-testid="identity-row-guessing-game">
-          <svg
-            viewBox="0 0 16 16"
-            className="h-4 w-4 shrink-0 text-accent-brand"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+        <li className="flex items-start gap-2.5" data-testid="identity-row-guessing-game">
+          <span
             aria-hidden="true"
+            data-testid="identity-mark"
+            className="mt-[0.2em] inline-flex h-[1.15em] w-[1.15em] shrink-0 items-center justify-center rounded-full bg-accent-brand text-lg text-white"
           >
-            <path d="M3.5 8.5l3 3 6-7" />
-          </svg>
-          <span className="text-xl font-black text-text-primary">A free daily guessing game</span>
+            <svg
+              viewBox="0 0 16 16"
+              className="h-[0.65em] w-[0.65em]"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3.5 8.5l3 3 6-7" />
+            </svg>
+          </span>
+          <span data-testid="identity-word" className="text-xl font-black text-text-primary">
+            A free daily guessing game
+          </span>
         </li>
       </ul>
 

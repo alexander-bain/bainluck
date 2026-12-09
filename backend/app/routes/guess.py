@@ -62,6 +62,7 @@ from app.routes.admin_utils import (
     admin_account_identity,
 )
 from app.services.database import get_db, get_db_rw
+from app.utils.guess_bet_check import get_cached_bet_check_yes_pct
 from app.utils.guess_daily import (
     GROUP_LOCK_NS,
     MAX_DAILY_ENTRIES,
@@ -895,6 +896,7 @@ async def get_today_guess_pack(
         "is_today": edition.day_pt == current_pt,
         "edition_code": edition.edition_code,
         "frozen_at": edition.frozen_at.isoformat(),
+        "bet_check_yes_pct": await get_cached_bet_check_yes_pct(redis_cli=_get_async_rl_redis()),
         "pack": attach_follow_targets_to_pack(edition.pack_json, edition.source_snapshot),
     }
 

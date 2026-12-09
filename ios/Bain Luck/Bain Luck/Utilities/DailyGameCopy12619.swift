@@ -387,6 +387,7 @@ enum DailyGameCopy12619 {
     static let cardRatingReasonConfusing = "Confusing"
     static let cardRatingReasonNotInteresting = "Not interesting"
     static let cardRatingReasonThanks = "Thanks."
+    static let cardRatingNotSaved = "Not saved. Tap again."
 
     static func cardRatingReasonTitle(_ reason: DailyGameCardDownvoteReason15020) -> String {
         switch reason {

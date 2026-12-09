@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -100,6 +101,13 @@ def _fake_mach_base(now_ts: float) -> dict[str, Any]:
 
 
 def _fake_card(slug: str, idx: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    base = 1000 + idx * 10
+    obs_iso = datetime.now(timezone.utc).isoformat()
+    rows = [
+        {"label": f"Alpha {idx}", "probability": 0.55, "market_id": base},
+        {"label": f"Beta {idx}", "probability": 0.45, "market_id": base + 1},
+        {"label": f"Gamma {idx}", "probability": 0.35, "market_id": base + 2},
+    ]
     fi = {
         "type": "bundle",
         "score": 95.0 - idx,
@@ -111,8 +119,24 @@ def _fake_card(slug: str, idx: int) -> tuple[dict[str, Any], dict[str, Any]]:
             "kind": "roundup",
             "story_key": f"roundup:{slug}",
             "item_count": 3,
-            "member_ids": [1000 + idx],
-            "items": [],
+            "member_ids": [base, base + 1, base + 2],
+            "items": [
+                {
+                    "type": "futures",
+                    "data": {
+                        "id": mid,
+                        "name": f"{name} {idx}",
+                        "status": "open",
+                        "probability": prob,
+                        "price_observed_at": obs_iso,
+                    },
+                }
+                for mid, name, prob in (
+                    (base, "Alpha", 0.55),
+                    (base + 1, "Beta", 0.45),
+                    (base + 2, "Gamma", 0.35),
+                )
+            ],
             "collection_ref": {
                 "slug": slug,
                 "href": f"/collections/{slug}",
@@ -120,13 +144,23 @@ def _fake_card(slug: str, idx: int) -> tuple[dict[str, Any], dict[str, Any]]:
                 "revision": 1,
                 "collection_count": 3,
             },
-            "roundup": {"kicker": "TEST", "footer": "", "rows": []},
+            "roundup": {
+                "kicker": "TEST",
+                "footer": "",
+                "rows": rows,
+                "machinery_card": {
+                    "slug": slug,
+                    "stage": "public",
+                    "form_id": "contender_spotlight",
+                    "rows": rows,
+                },
+            },
         },
     }
     cp = {
         "slug": slug,
         "sections": [
-            {"members": [{"type": "market", "id": 1000 + idx, "card": {"id": 1000 + idx, "status": "open"}}]}
+            {"members": [{"type": "market", "id": base, "card": {"id": base, "status": "open"}}]}
         ],
     }
     return fi, cp
