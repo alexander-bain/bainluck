@@ -28,15 +28,15 @@ import { useSignInGateState } from "../SignInGate";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
 
 const PRIMARY =
-  "flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white transition-transform active:scale-95";
+  "flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white";
 const SIGN_IN_PRIMARY =
-  "min-h-[48px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95 disabled:opacity-60";
+  "min-h-[48px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white disabled:opacity-60";
 const SIGN_IN_QUIET =
-  "min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-5 text-base font-black text-text-primary transition-transform active:scale-95 disabled:opacity-60";
+  "min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-5 text-base font-black text-text-primary disabled:opacity-60";
 const CHIP =
   "shrink-0 rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary";
 const ROW =
-  "block rounded-3xl border-2 border-surface-border bg-surface-card p-4 transition-transform active:scale-95";
+  "block rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 
 interface Way {
   door: "rodeo" | "showdown" | "together";
