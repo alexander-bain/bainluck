@@ -3709,6 +3709,7 @@ async def _load_snapshot_from_db(
         withheld_price_outcome_ids_for_markets,
     )
     from app.services.paired_metric_register import fold_outcome_key, load_live_paired_metric_sets
+    from app.utils.aggregation import newest_source_reading_time
     from app.utils.hero_probability import resolve_hero
 
     sections_cfg = (definition.get("rule") or {}).get("sections") or ()
@@ -3815,6 +3816,7 @@ async def _load_snapshot_from_db(
                 ev_current_odds["draw_probability"] = dp
                 ev_current_odds["draw_rendered_percent"] = draw_pct
             computed_tags = _computed_event_tags(ev, sport_key_val)
+            hero_obs = newest_source_reading_time(ev)
             ev_dict: dict[str, Any] = {
                 "id": ev.id,
                 "sport": sport_key_val,
@@ -3829,6 +3831,7 @@ async def _load_snapshot_from_db(
                 "hero_probability_away": ap,
                 **({"hero_probability_draw": dp} if dp is not None else {}),
                 "hero_source": hero.source,
+                **({"hero_probability_observed_at": hero_obs.isoformat()} if hero_obs is not None else {}),
                 "has_sportsbook": _event_has_sportsbook(ev, hero_source=hero.source),
                 "current_odds": ev_current_odds,
                 "member_page_numbers": {

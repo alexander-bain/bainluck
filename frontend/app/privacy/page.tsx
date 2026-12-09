@@ -303,10 +303,6 @@ export default function PrivacyPage() {
             </li>
             <li>Your contacts, photos, calendar or health data.</li>
             <li>Payment details. There is nothing to buy.</li>
-            <li>
-              Advertising identifiers. We do not follow you into other apps or
-              sites.
-            </li>
           </ul>
           <p className="text-base text-text-primary leading-relaxed">
             We never sell or rent information about you.

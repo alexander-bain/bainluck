@@ -293,14 +293,36 @@ def _ordinary_deck(n: int = 35) -> list[dict[str, Any]]:
     ]
 
 
-def _make_members(seed: int, label: str) -> RoundupMembers:
+def _make_members(seed: int, label: str, *, slug: str | None = None) -> RoundupMembers:
+    rows = [
+        {"label": f"Alpha {seed}", "probability": 0.6, "market_id": seed},
+        {"label": f"Beta {seed}", "probability": 0.55, "market_id": seed + 1},
+        {"label": f"Gamma {seed}", "probability": 0.45, "market_id": seed + 2},
+    ]
+    machinery_card = (
+        {
+            "slug": slug,
+            "stage": "public",
+            "form_id": "contender_spotlight",
+            "title": f"{label} title",
+            "footer": f"{label} footer",
+            "rows": rows,
+        }
+        if slug is not None
+        else None
+    )
+    obs_iso = datetime.now(timezone.utc).isoformat()
     return RoundupMembers(
         members=[
-            {"id": seed, "name": f"{label} A", "top_outcome": "Yes", "probability": 0.6, "status": "open"},
-            {"id": seed + 1, "name": f"{label} B", "top_outcome": "No", "probability": 0.55, "status": "open"},
+            {"id": seed, "name": f"Alpha {seed}", "top_outcome": "Yes", "probability": 0.6, "status": "open", "price_observed_at": obs_iso},
+            {"id": seed + 1, "name": f"Beta {seed}", "top_outcome": "No", "probability": 0.55, "status": "open", "price_observed_at": obs_iso},
+            {"id": seed + 2, "name": f"Gamma {seed}", "top_outcome": "Yes", "probability": 0.45, "status": "open", "price_observed_at": obs_iso},
         ],
+        rows=rows,
         title=f"{label} title",
         footer=f"{label} footer",
+        machinery_card=machinery_card,
+        covered_market_ids=(seed, seed + 1, seed + 2),
     )
 
 
@@ -321,7 +343,7 @@ async def test_cold_restart_shows_five_or_none_never_partial_machinery(
             if hang_rest and idx >= 3:
                 await asyncio.sleep(0.25)
                 return None
-            return _make_members(81000 + idx * 10, f"Mach {idx}")
+            return _make_members(81000 + idx * 10, f"Mach {idx}", slug=slug)
 
         return RoundupProducer(
             slug=slug,

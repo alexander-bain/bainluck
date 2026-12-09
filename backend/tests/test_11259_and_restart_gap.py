@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -235,38 +236,61 @@ async def test_restart_hydrates_groupings_and_standing_roundups_via_single_mget(
         AsyncMock(return_value=fake_redis),
     )
 
-    def _members(label: str, mid: int) -> RoundupMembers:
+    def _members(label: str, mid: int, *, slug: str | None = None) -> RoundupMembers:
+        rows = [
+            {"label": f"Alpha {mid}", "value": 0.65, "rendered_percent": 65, "market_id": mid},
+            {"label": f"Beta {mid}", "value": 0.55, "rendered_percent": 55, "market_id": mid + 1},
+            {"label": f"Gamma {mid}", "value": 0.45, "rendered_percent": 45, "market_id": mid + 2},
+        ]
+        members = [
+            {
+                "type": "market",
+                "id": m,
+                "destination": {
+                    "kind": "market",
+                    "id": m,
+                    "web": f"/futures/{m}",
+                    "api": f"/api/futures/{m}",
+                },
+                "card": {
+                    "id": m,
+                    "name": f"{name} market",
+                    "status": "open",
+                    "probability": 0.65,
+                    "price_observed_at": datetime(2026, 11, 20, 11, 55, 0, tzinfo=timezone.utc).isoformat(),
+                    "top_outcomes": [
+                        {"id": m * 10, "name": "Yes", "probability": 0.65}
+                    ],
+                },
+            }
+            for m, name in zip((mid, mid + 1, mid + 2), ("Alpha", "Beta", "Gamma"))
+        ]
+        machinery_card = (
+            {
+                "slug": slug,
+                "stage": "public",
+                "form_id": "contender_spotlight",
+                "title": f"{label} title",
+                "footer": "Test footer",
+                "rows": rows,
+            }
+            if slug is not None
+            else None
+        )
         return RoundupMembers(
-            members=[
-                {
-                    "type": "market",
-                    "id": mid,
-                    "destination": {
-                        "kind": "market",
-                        "id": mid,
-                        "web": f"/futures/{mid}",
-                        "api": f"/api/futures/{mid}",
-                    },
-                    "card": {
-                        "id": mid,
-                        "name": f"{label} market",
-                        "status": "open",
-                        "top_outcomes": [
-                            {"id": mid * 10, "name": "Yes", "probability": 0.65}
-                        ],
-                    },
-                }
-            ],
-            rows=[{"label": label, "value": 0.65, "rendered_percent": 65}],
+            members=members,
+            rows=rows,
             footer="Test footer",
             title=f"{label} title",
+            machinery_card=machinery_card,
+            covered_market_ids=(mid, mid + 1, mid + 2),
         )
 
     db_calls = {"mach": 0, "standing": 0}
 
     async def _prod_mach(_db: Any) -> RoundupMembers:
         db_calls["mach"] += 1
-        return _members("Fed", 5001)
+        return _members("Fed", 5001, slug="machinery-fed-and-macro")
 
     async def _prod_standing(_db: Any) -> RoundupMembers:
         db_calls["standing"] += 1
@@ -300,6 +324,7 @@ async def test_restart_hydrates_groupings_and_standing_roundups_via_single_mget(
     )
 
     fake_session = MagicMock(spec=AsyncSession)
+    fake_session.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
     fake_session.rollback = AsyncMock()
     t0 = datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone.utc)
 

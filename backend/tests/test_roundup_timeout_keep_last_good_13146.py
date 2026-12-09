@@ -1027,15 +1027,28 @@ async def test_machinery_grouping_with_kept_last_good_copy_is_not_incomplete(
             if idx == 5 and fail_last:
                 await asyncio.sleep(0.25)
                 return None
+            rows = [
+                {"label": f"Alpha {idx}", "probability": 0.6, "market_id": 91000 + idx * 10 + 1},
+                {"label": f"Beta {idx}", "probability": 0.4, "market_id": 91000 + idx * 10 + 2},
+                {"label": f"Gamma {idx}", "probability": 0.3, "market_id": 91000 + idx * 10 + 3},
+            ]
             return RoundupMembers(
                 members=[
-                    {"id": 91000 + idx * 10 + 1, "name": f"M{idx} A", "top_outcome": "Yes", "probability": 0.6, "status": "open"},
-                    {"id": 91000 + idx * 10 + 2, "name": f"M{idx} B", "top_outcome": "No", "probability": 0.4, "status": "open"},
+                    {"id": 91000 + idx * 10 + 1, "name": f"Alpha {idx}", "top_outcome": "Yes", "probability": 0.6, "status": "open", "price_observed_at": t0.isoformat()},
+                    {"id": 91000 + idx * 10 + 2, "name": f"Beta {idx}", "top_outcome": "No", "probability": 0.4, "status": "open", "price_observed_at": t0.isoformat()},
+                    {"id": 91000 + idx * 10 + 3, "name": f"Gamma {idx}", "top_outcome": "Yes", "probability": 0.3, "status": "open", "price_observed_at": t0.isoformat()},
                 ],
+                rows=rows,
                 title=f"Grouping {idx}",
                 footer="",
+                covered_market_ids=(
+                    91000 + idx * 10 + 1,
+                    91000 + idx * 10 + 2,
+                    91000 + idx * 10 + 3,
+                ),
                 machinery_card={
                     "slug": slug,
+                    "stage": "public",
                     "form_id": "contender_spotlight",
                     "kicker": "TEST",
                     "title": f"Grouping {idx}",
@@ -1043,7 +1056,7 @@ async def test_machinery_grouping_with_kept_last_good_copy_is_not_incomplete(
                     "footer": "",
                     "destination_href": f"/collections/{slug}",
                     "section_count": 2,
-                    "rows": [],
+                    "rows": rows,
                 },
             )
 
