@@ -898,7 +898,7 @@ class PublicStoryReservation:
     event_ids: tuple[int, ...] = ()
     story_keys: tuple[str, ...] = ()
     subject_keys: tuple[str, ...] = ()
-    aliases: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = field(default_factory=tuple)
     reversed_claim_stems: tuple[str, ...] = ()
 
     @property
