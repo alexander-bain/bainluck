@@ -1185,12 +1185,20 @@ function PublicBoardPanel({
   const isSoloBoard = Boolean(readyBoard && readyBoard.total_count === 1 && readyBoard.entries.length === 1);
   const confirmHere = adminModeration?.confirmTarget?.board === "public" ? adminModeration.confirmTarget : null;
   const reportConfirmHere = boardReport?.confirmTarget?.board === "public" ? boardReport.confirmTarget : null;
-  const multiHere = herePlayerCount > 1 || myEntryIds.size > 1;
+  const effectivePrimaryId = primaryEntryId ?? readyBoard?.me?.entry_id ?? null;
+  const effectiveMyEntryIds = useMemo(() => {
+    const ids = new Set(myEntryIds);
+    if (typeof readyBoard?.me?.entry_id === "number" && readyBoard.me.entry_id > 0) {
+      ids.add(readyBoard.me.entry_id);
+    }
+    return ids;
+  }, [myEntryIds, readyBoard?.me?.entry_id]);
+  const multiHere = herePlayerCount > 1 || effectiveMyEntryIds.size > 1;
   const myRankedEntries = useMemo(() => {
     if (!readyBoard) return [];
     const seen = new Map<number, (typeof readyBoard.entries)[number]>();
     for (const entry of readyBoard.entries) {
-      if (myEntryIds.has(entry.entry_id)) {
+      if (effectiveMyEntryIds.has(entry.entry_id)) {
         seen.set(entry.entry_id, entry);
       }
     }
@@ -1198,7 +1206,7 @@ function PublicBoardPanel({
       seen.set(readyBoard.me.entry_id, readyBoard.me);
     }
     return Array.from(seen.values()).sort((a, b) => a.rank - b.rank || a.nickname.localeCompare(b.nickname));
-  }, [readyBoard, myEntryIds]);
+  }, [readyBoard, effectiveMyEntryIds]);
   const placeSummary = useMemo(() => {
     if (!readyBoard || isSoloBoard) return null;
     if (multiHere && myRankedEntries.length > 0) {
@@ -1370,8 +1378,8 @@ function PublicBoardPanel({
                   );
                 }
                 const entry = row.entry;
-                const isPrimary = primaryEntryId !== null && entry.entry_id === primaryEntryId;
-                const isMine = myEntryIds.has(entry.entry_id);
+                const isPrimary = effectivePrimaryId !== null && entry.entry_id === effectivePrimaryId;
+                const isMine = effectiveMyEntryIds.has(entry.entry_id);
                 return (
                   <tr
                     key={entry.entry_id}
@@ -2181,7 +2189,7 @@ export default function ChanceGame({
         s.entry.from === "here" ||
         (resolvedId !== null &&
           ((isMeUnnamed && boardEntryId === resolvedId) ||
-            game.here.some((p) => (savedEntryIds[p.name.trim().toLowerCase()] ?? p.entryId) === resolvedId)));
+            game.here.some((p) => (p.entryId ?? savedEntryIds[p.name.trim().toLowerCase()]) === resolvedId)));
       const isEarlier = s.entry.from === "link" || s.entry.from === "server";
       const isSender = Boolean(
         isEarlier &&
@@ -2602,6 +2610,10 @@ export default function ChanceGame({
                     you: finalId,
                     [finalNick.trim().toLowerCase()]: finalId,
                   }));
+                  setGame((g) => ({
+                    ...g,
+                    here: g.here.map((p, idx) => (idx === 0 && !p.entryId ? { ...p, entryId: finalId } : p)),
+                  }));
                 }
                 savedKeysRef.current.add("you");
                 savedOk = true;
@@ -2634,6 +2646,19 @@ export default function ChanceGame({
             });
             setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
             recordSavedEntryIds(resp.entries);
+            if (typeof resp.entry_id === "number" && resp.entry_id > 0) {
+              const savedEntryId = resp.entry_id;
+              const savedKey = player.name.trim().toLowerCase();
+              setSavedEntryIds((prev) =>
+                prev[savedKey] === savedEntryId ? prev : { ...prev, [savedKey]: savedEntryId },
+              );
+              setGame((g) => ({
+                ...g,
+                here: g.here.map((p) =>
+                  p.name.trim().toLowerCase() === savedKey ? { ...p, entryId: savedEntryId } : p,
+                ),
+              }));
+            }
             savedKeysRef.current.add(player.name.toLowerCase());
           } catch (err) {
             if (err instanceof GuessApiError && (err.status === 409 || err.reason === "nickname_refused")) {
@@ -2660,9 +2685,11 @@ export default function ChanceGame({
   );
 
   const primaryEntryId = useMemo(() => {
-    const first = game.here[0]?.name.trim().toLowerCase();
+    const firstEntry = game.here[0];
+    if (!firstEntry) return null;
+    const first = firstEntry.name.trim().toLowerCase();
     if (first === "you" && boardEntryId) return boardEntryId;
-    return first ? (savedEntryIds[first] ?? game.here[0]?.entryId ?? null) : null;
+    return firstEntry.entryId ?? savedEntryIds[first] ?? null;
   }, [game.here, savedEntryIds, boardEntryId]);
 
   const myEntryIds = useMemo(() => {
@@ -2672,7 +2699,7 @@ export default function ChanceGame({
       const id =
         key === "you" && boardEntryId
           ? boardEntryId
-          : (savedEntryIds[key] ?? p.entryId);
+          : (p.entryId ?? savedEntryIds[key]);
       if (typeof id === "number" && id > 0) ids.add(id);
     }
     return ids;

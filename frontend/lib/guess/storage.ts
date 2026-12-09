@@ -284,6 +284,8 @@ function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): Pl
   const good = Array.isArray(r.good) ? r.good : [];
   const times = Array.isArray(r.times) ? r.times : [];
   const fun = typeof r.fun === "number" && Number.isInteger(r.fun) && r.fun >= 1 && r.fun <= pack.steps.length ? r.fun : 0;
+  const entryId =
+    typeof r.entryId === "number" && Number.isInteger(r.entryId) && r.entryId > 0 ? r.entryId : undefined;
   return {
     name: r.name.slice(0, 16),
     guesses: pack.cards.map((card, i) => {
@@ -298,6 +300,7 @@ function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): Pl
     }),
     fun,
     from,
+    ...(entryId !== undefined ? { entryId } : {}),
   };
 }
 
