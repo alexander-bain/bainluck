@@ -114,28 +114,11 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
             && defaults.data(forKey: StorageKey.localAnswersData) != nil
     }
 
-    /// True once this device has finished or recorded playing at least one Daily game (`Call 214`).
+    /// True once this device has finished at least one Daily game (`Call 214`).
     func hasFinishedAnyGame() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if let history = defaults.stringArray(forKey: StorageKey.playedDaysHistoryPT),
-           history.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-            return true
-        }
-        if let localDay = defaults.string(forKey: StorageKey.localAnswersDayPT),
-           !localDay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           defaults.data(forKey: StorageKey.localAnswersData) != nil {
-            return true
-        }
-        if let playedToday = defaults.string(forKey: StorageKey.playedTodayDayPT),
-           !playedToday.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return true
-        }
-        if let firstDay = defaults.string(forKey: StorageKey.firstPlayedDayPT),
-           !firstDay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return true
-        }
-        return false
+        return defaults.data(forKey: StorageKey.localAnswersData) != nil
     }
 
     /// Stored first-played Pacific calendar day (`YYYY-MM-DD`), if any.

@@ -136,6 +136,23 @@ final class DailyGame12619Tests: XCTestCase {
         }
     }
 
+    func testPlayDoorNeedsFifteenAnswersEvenAfterEasyEarnsPlayedToday() throws {
+        let suite = "firstDailyDoor.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let day = DailyGameBadge625A.pacificDayString(for: date)
+        tracker.recordPlayedToday(dayPT: day)
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: day)
+        XCTAssertTrue(vm.isPlayedToday)
+        XCTAssertFalse(vm.hasCompletedTodayOnDevice(date: date))
+        XCTAssertFalse(vm.hasFinishedAnyGameOnDevice(date: date))
+        tracker.saveLocalCompletion(.init(dayPT: day, answers: Array(repeating: 0, count: 15), timedOutIndices: []))
+        XCTAssertTrue(vm.hasCompletedTodayOnDevice(date: date))
+        XCTAssertTrue(vm.hasFinishedAnyGameOnDevice(date: date))
+    }
+
     // MARK: - Condition 1 & 4: Feature-flag parsing, view isolation, old quiz preserved
 
     func testDailyGameSwitchFollowsBuildSettingAndIsolatesLegacyQuizViews() throws {
@@ -530,10 +547,9 @@ final class DailyGame12619Tests: XCTestCase {
     func testPureLuckNamingReplacesTheCoin647C() throws {
         XCTAssertEqual(DailyGameCopy12619.coinCompareTitle, "Pure Luck picked")
         XCTAssertEqual(DailyGameCopy12619.coinSamePick, "Pure Luck picked the same")
-        XCTAssertEqual(DailyGameCopy12619.coinComparisonHeading, "You vs Pure Luck (taps)")
         XCTAssertEqual(
-            DailyGameCopy12619.coinComparisonValue(playerTapsCorrect: 7, coinTapsCorrect: 5, tapCardCount: 10),
-            "You 7/10 · Pure Luck 5/10"
+            DailyGameCopy12619.cardByCardSummaryLine(playerBetter: 9, pureLuckBetter: 4, level: 2),
+            "Card by card: you did better on 9, Pure Luck on 4, level on 2."
         )
 
         let appRoot = repoRoot().appendingPathComponent("ios/Bain Luck/Bain Luck")
@@ -765,17 +781,15 @@ final class DailyGame12619Tests: XCTestCase {
             }
         }
 
-        let coin = try XCTUnwrap(vm.coinComparison)
-        XCTAssertEqual(coin.totalTaps, 10)
-        XCTAssertEqual(coin.playerCorrect, 4)
-        XCTAssertEqual(coin.coinCorrect, 3)
-        XCTAssertEqual(
-            DailyGameCopy12619.coinComparisonValue(
-                playerTapsCorrect: coin.playerCorrect,
-                coinTapsCorrect: coin.coinCorrect,
-                tapCardCount: coin.totalTaps
-            ),
-            "You 4/10 · Pure Luck 3/10"
+        let comparison = try XCTUnwrap(vm.coinComparison)
+        XCTAssertEqual(comparison.totalCards, 15)
+        XCTAssertEqual(comparison.playerBetter + comparison.coinBetter + comparison.level, 15)
+        XCTAssertTrue(
+            DailyGameCopy12619.cardByCardSummaryLine(
+                playerBetter: comparison.playerBetter,
+                pureLuckBetter: comparison.coinBetter,
+                level: comparison.level
+            ).hasPrefix("Card by card: you did better on ")
         )
     }
 }
