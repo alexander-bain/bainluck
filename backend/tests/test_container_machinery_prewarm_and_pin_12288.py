@@ -1037,6 +1037,21 @@ async def test_scoped_scan_parity_with_legacy_ilike_across_all_five_definitions_
                     aq.get("min_items", 1)
                 )
                 continue
+            if aq.get("awards_ceremony") and aq.get("awards_edition") is not None:
+                from app.utils.event_awards import awards_edition_provider_keys
+
+                assert len(
+                    awards_edition_provider_keys(
+                        str(aq["awards_ceremony"]),
+                        int(aq["awards_edition"]),
+                        role=(
+                            str(aq["awards_role"]).strip() or None
+                            if aq.get("awards_role")
+                            else None
+                        ),
+                    )
+                ) >= int(aq.get("min_items", 1))
+                continue
             legacy_standalone_ids = {
                 r[0] for r in fixture_rows if r[4] is None and _legacy_ilike_match(r[1], aq)
             }

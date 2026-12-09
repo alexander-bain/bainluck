@@ -1010,10 +1010,20 @@ def _valid_award_outcome_prob(outcome: Mapping[str, Any]) -> float | None:
     return p
 
 
+def _fold_award_outcome_key(text: str | None) -> str:
+    """Fold outcome labels across venues without importing ``paired_metric_register``."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", str(text))
+    ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    lowered = ascii_only.lower().replace("&", " and ")
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", lowered)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _priced_award_outcomes(
     market: Mapping[str, Any],
 ) -> list[tuple[str, str, Mapping[str, Any], float]]:
-    from app.services.paired_metric_register import fold_outcome_key
     from app.utils.outcome_display import is_field_outcome, is_placeholder_outcome_name
 
     if "top_outcomes" in market and isinstance(market["top_outcomes"], (list, tuple)):
@@ -1031,7 +1041,7 @@ def _priced_award_outcomes(
         p = _valid_award_outcome_prob(o)
         if p is None:
             continue
-        fk = fold_outcome_key(name)
+        fk = _fold_award_outcome_key(name)
         if not fk or fk in seen:
             continue
         seen.add(fk)
@@ -1070,7 +1080,6 @@ def blend_awards_edition_markets(
     if not markets:
         return None
 
-    from app.services.paired_metric_register import fold_outcome_key
     from app.utils.futures_source_mark import verified_futures_source_mark
     from app.utils.futures_source_merge import blend_with_verdict
 
@@ -1228,7 +1237,7 @@ def blend_awards_edition_markets(
         return None
 
     blended_outcomes.sort(
-        key=lambda o: (-float(o["probability"]), fold_outcome_key(str(o.get("name") or "")))
+        key=lambda o: (-float(o["probability"]), _fold_award_outcome_key(str(o.get("name") or "")))
     )
 
     vols = [
