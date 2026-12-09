@@ -40,6 +40,15 @@ PUBLIC_EDITION_IDENTITY_PREFIX = "oddly_fun_reminder_edition:"
 # Keep saved public answers readable long after funnel counting closes (~10y).
 PUBLIC_EDITION_MAX_AGE_S = 3650 * 86400
 
+FIXED_MARKET_TAILS = (
+    "The top answer was…",
+    "The top two answers were…",
+    "The more likely answer was…",
+    "The chance was…",
+    "The chance beside No was…",
+    "The top answers were…",
+)
+
 VALID_STORY_SLOTS = ("of1", "of2", "of3")
 DEFAULT_TARGET_SLOTS = 2
 MIN_TARGET_SLOTS = 2
@@ -88,6 +97,64 @@ _BANNED_BAIT_RE = re.compile(
     re.IGNORECASE,
 )
 _BANNED_JUST_RE = re.compile(r"\bjust\s+(?:settled|won|finished|closed)\b", re.IGNORECASE)
+
+# Call 261: Daily reminder emails leave out the same subjects the Daily's writer
+# leaves out (wars/ceasefires/attacks, elections/officeholders, criminal
+# charges/trials, deaths/illness/disasters).
+_EXCLUDED_WAR_RE = re.compile(
+    r"(?:"
+    r"(?<!star\s)(?<!tug\s)(?<!tug\sof\s)\b(?:war|wars|warfare)\b|"
+    r"\b(?:ceasefire|cease-fire|airstrikes?|air\s+strikes?|missile\s+strikes?|"
+    r"military\s+(?:action|strikes?|operations?|offensive)|armed\s+conflict|"
+    r"invasion|invad(?:e|es|ed|ing)|bombing|bombardment|deploy\s+troops|"
+    r"ground\s+offensive|peace\s+(?:deal|treaty)|middle\s+east)\b|"
+    r"\b(?:military|drone|missile|cyber|nuclear|armed|terror|terrorist)\s+attacks?\b|"
+    r"\battacks?\s+(?:on|against)\b|"
+    r"\bstrikes?\s+(?:on|against)\s+(?:iran|israel|ukraine|russia|gaza|taiwan|china|lebanon|syria|yemen)\b"
+    r")",
+    re.IGNORECASE,
+)
+_EXCLUDED_ELECTION_OFFICE_RE = re.compile(
+    r"(?:"
+    r"\b(?:elections?|primaries|caucus(?:es)?|referendum|ballot|runoff|midterms?|electoral\s+(?:college|votes?))\b|"
+    r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
+    r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
+    r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
+    r"\b(?:prime\s+minister|chancellor|governor|(?<!ottawa\s)senators?|congress(?:man|woman|ional)|parliament|mayor)\b|"
+    r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
+    r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
+    r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
+    r"\b(?:us|u\.s\.)?\s*presidency\b|"
+    r"\b(?:white\s+house|house\s+of\s+representatives|cabinet|supreme\s+court)\b|"
+    r"\bcontrol\s+(?:of\s+)?(?:the\s+)?(?:house|senate|congress|parliament)\b|"
+    r"\b(?:impeach(?:ed|ment)?|leave\s+office|step\s+down\s+as|resign(?:s|ation)?\s+as|"
+    r"out\s+(?:as|before)\s+(?:president|prime\s+minister|chancellor|leader))\b|"
+    r"\b(?:trump|biden|jd\s+vance|kamala\s+harris|gavin\s+newsom|ron\s+desantis|"
+    r"xi\s+jinping|vladimir\s+putin|volodymyr\s+zelenskyy?|benjamin\s+netanyahu|"
+    r"emmanuel\s+macron|keir\s+starmer|narendra\s+modi|mark\s+carney|"
+    r"claudia\s+sheinbaum|javier\s+milei|lula\s+da\s+silva|kim\s+jong\s+un|ali\s+khamenei)\b"
+    r")",
+    re.IGNORECASE,
+)
+_EXCLUDED_CRIMINAL_RE = re.compile(
+    r"\b(?:indict(?:ed|ment|ments)?|convict(?:ed|ion|ions)?|sentenc(?:ed|ing)|"
+    r"prison|jail|guilty\s+verdict|criminal\s+(?:charges?|trial|case)|charged\s+with|"
+    r"arrest(?:ed)?\s+for|extradit(?:ed|ion)|felony|murder|homicide|manslaughter|"
+    r"fraud\s+trial|on\s+trial|plead(?:s|ed)?\s+guilty|acquitt(?:ed|al)|pardon(?:ed|s)?)\b",
+    re.IGNORECASE,
+)
+_EXCLUDED_DEATH_ILLNESS_DISASTER_RE = re.compile(
+    r"(?:"
+    r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat(?:e|ed|es|ion)|"
+    r"suicide|overdose|cancer|hospitaliz(?:ed|ation)|illness|disease\s+outbreak|"
+    r"epidemic|bird\s+flu|mpox|ebola|fatal(?:ity|ities))\b|"
+    r"\b(?:earthquake|earthquakes|wildfire|wildfires|pandemic|tsunami|famine|"
+    r"volcan(?:o|ic)\s+eruption|plane\s+crash|(?:natural|nuclear)\s+disaster)\b|"
+    r"\bhurricane\s+[a-z]+\b|"
+    r"(?<!carolina\s)(?<!miami\s)\bhurricanes?\b"
+    r")",
+    re.IGNORECASE,
+)
 
 _MON_ABBR = (
     "",
@@ -417,11 +484,73 @@ def _is_candidate_excluded(
     return None
 
 
-def _clean_claim_from_name(name: str) -> str:
-    text = " ".join(name.split()).strip().rstrip("?").strip()
-    if text.lower().startswith("will "):
-        text = text[5:].strip()
-    return text
+def _join_name_and_tail(raw_name: str, tail: str) -> str:
+    """Keep a market or list name verbatim and append a fixed sentence tail."""
+    cleaned = " ".join(str(raw_name or "").split()).strip()
+    if not cleaned:
+        return tail
+    if cleaned[-1] in ".?!":
+        return f"{cleaned} {tail}"
+    return f"{cleaned}. {tail}"
+
+
+def check_disallowed_email_subject(d: Mapping[str, Any]) -> str | None:
+    """Call 261: reject Discover cards on subjects the Daily's writer leaves out."""
+    cat_tokens: list[str] = []
+    for cat_key in ("llm_sport_category", "category", "sport_key", "topic", "section", "slug"):
+        val = d.get(cat_key)
+        if isinstance(val, str) and val.strip():
+            cat_tokens.append(val.strip().lower())
+    cat_blob = " ".join(cat_tokens)
+    if any(tok in cat_blob for tok in ("politic", "geopolitic", "election", "war", "conflict")):
+        return "excluded_subject_politics_or_war"
+
+    text_parts: list[str] = []
+    for txt_key in ("name", "title", "away_team", "home_team"):
+        val = d.get(txt_key)
+        if isinstance(val, str) and val.strip():
+            text_parts.append(val.strip())
+    roundup = d.get("roundup")
+    if isinstance(roundup, Mapping):
+        for row in roundup.get("rows") or ():
+            if isinstance(row, Mapping):
+                lbl = row.get("label")
+                if isinstance(lbl, str) and lbl.strip():
+                    text_parts.append(lbl.strip())
+    for child in d.get("items") or ():
+        if isinstance(child, Mapping):
+            _, cd = _unwrap_feed_entry(child)
+            for txt_key in ("name", "title"):
+                val = cd.get(txt_key)
+                if isinstance(val, str) and val.strip():
+                    text_parts.append(val.strip())
+            c_cat = str(cd.get("llm_sport_category") or cd.get("category") or "").strip().lower()
+            if c_cat:
+                cat_blob = f"{cat_blob} {c_cat}".strip()
+                if any(tok in c_cat for tok in ("politic", "geopolitic", "election", "war", "conflict")):
+                    return "excluded_subject_politics_or_war"
+
+    combined = " ".join(text_parts)
+    if not combined:
+        return None
+    if _EXCLUDED_WAR_RE.search(combined):
+        return "excluded_subject_war"
+    if _EXCLUDED_ELECTION_OFFICE_RE.search(combined):
+        return "excluded_subject_election_or_office"
+    if _EXCLUDED_CRIMINAL_RE.search(combined):
+        return "excluded_subject_criminal"
+    if _EXCLUDED_DEATH_ILLNESS_DISASTER_RE.search(combined):
+        # Preserve Carolina Hurricanes / Miami Hurricanes sports cards.
+        if re.search(r"\bhurricanes?\b", combined, re.IGNORECASE) and not re.search(
+            r"\b(?:death|deaths|die|dies|died|pass(?:es|ed)?\s+away|assassinat|suicide|overdose|cancer|"
+            r"hospitaliz|illness|epidemic|earthquake|wildfire|pandemic|tsunami|famine|disaster)\b",
+            combined,
+            re.IGNORECASE,
+        ):
+            if any(tok in cat_blob for tok in ("nhl", "hockey", "ncaa", "college", "football", "basketball", "sports")):
+                return None
+        return "excluded_subject_death_illness_disaster"
+    return None
 
 
 def _outcome_display_percent(outcome: Mapping[str, Any], *, pair_percents: list[int | None] | None = None, idx: int = 0) -> int | None:
@@ -506,6 +635,10 @@ def _build_market_candidate(
     parent_card_id: Any,
     member_position: int | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
+    subj_reason = check_disallowed_email_subject(d)
+    if subj_reason:
+        return None, subj_reason
+
     card_id = d.get("id")
     if card_id is None:
         return None, "missing_card_id"
@@ -580,15 +713,21 @@ def _build_market_candidate(
         if not name1 or not name2:
             return None, "malformed_label"
 
+        raw_name = str(d.get("name") or "").strip()
         if pct1 == pct2:
             if not math.isclose(raw1, raw2, rel_tol=0.0, abs_tol=1e-9):
                 return None, "rounded_tie_not_sole_leader"
             landing_raw = d.get("landing_check") if isinstance(d.get("landing_check"), Mapping) else {}
             if landing_raw and landing_raw.get("both_tie_names_visible") is False:
                 return None, "tie_not_visible_first_glance"
-            actors = str(email_slots.get("actors") or "entries").strip()
-            scope = str(email_slots.get("scope") or f"for {_clean_claim_from_name(str(d.get('name') or ''))}").strip()
-            half_sentence = f"The two {actors} tied at the top {scope} were…"
+            if email_slots.get("actors") and email_slots.get("scope"):
+                actors = str(email_slots["actors"]).strip()
+                scope = str(email_slots["scope"]).strip()
+                half_sentence = f"The two {actors} tied at the top {scope} were…"
+            else:
+                if not raw_name:
+                    return None, "malformed_label"
+                half_sentence = _join_name_and_tail(raw_name, "The top two answers were…")
             template = "tie"
             dated_answer = f"{name1} and {name2} ({pct1}% each)."
             first_on_landing = f"{name1}, {pct1}% / {name2}, {pct2}%."
@@ -598,15 +737,20 @@ def _build_market_candidate(
                 {"id": second_o.get("id"), "label": name2, "percent": pct2},
             ]
         else:
-            if requested_template == "first":
-                scope = str(email_slots.get("scope") or f"for {_clean_claim_from_name(str(d.get('name') or ''))}").strip()
+            if requested_template == "first" and email_slots.get("scope"):
+                scope = str(email_slots["scope"]).strip()
                 half_sentence = f"First on the list {scope} was…"
                 template = "first"
-            else:
-                actor = str(email_slots.get("actor") or "contender").strip()
-                goal = str(email_slots.get("goal") or f"for {_clean_claim_from_name(str(d.get('name') or ''))}").strip()
+            elif email_slots.get("actor") and email_slots.get("goal"):
+                actor = str(email_slots["actor"]).strip()
+                goal = str(email_slots["goal"]).strip()
                 half_sentence = f"The {actor} with the best chance {goal} was…"
                 template = "rank"
+            else:
+                if not raw_name:
+                    return None, "malformed_label"
+                half_sentence = _join_name_and_tail(raw_name, "The top answer was…")
+                template = "first" if requested_template == "first" else "rank"
             dated_answer = f"{name1}."
             first_on_landing = f"{name1}, {pct1}%."
             visible_label = name1
@@ -665,9 +809,13 @@ def _build_market_candidate(
             return None, obs_err
         assert obs_dt is not None
 
-        claim = str(email_slots.get("claim") or _clean_claim_from_name(raw_name)).strip()
+        authored_claim = str(email_slots.get("claim") or "").strip()
         if requested_template == "shown_no":
-            half_sentence = f"For {claim}, the chance beside No was…"
+            half_sentence = (
+                f"For {authored_claim}, the chance beside No was…"
+                if authored_claim
+                else _join_name_and_tail(raw_name, "The chance beside No was…")
+            )
             dated_answer = f"No, {no_pct}%."
             first_on_landing = f"No, {no_pct}%."
             visible_label = "No"
@@ -680,7 +828,11 @@ def _build_market_candidate(
             winning_o = yes_o if yes_pct > no_pct else no_o
             winning_label = "Yes" if yes_pct > no_pct else "No"
             winning_pct = max(yes_pct, no_pct)
-            half_sentence = f"For {claim}, the more likely answer was…"
+            half_sentence = (
+                f"For {authored_claim}, the more likely answer was…"
+                if authored_claim
+                else _join_name_and_tail(raw_name, "The more likely answer was…")
+            )
             dated_answer = f"{winning_label}."
             first_on_landing = f"{winning_label}, {winning_pct}%."
             visible_label = winning_label
@@ -688,7 +840,11 @@ def _build_market_candidate(
             target_o = winning_o
             target_pct = winning_pct
         else:
-            half_sentence = f"The chance of {claim} was…"
+            if authored_claim:
+                c_phrase = authored_claim if authored_claim.lower().startswith(("of ", "that ")) else f"of {authored_claim}"
+                half_sentence = f"The chance {c_phrase} was…"
+            else:
+                half_sentence = _join_name_and_tail(raw_name, "The chance was…")
             dated_answer = f"Yes, {yes_pct}%."
             first_on_landing = f"Yes, {yes_pct}%."
             visible_label = "Yes"
@@ -715,10 +871,12 @@ def _build_market_candidate(
         label = str(target_o.get("name") or "").strip()
         if not label:
             return None, "malformed_label"
-        claim = str(email_slots.get("claim") or f"of {_clean_claim_from_name(raw_name)}").strip()
-        if not claim.lower().startswith(("of ", "that ")):
-            claim = f"of {claim}"
-        half_sentence = f"The chance {claim} was…"
+        authored_claim = str(email_slots.get("claim") or "").strip()
+        if authored_claim:
+            c_phrase = authored_claim if authored_claim.lower().startswith(("of ", "that ")) else f"of {authored_claim}"
+            half_sentence = f"The chance {c_phrase} was…"
+        else:
+            half_sentence = _join_name_and_tail(raw_name, "The chance was…")
         dated_answer = f"{label}, {target_pct}%."
         first_on_landing = dated_answer
         visible_label = label
@@ -791,6 +949,9 @@ def _build_group_candidate(
     now: datetime,
     feed_rank: int,
 ) -> tuple[dict[str, Any] | None, str | None]:
+    subj_reason = check_disallowed_email_subject(d)
+    if subj_reason:
+        return None, subj_reason
     settled_reason = _has_settled_or_result_claim(d)
     if settled_reason:
         return None, settled_reason
@@ -886,22 +1047,36 @@ def _build_group_candidate(
         return None, "group_not_complete_sorted"
 
     assert earliest_obs is not None
-    list_name = str(email_slots.get("list") or d.get("title") or "this list").strip()
+    raw_list_name = str(d.get("title") or d.get("name") or "").strip()
+    authored_list = str(email_slots.get("list") or "").strip()
     if template == "group_lead":
-        half_sentence = f"At the top of {list_name} was…"
+        half_sentence = (
+            f"At the top of {authored_list} was…"
+            if authored_list
+            else _join_name_and_tail(raw_list_name or "This list", "The top answer was…")
+        )
         dated_answer = f"{normalized_rows[0]['label']} ({normalized_rows[0]['percent']}%)."
     elif template == "group_top":
-        goal = str(email_slots.get("goal") or f"in {list_name}").strip()
-        half_sentence = f"The teams with the best chance {goal} were…"
+        if email_slots.get("goal"):
+            goal = str(email_slots["goal"]).strip()
+            half_sentence = f"The teams with the best chance {goal} were…"
+        else:
+            half_sentence = _join_name_and_tail(raw_list_name or "This list", "The top answers were…")
         dated_answer = " / ".join(f"{r['label']} ({r['percent']}%)" for r in normalized_rows) + "."
     elif template == "group_number":
-        team = str(email_slots.get("team") or normalized_rows[0]["label"]).strip()
-        goal = str(email_slots.get("goal") or list_name).strip()
-        half_sentence = f"The chance for {team} to reach {goal} was…"
+        if email_slots.get("team") and email_slots.get("goal"):
+            team = str(email_slots["team"]).strip()
+            goal = str(email_slots["goal"]).strip()
+            half_sentence = f"The chance for {team} to reach {goal} was…"
+        else:
+            half_sentence = _join_name_and_tail(raw_list_name or "This list", "The chance was…")
         dated_answer = f"{normalized_rows[0]['label']} ({normalized_rows[0]['percent']}%)."
     else:
-        things = str(email_slots.get("things") or "items").strip()
-        half_sentence = f"The first two {things} on {list_name} were…"
+        if email_slots.get("things") and authored_list:
+            things = str(email_slots["things"]).strip()
+            half_sentence = f"The first two {things} on {authored_list} were…"
+        else:
+            half_sentence = _join_name_and_tail(raw_list_name or "This list", "The top two answers were…")
         dated_answer = " / ".join(f"{r['label']} ({r['percent']}%)" for r in normalized_rows) + "."
 
     voice_err = validate_half_sentence(half_sentence)
@@ -952,6 +1127,9 @@ def _build_game_candidate(
     parent_card_id: Any,
     member_position: int | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
+    subj_reason = check_disallowed_email_subject(d)
+    if subj_reason:
+        return None, subj_reason
     settled_reason = _has_settled_or_result_claim(d)
     if settled_reason:
         return None, settled_reason
@@ -960,6 +1138,10 @@ def _build_game_candidate(
         return None, vis_reason
     if d.get("known_score_failure") or d.get("score_unavailable"):
         return None, "known_score_failure"
+
+    subj_reason = check_disallowed_email_subject(d)
+    if subj_reason:
+        return None, subj_reason
 
     card_id = d.get("id")
     if card_id is None:
@@ -1355,6 +1537,11 @@ def build_public_reminder_edition(
             continue
 
         item_type, d = _unwrap_feed_entry(raw_item)
+        subj_reason = check_disallowed_email_subject(d)
+        if subj_reason:
+            skipped.append({"feed_rank": feed_rank, "card_id": d.get("id"), "reason": subj_reason})
+            continue
+
         excl_reason = _is_candidate_excluded(
             d,
             excluded_market_ids=excluded_market_ids,
@@ -1379,6 +1566,10 @@ def build_public_reminder_edition(
                 if not isinstance(raw_child, Mapping):
                     continue
                 child_type, cd = _unwrap_feed_entry(raw_child)
+                c_subj = check_disallowed_email_subject(cd)
+                if c_subj:
+                    skipped.append({"feed_rank": feed_rank, "member_position": member_pos, "card_id": cd.get("id"), "reason": c_subj})
+                    continue
                 c_excl = _is_candidate_excluded(
                     cd,
                     excluded_market_ids=excluded_market_ids,

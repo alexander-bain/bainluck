@@ -6,6 +6,8 @@ All entities, IDs, and claims in this file are invented test fixtures on static
 
 from __future__ import annotations
 
+import json
+import pathlib
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -18,6 +20,7 @@ from app.services.database import get_db
 from app.routes import guess as guess_routes
 from app.services import oddly_fun_public_edition_store as edition_store
 from app.utils.oddly_fun_public_edition import (
+    FIXED_MARKET_TAILS,
     PUBLIC_EDITION_SCHEMA_VERSION,
     build_public_reminder_edition,
 )
@@ -733,3 +736,187 @@ class TestStoreImmutabilityAndPublicRoute:
         assert outage_resp_2.status_code == 503
         assert outage_resp_2.headers.get("cache-control") == "no-store"
         assert len(rolled_back) == 2
+
+
+class TestVerbatimNamesFixedTailsCall261AndRealFeed:
+    def test_unauthored_cards_keep_verbatim_market_names_with_fixed_tails_no_surgery(self):
+        yes_no_two_sided = _binary_item(
+            1201,
+            "Will Harbor Gulls win the 2024 winter cup?",
+            0.64,
+            0.36,
+            observed_at=NOW_UTC - timedelta(minutes=15),
+        )
+        list_market = _market_item(
+            1202,
+            "What colour will the new bridge be?",
+            [
+                {"id": 12021, "name": "Cobalt Blue", "probability": 0.48, "rank": 1},
+                {"id": 12022, "name": "Copper Green", "probability": 0.32, "rank": 2},
+                {"id": 12023, "name": "Granite Gray", "probability": 0.20, "rank": 3},
+            ],
+            observed_at=NOW_UTC - timedelta(minutes=15),
+        )
+        temp_ranges_list = _market_item(
+            1203,
+            "Oakville July average high range in 2024",
+            [
+                {"id": 12031, "name": "82-84F", "probability": 0.44, "rank": 1},
+                {"id": 12032, "name": "85-87F", "probability": 0.36, "rank": 2},
+                {"id": 12033, "name": "79-81F", "probability": 0.20, "rank": 3},
+            ],
+            observed_at=NOW_UTC - timedelta(minutes=15),
+        )
+        non_race_level = _market_item(
+            1204,
+            "Will Northgate Ferry carry 500k riders in December 2024?",
+            [
+                {"id": 12041, "name": "Yes", "probability": 0.61, "rank": 1},
+                {"id": 12042, "name": "No", "probability": 0.39, "rank": 2},
+            ],
+            observed_at=NOW_UTC - timedelta(minutes=15),
+            field_is_a_race=False,
+            email_slots={"template": "level"},
+        )
+        tie_leader = _market_item(
+            1205,
+            "Cedar Valley Pie Contest Winner",
+            [
+                {"id": 12051, "name": "Apple Crumb", "probability": 0.35, "rank": 1},
+                {"id": 12052, "name": "Cherry Lattice", "probability": 0.35, "rank": 2},
+                {"id": 12053, "name": "Pecan", "probability": 0.30, "rank": 3},
+            ],
+            observed_at=NOW_UTC - timedelta(minutes=15),
+        )
+
+        res1 = build_public_reminder_edition(_feed(yes_no_two_sided, list_market), now=NOW_UTC)
+        assert res1["slots"][0]["half_sentence"] == "Will Harbor Gulls win the 2024 winter cup? The more likely answer was…"
+        assert res1["slots"][1]["half_sentence"] == "What colour will the new bridge be? The top answer was…"
+
+        res2 = build_public_reminder_edition(_feed(temp_ranges_list, non_race_level), now=NOW_UTC)
+        assert res2["slots"][0]["half_sentence"] == "Oakville July average high range in 2024. The top answer was…"
+        assert res2["slots"][1]["half_sentence"] == "Will Northgate Ferry carry 500k riders in December 2024? The chance was…"
+
+        res3 = build_public_reminder_edition(_feed(tie_leader, _valid_fallback_a()), now=NOW_UTC)
+        assert res3["slots"][0]["half_sentence"] == "Cedar Valley Pie Contest Winner. The top two answers were…"
+
+        for s in [*res1["slots"], *res2["slots"], res3["slots"][0]]:
+            low = s["half_sentence"].lower()
+            assert "contender" not in low
+            assert "team" not in low
+
+    def test_call_261_skips_disallowed_subjects_and_keeps_ordinary_cards_beside_them(self):
+        war_card = _binary_item(
+            1301,
+            "Will a ceasefire between Eastland and Westland take effect before October 2024?",
+            0.35,
+            0.65,
+        )
+        election_card = _market_item(
+            1302,
+            "Alderville Mayoral Election Winner",
+            [
+                {"id": 13021, "name": "Alex Rivera", "probability": 0.54, "rank": 1},
+                {"id": 13022, "name": "Pat Morgan", "probability": 0.46, "rank": 2},
+            ],
+            category="politics",
+            observed_at=NOW_UTC - timedelta(minutes=15),
+        )
+        criminal_card = _binary_item(
+            1303,
+            "Will the Harbor Director be indicted on fraud charges in 2024?",
+            0.40,
+            0.60,
+        )
+        disaster_card = _binary_item(
+            1304,
+            "Will a magnitude 7 earthquake hit coastal Pines Bay in 2024?",
+            0.12,
+            0.88,
+        )
+        hurricanes_sports = _game_item(
+            1305,
+            status="upcoming",
+            sport_key="icehockey_nhl",
+            away_team="Carolina Hurricanes",
+            home_team="Ottawa Senators",
+            observed_at=NOW_UTC - timedelta(minutes=20),
+        )
+        star_wars_culture = _market_item(
+            1306,
+            "Star Wars box office winner in December 2024",
+            [
+                {"id": 13061, "name": "Over $200M", "probability": 0.62, "rank": 1},
+                {"id": 13062, "name": "Under $200M", "probability": 0.38, "rank": 2},
+            ],
+            category="entertainment",
+            observed_at=NOW_UTC - timedelta(minutes=15),
+        )
+
+        res = build_public_reminder_edition(
+            _feed(war_card, election_card, criminal_card, disaster_card, hurricanes_sports, star_wars_culture),
+            now=NOW_UTC,
+        )
+        assert res["status"] == "ready"
+        assert [s["card_id"] for s in res["slots"]] == [1305, 1306]
+        reasons = {r["card_id"]: r["reason"] for r in res["skipped"]}
+        assert reasons[1301] == "excluded_subject_war"
+        assert reasons[1302] == "excluded_subject_politics_or_war"
+        assert reasons[1303] == "excluded_subject_criminal"
+        assert reasons[1304] == "excluded_subject_death_illness_disaster"
+
+    def test_real_feed_page_proof_walks_40_plus_cards_and_holds_fixed_forms(self):
+        feed_path = pathlib.Path(__file__).resolve().parents[2] / "artifacts" / "d393-7872" / "feed-2315Z.json"
+        if not feed_path.exists():
+            pytest.skip(f"Saved real feed fixture not present: {feed_path}")
+
+        feed_payload = json.loads(feed_path.read_text(encoding="utf-8"))
+        items = feed_payload["items"]
+        assert len(items) >= 40
+
+        snap_now = datetime.fromtimestamp(float(feed_payload["cache"]["built_at"]), tz=timezone.utc)
+        filler_card = _valid_fallback_a(99999999)
+        filler_card["data"]["price_observed_at"] = snap_now.isoformat()
+        filler_card["data"]["resolution_date"] = (snap_now + timedelta(days=30)).isoformat()
+
+        written_slots: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        skipped_records: list[dict[str, Any]] = []
+        for raw_item in items:
+            res = build_public_reminder_edition(
+                {
+                    "edition": feed_payload["edition"],
+                    "as_of": snap_now.isoformat(),
+                    "items": [raw_item, filler_card],
+                },
+                now=snap_now,
+            )
+            first = res["slots"][0] if res["slots"] else None
+            if first is not None and first["card_id"] != 99999999:
+                written_slots.append((raw_item, first))
+            else:
+                for sk in res["skipped"]:
+                    if sk["card_id"] != 99999999:
+                        skipped_records.append(sk)
+
+        assert len(written_slots) >= 20
+        assert all(sk.get("reason") for sk in skipped_records)
+
+        for raw_item, slot in written_slots:
+            line = slot["half_sentence"]
+            assert "contender" not in line.lower()
+            if slot["kind"] in ("level", "leader", "group"):
+                matched_tail = next((t for t in FIXED_MARKET_TAILS if line.endswith(t)), None)
+                assert matched_tail is not None, f"Unexpected line form: {line!r}"
+                assert "team" not in matched_tail.lower()
+                target_data = raw_item.get("data") or {}
+                if slot.get("parent_card_id") is not None:
+                    for ch in target_data.get("items") or ():
+                        cd = (ch.get("data") if isinstance(ch, dict) and isinstance(ch.get("data"), dict) else ch) or {}
+                        if cd.get("id") == slot["card_id"]:
+                            target_data = cd
+                            break
+                raw_name = " ".join(str(target_data.get("name") or target_data.get("title") or "").split()).strip()
+                if raw_name:
+                    assert line.startswith(raw_name), f"Market name was edited: {raw_name!r} vs {line!r}"
+            else:
+                assert slot["kind"] == "game"
