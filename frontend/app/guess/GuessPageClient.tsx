@@ -142,6 +142,7 @@ export default function GuessPage({
         try {
           const todayResp = await fetchTodayPack(null, request.signal);
           if (activeRequest.current !== request) return;
+          const openedLabel = formatDayLabel(todayResp.day || todayResp.pack.id);
           setEdition({
             pack: todayResp.pack,
             initialGroupCode: null,
@@ -150,7 +151,9 @@ export default function GuessPage({
             autoStartFromDoor: false,
             initialGroupError: null,
             earlierDayNotice: null,
-            expiredDayNotice: "That day's cards and board are not available. Here are today's cards.",
+            expiredDayNotice: openedLabel
+              ? `That day's cards and board are not available. Here are today's cards. Playing ${openedLabel} Oddly Fun.`
+              : "That day's cards and board are not available. Here are today's cards.",
             fallbackNotice: null,
             betCheckYesPct: todayResp.bet_check_yes_pct ?? null,
           });
@@ -166,7 +169,7 @@ export default function GuessPage({
             initialGroupError: null,
             earlierDayNotice: null,
             expiredDayNotice: null,
-            fallbackNotice: "That day's cards are gone. We couldn't load today's cards. You can play the latest set.",
+            fallbackNotice: `That day's cards are gone. We couldn't load today's cards. You can play the ${formatDayLabel(LATEST_PACK.id) || LATEST_PACK.asOf} set.`,
             betCheckYesPct: null,
           });
           return;
