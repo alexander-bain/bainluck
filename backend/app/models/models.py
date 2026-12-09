@@ -4163,6 +4163,9 @@ class GuessShowdownRound(Base):
         ForeignKey("guess_showdown_rounds.id", ondelete="SET NULL"),
         nullable=True,
     )
+    create_key_hash: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True
+    )
     cards_json: Mapped[list] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), nullable=False
     )
@@ -4190,6 +4193,13 @@ class GuessShowdownRound(Base):
             unique=True,
             postgresql_where=text("parent_round_id IS NOT NULL"),
             sqlite_where=text("parent_round_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_guess_showdown_rounds_create_key_hash",
+            "create_key_hash",
+            unique=True,
+            postgresql_where=text("create_key_hash IS NOT NULL"),
+            sqlite_where=text("create_key_hash IS NOT NULL"),
         ),
         Index("ix_guess_showdown_rounds_expires_at", "expires_at"),
         Index(
@@ -4228,6 +4238,9 @@ class GuessShowdownSeat(Base):
         nullable=False,
         default=func.now(),
         server_default=func.now(),
+    )
+    hidden_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
     __table_args__ = (

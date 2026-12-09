@@ -33,6 +33,7 @@ def upgrade() -> None:
             sa.ForeignKey("guess_showdown_rounds.id", ondelete="SET NULL"),
             nullable=True,
         ),
+        sa.Column("create_key_hash", sa.String(length=64), nullable=True),
         sa.Column(
             "cards_json",
             sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), "postgresql"),
@@ -66,6 +67,14 @@ def upgrade() -> None:
         unique=True,
         postgresql_where=sa.text("parent_round_id IS NOT NULL"),
         sqlite_where=sa.text("parent_round_id IS NOT NULL"),
+    )
+    op.create_index(
+        "uq_guess_showdown_rounds_create_key_hash",
+        "guess_showdown_rounds",
+        ["create_key_hash"],
+        unique=True,
+        postgresql_where=sa.text("create_key_hash IS NOT NULL"),
+        sqlite_where=sa.text("create_key_hash IS NOT NULL"),
     )
     op.create_index(
         "ix_guess_showdown_rounds_expires_at",
@@ -103,6 +112,7 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.func.now(),
         ),
+        sa.Column("hidden_at", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("id", name="pk_guess_showdown_seats"),
         sa.UniqueConstraint(
             "round_id", "seat_number", name="uq_guess_showdown_seats_round_seat"
@@ -127,6 +137,10 @@ def downgrade() -> None:
     )
     op.drop_index(
         "ix_guess_showdown_rounds_expires_at",
+        table_name="guess_showdown_rounds",
+    )
+    op.drop_index(
+        "uq_guess_showdown_rounds_create_key_hash",
         table_name="guess_showdown_rounds",
     )
     op.drop_index(

@@ -38,6 +38,7 @@ def test_guess_showdown_models_and_alembic_single_head():
         "id",
         "round_code",
         "parent_round_id",
+        "create_key_hash",
         "cards_json",
         "luck_guesses",
         "created_at",
@@ -46,6 +47,7 @@ def test_guess_showdown_models_and_alembic_single_head():
     }
     assert round_cols["round_code"].nullable is False
     assert round_cols["parent_round_id"].nullable is True
+    assert round_cols["create_key_hash"].nullable is True
     assert round_cols["cards_json"].nullable is False
     assert round_cols["luck_guesses"].nullable is False
     assert round_cols["created_at"].nullable is False
@@ -61,12 +63,23 @@ def test_guess_showdown_models_and_alembic_single_head():
         "guesses_json",
         "token_hash",
         "submitted_at",
+        "hidden_at",
     }
     for name in ("round_id", "seat_number", "nickname", "guesses_json", "token_hash", "submitted_at"):
         assert seat_cols[name].nullable is False
+    assert seat_cols["hidden_at"].nullable is True
 
     # Zero PII and zero plaintext tokens stored in either table.
-    forbidden = {"user_id", "email", "ip", "ip_address", "device_id", "session_id", "token"}
+    forbidden = {
+        "user_id",
+        "email",
+        "ip",
+        "ip_address",
+        "device_id",
+        "session_id",
+        "token",
+        "create_key",
+    }
     assert forbidden.isdisjoint(round_cols)
     assert forbidden.isdisjoint(seat_cols)
 
@@ -143,15 +156,35 @@ def test_guess_showdown_upgrade_constraints_cascade_and_downgrade_sqlite(monkeyp
                         {"cards": cards, "luck": luck, "exp": expires.isoformat()},
                     )
 
-            # One rematch child per parent succeeds; second rematch for same parent fails.
-            child_id = conn.execute(
+            # Multiple NULL create_key_hash values allowed (rematches); duplicate non-NULL rejected.
+            conn.execute(
                 text(
                     "INSERT INTO guess_showdown_rounds "
-                    "(round_code, parent_round_id, cards_json, luck_guesses, expires_at) "
-                    "VALUES ('REMATCH11111', :pid, :cards, :luck, :exp) RETURNING id"
+                    "(round_code, parent_round_id, create_key_hash, cards_json, luck_guesses, expires_at) "
+                    "VALUES ('REMATCH11111', :pid, NULL, :cards, :luck, :exp)"
                 ),
                 {"pid": r1, "cards": cards, "luck": luck, "exp": expires.isoformat()},
+            )
+            child_id = conn.execute(
+                text("SELECT id FROM guess_showdown_rounds WHERE round_code = 'REMATCH11111'")
             ).scalar_one()
+            conn.execute(
+                text(
+                    "UPDATE guess_showdown_rounds SET create_key_hash = :ck WHERE id = :rid"
+                ),
+                {"ck": _tok("create-1"), "rid": r1},
+            )
+            with pytest.raises(IntegrityError):
+                with conn.begin_nested():
+                    conn.execute(
+                        text(
+                            "INSERT INTO guess_showdown_rounds "
+                            "(round_code, create_key_hash, cards_json, luck_guesses, expires_at) "
+                            "VALUES ('DUPCREATE111', :ck, :cards, :luck, :exp)"
+                        ),
+                        {"ck": _tok("create-1"), "cards": cards, "luck": luck, "exp": expires.isoformat()},
+                    )
+
             with pytest.raises(IntegrityError):
                 with conn.begin_nested():
                     conn.execute(
@@ -207,6 +240,29 @@ def test_guess_showdown_upgrade_constraints_cascade_and_downgrade_sqlite(monkeyp
                         ),
                         {"rid": r1, "guesses": guesses, "th": _tok("other-tok")},
                     )
+
+            # hidden_at defaults NULL and can be stamped without altering guesses_json.
+            seat1_hidden = conn.execute(
+                text("SELECT hidden_at FROM guess_showdown_seats WHERE round_id = :rid AND seat_number = 1"),
+                {"rid": r1},
+            ).scalar_one()
+            assert seat1_hidden is None
+            conn.execute(
+                text(
+                    "UPDATE guess_showdown_seats SET hidden_at = :now "
+                    "WHERE round_id = :rid AND seat_number = 1"
+                ),
+                {"now": now.isoformat(), "rid": r1},
+            )
+            hidden_row = conn.execute(
+                text(
+                    "SELECT hidden_at, guesses_json FROM guess_showdown_seats "
+                    "WHERE round_id = :rid AND seat_number = 1"
+                ),
+                {"rid": r1},
+            ).one()
+            assert hidden_row[0] is not None
+            assert hidden_row[1] == json.loads(guesses) if isinstance(hidden_row[1], list) else json.loads(hidden_row[1]) == json.loads(guesses)
             # Same token_hash is allowed on a different round, then rejected twice on same round.
             conn.execute(
                 text(
