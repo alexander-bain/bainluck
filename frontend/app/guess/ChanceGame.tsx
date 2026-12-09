@@ -2893,16 +2893,17 @@ export default function ChanceGame({
       const token = (await latestAuthRef.current?.getToken?.()) ?? null;
       const resp = await updateEmailPreferences({ oddly_fun: enabled }, token);
       if (enabled) {
-        const confirmed =
-          resp?.email_preferences?.oddly_fun === true || resp?.status === "updated";
-        if (confirmed) {
+        if (resp?.email_preferences?.oddly_fun === true) {
           setReminderStatus("on");
         } else {
           setReminderStatus("off");
           setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.failedError);
         }
-      } else {
+      } else if (resp?.email_preferences?.oddly_fun === false) {
         setReminderStatus("off");
+      } else {
+        setReminderStatus("on");
+        setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.failedError);
       }
     } catch {
       setReminderStatus(enabled ? "off" : "on");

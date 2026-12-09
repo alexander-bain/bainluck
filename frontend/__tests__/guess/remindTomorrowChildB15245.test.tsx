@@ -97,6 +97,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
   let patchCalls: Array<{ oddly_fun?: boolean }>;
   let serverOddlyFun: boolean;
   let failNextPatch: boolean;
+  let nextPatchBodyOverride: Record<string, unknown> | null;
   let deferredPatchResolve: ((val: unknown) => void) | null;
 
   function makeAuth(signedIn: boolean): MockAuthState {
@@ -129,6 +130,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     patchCalls = [];
     serverOddlyFun = false;
     failNextPatch = false;
+    nextPatchBodyOverride = null;
     deferredPatchResolve = null;
     mockAuth = makeAuth(false);
     window.matchMedia = (() => ({
@@ -149,6 +151,15 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
             ok: false,
             status: 500,
             json: async () => ({ detail: "Server unavailable" }),
+          };
+        }
+        if (nextPatchBodyOverride !== null) {
+          const override = nextPatchBodyOverride;
+          nextPatchBodyOverride = null;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => override,
           };
         }
         if (deferredPatchResolve === undefined) {
@@ -419,5 +430,62 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
 
     expect(container!.querySelector('[data-testid="checklist-remind-on"]')).not.toBeNull();
     expect(container!.querySelector('[data-testid="checklist-reminder-confirmed"]')).toBeNull();
+  });
+
+  it("refuses to confirm opt-in when PATCH returns no_changes or updated without oddly_fun: true", async () => {
+    mockAuth = makeAuth(true);
+    await renderResultsAndOpenChecklist();
+
+    nextPatchBodyOverride = { status: "no_changes" };
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="checklist-remind-on"]')!.click();
+    });
+    await flushUi();
+
+    expect(container!.querySelector('[data-testid="checklist-reminder-confirmed"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-reminder-error"]')?.textContent).toBe(
+      "Could not save that right now. Try again.",
+    );
+    expect(container!.querySelector('[data-testid="checklist-remind-on"]')).not.toBeNull();
+
+    nextPatchBodyOverride = { status: "updated", email_preferences: { marketing: true } };
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="checklist-remind-on"]')!.click();
+    });
+    await flushUi();
+
+    expect(container!.querySelector('[data-testid="checklist-reminder-confirmed"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-reminder-error"]')?.textContent).toBe(
+      "Could not save that right now. Try again.",
+    );
+    expect(container!.querySelector('[data-testid="checklist-remind-on"]')).not.toBeNull();
+  });
+
+  it("keeps confirmed state on turn-off unless PATCH returns oddly_fun: false, then turns off", async () => {
+    mockAuth = makeAuth(true);
+    serverOddlyFun = true;
+    await renderResultsAndOpenChecklist();
+
+    expect(container!.querySelector('[data-testid="checklist-reminder-confirmed"]')).not.toBeNull();
+
+    nextPatchBodyOverride = { status: "no_changes" };
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="checklist-remind-off"]')!.click();
+    });
+    await flushUi();
+
+    expect(container!.querySelector('[data-testid="checklist-reminder-confirmed"]')).not.toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-reminder-error"]')?.textContent).toBe(
+      "Could not save that right now. Try again.",
+    );
+
+    nextPatchBodyOverride = { status: "updated", email_preferences: { oddly_fun: false } };
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="checklist-remind-off"]')!.click();
+    });
+    await flushUi();
+
+    expect(container!.querySelector('[data-testid="checklist-reminder-confirmed"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-remind-on"]')).not.toBeNull();
   });
 });
