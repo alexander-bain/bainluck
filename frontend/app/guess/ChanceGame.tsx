@@ -4244,7 +4244,6 @@ export default function ChanceGame({
               }}
               challengeCopied={checklistLinkCopied}
               checklistOpen={
-                !isLegacyPack &&
                 effectiveReturnStage === "first_session" &&
                 returnSelfForecast === "yes"
               }
