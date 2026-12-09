@@ -1242,13 +1242,14 @@ struct DailyGameView12619: View {
             }
 
             let luckPose = pureLuckRevealPose(pack: pack, cardIndex: reveal.cardIndex)
+            let luckGuess = DailyGameWinChanceA9.coinGuess(pack: pack, index: reveal.cardIndex)
 
             if hasRows {
                 VStack(spacing: 6) {
                     ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
                         let isRightRow = rightOptionIndex == idx
                         let isPlayerRow = reveal.guess == idx
-                        let isPureLuckRow = reveal.coinTapIndex == idx
+                        let isPureLuckRow = luckGuess == idx
                         let rowLabel = "\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces)
 
                         let rightMarkView = ZStack {
@@ -1374,11 +1375,11 @@ struct DailyGameView12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if card.tapOptions.isEmpty, let coinPick = reveal.coinTapIndex {
-                let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: coinPick)
+            if card.tapOptions.isEmpty {
+                let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: luckGuess)
                 HStack(alignment: .center, spacing: 6) {
                     PureLuckFaceView716A(pose: luckPose, size: 22)
-                    Text(coinPick == reveal.guess
+                    Text(luckGuess == reveal.guess
                          ? DailyGameCopy12619.coinSamePick
                          : "\(DailyGameCopy12619.coinCompareTitle): \(coinSummary)")
                         .font(.caption.weight(.medium))
@@ -1666,7 +1667,9 @@ struct DailyGameView12619: View {
                 returnForecastBanner(percent: forecastPercent)
             }
 
-            postResultAskCard(pack: pack)
+            if vm.backTomorrowChoice != .yes {
+                postResultAskCard(pack: pack)
+            }
 
             if let boardContextLine = postResultBoardContextLine {
                 Text(boardContextLine)

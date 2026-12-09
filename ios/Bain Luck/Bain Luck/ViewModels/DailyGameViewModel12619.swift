@@ -337,36 +337,16 @@ final class DailyGameViewModel12619: ObservableObject {
         return (start..<end).filter { $0 < answers.count }.count
     }
 
-    /// Synchronously checks whether today's Daily has already been finished or reached
-    /// the `"Played today"` milestone on this device, before any network call runs.
+    /// The Play door promises a result only after a full Daily.
     func hasCompletedTodayOnDevice(date: Date = Date()) -> Bool {
-        if isPlayedToday {
-            return true
-        }
-        if case .finished = phase {
-            return true
-        }
-        let currentDay = DailyGameBadge625A.pacificDayString(for: date)
-        if tracker.isPlayedToday(dayPT: currentDay)
-            || tracker.loadLocalCompletion(for: currentDay) != nil {
-            return true
-        }
-        if let editionDay = edition?.day, !editionDay.isEmpty,
-           tracker.isPlayedToday(dayPT: editionDay)
-            || tracker.loadLocalCompletion(for: editionDay) != nil {
-            return true
-        }
-        if let packId = edition?.pack.id, !packId.isEmpty,
-           tracker.isPlayedToday(dayPT: packId)
-            || tracker.loadLocalCompletion(for: packId) != nil {
-            return true
-        }
-        return false
+        let day = DailyGameBadge625A.pacificDayString(for: date)
+        if edition?.pack.id == day, phase == .finished { return true }
+        return tracker.loadLocalCompletion(for: day) != nil
     }
 
     /// Refreshes `isPlayedToday` synchronously from on-device completion storage.
     func refreshPlayedTodayFromTracker(date: Date = Date()) {
-        if hasCompletedTodayOnDevice(date: date), !isPlayedToday {
+        if tracker.isPlayedToday(dayPT: DailyGameBadge625A.pacificDayString(for: date)) {
             isPlayedToday = true
         }
     }

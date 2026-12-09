@@ -144,6 +144,26 @@ final class DailyGameRevealCall249Tests: XCTestCase {
     }
 
     #if os(iOS)
+    func testLockedSliderShowsTheSamePureLuckGuessAsTheScore() {
+        let edition = makeEdition()
+        let index = 4
+        let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: index, answers: Array(repeating: 0, count: index), phase: .playingCard)
+        vm.updateSliderGuess(58)
+        vm.lockInCurrentAnswer()
+        let view = NavigationStack {
+            DailyGameView12619(vm: vm, isSignedIn: false, groupStore: makeIsolatedGroupStore())
+        }
+        let (image, labels, _) = Self.renderReveal(view, dynamicType: .large, uiSize: .large)
+        if let exportDir = ProcessInfo.processInfo.environment["EXPORT_15329_C1_DIR"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15329_C1_DIR"],
+           let png = image.pngData() {
+            try? FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            try? png.write(to: URL(fileURLWithPath: exportDir).appendingPathComponent("15329-f03-slider-reveal-390.png"))
+        }
+        XCTAssertTrue(labels.joined(separator: " ").contains("Pure Luck picked: 40%"), "\(labels)")
+    }
+
     func testEveryCardKindDrawsVerdictMarkAndRowCardsShowChipsWithoutSentencesAndWholeAX5() throws {
         let beforeOutDir = ProcessInfo.processInfo.environment["EXPORT_15232_BEFORE_DIR"]
             ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15232_BEFORE_DIR"]
