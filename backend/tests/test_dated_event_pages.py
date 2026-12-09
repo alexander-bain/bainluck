@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.utils import container_machinery, machinery_auto_promote
 from app.utils.container_machinery import (
     build_container_machinery_producer,
     discover_machinery_candidate_paths,
@@ -22,8 +23,32 @@ from app.utils.roundup_containers import (
 )
 
 
-NOW = datetime(2026, 12, 9, 19, tzinfo=timezone.utc)
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        if tz is not None:
+            return cls.fromtimestamp(NOW.timestamp(), tz=tz)
+        return cls(
+            NOW.year,
+            NOW.month,
+            NOW.day,
+            NOW.hour,
+            NOW.minute,
+            NOW.second,
+            NOW.microsecond,
+        )
+
+
+NOW = _FrozenDateTime(2026, 12, 9, 19, tzinfo=timezone.utc)
 FIXTURE = Path(__file__).with_name("fixtures") / "dated_events_2026_12_09.json"
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch):
+    monkeypatch.setattr(container_machinery, "datetime", _FrozenDateTime)
+    monkeypatch.setattr(machinery_auto_promote, "datetime", _FrozenDateTime)
+    assert container_machinery.datetime.now(timezone.utc) == NOW
+    assert machinery_auto_promote.datetime.now(timezone.utc) == NOW
 
 
 def read_definition(slug):
