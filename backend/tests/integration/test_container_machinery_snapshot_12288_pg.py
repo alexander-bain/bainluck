@@ -1088,21 +1088,6 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
             outcomes=outs,
         )
 
-    for mid, ext, src, name, outs in (
-        (58321581, "797729", "polymarket", "The Game Awards: Game of the Year", [("Grand Theft Auto VI", 0.94, 0.94), ("Resident Evil Requiem", 0.03, 0.03), ("Studio Gamma", 0.02, 0.02)]),
-        (58399979, "800697", "polymarket", "The Game Awards: Best Game Direction", [("Grand Theft Auto VI", 0.84, 0.84), ("Control Resonant", 0.10, 0.10)]),
-        (58399941, "800698", "polymarket", "The Game Awards: Best Narrative", [("Grand Theft Auto VI", 0.79, 0.79), ("The Blood of Dawnwalker", 0.08, 0.08)]),
-        (58399980, "800688", "polymarket", "The Game Awards: Best Audio Design", [("Grand Theft Auto VI", 0.72, 0.72), ("Ace Combat 8", 0.08, 0.08)]),
-        (61484880, "KXGAMEAWARDSBGD-2026", "kalshi", "Game Awards: Best Game Direction", [("Grand Theft Auto VI", 0.86, 0.86), ("Control Resonant", 0.09, 0.09)]),
-    ):
-        await _add_market(
-            market_id=mid,
-            external_id=ext,
-            source=src,
-            name=name,
-            category="entertainment",
-            outcomes=outs,
-        )
     await _add_market(
         market_id=61484904,
         external_id="KXB6-GGNOM",
@@ -1224,22 +1209,6 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
             external_id=ext,
             name=name,
             category=cat,
-            outcomes=outs,
-        )
-
-    for mid, ext, src, name, outs in (
-        (58321581, "797729", "polymarket", "The Game Awards: Game of the Year", [("Grand Theft Auto VI", 0.94, 0.94), ("Resident Evil Requiem", 0.03, 0.03), ("Studio Gamma", 0.02, 0.02)]),
-        (58399979, "800697", "polymarket", "The Game Awards: Best Game Direction", [("Grand Theft Auto VI", 0.84, 0.84), ("Control Resonant", 0.10, 0.10)]),
-        (58399941, "800698", "polymarket", "The Game Awards: Best Narrative", [("Grand Theft Auto VI", 0.79, 0.79), ("The Blood of Dawnwalker", 0.08, 0.08)]),
-        (58399980, "800688", "polymarket", "The Game Awards: Best Audio Design", [("Grand Theft Auto VI", 0.72, 0.72), ("Ace Combat 8", 0.08, 0.08)]),
-        (61484880, "KXGAMEAWARDSBGD-2026", "kalshi", "Game Awards: Best Game Direction", [("Grand Theft Auto VI", 0.86, 0.86), ("Control Resonant", 0.09, 0.09)]),
-    ):
-        await _add_market(
-            market_id=mid,
-            external_id=ext,
-            source=src,
-            name=name,
-            category="entertainment",
             outcomes=outs,
         )
 
