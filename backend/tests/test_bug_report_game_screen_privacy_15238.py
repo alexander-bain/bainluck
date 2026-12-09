@@ -146,3 +146,54 @@ def test_call_251_unsure_or_malformed_inputs_fail_closed() -> None:
     )
     assert withheld is True
     assert summary in (GAME_SCREEN_WITHHELD_NOTICE, PRIVACY_WITHHELD_NOTICE)
+
+
+def test_call_251_game_title_signal_withholds_made_up_screen_without_other_signals() -> None:
+    made_up_summary = (
+        "Top heading reads 'Oddly Fun' above a Share link and a Not now button."
+    )
+    body = format_issue_body(
+        report_id=9009,
+        description="Button spacing looks slightly tight.",
+        category="ui",
+        app_state={"platform": "ios", "source": "testflight"},
+        has_screenshot=True,
+        screenshot_summary=made_up_summary,
+    )
+    assert GAME_SCREEN_WITHHELD_NOTICE in body
+    for leaked in ("Oddly Fun", "Share link", "Not now button"):
+        assert leaked not in body
+
+
+def test_call_251_rodeo_name_signal_withholds_made_up_screen_without_other_signals() -> None:
+    made_up_summary = (
+        "Header displays 'Rodeo' next to a Reset button and a Streak counter of 7."
+    )
+    body = format_issue_body(
+        report_id=9010,
+        description="Header wrapping looks odd.",
+        category="ui",
+        app_state={"platform": "ios", "source": "testflight"},
+        has_screenshot=True,
+        screenshot_summary=made_up_summary,
+    )
+    assert GAME_SCREEN_WITHHELD_NOTICE in body
+    for leaked in ("Rodeo", "Reset button", "Streak counter"):
+        assert leaked not in body
+
+
+def test_call_251_showdown_name_signal_withholds_made_up_screen_without_other_signals() -> None:
+    made_up_summary = (
+        "Banner shows 'Showdown' above two toggles and a Submit choice button."
+    )
+    body = format_issue_body(
+        report_id=9011,
+        description="Banner contrast seems low.",
+        category="ui",
+        app_state={"platform": "ios", "source": "testflight"},
+        has_screenshot=True,
+        screenshot_summary=made_up_summary,
+    )
+    assert GAME_SCREEN_WITHHELD_NOTICE in body
+    for leaked in ("Showdown", "Submit choice button", "two toggles"):
+        assert leaked not in body
