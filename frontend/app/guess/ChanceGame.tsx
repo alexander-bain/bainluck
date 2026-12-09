@@ -2066,7 +2066,7 @@ export default function ChanceGame({
       return {
         name: s.entry.name,
         points: s.points,
-        chance: board.length > 1 && done < total ? (chanceOf.get(s.entry.name) ?? null) : null,
+        chance: done > 0 && board.length > 1 && done < total ? (chanceOf.get(s.entry.name) ?? null) : null,
         dot: s.entry.from === "house" ? HOUSE_DOT : dotOf(s.entry.name),
         pureLuckPose,
         turn: game.phase === "play" && game.here.length > 1 && game.here[game.turn]?.name === s.entry.name,
