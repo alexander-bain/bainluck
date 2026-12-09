@@ -195,7 +195,7 @@ _DISALLOWED_ELECTION_RE = re.compile(
     r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
     r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
     r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
-    r"\b(?:prime\s+minister|chancellor|governor|senate|(?<!ottawa\s)senator|(?:u\.?s\.?|us|state|federal)\s+senators?|congress(?:man|woman|ional)|parliament)\b|"
+    r"\b(?:prime\s+minister|chancellor|governor|senate|(?<!ottawa\s)senators?|congress(?:man|woman|ional)|parliament)\b|"
     r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
     r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
     r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
@@ -679,7 +679,22 @@ def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
     cat_low = str(category or "").casefold()
     if not combined:
         return False
-    if _DISALLOWED_ELECTION_RE.search(combined) or _DISALLOWED_WAR_RE.search(combined):
+    if _DISALLOWED_ELECTION_RE.search(combined):
+        # Allow NHL Senators plural team name when hockey/NHL category confirms sports context.
+        if not (
+            re.search(r"\bsenators\b", combined, re.IGNORECASE)
+            and any(tok in cat_low for tok in ("nhl", "hockey"))
+            and not re.search(
+                r"\b(?:senate|vote|votes|voting|bill|bills|congress|republican|democratic|gop)\b",
+                combined,
+                re.IGNORECASE,
+            )
+            and not _DISALLOWED_ELECTION_RE.search(
+                re.sub(r"\bsenators\b", "team", combined, flags=re.IGNORECASE)
+            )
+        ):
+            return True
+    if _DISALLOWED_WAR_RE.search(combined):
         return True
     if _DISALLOWED_DEATH_DISASTER_RE.search(combined):
         # Allow Carolina/Miami Hurricanes sports markets when category confirms sports.

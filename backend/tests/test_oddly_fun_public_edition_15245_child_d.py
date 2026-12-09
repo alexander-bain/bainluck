@@ -943,15 +943,15 @@ class TestVerbatimNamesFixedTailsCall261AndRealFeed:
             0.45,
             category="esports",
         )
+        ten_senators = _binary_item(1313, "Will ten senators vote no in 2024?", 0.45, 0.55)
         res_writer = build_public_reminder_edition(
-            _feed(esports_writer_disallowed, software_card, senators_group),
+            _feed(esports_writer_disallowed, ten_senators, software_card, senators_group),
             now=NOW_UTC,
         )
         assert [s["card_id"] for s in res_writer["slots"]] == [1309, "roundup:stanley-cup-2024"]
-        assert any(
-            r["card_id"] == 1312 and r["reason"] == "excluded_subject_daily_writer_disallowed"
-            for r in res_writer["skipped"]
-        )
+        reasons_w = {r["card_id"]: r["reason"] for r in res_writer["skipped"]}
+        assert reasons_w[1312] == "excluded_subject_daily_writer_disallowed"
+        assert reasons_w[1313] == "excluded_subject_election_or_office"
 
     def test_real_feed_page_proof_walks_40_plus_cards_and_holds_fixed_forms(self):
         feed_path = pathlib.Path(__file__).resolve().parents[2] / "artifacts" / "d393-7872" / "feed-2315Z.json"

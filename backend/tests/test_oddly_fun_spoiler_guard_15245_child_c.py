@@ -410,6 +410,105 @@ class TestTwoDayClueExtractionAndBlocking:
         )
         assert check_candidate_against_clues({"id": 3101, "name": "Aurora Alpine Express"}, clues) == "spoiler_same_market"
 
+    def test_short_names_numeric_names_and_source_market_names_block_without_false_positive(self):
+        from app.utils.oddly_fun_spoiler_guard import extract_clues_from_pack
+
+        # 1) Card "Will the Harbor Gulls get the top seed?" vs candidate top answer "Harbor Gulls" on different market
+        c1 = extract_clues_from_pack(
+            {"cards": [{"id": "e1", "market_id": 3201, "prompt": "Will the Harbor Gulls get the top seed?"}]}
+        )
+        assert (
+            check_candidate_against_clues(
+                {
+                    "id": 9201,
+                    "name": "League Cup Winner",
+                    "top_outcomes": [{"id": 1, "name": "Harbor Gulls", "probability": 0.45}],
+                },
+                c1,
+            )
+            == "spoiler_subject"
+        )
+
+        # 2) Short single word: card "Will the Gulls get the top seed?" vs candidate top answer "Harbor Gulls"
+        c2 = extract_clues_from_pack(
+            {"cards": [{"id": "e1", "market_id": 3202, "prompt": "Will the Gulls get the top seed?"}]}
+        )
+        assert (
+            check_candidate_against_clues(
+                {
+                    "id": 9202,
+                    "name": "League Cup Winner",
+                    "top_outcomes": [{"id": 1, "name": "Harbor Gulls", "probability": 0.45}],
+                },
+                c2,
+            )
+            == "spoiler_subject"
+        )
+        # Ordinary partial-word overlap ("Gull" in "Gull Island ferry traffic") must NOT trigger:
+        assert (
+            check_candidate_against_clues(
+                {"id": 9203, "name": "Gull Island ferry traffic hits seasonal mark"},
+                c2,
+            )
+            is None
+        )
+
+        # 3) Number-prefixed short name: card "Will the 88ers get the top seed?" vs candidate "Port City 88ers"
+        c3 = extract_clues_from_pack(
+            {"cards": [{"id": "e1", "market_id": 3203, "prompt": "Will the 88ers get the top seed?"}]}
+        )
+        assert (
+            check_candidate_against_clues(
+                {
+                    "id": 9204,
+                    "name": "League Cup Winner",
+                    "top_outcomes": [{"id": 1, "name": "Port City 88ers", "probability": 0.39}],
+                },
+                c3,
+            )
+            == "spoiler_subject"
+        )
+
+        # 4) Card "Will the 88ers make the playoffs?" vs candidate top answer "88ers"
+        c4 = extract_clues_from_pack(
+            {"cards": [{"id": "e1", "market_id": 3204, "prompt": "Will the 88ers make the playoffs?"}]}
+        )
+        assert (
+            check_candidate_against_clues(
+                {
+                    "id": 9205,
+                    "name": "Playoffs berth",
+                    "top_outcomes": [{"id": 1, "name": "88ers", "probability": 0.61}],
+                },
+                c4,
+            )
+            == "spoiler_subject"
+        )
+
+        # 5) Reverse direction via source_snapshot full names -> catches shortened candidate "Gulls" / "88ers"
+        c_src = extract_clues_from_pack(
+            {"cards": [{"id": "e1", "market_id": 3205, "prompt": "Team reaches final"}]},
+            source_snapshot=[
+                {"market_id": 3205, "outcome_name": "Harbor Gulls"},
+                {"market_id": 3206, "outcome_name": "Port City 88ers"},
+            ],
+        )
+        assert check_candidate_against_clues({"id": 9206, "name": "Gulls advance past semifinals"}, c_src) == "spoiler_subject"
+        assert check_candidate_against_clues({"id": 9207, "name": "88ers advance past semifinals"}, c_src) == "spoiler_subject"
+        assert check_candidate_against_clues({"id": 9208, "name": "Harbor Bay ferry adds winter route"}, c_src) is None
+
+    def test_guess_daily_writer_senators_vs_senate_both_directions(self):
+        from app.utils.guess_daily_writer import is_disallowed_daily_subject
+
+        # Political uses MUST still be left out:
+        assert is_disallowed_daily_subject("Will ten senators vote no?") is True
+        assert is_disallowed_daily_subject("Two Republican senators switch") is True
+        assert is_disallowed_daily_subject("Will the Senate pass it?") is True
+
+        # NHL Ottawa Senators and Stanley Cup hockey Senators group stay allowed:
+        assert is_disallowed_daily_subject("Ottawa Senators win the Atlantic Division") is False
+        assert is_disallowed_daily_subject("Stanley Cup roundups Senators", category="hockey") is False
+
 
 class TestCall262MailGivesWayToGameAndWriterFilter:
     def test_game_freeze_pack_builds_identical_15_cards_even_when_mail_reservation_exists(self):

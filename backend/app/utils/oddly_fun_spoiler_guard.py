@@ -135,13 +135,18 @@ _SLOT_HINT_RE = re.compile(
     r"|\bin\s+your\s+(?:first|last)\s+card\b",
     re.IGNORECASE,
 )
-_PROPER_SPAN_RE = re.compile(r"\b[A-Z][A-Za-z0-9'’.-]+(?:\s+[A-Z][A-Za-z0-9'’.-]+)*\b")
+_ENTITY_TOKEN_RE_PART = r"(?:[A-Z][A-Za-z0-9'’.-]*|\d+[A-Za-z][A-Za-z0-9'’.-]*)"
+_PROPER_SPAN_RE = re.compile(rf"\b{_ENTITY_TOKEN_RE_PART}(?:\s+{_ENTITY_TOKEN_RE_PART})*\b")
+_ORDINAL_OR_UNIT_RE = re.compile(
+    r"^\d+(?:st|nd|rd|th|k|m|b|t|cm|mm|km|ft|in|lb|oz|mb|gb|tb|hr|hrs|min|sec|am|pm|pct|fps|hz|ghz|mhz|px|pt)$",
+    re.IGNORECASE,
+)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _HTML_ALT_RE = re.compile(r'\balt\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', re.IGNORECASE)
 _HTML_HREF_RE = re.compile(r'\bhref\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
-_GENERIC_PROPER_TOKENS = frozenset(
+_TEMPORAL_PROPER_TOKENS = frozenset(
     {
         "january",
         "february",
@@ -169,11 +174,118 @@ _GENERIC_PROPER_TOKENS = frozenset(
         "during",
         "this",
         "which",
+        "what",
+        "when",
+        "where",
+        "who",
+        "why",
+        "how",
+    }
+)
+_GENERIC_PROPER_TOKENS = _TEMPORAL_PROPER_TOKENS | frozenset(
+    {
         "first",
         "second",
         "third",
+        "fourth",
+        "fifth",
         "most",
         "least",
+        "only",
+        "each",
+        "some",
+        "many",
+        "more",
+        "less",
+        "over",
+        "under",
+        "above",
+        "below",
+        "open",
+        "next",
+        "last",
+        "best",
+        "top",
+        "high",
+        "low",
+        "new",
+        "old",
+        "big",
+        "team",
+        "teams",
+        "game",
+        "games",
+        "year",
+        "years",
+        "season",
+        "series",
+        "league",
+        "cup",
+        "title",
+        "prize",
+        "award",
+        "awards",
+        "world",
+        "final",
+        "finals",
+        "match",
+        "round",
+        "seed",
+        "playoffs",
+        "playoff",
+        "champion",
+        "championship",
+        "winner",
+        "winners",
+        "major",
+        "grand",
+        "slam",
+        "super",
+        "bowl",
+        "tour",
+        "event",
+        "market",
+        "markets",
+        "state",
+        "states",
+        "city",
+        "county",
+        "harbor",
+        "port",
+        "bay",
+        "river",
+        "lake",
+        "valley",
+        "ridge",
+        "creek",
+        "island",
+        "ferry",
+        "bridge",
+        "traffic",
+        "line",
+        "north",
+        "south",
+        "east",
+        "west",
+        "united",
+        "national",
+        "american",
+        "eastern",
+        "western",
+        "northern",
+        "southern",
+        "club",
+        "division",
+        "conference",
+        "eastern",
+        "western",
+        "autumn",
+        "winter",
+        "spring",
+        "summer",
+        "school",
+        "transit",
+        "theater",
     }
 )
 
@@ -210,8 +322,20 @@ def _reversed_claim_stem(text: str) -> str | None:
     return stem
 
 
+def _is_distinctive_token(tok: str) -> bool:
+    return (
+        len(tok) >= 4
+        and not tok.isdigit()
+        and not _ORDINAL_OR_UNIT_RE.match(tok)
+        and tok not in _STOPWORDS
+        and tok not in _GENERIC_PROPER_TOKENS
+        and tok not in BROAD_CATEGORY_WORDS
+        and tok not in _YES_NO_OUTCOMES
+    )
+
+
 def _extract_subject_spans(text: str) -> set[str]:
-    """Extract normalized multi-word (or distinctive >=4-char non-generic) subject spans."""
+    """Extract full proper/numeric entity phrases and their distinctive short tokens."""
     if not text or not isinstance(text, str):
         return set()
     out: set[str] = set()
@@ -219,15 +343,25 @@ def _extract_subject_spans(text: str) -> set[str]:
         norm = _norm_space(raw)
         if not norm or norm in BROAD_CATEGORY_WORDS or norm in _YES_NO_OUTCOMES:
             continue
-        parts = [p for p in norm.split() if p not in _STOPWORDS and p not in _GENERIC_PROPER_TOKENS]
+        parts = [
+            p
+            for p in norm.split()
+            if p not in _STOPWORDS and p not in _TEMPORAL_PROPER_TOKENS and not _ORDINAL_OR_UNIT_RE.match(p)
+        ]
+        while parts and parts[0] in _GENERIC_PROPER_TOKENS and len(parts) > 1:
+            parts.pop(0)
         if not parts:
             continue
         joined = " ".join(parts)
         if joined in BROAD_CATEGORY_WORDS or joined in _YES_NO_OUTCOMES:
             continue
         if len(parts) >= 2 and len(joined) >= 5:
-            out.add(joined)
-        elif len(parts) == 1 and len(parts[0]) >= 6 and parts[0] not in BROAD_CATEGORY_WORDS:
+            if any(_is_distinctive_token(p) for p in parts):
+                out.add(joined)
+            tail = parts[-1]
+            if _is_distinctive_token(tail):
+                out.add(tail)
+        elif len(parts) == 1 and _is_distinctive_token(parts[0]):
             out.add(parts[0])
     return out
 
@@ -375,14 +509,23 @@ def _extract_from_template_or_card(
         oname = str(src.get("outcome_name") or "").strip()
         if oname and oname.casefold() not in _YES_NO_OUTCOMES:
             subjects.add(_norm_space(oname))
+            subjects.update(_extract_subject_spans(oname))
+
+    texts: list[str] = []
+    for o_key in ("outcome_name", "source_outcome", "answer_label", "market_name"):
+        ov_top = item.get(o_key)
+        if isinstance(ov_top, str):
+            ov_clean = ov_top.strip()
+            if ov_clean and ov_clean.casefold() not in _YES_NO_OUTCOMES:
+                subjects.add(_norm_space(ov_clean))
+                texts.append(ov_clean)
 
     for key in ("canonical_market_key", "group_id", "story_key"):
         v = item.get(key)
         if isinstance(v, str) and v.strip():
             skeys.add(v.strip().lower())
 
-    texts: list[str] = []
-    for t_key in ("prompt", "short", "name", "title", "claim"):
+    for t_key in ("prompt", "short", "name", "title", "claim", "away_team", "home_team"):
         val = item.get(t_key)
         if isinstance(val, str) and val.strip():
             texts.append(val.strip())
@@ -439,6 +582,9 @@ def _extract_from_template_or_card(
                         skeys.add(detail[sk_k].strip().lower())
                 if isinstance(detail.get("name"), str) and detail["name"].strip():
                     texts.append(detail["name"].strip())
+                for team_k in ("away_team", "home_team"):
+                    if isinstance(detail.get(team_k), str) and detail[team_k].strip():
+                        texts.append(detail[team_k].strip())
 
     for txt in texts:
         subjects.update(_extract_subject_spans(txt))
