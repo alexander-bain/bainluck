@@ -6,6 +6,7 @@ import os
 import re
 from contextvars import ContextVar
 from functools import wraps
+from hashlib import sha256
 from time import perf_counter
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -43,6 +44,7 @@ from app.services.futures_chart_cache import (
 from app.utils import futures_page_cache as _futures_page_cache
 from app.utils.discover_image_policy import filter_refused_image_url
 from app.utils import futures_price_screen, movement_pool, probability_to_american
+from app.utils.futures_dated_trades import TRADE_DISPLAY_MAX_AGE
 from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.futures_chart_budget import (
     BYPASS_OFF_PATH_CHART_GATE,
@@ -1849,31 +1851,82 @@ async def list_canonical_keys(
     }
 
 
-@router.get("/browse")
-async def browse_futures(
+_BROWSE_FRESH_SECONDS = 15.0
+_BROWSE_LAST_GOOD_SECONDS = 300.0
+
+
+def _browse_sort_mode(sort: Optional[str]) -> str:
+    if isinstance(sort, str) and sort.strip().lower() == "soonest":
+        return "soonest"
+    return "biggest"
+
+
+def _browse_max_cache_age(payload: dict) -> float:
+    """Keep the last good page only while its markets and dated trades are live."""
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=_BROWSE_LAST_GOOD_SECONDS)
+    for market in payload["items"]:
+        if market["resolution_date"]:
+            closes = datetime.fromisoformat(market["resolution_date"])
+            if closes.tzinfo is None:
+                closes = closes.replace(tzinfo=timezone.utc)
+            deadline = min(deadline, closes)
+        for row in market["top_outcomes"]:
+            for source in row.get("source_mark", {}).get("sources", ()):
+                if observed_at := source.get("observed_at"):
+                    # Browse adds this timestamp only when it shows a dated trade.
+                    trade_at = datetime.fromisoformat(observed_at)
+                    deadline = min(deadline, trade_at + TRADE_DISPLAY_MAX_AGE)
+    return max(0.0, (deadline - datetime.now(timezone.utc)).total_seconds())
+
+
+@router.get("/browse", name="browse_futures")
+async def browse_futures_cached(
     category: Optional[str] = Query(None, description="Filter by llm_sport_category"),
     q: Optional[str] = Query(None, description="Search within market names"),
     sort: Optional[str] = Query(None, description="Sort order: biggest (default) or soonest"),
     limit: int = Query(50, description="Results per page", ge=1, le=200),
     offset: int = Query(0, description="Pagination offset", ge=0),
     db: AsyncSession = Depends(get_db),
-):
-    """
-    Paginated category browsing for the Search tab.
+) -> Response:
+    """Paginated category browsing with a last-good page during refresh (#15318)."""
+    sort_mode = _browse_sort_mode(sort)
+    params = (category or None, q or None, sort_mode, limit, offset)
+    # Keep arbitrary search strings out of the retained cache and flight keys.
+    page_key = sha256(repr(params).encode()).hexdigest()
 
-    Returns markets with their top 3 outcomes, total count, and pagination info.
-    Defaults to biggest markets first (volume, liquidity, source count, tier) with
-    15-minute up-or-down demotion and <=2 markets per template in the first ten
-    (Ruling 480: A); `sort=soonest` restores soonest-ending-first order.
-    """
+    async def refresh() -> dict:
+        from app.services.database import async_session_maker
+
+        async with async_session_maker() as refresh_db:
+            return await browse_futures(category, q, sort_mode, limit, offset, refresh_db)
+
+    return await _futures_page_cache.serve_cached_or_build(
+        key=("browse", page_key),
+        fresh=False,
+        build=lambda: browse_futures(category, q, sort_mode, limit, offset, db),
+        ttl_for=lambda _: _BROWSE_FRESH_SECONDS,
+        allow_stale=True,
+        refresh_build=refresh,
+        max_age_for=_browse_max_cache_age,
+    )
+
+
+async def browse_futures(
+    category: Optional[str] = None,
+    q: Optional[str] = None,
+    sort: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Build one page including the top three outcomes and pagination total."""
     from app.utils.browse_ranking import (
         BROWSE_REORDER_WINDOW,
         browse_intraday_sql_condition,
         reorder_browse_window,
     )
 
-    sort_value = sort if isinstance(sort, str) else None
-    sort_mode = "soonest" if (sort_value or "").strip().lower() == "soonest" else "biggest"
+    sort_mode = _browse_sort_mode(sort)
 
     base_filters = [
         FuturesMarket.status == "open",
@@ -2065,6 +2118,18 @@ async def browse_futures(
         prefer_in_doubt_leader,
     )
 
+    # Use the same price verdicts as detail, with a single batch for the page.
+    price_screens = (
+        await withheld_price_outcome_ids_for_markets(db, markets) if markets else {}
+    )
+    trade_refreshes = {
+        market_id: screen.refresh
+        for market_id, screen in price_screens.items()
+        if isinstance(screen, futures_price_screen.MarketPriceScreen) and screen.refresh
+    }
+    if trade_refreshes:
+        request_served_trade_refreshes(trade_refreshes)
+
     items = []
     for market in markets:
         # Q480: one condition, one outcome — drop a `_yes`/`_no` leg that duplicates
@@ -2100,12 +2165,10 @@ async def browse_futures(
         # and not one rung in a ladder: it was the market's entire one-line
         # description on the /search category browser, printed as 100%.
         #
-        # Cost, measured on production 2026-09-18 over the first 200-market browse
-        # page with the filters and ordering above: 16 of 200 markets hold a leg
-        # that reaches a candidate screen at all (an upper bound — the real screens
-        # are narrower than the bid/ask shape counted), so 184 pay no query. The
-        # reader's own page size is 20.
-        withheld = await _trade_supported_market_prices(db, market)
+        withheld = price_screens.get(market.id)
+        if withheld is None:
+            # An omitted screen means this board could not be checked.
+            withheld = {o.id for o in market.outcomes}
         trades = dated_trade_points(withheld)
         # Sort on the SERVED value, matching `get_group`. Ordering by the raw
         # column is what put a withheld stored 1.0 at rank 1 in the first place,
