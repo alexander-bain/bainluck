@@ -1,4 +1,4 @@
-"""Next-team boards with different rules need their own dates and prices."""
+"""Search shows one ranked next-team board per player (Call 260)."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -47,10 +47,11 @@ def _market(mid, source, name, close, chances, *, shape="field", status="open"):
     return market
 
 
-@pytest.mark.parametrize(
-    "second_title", ["Taylor Reed's Next Team", "Pro Football: Taylor Reed Next Team"]
-)
-def test_search_keeps_two_cutoffs_for_the_same_player(second_title, monkeypatch):
+@pytest.mark.parametrize("polymarket_first", [False, True])
+@pytest.mark.parametrize("second_close", [SECOND_CLOSE, None])
+def test_search_keeps_the_ranked_board_for_one_player(
+    polymarket_first, second_close, monkeypatch
+):
     class FixedClock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -58,22 +59,24 @@ def test_search_keeps_two_cutoffs_for_the_same_player(second_title, monkeypatch)
 
     monkeypatch.setattr(events, "datetime", FixedClock)
     first = _market(1, "kalshi", "Taylor Reed's Next Team", FIRST_CLOSE, (0.5, 0.3, 0.2))
-    second = _market(2, "polymarket", second_title, SECOND_CLOSE, (0.4, 0.35, 0.25))
+    second = _market(
+        2,
+        "polymarket",
+        "Pro Football: Taylor Reed Next Team",
+        second_close,
+        (0.4, 0.35, 0.25),
+    )
+    for outcome, short_name in zip(second.outcomes, ("Kansas City", "Buffalo", "Denver")):
+        outcome.name = short_name
+    leader, other = (second, first) if polymarket_first else (first, second)
     seen, sources, boards = set(), {}, []
-    assert events._admit_search_future(first, seen, sources, boards)
-    assert events._admit_search_future(second, seen, sources, boards)
-    assert not events._admit_search_future(first, seen, sources, boards)
-    assert events._search_same_question_folded_ids([first, second], {}) == set()
+    assert events._admit_search_future(leader, seen, sources, boards)
+    assert not events._admit_search_future(other, seen, sources, boards)
+    assert events._search_same_question_folded_ids([leader, other], {}) == {other.id}
 
-    first_card, second_card = [
-        events._format_futures_for_search(m, include_next_team_close=True)
-        for m in (first, second)
-    ]
-    assert first_card["name"].endswith("(closes Dec 30, 2026)")
-    assert second_card["name"].endswith("(closes Dec 31, 2026)")
-    assert first_card["top_outcomes"][0]["probability"] == 0.5
-    assert second_card["top_outcomes"][0]["probability"] == 0.4
-    assert events._format_futures_for_search(first)["name"] == first.name
+    card = events._format_futures_for_search(leader)
+    assert card["name"].endswith(" Next Team")
+    assert card["top_outcomes"][0]["probability"] == (0.4 if polymarket_first else 0.5)
 
 
 @pytest.mark.parametrize(
@@ -113,12 +116,12 @@ def test_search_lists_same_close_date_once(second_title, second_tier):
     [
         ("Taylor Reed's Next Team", "claim", "open", FIRST_CLOSE),
         ("Taylor Reed's Next Team", "field", "resolved", FIRST_CLOSE),
-        ("Taylor Reed's Next Team", "field", "open", None),
         ("Taylor Reed Next Team to Score", "field", "open", FIRST_CLOSE),
+        ("Taylor Reed's Next Team's Win Total", "field", "open", FIRST_CLOSE),
     ],
 )
-def test_other_search_names_keep_their_titles(title, shape, status, close):
+def test_other_shapes_do_not_get_a_next_team_key(title, shape, status, close):
     market = _market(
         3, "kalshi", title, close, (0.5, 0.3, 0.2), shape=shape, status=status
     )
-    assert events._search_futures_reader_name(market) == title
+    assert events._search_next_team_key(market) is None
