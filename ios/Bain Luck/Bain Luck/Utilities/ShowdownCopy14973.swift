@@ -18,6 +18,9 @@ nonisolated enum ShowdownCopy14973 {
     static let retryButton = "Try again"
 
     // MARK: - Setup Phase
+    static let cardRuleLine = ShowdownRules14919.cardRuleLine
+    static let setupBulletAllTenCards = "All ten cards always play."
+    static let setupBulletPureLuckRandom = "\(ShowdownRules14919.pureLuck) plays too, with a random guess on each card."
     static let setupBulletGolf = "Every miss goes into your average. The lowest average wins, as in golf."
     static func setupBulletPureLuck(_ guess: Int) -> String {
         "\(ShowdownRules14919.pureLuck) plays too, and always says \(guess)%."
@@ -61,10 +64,17 @@ nonisolated enum ShowdownCopy14973 {
     }
     static let standingsFinalTitle = "Final standings"
     static let columnPlayer = "PLAYER"
+    static let columnCard = "CARD"
+    static let columnCards = "CARDS"
     static let columnThisCard = "THIS CARD"
     static let columnAverageMiss = "AVERAGE MISS"
     static let columnChanceToWin = "CHANCE TO WIN"
+    static let columnChance1st = "CHANCE\n1ST"
+    static let columnChance2nd = "CHANCE\n2ND"
     static let noAverageYet = "none"
+    static func totalMissSubline(_ totalMiss: Int) -> String {
+        "miss \(totalMiss)"
+    }
     static func offByLabel(_ miss: Int) -> String {
         "off by \(miss)"
     }
@@ -73,6 +83,36 @@ nonisolated enum ShowdownCopy14973 {
     }
 
     // MARK: - Final Phase
+    static func finalHeadline(winners: [ShowdownRules14919.CardStanding]) -> String {
+        let names = winners.map(\.name).joined(separator: " and ")
+        let verb = winners.count > 1 ? "tie" : "wins"
+        let cardsWon = winners.first?.cardsWon ?? 0
+        return "\(names) \(verb) with \(cardsWon) of \(ShowdownRules14919.cardsPerRound) cards"
+    }
+
+    static func pureLuckTookMostCardsNote(winners: [ShowdownRules14919.CardStanding]) -> String {
+        if winners.count == 1, let sole = winners.first, sole.isLuck {
+            return "\(ShowdownRules14919.pureLuck) took the most cards with random guesses from 0 to 100."
+        }
+        if winners.contains(where: \.isLuck) {
+            return "\(ShowdownRules14919.pureLuck) tied for first with random guesses from 0 to 100."
+        }
+        let names = winners.map(\.name).joined(separator: " and ")
+        return "\(ShowdownRules14919.pureLuck) matched the top card count with random guesses from 0 to 100, and \(names) won the total-miss tiebreak."
+    }
+
+    static func pureLuckGuessesLine(_ guesses: [Int]) -> String {
+        let formatted = guesses.prefix(ShowdownRules14919.cardsPerRound).map { "\($0)%" }.joined(separator: ", ")
+        return "\(ShowdownRules14919.pureLuck)'s guesses: \(formatted)"
+    }
+
+    static func bestPersonLine(bestHumans: [ShowdownRules14919.CardStanding]) -> String? {
+        guard let first = bestHumans.first else { return nil }
+        let names = bestHumans.map(\.name).joined(separator: " and ")
+        let cardWord = first.cardsWon == 1 ? "card" : "cards"
+        return "Best person: \(names) (\(first.cardsWon) \(cardWord), miss \(first.totalMiss))"
+    }
+
     static func winnerHeadline(winners: [String], bestAverage: Double?) -> String {
         let names = winners.joined(separator: " and ")
         let verb = winners.count > 1 ? "tie" : "wins"
@@ -86,7 +126,6 @@ nonisolated enum ShowdownCopy14973 {
     static let playAgainMoreCardsButton = "Same players, ten more cards"
     static let changePlayersButton = "Change players"
 
-    // MARK: - Privacy & Navigation Footer
-    static let localDevicePrivacyNote = "The names and the guesses stay on this device."
+    // MARK: - Navigation Footer
     static let backToOddlyFunButton = "Back to Oddly Fun"
 }

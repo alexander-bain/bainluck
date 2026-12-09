@@ -164,7 +164,13 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
         )
         if ok {
             store.saveBoardName(cleanedName)
-            store.recordSubmitted(groupCode: groupCode, dayPT: dayPT, nickname: cleanedName)
+            let submittedEntryId = submittedEntryIdInLoadedBoard(groupCode: groupCode, nickname: cleanedName)
+            store.recordSubmitted(
+                groupCode: groupCode,
+                dayPT: dayPT,
+                nickname: cleanedName,
+                entryId: submittedEntryId
+            )
             return (true, false)
         }
         if !lastSubmitWasNameRefusal {
@@ -231,10 +237,23 @@ final class DailyGameGroupBoardViewModel12619: ObservableObject {
             )
         }
         if ok {
-            store.recordSubmitted(groupCode: code, dayPT: dayPT, nickname: nickname)
+            let submittedEntryId = submittedEntryIdInLoadedBoard(groupCode: code, nickname: nickname)
+            store.recordSubmitted(
+                groupCode: code,
+                dayPT: dayPT,
+                nickname: nickname,
+                entryId: submittedEntryId
+            )
             return (code, nickname, true)
         }
         return (code, nickname, false)
+    }
+
+    private func submittedEntryIdInLoadedBoard(groupCode: String, nickname: String) -> Int? {
+        guard case .loaded(let board) = state, board.groupCode == groupCode else { return nil }
+        return board.entries.first {
+            $0.nickname.caseInsensitiveCompare(nickname) == .orderedSame
+        }?.entryId
     }
 
     func clearSubmissionError() {

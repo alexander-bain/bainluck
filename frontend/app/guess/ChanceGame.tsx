@@ -96,9 +96,12 @@ import {
 } from "@/lib/guess/api";
 import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, uniqueName } from "@/lib/guess/link";
 import {
+  CARD_RATING_QUEUE_CHANGED,
   clearFailedCardRating,
   enqueueFailedCardRating,
   flushPendingCardRatings,
+  getUnsavedCardRatingDropCount,
+  pendingCardRatingCount,
 } from "@/lib/guess/ratingRetry";
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { roastHistory } from "@/lib/guess/roast";
@@ -117,6 +120,7 @@ export const GAME_STICKY_CTA_CLASS =
 import {
   BACK_TOMORROW_CHECKLIST_COPY,
   BackTomorrowChecklist,
+  ManualChallengeLink,
   SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
   SoloBoardInviteCard,
   loadChecklistDone,
@@ -1029,7 +1033,7 @@ function SharePanel({
   testId: string;
   onShared?: (method: "native_share" | "copy") => void;
 }) {
-  const [copied, setCopied] = useState<"" | "yes" | "select">("");
+  const [copied, setCopied] = useState<"" | "yes" | "select" | "share-failed">("");
   const [sent, setSent] = useState(false);
   const copy = async () => {
     try {
@@ -1041,15 +1045,18 @@ function SharePanel({
     }
   };
   const share = async () => {
+    setSent(false);
+    setCopied("");
     try {
       await navigator.share({
         url: shareUrl,
         text: shareText ?? "Play today's Oddly Fun.",
       });
+      setCopied("");
       setSent(true);
       onShared?.("native_share");
-    } catch {
-      // The person closed the share sheet. Nothing to do.
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "AbortError")) setCopied("share-failed");
     }
   };
   const linkHasGroup = /[?&]group=[^&#]+/.test(shareUrl);
@@ -1072,7 +1079,14 @@ function SharePanel({
         >
           {copied === "yes" ? "Link copied" : "Copy link"}
         </button>
-        {copied === "select" && <p className="mt-1 text-center text-xs text-text-secondary">Copying is blocked here.</p>}
+        {(copied === "select" || copied === "share-failed") && (
+          <div role="status">
+            <p className="mt-1 text-xs text-text-secondary">
+              {copied === "select" ? "Copying is blocked here." : "The share sheet couldn’t send the link."}
+            </p>
+            <ManualChallengeLink url={shareUrl} />
+          </div>
+        )}
       </div>
     );
   }
@@ -1127,6 +1141,30 @@ function SendTodaysGame({
       </p>
       <SharePanel message={message} shareUrl={shareUrl} shareText={shareText} canShare={canShare} testId={`${testId}-panel`} onShared={onShared} />
     </details>
+  );
+}
+
+function RatingDeliveryStatus({ day }: { day: string }) {
+  const [counts, setCounts] = useState({ pending: 0, dropped: 0 });
+  useEffect(() => {
+    const refresh = () => setCounts({ pending: pendingCardRatingCount(day), dropped: getUnsavedCardRatingDropCount(day) });
+    refresh();
+    window.addEventListener(CARD_RATING_QUEUE_CHANGED, refresh);
+    return () => window.removeEventListener(CARD_RATING_QUEUE_CHANGED, refresh);
+  }, [day]);
+  if (!counts.pending && !counts.dropped) return null;
+  return (
+    <div role="status" className="text-sm text-text-secondary" data-testid="rating-delivery">
+      {counts.pending > 0 && (
+        <>
+          Some feedback is waiting to send.{" "}
+          <button type="button" className={QUIET} onClick={() => void flushPendingCardRatings(day)}>
+            Try again
+          </button>
+        </>
+      )}
+      {counts.dropped > 0 && <p>Some feedback from this game didn’t reach us.</p>}
+    </div>
   );
 }
 
@@ -1736,6 +1774,7 @@ export default function ChanceGame({
   const [returnSelfForecast, setReturnSelfForecast] = useState<ReturnSelfForecast | null>(null);
   const [returnAsksAccepted, setReturnAsksAccepted] = useState<ReturnAskKind[]>([]);
   const [checklistDoneState, setChecklistDoneState] = useState<ChecklistDoneState>({});
+  const [manualChallengeLink, setManualChallengeLink] = useState<string | undefined>();
   const [checklistLinkCopied, setChecklistLinkCopied] = useState(false);
   const [reminderStatus, setReminderStatus] = useState<ReminderEmailStatus>("unknown");
   const [reminderError, setReminderError] = useState<string | null>(null);
@@ -4080,6 +4119,7 @@ export default function ChanceGame({
     const inviteSenderName =
       people.filter((p) => p.from !== "here").map((p) => p.name)[0] ?? inviteSenderFromUrl;
     const handleSendChallenge = async () => {
+      setManualChallengeLink(undefined);
       let method: "native_share" | "copy" | null = null;
       if (canShare && typeof navigator !== "undefined" && typeof navigator.share === "function") {
         try {
@@ -4088,7 +4128,8 @@ export default function ChanceGame({
             text: resultShareText,
           });
           method = "native_share";
-        } catch {
+        } catch (error) {
+          if (!(error instanceof Error && error.name === "AbortError")) setManualChallengeLink(url);
           return;
         }
       } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -4097,9 +4138,11 @@ export default function ChanceGame({
           method = "copy";
           setChecklistLinkCopied(true);
         } catch {
+          setManualChallengeLink(url);
           return;
         }
       } else {
+        setManualChallengeLink(url);
         return;
       }
 
@@ -4439,6 +4482,7 @@ export default function ChanceGame({
               playerScore={challengeScore}
               excludedOwnScore={publicBoard?.me?.points ?? null}
             />
+            {manualChallengeLink && returnSelfForecast !== "yes" && <ManualChallengeLink url={manualChallengeLink} />}
             <PublicBoardPanel
               pack={pack}
               isToday={isToday}
@@ -4478,6 +4522,7 @@ export default function ChanceGame({
                   isAuthenticated={Boolean(auth?.isAuthenticated)}
                   challengeDone={Boolean(checklistDoneState.challenge) || returnAsksAccepted.includes("challenge")}
                   challengeCopied={checklistLinkCopied}
+                  manualLink={manualChallengeLink}
                   showDailyEmailReminder={showDailyEmailReminder}
                   reminderStatus={reminderStatus}
                   reminderError={reminderError}
@@ -4660,6 +4705,7 @@ export default function ChanceGame({
           showChance={board.length > 1}
         />
 
+        {!isLegacyPack && <RatingDeliveryStatus day={pack.id} />}
         <section className={PANEL} data-testid="good-cards">
           <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
           <div className="mt-2 flex flex-wrap gap-2">

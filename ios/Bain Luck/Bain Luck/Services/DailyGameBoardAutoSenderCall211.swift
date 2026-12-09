@@ -132,7 +132,12 @@ final class DailyGameBoardAutoSenderCall211 {
                 }
                 let finalNickname = DailyGameChallengeLink639A.cleanNickname(matched?.nickname)
                     ?? candidateNickname
-                store.recordSubmitted(groupCode: code, dayPT: trimmedDay, nickname: finalNickname)
+                store.recordSubmitted(
+                    groupCode: code,
+                    dayPT: trimmedDay,
+                    nickname: finalNickname,
+                    entryId: matched?.entryId
+                )
                 if !usingGeneratedDefault {
                     store.saveBoardName(finalNickname)
                 }
@@ -189,7 +194,7 @@ final class DailyGameBoardAutoSenderCall211 {
         )
         let stepCount = max(1, pack.steps.count)
         let rawStepTimes = saved.stepTimes ?? []
-        let maxPerStep = max(1, pack.perRound) * 30
+        let maxPerStep = max(1, pack.perRound) * DailyGameScoring12619.maxReportedSecondsPerCard
         let normalizedStepTimes: [Int] = (0..<stepCount).map { idx in
             let raw = idx < rawStepTimes.count ? rawStepTimes[idx] : 0
             return max(0, min(maxPerStep, raw))

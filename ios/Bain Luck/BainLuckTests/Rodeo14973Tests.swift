@@ -269,11 +269,16 @@ final class Rodeo14973Tests: XCTestCase {
                 "Handicap",
                 "What chance does the world give this?",
                 "61%",
+                "+1",
                 "Lock it in",
                 "Pure Luck",
                 "The numbers on these cards were read at 4:21 AM PT on Mon Dec 7.",
             ],
-            forbiddenWords: ["A prototype", "do not update"]
+            forbiddenWords: ["A prototype", "do not update"],
+            expectedAccessibilityLabelCounts: [
+                "Down 1": 1,
+                "Up 1": 1,
+            ]
         )
         try renderAndVerify(
             view: RodeoView14973(vm: guessVM),
@@ -382,8 +387,10 @@ final class Rodeo14973Tests: XCTestCase {
         dynamicType: DynamicTypeSize,
         height: CGFloat,
         expectedWords: [String],
-        forbiddenWords: [String]
+        forbiddenWords: [String],
+        expectedAccessibilityLabelCounts: [String: Int] = [:]
     ) throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let width: CGFloat = 390
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let wrapped = NavigationStack {
@@ -448,6 +455,13 @@ final class Rodeo14973Tests: XCTestCase {
                 joined.localizedCaseInsensitiveContains(bad),
                 "Unexpected '\(bad)' in \(fileName) OCR: \(joined)"
             )
+        }
+        if !expectedAccessibilityLabelCounts.isEmpty {
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            for (label, expectedCount) in expectedAccessibilityLabelCounts {
+                let actual = strings.filter { $0 == label }.count
+                XCTAssertEqual(actual, expectedCount, "Expected \(expectedCount) '\(label)' accessibility nodes in \(fileName), got \(actual): \(strings)")
+            }
         }
     }
     private func recognizeTiledText(in cgImage: CGImage) throws -> String {

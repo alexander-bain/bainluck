@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, find_lopsided_trait
+from app.utils.settled_hero import FINISHED_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +35,10 @@ CALL_239_FRESHNESS_MAX_AGE_S = 86_400
 CALL_239_NEAR_COPY_MAX_SHARE = 0.5
 FIRST_PAGE_GROUPING_CAP = 9
 
-_SETTLED_STATUSES: frozenset[str] = frozenset(
-    {"settled", "resolved", "closed", "final", "ended"}
+# A finished game keeps its score on the round page. Its result cannot count
+# toward the three open members a Discover card must still have.
+_SETTLED_STATUSES: frozenset[str] = FINISHED_STATUSES | frozenset(
+    {"settled", "resolved", "final", "finished", "ended"}
 )
 _VENUE_NAME_RE = re.compile(
     r"\b(?:kalshi|polymarket|draftkings|fanduel|betmgm|caesars|bovada)\b",

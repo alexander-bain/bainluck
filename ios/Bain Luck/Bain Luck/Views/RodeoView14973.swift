@@ -239,16 +239,14 @@ struct RodeoView14973: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .accessibilityIdentifier("rodeo14973.guessValue")
 
-            Slider(
-                value: Binding(
-                    get: { Double(vm.guess) },
-                    set: { vm.setGuess(Int($0.rounded())) }
-                ),
-                in: 1...99,
-                step: 1
-            )
-            .tint(DS.blueReadable)
-            .accessibilityIdentifier("rodeo14973.slider")
+            PercentSliderStepRow15315(
+                value: vm.guess,
+                sliderIdentifier: "rodeo14973.slider",
+                stepDownIdentifier: "rodeo14973.stepDown",
+                stepUpIdentifier: "rodeo14973.stepUp"
+            ) { next in
+                vm.setGuess(next)
+            }
 
             ViewThatFits(in: .horizontal) {
                 HStack {

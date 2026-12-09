@@ -545,6 +545,41 @@ final class DailyGamePublicBoard12619Tests: XCTestCase {
         }
     }
 
+    func testAssignedNameOnPublicBoardStillShowsYouBadgeOnEntryIdRow() async throws {
+        let board = DailyGamePublicBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "ED-TEST",
+            totalCount: 2,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [
+                DailyGamePublicBoardEntry12619(entryId: 42, rank: 2, nickname: "Quiet Heron", points: 110, totalTimeSeconds: 50),
+                DailyGamePublicBoardEntry12619(entryId: 43, rank: 1, nickname: "Jordan", points: 130, totalTimeSeconds: 40),
+            ],
+            me: nil
+        )
+        let vm = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in board })
+        await vm.load(day: "2026-12-07", page: 1, entryId: 42)
+        let rendered = Self.renderPhoneFittingView(
+            DailyGamePublicBoardCard12619(
+                vm: vm,
+                currentPlayerEntryId: 42,
+                onPageChange: { _ in },
+                onRetry: {}
+            )
+            .padding(16)
+            .background(DS.surface),
+            width: 390,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        let flat = rendered.strings.joined(separator: " ")
+        XCTAssertTrue(flat.contains("Quiet Heron"), "Assigned nickname should render on the public board: \(flat)")
+        XCTAssertTrue(flat.contains("You"), "You badge should still mark entryId 42: \(flat)")
+    }
+
     private static func renderPhoneFittingView<V: View>(
         _ view: V,
         width: CGFloat,

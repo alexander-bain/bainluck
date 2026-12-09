@@ -5481,7 +5481,7 @@
             "kind": "side",
             "topic": "Sports",
             "emoji": "🏈",
-            "prompt": "Jahmyr Gibbs wins the NFL’s Offensive Player of the Year award outright this season",
+            "prompt": "Jahmyr Gibbs wins the NFL’s Offensive Player of the Year award outright for the 2026 season",
             "short": "Gibbs wins for his offense",
             "context": "Gibbs can run the ball or catch it for Detroit. The award is picked by a panel of voters.",
             "extras": [
@@ -5594,7 +5594,7 @@
             "kind": "leader",
             "topic": "Sports",
             "emoji": "🪑",
-            "prompt": "Which player is most likely to win the NBA’s Sixth Man of the Year award alone this season?",
+            "prompt": "Which player is most likely to win the NBA’s Sixth Man of the Year award alone for the 2026–27 season?",
             "short": "The first player off the bench",
             "context": "A player has to come off the bench more often than he starts. He can still play the final minute.",
             "market_id": 58015765,
@@ -5667,9 +5667,9 @@
             "kind": "leader",
             "topic": "Stars",
             "emoji": "🦸",
-            "prompt": "Which actor is most likely to be signed up for Marvel’s next X-Men film before 2029?",
+            "prompt": "Which actor is most likely to be cast in Marvel’s next X-Men film before 2029?",
             "short": "The next X-Men cast",
-            "context": "They can sign up before filming starts. Several people can get parts in the same movie.",
+            "context": "An actor can be cast before filming starts. Several people can get parts in the same movie.",
             "market_id": 55674157,
             "independent": true,
             "options": [
@@ -5708,7 +5708,7 @@
             "emoji": "🎤",
             "prompt": "Dua Lipa announces a new concert tour before 2027",
             "short": "Dua Lipa puts a tour on the calendar",
-            "context": "The tour needs at least three shows in two or more cities. The first show can come after the announcement.",
+            "context": "Her Radical Optimism Tour ended in Mexico City in December 2025. Only the announcement has to come before 2027.",
             "extras": [
               "🧳",
               "🎶"
@@ -5805,7 +5805,7 @@
             "kind": "side",
             "topic": "Sports",
             "emoji": "🏈",
-            "prompt": "Todd Monken wins the NFL’s coach of the year award outright this season",
+            "prompt": "Todd Monken wins the NFL’s coach of the year award outright for the 2026 season",
             "short": "A coaching award for Monken",
             "context": "Cleveland hired him in January 2026. Before that, he ran Baltimore’s offense for three seasons.",
             "extras": [
@@ -5822,7 +5822,7 @@
             "kind": "side",
             "topic": "Sports",
             "emoji": "🍁",
-            "prompt": "Auston Matthews scores at least 50 goals this NHL regular season",
+            "prompt": "Auston Matthews scores at least 50 goals in the 2026–27 NHL regular season",
             "short": "Fifty goals for Matthews",
             "context": "Matthews had 15 goals in 31 games as of December 9, 2026. Playoff goals stay out of this count.",
             "extras": [
@@ -5868,7 +5868,7 @@
             "emoji": "🎞️",
             "prompt": "La Bola Negra wins best picture at the 2027 Oscars",
             "short": "Best picture for La Bola Negra",
-            "context": "The Academy names its nominees in January. In a tie, the listed title that comes first in the alphabet counts here.",
+            "context": "The film has to be nominated for best picture first. In a tie, the listed title that comes first in the alphabet counts here.",
             "extras": [
               "🖤",
               "🎥"
@@ -5908,9 +5908,9 @@
                 "emoji": "⛳"
               },
               {
-                "outcome_name": "Corey Conners / Brooke Henderson",
-                "label": "Corey Conners and Brooke Henderson",
-                "short": "Corey Conners and Brooke Henderson",
+                "outcome_name": "Jacob Bridgeman / Esther Henseleit",
+                "label": "Jacob Bridgeman and Esther Henseleit",
+                "short": "Jacob Bridgeman and Esther Henseleit",
                 "emoji": "⛳"
               }
             ]
@@ -5985,7 +5985,7 @@
             "kind": "side",
             "topic": "Odd stuff",
             "emoji": "❄️",
-            "prompt": "New York City’s weather station measures fresh snow on December 25, 2026",
+            "prompt": "Central Park’s weather station measures fresh snow on December 25, 2026",
             "short": "Fresh snow in New York on Christmas",
             "context": "The full-day reading has to reach a tenth of an inch. Snow already on the ground is a different number.",
             "extras": [
@@ -6027,9 +6027,9 @@
             "kind": "side",
             "topic": "Odd stuff",
             "emoji": "🛢️",
-            "prompt": "Oil supplies at least as much of the world’s energy as any other source in 2030",
+            "prompt": "Oil is the world’s biggest source of energy in 2030",
             "short": "Oil tops the world energy list",
-            "context": "The tally includes fuel used in cars as well as fuel used to make electricity. A tie for first counts.",
+            "context": "The tally includes fuel used in cars as well as fuel used to make electricity.",
             "extras": [
               "🌍",
               "⚡"
@@ -6173,7 +6173,7 @@
             "emoji": "🎄",
             "prompt": "Which song is most likely to make the U.S. Hot 100 top ten for the week of January 2, 2027?",
             "short": "Christmas songs in the top ten",
-            "context": "The printed chart date is a Saturday. Several holiday songs can make the same top ten.",
+            "context": "The recordings that count are by Andy Williams, the Ronettes, José Feliciano and Michael Bublé. Several can make the same top ten.",
             "market_id": 75136990,
             "independent": true,
             "options": [
@@ -6229,7 +6229,7 @@
             "kind": "chance",
             "topic": "Sports",
             "emoji": "🏒",
-            "prompt": "The Minnesota Wild finish this NHL regular season with the league’s best record",
+            "prompt": "The Minnesota Wild finish the 2026–27 NHL regular season with the league’s best record",
             "short": "The Wild top the NHL standings",
             "context": "Teams earn points for wins and some losses. If they tie on points, wins in regular time are the first tiebreaker.",
             "extras": [
@@ -6489,7 +6489,7 @@
             "kind": "side",
             "topic": "Sports",
             "emoji": "🏈",
-            "prompt": "Carnell Tate wins the NFL’s offensive rookie award outright this season",
+            "prompt": "Carnell Tate wins the NFL’s offensive rookie award outright for the 2026 season",
             "short": "A first-year award for Tate",
             "context": "Tate caught passes at Ohio State before he turned pro. This award is for a player in his first NFL season.",
             "extras": [
@@ -6548,7 +6548,7 @@
             "kind": "side",
             "topic": "Sports",
             "emoji": "🥅",
-            "prompt": "Igor Shesterkin records at least four shutouts this NHL regular season",
+            "prompt": "Igor Shesterkin records at least four shutouts in the 2026–27 NHL regular season",
             "short": "Four shutouts for Shesterkin",
             "context": "As of December 9, 2026, he had zero in 5 games. A shutout means the other team never scored.",
             "extras": [
@@ -6567,7 +6567,7 @@
             "emoji": "🎬",
             "prompt": "John Leguizamo wins best supporting actor at the 2027 Oscars",
             "short": "A supporting Oscar for Leguizamo",
-            "context": "Oscar nominations are due in January 2027. If two actors share this award, the last name that comes first in ABC order counts here.",
+            "context": "He has to be nominated in this category first. If two actors share this award, the last name that comes first in ABC order counts here.",
             "extras": [
               "🥊",
               "🎭"
@@ -6639,7 +6639,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏀",
-            "prompt": "Jalen Brunson wins the NBA’s late-game award, Clutch Player of the Year, outright this season",
+            "prompt": "Jalen Brunson wins the NBA’s late-game award, Clutch Player of the Year, outright for the 2026–27 season",
             "short": "Brunson wins for late-game play",
             "context": "The award honors play late in close games. Brunson won it in 2025.",
             "extras": [
@@ -6714,7 +6714,7 @@
             "kind": "chance",
             "topic": "Sports",
             "emoji": "🏈",
-            "prompt": "Georgia wins this season’s College Football Playoff title",
+            "prompt": "Georgia wins the College Football Playoff title for the 2026 season",
             "short": "Georgia’s football title",
             "context": "Georgia won back-to-back national titles for the 2021 and 2022 seasons. The 2026 playoff ends in January 2027.",
             "extras": [
@@ -6752,7 +6752,7 @@
             "kind": "chance",
             "topic": "Sports",
             "emoji": "🏀",
-            "prompt": "Victor Wembanyama wins the NBA’s Defensive Player of the Year award outright this season",
+            "prompt": "Victor Wembanyama wins the NBA’s 2026–27 Defensive Player of the Year award outright",
             "short": "Wembanyama wins for defense",
             "context": "In 2026 he became the youngest player to win this award. Blocks are one way a defender can stop a shot.",
             "extras": [
@@ -6792,7 +6792,7 @@
             "emoji": "🎬",
             "prompt": "Avengers: Doomsday earns the most at U.S. and Canadian movie theaters during 2026",
             "short": "The Avengers top the 2026 box office",
-            "context": "On December 9, the 2026 chart showed no ticket sales for the film, which opens December 18. A tie goes by title in ABC order.",
+            "context": "On December 9, the film was not yet on the 2026 chart. It opens December 18. A tie goes by title in ABC order.",
             "extras": [
               "🦸",
               "🎟️"
@@ -6930,7 +6930,7 @@
             "kind": "chance",
             "topic": "Sports",
             "emoji": "🐅",
-            "prompt": "The Cincinnati Bengals win the AFC North division this season",
+            "prompt": "The Cincinnati Bengals win the AFC North division for the 2026 season",
             "short": "Cincinnati wins its division",
             "context": "The NFL breaks ties before it names a division winner. Getting into the playoffs as a wild card is a different route.",
             "extras": [
@@ -7017,14 +7017,14 @@
               {
                 "market_id": 52755649,
                 "outcome_name": "Darius Acuff Jr.",
-                "label": "Darius Acuff Jr. wins the NBA’s rookie of the year award outright this season",
+                "label": "Darius Acuff Jr. wins the NBA’s 2026–27 rookie of the year award outright",
                 "short": "Darius Acuff Jr.",
                 "emoji": "🎓"
               },
               {
                 "market_id": 52755649,
                 "outcome_name": "AJ Dybantsa",
-                "label": "AJ Dybantsa wins the NBA’s rookie of the year award outright this season",
+                "label": "AJ Dybantsa wins the NBA’s 2026–27 rookie of the year award outright",
                 "short": "AJ Dybantsa",
                 "emoji": "🏀"
               }
@@ -7143,7 +7143,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏒",
-            "prompt": "Linus Ullmark wins the NHL’s best goalie award this season",
+            "prompt": "Linus Ullmark wins the NHL’s best goalie award for the 2026–27 season",
             "short": "Ullmark wins the Vezina Trophy",
             "context": "Ullmark won the Vezina Trophy in 2023. If goalies share it this season, each gets only part of the credit.",
             "extras": [
@@ -7358,14 +7358,14 @@
               {
                 "market_id": 2248392,
                 "outcome_name": "Denver Broncos",
-                "label": "The Denver Broncos win the AFC West division this season",
+                "label": "The Denver Broncos win the AFC West division for the 2026 season",
                 "short": "Denver Broncos",
                 "emoji": "🐴"
               },
               {
                 "market_id": 2248392,
                 "outcome_name": "Kansas City Chiefs",
-                "label": "The Kansas City Chiefs win the AFC West division this season",
+                "label": "The Kansas City Chiefs win the AFC West division for the 2026 season",
                 "short": "Kansas City Chiefs",
                 "emoji": "🏈"
               }
@@ -7378,7 +7378,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏈",
-            "prompt": "Buffalo earns the AFC’s top playoff spot this season",
+            "prompt": "Buffalo earns the AFC’s top playoff spot for the 2026 season",
             "short": "Buffalo gets a week off",
             "context": "The top team skips the first playoff round. Other teams in its conference play that week.",
             "extras": [
@@ -7395,7 +7395,7 @@
             "kind": "leader",
             "topic": "Sports",
             "emoji": "⛸️",
-            "prompt": "Which player is most likely to win the NHL’s rookie award this season?",
+            "prompt": "Which player is most likely to win the NHL’s rookie award for the 2026–27 season?",
             "short": "The NHL’s top rookie",
             "context": "Hockey writers vote for a first-year player. If two players share the trophy, each gets half the credit here.",
             "market_id": 65521800,
@@ -7573,7 +7573,7 @@
             "kind": "side",
             "topic": "Sports",
             "emoji": "🏒",
-            "prompt": "Leon Draisaitl scores at least 50 goals this NHL regular season",
+            "prompt": "Leon Draisaitl scores at least 50 goals in the 2026–27 NHL regular season",
             "short": "Fifty goals for Draisaitl",
             "context": "Draisaitl had 28 goals in 33 games as of December 9, 2026. Playoff goals stay out of this count.",
             "extras": [
@@ -7592,7 +7592,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏀",
-            "prompt": "Payton Pritchard wins the NBA’s Sixth Man of the Year award outright this season",
+            "prompt": "Payton Pritchard wins the NBA’s 2026–27 Sixth Man of the Year award outright",
             "short": "A bench award for Pritchard",
             "context": "Coming off the bench is part of the job. Pritchard won this award in 2025.",
             "extras": [
@@ -7612,7 +7612,7 @@
             "emoji": "🎤",
             "prompt": "Which of these acts is most likely to announce a new tour before 2027?",
             "short": "A tour announcement before New Year’s",
-            "context": "One tour has to link at least three shows in two or more cities. The artist can announce it before the first show.",
+            "context": "Announcing an album is different from announcing a tour. The first show can be months away.",
             "market_id": 109263,
             "independent": true,
             "options": [
@@ -7647,7 +7647,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏈",
-            "prompt": "Kyle Shanahan wins the NFL’s coach of the year award outright this season",
+            "prompt": "Kyle Shanahan wins the NFL’s coach of the year award outright for the 2026 season",
             "short": "A coaching award for Shanahan",
             "context": "Shanahan’s father, Mike, also coached in the NFL. The award is for the regular season.",
             "extras": [
@@ -7862,14 +7862,14 @@
               {
                 "market_id": 53662,
                 "outcome_name": "Jahmyr Gibbs",
-                "label": "Jahmyr Gibbs wins NFL Offensive Player of the Year outright this season",
+                "label": "Jahmyr Gibbs wins NFL Offensive Player of the Year outright for the 2026 season",
                 "short": "Jahmyr Gibbs",
                 "emoji": "🦁"
               },
               {
                 "market_id": 53662,
                 "outcome_name": "Jaxon Smith-Njigba",
-                "label": "Jaxon Smith-Njigba wins NFL Offensive Player of the Year outright this season",
+                "label": "Jaxon Smith-Njigba wins NFL Offensive Player of the Year outright for the 2026 season",
                 "short": "Jaxon Smith-Njigba",
                 "emoji": "👐"
               }
@@ -7957,7 +7957,7 @@
             "kind": "chance",
             "topic": "Sports",
             "emoji": "🏀",
-            "prompt": "The Boston Celtics finish this NBA regular season with the league’s best record",
+            "prompt": "The Boston Celtics finish the 2026–27 NBA regular season with the league’s best record",
             "short": "Boston tops the NBA standings",
             "context": "Only regular-season games count. If the NBA’s tiebreakers still leave two teams level, they share the credit.",
             "extras": [
@@ -8060,7 +8060,7 @@
             "kind": "side",
             "topic": "Sports",
             "emoji": "🏒",
-            "prompt": "Kirill Kaprizov wins the NHL’s most valuable player award this season",
+            "prompt": "Kirill Kaprizov wins the NHL’s most valuable player award for the 2026–27 season",
             "short": "Kaprizov wins the Hart Trophy",
             "context": "Hockey writers pick the regular season’s most valuable player. Playing in the Stanley Cup Final is optional.",
             "extras": [
@@ -8386,7 +8386,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏀",
-            "prompt": "Luka Dončić wins the NBA’s Most Valuable Player award outright this season",
+            "prompt": "Luka Dončić wins the NBA’s 2026–27 Most Valuable Player award outright",
             "short": "Dončić wins NBA MVP",
             "context": "A panel of writers and broadcasters votes on regular-season play. The award for the finals is a separate vote.",
             "extras": [
@@ -8442,9 +8442,9 @@
             "kind": "chance",
             "topic": "Odd stuff",
             "emoji": "🪨",
-            "prompt": "Coal supplies at least as much of the world’s energy as any other source in 2030",
+            "prompt": "Coal is the world’s biggest source of energy in 2030",
             "short": "Coal tops the 2030 energy list",
-            "context": "This counts energy before it becomes something else, like electricity. Sources can share first place.",
+            "context": "This counts energy before it becomes something else, like electricity.",
             "extras": [
               "⚡",
               "🌍"

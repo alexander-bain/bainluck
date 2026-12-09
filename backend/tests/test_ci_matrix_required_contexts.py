@@ -91,6 +91,8 @@ MARKER = (
 )
 NATIVE = "needs.change-scope.outputs.scope == 'native' && needs.change-scope.outputs.live != 'true'"
 NATIVE_STEP = "Native candidate — the full shard is replaced by native-backend-readers"
+WEB_READERS_FAIL = "needs.website-backend-readers.result != 'success' && needs.website-backend-readers.result != 'skipped'"
+WEB_READERS_STEP = "Verify cross-tier website reader tests (#15349)"
 JOB_IF = f"${{{{ !cancelled() && needs.fast-gate.result == 'success' && {NOT_DRAFT} && {NOT_SUPERSEDED_FAST_GATE} }}}}"
 
 
@@ -135,6 +137,8 @@ def _evaluate(
         )
     if cond.strip() == NATIVE:
         return value == "native" and not live
+    if cond.strip() == WEB_READERS_FAIL:
+        return False
     raise AssertionError(f"unrecognised backend-tests step condition: {cond!r}")
 
 
@@ -215,6 +219,11 @@ def test_every_backend_tests_step_carries_one_of_the_two_scope_conditions():
             assert "native-backend-readers.result" in str(step.get("env"))
             assert "exit 1" in step["run"]
             continue
+        if label == WEB_READERS_STEP:
+            assert step.get("if") == WEB_READERS_FAIL and step.get("working-directory") == "."
+            assert "website-backend-readers.result" in str(step.get("env"))
+            assert "exit 1" in step["run"]
+            continue
         assert step.get("if") in (RUNS, MARKER, REUSED, COMPOSE_RECORD), (
             f"backend-tests step {label!r} has condition {step.get('if')!r}. Every step must "
             f"carry `{RUNS}` (real work) or be the frontend marker; an unconditioned step "
@@ -288,7 +297,12 @@ def test_reuse_never_removes_matrix_contexts_and_missing_decision_runs_tests(reu
     # #10708: the one job-level condition replaces the implicit success() that a
     # skipped `native-backend-readers` need would fail; it never reads the scope.
     assert jobs["backend-tests"]["if"] == JOB_IF
-    assert jobs["backend-tests"]["needs"] == ["change-scope", "fast-gate", "native-backend-readers"]
+    assert jobs["backend-tests"]["needs"] == [
+        "change-scope",
+        "fast-gate",
+        "native-backend-readers",
+        "website-backend-readers",
+    ]
     for scope in ("full", "", None):
         ran = [
             s

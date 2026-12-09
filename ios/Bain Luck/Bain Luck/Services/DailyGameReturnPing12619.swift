@@ -21,6 +21,7 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         static let playedTodayDayPT = "bl_12619_played_today_day_pt"
         static let lastPingSentDayPT = "bl_12619_last_ping_sent_day_pt"
         static let localAnswersDayPT = "bl_12619_local_answers_day_pt"
+        static let inProgress = "bl_12619_unfinished_game"
         static let localAnswersData = "bl_12619_local_answers_json"
         static let betCheckAnswered = "bl_12619_bet_check_answered"
         static let playedDaysHistoryPT = "bl_12619_played_days_pt"
@@ -185,9 +186,34 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         return payload
     }
 
+    private struct InProgress: Codable {
+        let cardIDs: [String]
+        let snapshot: CompletionSnapshot
+    }
+
+    func saveInProgress(_ snapshot: CompletionSnapshot, cardIDs: [String]) {
+        guard let data = try? JSONEncoder().encode(InProgress(cardIDs: cardIDs, snapshot: snapshot)) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        defaults.set(data, forKey: StorageKey.inProgress)
+    }
+
+    func loadInProgress(for pack: DailyGamePack12619) -> CompletionSnapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = defaults.data(forKey: StorageKey.inProgress),
+              let saved = try? JSONDecoder().decode(InProgress.self, from: data),
+              saved.snapshot.dayPT == pack.id,
+              saved.cardIDs == pack.cards.map(\.id),
+              !saved.snapshot.answers.isEmpty,
+              saved.snapshot.answers.count < pack.cards.count else { return nil }
+        return saved.snapshot
+    }
+
     func saveLocalCompletion(_ snapshot: CompletionSnapshot) {
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         lock.lock()
+        defaults.removeObject(forKey: StorageKey.inProgress)
         defaults.set(snapshot.dayPT, forKey: StorageKey.localAnswersDayPT)
         defaults.set(data, forKey: StorageKey.localAnswersData)
         recordPlayedDayHistoryLocked(snapshot.dayPT)
@@ -341,6 +367,7 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         defaults.removeObject(forKey: StorageKey.lastPingSentDayPT)
         defaults.removeObject(forKey: StorageKey.localAnswersDayPT)
         defaults.removeObject(forKey: StorageKey.localAnswersData)
+        defaults.removeObject(forKey: StorageKey.inProgress)
         defaults.removeObject(forKey: StorageKey.betCheckAnswered)
         defaults.removeObject(forKey: StorageKey.playedDaysHistoryPT)
         defaults.removeObject(forKey: StorageKey.backTomorrowDayPT)

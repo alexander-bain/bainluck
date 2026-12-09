@@ -191,9 +191,11 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
 
     static func annotatedRows(
         from entries: [DailyGameGroupBoardEntry12619],
+        currentPlayerEntryId: Int? = nil,
         currentPlayerNickname: String?,
         senderNickname: String?
     ) -> [AnnotatedRow15024] {
+        let resolvedSelfId = currentPlayerEntryId.flatMap { $0 > 0 ? $0 : nil }
         let selfNorm = currentPlayerNickname?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -204,7 +206,12 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
             let entryNorm = row.entry.nickname
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
-            let isSelf = (selfNorm?.isEmpty == false) && (selfNorm == entryNorm)
+            let isSelf: Bool
+            if let resolvedSelfId {
+                isSelf = (row.entry.entryId == resolvedSelfId)
+            } else {
+                isSelf = (selfNorm?.isEmpty == false) && (selfNorm == entryNorm)
+            }
             let isSender = !isSelf && (senderNorm?.isEmpty == false) && (senderNorm == entryNorm)
             return AnnotatedRow15024(ranked: row, isSelf: isSelf, isSender: isSender)
         }
@@ -241,12 +248,20 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
     /// group board, at least 2 players are on the board, and the current player leads (`rank == 1`).
     static func isCurrentPlayerDayWinner(
         entries: [DailyGameGroupBoardEntry12619],
+        currentPlayerEntryId: Int? = nil,
         playerNickname: String?,
         hasSubmittedOnThisDevice: Bool = true
     ) -> Bool {
         guard hasSubmittedOnThisDevice,
-              entries.count >= 2,
-              let rawName = playerNickname?.trimmingCharacters(in: .whitespacesAndNewlines),
+              entries.count >= 2 else {
+            return false
+        }
+        if let currentPlayerEntryId, currentPlayerEntryId > 0 {
+            return rankedRows(from: entries).contains {
+                $0.isLeader && $0.entry.entryId == currentPlayerEntryId
+            }
+        }
+        guard let rawName = playerNickname?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawName.isEmpty else {
             return false
         }
