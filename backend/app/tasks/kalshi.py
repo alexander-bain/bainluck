@@ -1594,8 +1594,12 @@ def _mark_option_sync_checked(market_ids: list[int]) -> None:
         for mid in market_ids:
             pipe.setex(f"{_KNOWN_OPTION_SYNC_KEY_PREFIX}{mid}", _KNOWN_OPTION_SYNC_TTL_S, "1")
         pipe.execute()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning(
+            "kalshi option_sync_checked stamp failed for %d event(s) (%s)",
+            len(market_ids),
+            type(exc).__name__,
+        )
 
 
 async def _sync_added_options_for_event(

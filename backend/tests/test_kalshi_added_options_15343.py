@@ -277,6 +277,28 @@ class TestKnownEventOptionSyncAndLoudWarnings:
         assert "_sync_known_kalshi_event_options" in calls
         assert 'stats["unreached_existing"] = _unreached_existing' in src
 
+    def test_mark_option_sync_checked_warns_with_count_and_no_address(
+        self, monkeypatch, caplog
+    ):
+        import app.tasks.redis_state as redis_state
+
+        def _boom(**_kwargs):
+            raise ConnectionError("redis://:secret@10.2.3.4:6379/0 refused")
+
+        monkeypatch.setattr(redis_state, "get_redis_client", _boom)
+
+        with caplog.at_level(logging.WARNING, logger=kt.logger.name):
+            kt._mark_option_sync_checked([101, 102, 103])
+
+        assert len(caplog.records) == 1
+        rec = caplog.records[0]
+        assert rec.levelno == logging.WARNING
+        msg = rec.getMessage()
+        assert "3" in msg
+        assert "ConnectionError" in msg
+        for leaked in ("redis://", "10.2.3.4", "6379", "secret", "refused"):
+            assert leaked not in msg
+
 
 class TestWeekendSeriesRescueCoverage:
     def test_heisman_and_nba_cup_all_tournament_series_on_rescue_and_floor(self):
