@@ -1075,7 +1075,7 @@ struct DailyGameView12619: View {
             if isStepEnd { return DailyGameCopy12619.seeStepSummaryButton(stepName: currentStepName) }
             return DailyGameCopy12619.nextCardButton
         }()
-        let verdictHeading = isExact ? DailyGameCopy12619.correctHeading : DailyGameCopy12619.lockedHeading
+        let verdictHeading: String? = isExact ? DailyGameCopy12619.correctHeading : nil
         let pointsString = DailyGameCopy12619.pointsEarnedBadge(reveal.points)
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -1105,11 +1105,6 @@ struct DailyGameView12619: View {
                     : "dailyGame12619.revealVerdictMark.wrong"
             )
 
-            let verdictWordText = Text(verdictHeading)
-                .font(.title2.weight(.bold))
-                .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-
             let verdictPointsText = Text(pointsString)
                 .font(.title2.weight(.heavy).monospacedDigit())
                 .foregroundStyle(isRight ? DS.greenReadable : DS.textPrimary)
@@ -1118,10 +1113,12 @@ struct DailyGameView12619: View {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: 8) {
                     verdictCircle
-                    Text(verdictHeading)
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(DS.textPrimary)
-                        .lineLimit(1)
+                    if let verdictHeading {
+                        Text(verdictHeading)
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .lineLimit(1)
+                    }
                     Spacer(minLength: 6)
                     Text(pointsString)
                         .font(.title2.weight(.heavy).monospacedDigit())
@@ -1132,7 +1129,12 @@ struct DailyGameView12619: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .center, spacing: 8) {
                         verdictCircle
-                        verdictWordText
+                        if let verdictHeading {
+                            Text(verdictHeading)
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     verdictPointsText
                 }

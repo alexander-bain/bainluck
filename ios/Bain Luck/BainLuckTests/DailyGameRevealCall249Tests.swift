@@ -200,6 +200,14 @@ final class DailyGameRevealCall249Tests: XCTestCase {
                     XCTAssertTrue(Self.hasElement(identifiedBy: expectedId, in: host), "\(card.kind) right=\(isRightCase) missing \(expectedId)")
                     XCTAssertFalse(Self.hasElement(identifiedBy: unexpectedId, in: host), "\(card.kind) right=\(isRightCase) unexpectedly drew \(unexpectedId)")
 
+                    let isExact = points == DailyGameScoring12619.fullPoints(card)
+                    XCTAssertFalse(flat.contains(DailyGameCopy12619.lockedHeading), "\(card.kind) right=\(isRightCase) must not show 'The world says' on verdict line: \(flat)")
+                    if isExact {
+                        XCTAssertTrue(flat.contains(DailyGameCopy12619.correctHeading), "\(card.kind) exact answer missing Right on heading: \(flat)")
+                    } else {
+                        XCTAssertFalse(flat.contains(DailyGameCopy12619.correctHeading), "\(card.kind) non-exact answer must not show Right on heading: \(flat)")
+                    }
+
                     if !card.tapOptions.isEmpty {
                         XCTAssertFalse(flat.contains("Your pick:"), "\(card.kind) row card must not draw 'Your pick:' sentence: \(flat)")
                         XCTAssertFalse(flat.contains("The world:"), "\(card.kind) row card must not draw 'The world:' sentence: \(flat)")
@@ -231,10 +239,18 @@ final class DailyGameRevealCall249Tests: XCTestCase {
                     if assertAfterRules {
                         let ax5Flat = ax5Labels.joined(separator: " ")
                         XCTAssertTrue(ax5Flat.contains("+\(points) pts"), "AX5 missing points on \(kindSlug)-\(outcomeSlug): \(ax5Flat)")
-                        XCTAssertTrue(
-                            ax5Flat.contains(DailyGameCopy12619.correctHeading) || ax5Flat.contains(DailyGameCopy12619.lockedHeading),
-                            "AX5 missing verdict heading on \(kindSlug)-\(outcomeSlug): \(ax5Flat)"
-                        )
+                        XCTAssertFalse(ax5Flat.contains(DailyGameCopy12619.lockedHeading), "AX5 must not show 'The world says' on \(kindSlug)-\(outcomeSlug): \(ax5Flat)")
+                        if points == DailyGameScoring12619.fullPoints(card) {
+                            XCTAssertTrue(
+                                ax5Flat.contains(DailyGameCopy12619.correctHeading),
+                                "AX5 missing Right on verdict heading on \(kindSlug)-\(outcomeSlug): \(ax5Flat)"
+                            )
+                        } else {
+                            XCTAssertFalse(
+                                ax5Flat.contains(DailyGameCopy12619.correctHeading),
+                                "AX5 non-exact must not show Right on heading on \(kindSlug)-\(outcomeSlug): \(ax5Flat)"
+                            )
+                        }
                         let expectedId = isRightCase ? "dailyGame12619.revealVerdictMark.right" : "dailyGame12619.revealVerdictMark.wrong"
                         XCTAssertTrue(Self.hasElement(identifiedBy: expectedId, in: ax5Host), "AX5 missing \(expectedId)")
                         let ax5Ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: ax5Img)
