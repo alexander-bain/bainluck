@@ -4995,7 +4995,7 @@
             "emoji": "🎾",
             "prompt": "Which is more likely?",
             "short": "The 2027 Australian Open: Serena Williams plays in it, or Nick Kyrgios does",
-            "context": "A singles or doubles match in the main draw counts. Williams, 45, has won the tournament seven times, and Kyrgios, 31, is Australian.",
+            "context": "A match in singles, doubles or mixed doubles counts. Williams, 45, has won the tournament seven times, and Kyrgios, 31, is Australian.",
             "options": [
               {
                 "market_id": 73832793,
@@ -5075,8 +5075,8 @@
               "🏈",
               "📈"
             ],
-            "prompt": "The NFL record for receiving yards in a regular season is broken this season",
-            "short": "The receiving yards record falls this season",
+            "prompt": "The NFL record for receiving yards in a regular season is broken in the 2026 season",
+            "short": "The receiving yards record falls in the 2026 season",
             "context": "Calvin Johnson set the record, 1,964 yards, in 2012. Seattle’s Jaxon Smith-Njigba had 1,377 through 12 games, as of December 7, with five games left.",
             "source": {
               "market_id": 59693658,
@@ -5149,7 +5149,7 @@
               "🏆"
             ],
             "prompt": "A Canadian team wins the Stanley Cup before the 2030-31 season",
-            "short": "A Canadian team wins the Cup by 2030",
+            "short": "A Canadian team wins the Cup before the 2030-31 season",
             "context": "Seven of the NHL’s 32 teams are in Canada. The last one to win the Stanley Cup was Montreal, in 1993.",
             "source": {
               "market_id": 171,
@@ -5206,7 +5206,7 @@
               "👋"
             ],
             "prompt": "LeBron James announces his retirement before the 2027-28 NBA season starts",
-            "short": "LeBron retires before the 2027-28 season",
+            "short": "LeBron announces his retirement before the 2027-28 season",
             "context": "James turns 42 on December 30, 2026. This is his 24th NBA season, and his first with the Philadelphia 76ers.",
             "roastHigh": "{n} said {g}%. {n} {has} the farewell tour T-shirt on order.",
             "roastLow": "{n} said {g}%. {n} think{s} he plays until his grandkids are drafted.",
@@ -5226,7 +5226,7 @@
             ],
             "prompt": "At least one award at the 2027 Oscars ends in a tie",
             "short": "A tie at the 2027 Oscars",
-            "context": "Oscar voting has ended in a tie seven times. The latest was in March 2026, for best live action short film.",
+            "context": "An Oscar has been shared in a tie seven times. The latest was in March 2026, for best live action short film.",
             "roastHigh": "{n} said {g}%. {n} {has} two envelopes ready, just in case.",
             "roastLow": "{n} said {g}%. Tell that to both winners from March 2026.",
             "source": {
@@ -5245,7 +5245,7 @@
             ],
             "prompt": "The Gatorade dumped on the winning coach at the Super Bowl in February 2027 is orange",
             "short": "Orange Gatorade at the Super Bowl",
-            "context": "Players soak the winning coach with a cooler of Gatorade when the game ends. It was yellow in February 2026.",
+            "context": "By tradition, players soak the winning coach with a cooler of Gatorade when the game ends. It was yellow in February 2026.",
             "roastHigh": "{n} said {g}%. {n} {has} been staring at the cooler all season.",
             "roastLow": "{n} said {g}%. Orange is a perfectly good flavor, {n}.",
             "source": {
@@ -5262,9 +5262,9 @@
               "🇵🇹",
               "👋"
             ],
-            "prompt": "Cristiano Ronaldo announces his retirement from soccer, club and country, before July 2027",
+            "prompt": "Cristiano Ronaldo announces his retirement from all professional soccer before July 2027",
             "short": "Ronaldo retires before July 2027",
-            "context": "Ronaldo turns 42 on February 5, 2027. He has scored more goals for his country than any other man.",
+            "context": "Ronaldo retired from Portugal’s national team in November 2026 and still plays club soccer. He turns 42 on February 5, 2027.",
             "roastHigh": "{n} said {g}%. {n} {has} already bought the farewell jersey.",
             "roastLow": "{n} said {g}%. {n} think{s} he has ten more seasons in him.",
             "source": {
@@ -5285,7 +5285,7 @@
             "short": "Beyoncé’s next album is rock",
             "context": "It counts if the album makes Billboard’s rock albums chart in its first 30 days. Her last one, Cowboy Carter in 2024, was country.",
             "roastHigh": "{n} said {g}%. {n} {has} the leather jacket picked out.",
-            "roastLow": "{n} said {g}%. Nobody saw the country album coming either.",
+            "roastLow": "{n} said {g}%. {n} {has} the cowboy hat on for good.",
             "source": {
               "market_id": 108306,
               "outcome_name": "Rock"
@@ -5305,7 +5305,7 @@
               "🌲"
             ],
             "prompt": "The NBA awards Seattle an expansion team before 2028",
-            "short": "Seattle gets an NBA team by 2028",
+            "short": "Seattle is awarded an NBA team before 2028",
             "context": "The SuperSonics left Seattle for Oklahoma City in 2008. The NBA has 30 teams and last added one in 2004.",
             "source": {
               "market_id": 53656,
@@ -5323,7 +5323,7 @@
             ],
             "prompt": "Kim Kardashian and Lewis Hamilton are reported to be engaged before 2027",
             "short": "Kim and Lewis get engaged in 2026",
-            "context": "Kardashian has been married three times. Hamilton, the Formula 1 driver, has never married.",
+            "context": "Kardashian has been married three times. Hamilton is a Formula 1 driver.",
             "source": {
               "market_id": 109388,
               "outcome_name": "Yes"
@@ -5443,7 +5443,7 @@
             ],
             "prompt": "The 2026-27 El Niño goes down as the strongest on record",
             "short": "The strongest El Niño on record",
-            "context": "El Niño is a warming of the Pacific Ocean that shifts weather around the world. The strongest on record peaked in the winter of 1982-83.",
+            "context": "El Niño is a warming of the Pacific Ocean that shifts weather around the world. By NOAA’s relative index, the strongest on record peaked in the winter of 1982-83.",
             "roastHigh": "{n} said {g}%. {n} {has} been reading ocean thermometers for fun.",
             "roastLow": "{n} said {g}%. The Pacific would like a word.",
             "source": {
