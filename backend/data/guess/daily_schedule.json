@@ -8477,18 +8477,6 @@
           }
         ]
       }
-    },
-    "2099-01-01": {
-      "topics": [],
-      "step_cards": {
-        "easy": [
-          {
-            "id": "e1",
-            "context": "A Pine Owls story note."
-          }
-        ]
-      },
-      "spares": {}
     }
   }
 }
