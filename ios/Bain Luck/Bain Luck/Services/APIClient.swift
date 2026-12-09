@@ -415,6 +415,17 @@ actor APIClient {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
     }
 
+    #if DEBUG
+    /// Decodes a server payload with the exact `.convertFromSnakeCase` decoder used by
+    /// `postEncodable`/`fetch`/`delete` so model tests match production (#15231).
+    internal func decodeWithSharedDecoderForTesting<T: Decodable & Sendable>(
+        _ type: T.Type,
+        from data: Data
+    ) throws -> T {
+        try decoder.decode(type, from: data)
+    }
+    #endif
+
     // MARK: - Generic Fetch
 
     private func fetch<T: Decodable & Sendable>(
@@ -2139,6 +2150,20 @@ actor APIClient {
             return pct
         }
         return nil
+    }
+
+    /// Saves a finished Daily game for the signed-in player (`POST /api/guess/me/games`, `#15290`).
+    func saveGuessDailyGame15290(
+        _ payload: DailyGameSyncSavePayload15290
+    ) async throws -> DailyGameSyncSaveResponse15290 {
+        try await postEncodable("/api/guess/me/games", body: payload)
+    }
+
+    /// Carries in finished on-device Daily games on sign-in (`POST /api/guess/me/games/carry-in`, `#15290`).
+    func carryInGuessDailyGames15290(
+        _ games: [DailyGameSyncSavePayload15290]
+    ) async throws -> DailyGameSyncCarryInResponse15290 {
+        try await postEncodable("/api/guess/me/games/carry-in", body: DailyGameCarryInRequest15290(games: games))
     }
 
     /// Fetches one Pacific day's paged public standings (`GET /api/guess/board`).

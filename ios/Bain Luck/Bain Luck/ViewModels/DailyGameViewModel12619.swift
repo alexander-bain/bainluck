@@ -69,6 +69,7 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var likedCardIds: Set<String> = []
     @Published private(set) var betCheckCompletedOnDevice: Bool
     @Published private(set) var backTomorrowChoice: DailyGameBackTomorrowChoice12619?
+    @Published private(set) var hasSentChallengeToday: Bool = false
     @Published private(set) var liveReturnForecastPercent: Int?
     @Published private(set) var postResultAsk: DailyGamePostResultAsk12619 = .challenge
     @Published private(set) var isPracticeReplay: Bool = false
@@ -148,7 +149,7 @@ final class DailyGameViewModel12619: ObservableObject {
 
     var maxPossiblePoints: Int {
         guard let pack else { return 0 }
-        return pack.cards.reduce(0) { $0 + DailyGameScoring12619.fullPoints($1) }
+        return DailyGameScoring12619.packMaxPoints(pack)
     }
 
     var pureLuckTotalPoints: Int {
@@ -391,6 +392,7 @@ final class DailyGameViewModel12619: ObservableObject {
                 currentIndex = max(0, loaded.pack.cards.count - 1)
                 isPlayedToday = DailyGameScoring12619.hasPlayedToday(completedCardCount: answers.count)
                 backTomorrowChoice = tracker.loadBackTomorrowChoice(for: dayPT)
+                hasSentChallengeToday = tracker.hasSentChallengeInvite(for: dayPT)
                 betCheckBannerChoice = nil
                 likedCardIds = []
                 liveReturnForecastPercent = nil
@@ -404,6 +406,7 @@ final class DailyGameViewModel12619: ObservableObject {
             betCheckBannerChoice = nil
             likedCardIds = []
             backTomorrowChoice = nil
+            hasSentChallengeToday = tracker.hasSentChallengeInvite(for: dayPT)
             liveReturnForecastPercent = nil
             postResultAsk = .challenge
             answers = []
@@ -438,6 +441,7 @@ final class DailyGameViewModel12619: ObservableObject {
         betCheckBannerChoice overrideBetCheckBannerChoice: DailyGameBetCheckChoice12619? = nil,
         betCheckCompletedOnDevice overrideBetCheckCompleted: Bool? = nil,
         backTomorrowChoice overrideBackTomorrowChoice: DailyGameBackTomorrowChoice12619? = nil,
+        hasSentChallengeToday overrideHasSentChallengeToday: Bool? = nil,
         postResultAsk overridePostResultAsk: DailyGamePostResultAsk12619 = .challenge,
         isPracticeReplay overrideIsPracticeReplay: Bool = false
     ) {
@@ -452,6 +456,7 @@ final class DailyGameViewModel12619: ObservableObject {
         likedCardIds = []
         betCheckCompletedOnDevice = overrideBetCheckCompleted ?? tracker.hasAnsweredBetCheck
         backTomorrowChoice = overrideBackTomorrowChoice
+        hasSentChallengeToday = overrideHasSentChallengeToday ?? tracker.hasSentChallengeInvite(for: loaded.day ?? loaded.pack.id)
         postResultAsk = overridePostResultAsk
         isPracticeReplay = overrideIsPracticeReplay
         let seededElapsed = overrideElapsed
@@ -601,6 +606,9 @@ final class DailyGameViewModel12619: ObservableObject {
     }
 
     func recordChallengeInviteSent() {
+        hasSentChallengeToday = true
+        let dayPT = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? DailyGameBadge625A.pacificDayString()
+        tracker.saveChallengeInviteSent(for: dayPT)
         funnel.recordInviteSent()
     }
 
@@ -622,6 +630,7 @@ final class DailyGameViewModel12619: ObservableObject {
         betCheckBannerChoice = nil
         likedCardIds = []
         backTomorrowChoice = nil
+        hasSentChallengeToday = tracker.hasSentChallengeInvite(for: edition?.day ?? pack.id)
         postResultAsk = .challenge
         answers = []
         stepTimes = Array(repeating: 0, count: max(1, pack.steps.count))

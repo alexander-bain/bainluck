@@ -14,6 +14,9 @@ struct DailyGameGroupBoardCard12619: View {
     let onChangeName: (() -> Void)?
     let nameSavedNote: String?
     let onJoinFriendInput: ((String) async -> String?)?
+    let onChallengeFriend: (() -> Void)?
+    let isChallengeBusy: Bool
+    let isChecklistOpen: Bool
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var friendInputText: String = ""
@@ -31,7 +34,10 @@ struct DailyGameGroupBoardCard12619: View {
         reportController: DailyGameBoardReportController15010 = .shared,
         onChangeName: (() -> Void)? = nil,
         nameSavedNote: String? = nil,
-        onJoinFriendInput: ((String) async -> String?)? = nil
+        onJoinFriendInput: ((String) async -> String?)? = nil,
+        onChallengeFriend: (() -> Void)? = nil,
+        isChallengeBusy: Bool = false,
+        isChecklistOpen: Bool = false
     ) {
         self.vm = vm
         self.groupCode = groupCode
@@ -44,6 +50,9 @@ struct DailyGameGroupBoardCard12619: View {
         self.onChangeName = onChangeName
         self.nameSavedNote = nameSavedNote
         self.onJoinFriendInput = onJoinFriendInput
+        self.onChallengeFriend = onChallengeFriend
+        self.isChallengeBusy = isChallengeBusy
+        self.isChecklistOpen = isChecklistOpen
     }
 
     var body: some View {
@@ -161,6 +170,28 @@ struct DailyGameGroupBoardCard12619: View {
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if rows.count == 1 {
+                if isChecklistOpen {
+                    Text(DailyGameCopy12619.soloBoardWaitingLine)
+                        .font(.subheadline)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dailyGame12619.groupBoard.soloInvitation")
+                } else {
+                    DailyGameChecklistRowView728(
+                        showStatusCircle: false,
+                        isDone: false,
+                        showActionButton: true,
+                        title: DailyGameCopy12619.checklistChallengeTitle,
+                        line: DailyGameCopy12619.checklistChallengeLine,
+                        cta: DailyGameCopy12619.checklistChallengeCTA,
+                        isBusy: isChallengeBusy,
+                        isEnabled: onChallengeFriend != nil,
+                        buttonAccessibilityId: "dailyGame12619.groupBoard.soloChallengeSend",
+                        onTap: { onChallengeFriend?() }
+                    )
+                    .accessibilityIdentifier("dailyGame12619.groupBoard.soloInvitation")
+                }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(rows) { row in
@@ -418,5 +449,100 @@ struct DailyGameGroupBoardCard12619: View {
         .tint(DS.blueReadable)
         .disabled(isJoiningFriend)
         .accessibilityIdentifier("dailyGame12619.groupBoard.joinSubmit")
+    }
+}
+
+/// Shared Decision 728 action row used by both the `"Back tomorrow?"` checklist (`#15229`)
+/// and the single-player board invitation (`#15234`).
+struct DailyGameChecklistRowView728: View {
+    let showStatusCircle: Bool
+    let isDone: Bool
+    let showActionButton: Bool
+    let title: String
+    let line: String
+    let cta: String
+    let isBusy: Bool
+    let isEnabled: Bool
+    let buttonAccessibilityId: String
+    let onTap: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var markSize: CGFloat = 20
+
+    var body: some View {
+        let clampedMark = min(28, max(18, markSize))
+        VStack(alignment: .leading, spacing: 8) {
+            if dynamicTypeSize.isAccessibilitySize {
+                HStack(alignment: .top, spacing: 10) {
+                    if showStatusCircle {
+                        statusCircle(size: clampedMark)
+                            .padding(.top, 2)
+                    }
+                    textBlock
+                }
+                if showActionButton {
+                    actionButton(fillWidth: true)
+                }
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    if showStatusCircle {
+                        statusCircle(size: clampedMark)
+                    }
+                    textBlock
+                    Spacer(minLength: 8)
+                    if showActionButton {
+                        actionButton(fillWidth: false)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusCircle(size: CGFloat) -> some View {
+        if isDone {
+            ZStack {
+                Circle()
+                    .fill(DS.greenReadable)
+                Image(systemName: "checkmark")
+                    .font(.system(size: size * 0.58, weight: .bold))
+                    .foregroundStyle(Color.white)
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+        } else {
+            Circle()
+                .stroke(DS.border, lineWidth: 1.5)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var textBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(line)
+                .font(.caption)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func actionButton(fillWidth: Bool) -> some View {
+        Button {
+            onTap()
+        } label: {
+            Text(cta)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(DS.blueReadable)
+        .disabled(isBusy || !isEnabled)
+        .accessibilityIdentifier(buttonAccessibilityId)
     }
 }

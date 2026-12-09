@@ -4948,6 +4948,511 @@
           }
         ]
       }
+    },
+    "2026-12-10": {
+      "steps": [
+        {
+          "name": "Easy",
+          "how": "Above or below 50%? Which is more likely? One tap each."
+        },
+        {
+          "name": "Medium",
+          "how": "Pick one of four."
+        },
+        {
+          "name": "Hard",
+          "how": "Slide to the number. Closest wins."
+        }
+      ],
+      "topics": [
+        "Sports",
+        "Stars",
+        "Odd stuff"
+      ],
+      "step_cards": {
+        "easy": [
+          {
+            "id": "e1",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "⚓",
+            "extras": [
+              "🦜",
+              "🎬"
+            ],
+            "prompt": "Johnny Depp is cast in the next Pirates of the Caribbean film before 2035",
+            "short": "Depp is back for the next Pirates film",
+            "context": "Depp played Captain Jack Sparrow in all five Pirates of the Caribbean films, from 2003 to 2017.",
+            "source": {
+              "market_id": 108239,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "e2",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🎾",
+            "prompt": "Which is more likely?",
+            "short": "The 2027 Australian Open: Serena Williams plays in it, or Nick Kyrgios does",
+            "context": "A singles or doubles match in the main draw counts. Williams, 45, has won the tournament seven times, and Kyrgios, 31, is Australian.",
+            "options": [
+              {
+                "market_id": 73832793,
+                "outcome_name": "Yes",
+                "label": "Serena Williams plays in the 2027 Australian Open",
+                "short": "Serena Williams plays",
+                "emoji": "👑"
+              },
+              {
+                "market_id": 73832792,
+                "outcome_name": "Yes",
+                "label": "Nick Kyrgios plays in the 2027 Australian Open",
+                "short": "Nick Kyrgios plays",
+                "emoji": "🦘"
+              }
+            ]
+          },
+          {
+            "id": "e3",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🚕",
+            "extras": [
+              "🤖",
+              "🎰"
+            ],
+            "prompt": "Waymo’s driverless taxis are open to the public in Las Vegas before 2027",
+            "short": "Waymo opens in Las Vegas in 2026",
+            "context": "Waymo’s driverless taxis already carry paying riders in cities including Phoenix, San Francisco and Los Angeles.",
+            "source": {
+              "market_id": 25923984,
+              "outcome_name": "Las Vegas, NV"
+            }
+          },
+          {
+            "id": "e4",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "🩺",
+            "extras": [
+              "📺",
+              "🏆"
+            ],
+            "prompt": "The Pitt wins best television drama series at the 2027 Golden Globes",
+            "short": "The Pitt wins the Golden Globe",
+            "context": "The Pitt is a hospital drama starring Noah Wyle. The Golden Globes are handed out on January 10, 2027.",
+            "source": {
+              "market_id": 70160299,
+              "outcome_name": "The Pitt"
+            }
+          },
+          {
+            "id": "e5",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "🧥",
+            "extras": [
+              "🏈",
+              "🐏"
+            ],
+            "prompt": "Bill Belichick leaves as North Carolina’s football coach, or says he will, before February 2027",
+            "short": "Belichick is out at North Carolina by February",
+            "context": "Belichick won six Super Bowls coaching the New England Patriots. North Carolina went 4-8 in 2025, his first season, and 6-6 in 2026.",
+            "source": {
+              "market_id": 60473031,
+              "outcome_name": "Before Feb 1, 2027"
+            }
+          }
+        ],
+        "medium": [
+          {
+            "id": "m1",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🙌",
+            "extras": [
+              "🏈",
+              "📈"
+            ],
+            "prompt": "The NFL record for receiving yards in a regular season is broken this season",
+            "short": "The receiving yards record falls this season",
+            "context": "Calvin Johnson set the record, 1,964 yards, in 2012. Seattle’s Jaxon Smith-Njigba had 1,377 through 12 games, as of December 7, with five games left.",
+            "source": {
+              "market_id": 59693658,
+              "outcome_name": "Over 1964 receiving yards"
+            },
+            "answer_slot": 2
+          },
+          {
+            "id": "m2",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "📺",
+            "independent": true,
+            "market_id": 108480,
+            "prompt": "Which of these is most likely to be named to take over Saturday Night Live from Lorne Michaels before 2028?",
+            "short": "The next boss of Saturday Night Live",
+            "context": "Lorne Michaels created Saturday Night Live in 1975 and has run it for all but five seasons. He turned 82 in November 2026.",
+            "options": [
+              {
+                "outcome_name": "Tina Fey",
+                "label": "Tina Fey",
+                "short": "Fey",
+                "emoji": "✍️"
+              },
+              {
+                "outcome_name": "Colin Jost",
+                "label": "Colin Jost",
+                "short": "Jost",
+                "emoji": "📰"
+              },
+              {
+                "outcome_name": "Kenan Thompson",
+                "label": "Kenan Thompson",
+                "short": "Thompson",
+                "emoji": "😂"
+              },
+              {
+                "outcome_name": "Seth Meyers",
+                "label": "Seth Meyers",
+                "short": "Meyers",
+                "emoji": "🌙"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🌕",
+            "extras": [
+              "🚀",
+              "🤖"
+            ],
+            "prompt": "Blue Origin lands a robot craft on the moon before SpaceX lands one, and before 2030",
+            "short": "Blue Origin beats SpaceX to the moon",
+            "context": "Blue Origin is Jeff Bezos’s rocket company and SpaceX is Elon Musk’s. Each is building a moon lander for NASA.",
+            "source": {
+              "market_id": 108300,
+              "outcome_name": "Yes"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "m4",
+            "kind": "four",
+            "topic": "Sports",
+            "emoji": "🍁",
+            "extras": [
+              "🏒",
+              "🏆"
+            ],
+            "prompt": "A Canadian team wins the Stanley Cup before the 2030-31 season",
+            "short": "A Canadian team wins the Cup by 2030",
+            "context": "Seven of the NHL’s 32 teams are in Canada. The last one to win the Stanley Cup was Montreal, in 1993.",
+            "source": {
+              "market_id": 171,
+              "outcome_name": "Yes"
+            },
+            "answer_slot": 3
+          },
+          {
+            "id": "m5",
+            "kind": "leader",
+            "topic": "Odd stuff",
+            "emoji": "💰",
+            "independent": false,
+            "market_id": 74318405,
+            "prompt": "Which of these companies is most likely to be the most valuable at the end of 2027?",
+            "short": "The most valuable company at the end of 2027",
+            "context": "A company’s value here is what all of its shares are worth together. The count is taken when trading ends on December 31, 2027.",
+            "options": [
+              {
+                "outcome_name": "Apple",
+                "label": "Apple",
+                "short": "Apple",
+                "emoji": "🍎"
+              },
+              {
+                "outcome_name": "NVIDIA",
+                "label": "Nvidia",
+                "short": "Nvidia",
+                "emoji": "🟩"
+              },
+              {
+                "outcome_name": "Alphabet",
+                "label": "Alphabet, the owner of Google",
+                "short": "Alphabet",
+                "emoji": "🔎"
+              },
+              {
+                "outcome_name": "Microsoft",
+                "label": "Microsoft",
+                "short": "Microsoft",
+                "emoji": "🪟"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "h1",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "👑",
+            "extras": [
+              "🏀",
+              "👋"
+            ],
+            "prompt": "LeBron James announces his retirement before the 2027-28 NBA season starts",
+            "short": "LeBron retires before the 2027-28 season",
+            "context": "James turns 42 on December 30, 2026. This is his 24th NBA season, and his first with the Philadelphia 76ers.",
+            "roastHigh": "{n} said {g}%. {n} {has} the farewell tour T-shirt on order.",
+            "roastLow": "{n} said {g}%. {n} think{s} he plays until his grandkids are drafted.",
+            "source": {
+              "market_id": 28143258,
+              "outcome_name": "Before the 2027-28 season"
+            }
+          },
+          {
+            "id": "h2",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🏆",
+            "extras": [
+              "✉️",
+              "🎬"
+            ],
+            "prompt": "At least one award at the 2027 Oscars ends in a tie",
+            "short": "A tie at the 2027 Oscars",
+            "context": "Oscar voting has ended in a tie seven times. The latest was in March 2026, for best live action short film.",
+            "roastHigh": "{n} said {g}%. {n} {has} two envelopes ready, just in case.",
+            "roastLow": "{n} said {g}%. Tell that to both winners from March 2026.",
+            "source": {
+              "market_id": 68858535,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "h3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🍊",
+            "extras": [
+              "🏈",
+              "🚿"
+            ],
+            "prompt": "The Gatorade dumped on the winning coach at the Super Bowl in February 2027 is orange",
+            "short": "Orange Gatorade at the Super Bowl",
+            "context": "Players soak the winning coach with a cooler of Gatorade when the game ends. It was yellow in February 2026.",
+            "roastHigh": "{n} said {g}%. {n} {has} been staring at the cooler all season.",
+            "roastLow": "{n} said {g}%. Orange is a perfectly good flavor, {n}.",
+            "source": {
+              "market_id": 69851898,
+              "outcome_name": "Orange"
+            }
+          },
+          {
+            "id": "h4",
+            "kind": "chance",
+            "topic": "Sports",
+            "emoji": "⚽",
+            "extras": [
+              "🇵🇹",
+              "👋"
+            ],
+            "prompt": "Cristiano Ronaldo announces his retirement from soccer, club and country, before July 2027",
+            "short": "Ronaldo retires before July 2027",
+            "context": "Ronaldo turns 42 on February 5, 2027. He has scored more goals for his country than any other man.",
+            "roastHigh": "{n} said {g}%. {n} {has} already bought the farewell jersey.",
+            "roastLow": "{n} said {g}%. {n} think{s} he has ten more seasons in him.",
+            "source": {
+              "market_id": 56775510,
+              "outcome_name": "Cristiano Ronaldo"
+            }
+          },
+          {
+            "id": "h5",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🎸",
+            "extras": [
+              "🐝",
+              "💿"
+            ],
+            "prompt": "Beyoncé’s next solo album, out before 2030, is a rock album",
+            "short": "Beyoncé’s next album is rock",
+            "context": "It counts if the album makes Billboard’s rock albums chart in its first 30 days. Her last one, Cowboy Carter in 2024, was country.",
+            "roastHigh": "{n} said {g}%. {n} {has} the leather jacket picked out.",
+            "roastLow": "{n} said {g}%. Nobody saw the country album coming either.",
+            "source": {
+              "market_id": 108306,
+              "outcome_name": "Rock"
+            }
+          }
+        ]
+      },
+      "spares": {
+        "easy": [
+          {
+            "id": "se1",
+            "kind": "side",
+            "topic": "Sports",
+            "emoji": "☔",
+            "extras": [
+              "🏀",
+              "🌲"
+            ],
+            "prompt": "The NBA awards Seattle an expansion team before 2028",
+            "short": "Seattle gets an NBA team by 2028",
+            "context": "The SuperSonics left Seattle for Oklahoma City in 2008. The NBA has 30 teams and last added one in 2004.",
+            "source": {
+              "market_id": 53656,
+              "outcome_name": "Seattle"
+            }
+          },
+          {
+            "id": "se2",
+            "kind": "side",
+            "topic": "Stars",
+            "emoji": "💍",
+            "extras": [
+              "🏎️",
+              "📸"
+            ],
+            "prompt": "Kim Kardashian and Lewis Hamilton are reported to be engaged before 2027",
+            "short": "Kim and Lewis get engaged in 2026",
+            "context": "Kardashian has been married three times. Hamilton, the Formula 1 driver, has never married.",
+            "source": {
+              "market_id": 109388,
+              "outcome_name": "Yes"
+            }
+          },
+          {
+            "id": "sv",
+            "kind": "versus",
+            "topic": "Sports",
+            "emoji": "🧢",
+            "prompt": "Which is more likely?",
+            "short": "The Yankees reach the 2027 World Series, or Arch Manning enters the 2027 NFL draft",
+            "context": "The Yankees last won the World Series in 2009. Manning, the quarterback at Texas, is the nephew of Peyton and Eli Manning.",
+            "options": [
+              {
+                "market_id": 68954932,
+                "outcome_name": "Yes",
+                "label": "The New York Yankees reach the 2027 World Series",
+                "short": "Yankees reach the World Series",
+                "emoji": "⚾"
+              },
+              {
+                "market_id": 65704174,
+                "outcome_name": "Yes",
+                "label": "Arch Manning says he is entering the 2027 NFL draft before February 2, 2027",
+                "short": "Arch Manning enters the draft",
+                "emoji": "🤘"
+              }
+            ]
+          }
+        ],
+        "medium": [
+          {
+            "id": "sm1",
+            "kind": "four",
+            "topic": "Stars",
+            "emoji": "🎤",
+            "extras": [
+              "🏆",
+              "🎶"
+            ],
+            "prompt": "Bruno Mars wins at least one Grammy at the 2027 ceremony",
+            "short": "Bruno Mars wins a Grammy in 2027",
+            "context": "The 2027 Grammys are handed out on February 7. A win in any category where he is nominated counts.",
+            "source": {
+              "market_id": 73190069,
+              "outcome_name": "At least 1"
+            },
+            "answer_slot": 1
+          },
+          {
+            "id": "sm2",
+            "kind": "leader",
+            "topic": "Stars",
+            "emoji": "🎙️",
+            "independent": true,
+            "market_id": 52755781,
+            "prompt": "Which of these is most likely to host the 2027 Grammys?",
+            "short": "The host of the 2027 Grammys",
+            "context": "Trevor Noah hosted the Grammys six years in a row, from 2021 to 2026.",
+            "options": [
+              {
+                "outcome_name": "Kelly Clarkson",
+                "label": "Kelly Clarkson",
+                "short": "Clarkson",
+                "emoji": "🎤"
+              },
+              {
+                "outcome_name": "Jennifer Hudson",
+                "label": "Jennifer Hudson",
+                "short": "Hudson",
+                "emoji": "🎶"
+              },
+              {
+                "outcome_name": "Jimmy Kimmel",
+                "label": "Jimmy Kimmel",
+                "short": "Kimmel",
+                "emoji": "🌃"
+              },
+              {
+                "outcome_name": "Conan O'Brien",
+                "label": "Conan O’Brien",
+                "short": "O’Brien",
+                "emoji": "🧡"
+              }
+            ]
+          }
+        ],
+        "hard": [
+          {
+            "id": "sh1",
+            "kind": "chance",
+            "topic": "Stars",
+            "emoji": "🌶️",
+            "extras": [
+              "🎤",
+              "🔮"
+            ],
+            "prompt": "The Spice Girls perform at the Sphere in Las Vegas in 2027",
+            "short": "The Spice Girls play the Sphere",
+            "context": "The Sphere, a giant dome-shaped arena, opened in Las Vegas in 2023. The Spice Girls released their first single, Wannabe, in 1996.",
+            "roastHigh": "{n} said {g}%. {n} {has} the platform boots by the door.",
+            "roastLow": "{n} said {g}%. Somebody never had a Spice Girls poster.",
+            "source": {
+              "market_id": 108472,
+              "outcome_name": "Spice Girls"
+            }
+          },
+          {
+            "id": "sh2",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🌊",
+            "extras": [
+              "🌡️",
+              "🌎"
+            ],
+            "prompt": "The 2026-27 El Niño goes down as the strongest on record",
+            "short": "The strongest El Niño on record",
+            "context": "El Niño is a warming of the Pacific Ocean that shifts weather around the world. The strongest on record peaked in the winter of 1982-83.",
+            "roastHigh": "{n} said {g}%. {n} {has} been reading ocean thermometers for fun.",
+            "roastLow": "{n} said {g}%. The Pacific would like a word.",
+            "source": {
+              "market_id": 61054994,
+              "outcome_name": "Yes"
+            }
+          }
+        ]
+      }
     }
   }
 }

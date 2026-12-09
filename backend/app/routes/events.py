@@ -823,6 +823,9 @@ def _search_question_identity(market) -> tuple[str, bool]:
 
     Search only. The shared key is untouched — `league_futures` reads it.
     """
+    next_team = _search_next_team_key(market)
+    if next_team is not None:
+        return next_team, False
     key = _futures_dedup_question_key(market)
     if not key.startswith("name:"):
         return key, False
@@ -914,7 +917,8 @@ def _is_paraphrase_of_a_kept_board(market, kept_boards: list) -> bool:
     matcher alone also pairs Kalshi's `2028 Presidential Election winner?
     (Party)` with the person board, whose two outcomes share no name with it.
     At least `_SEARCH_SAME_FIELD_MIN_SHARED` names in common, or, when both
-    boards list two or fewer (Yes/No), the same names.
+    boards list two or fewer (Yes/No), the same names. Call 260 keys
+    next-team fields on the named player.
 
     Cross-venue only, like #8378. The first row kept is the ranking's choice and
     its numbers are shown as they are.
@@ -927,8 +931,9 @@ def _is_paraphrase_of_a_kept_board(market, kept_boards: list) -> bool:
         return False
     from app.utils.cross_source_matching import is_same_question
 
-    for kept_source, kept_name, kept_names, *_ in kept_boards:
-        if kept_source == source:
+    next_team = _search_next_team_key(market)
+    for kept_source, kept_name, kept_names, _, _, kept_next_team in kept_boards:
+        if kept_source == source or kept_next_team != next_team:
             continue
         if not _search_boards_list_the_same_field(names, kept_names):
             continue
@@ -1021,8 +1026,16 @@ def _is_same_award_race_as_a_kept_board(market, kept_boards: list) -> bool:
     if race is None:
         return False
     names = _search_listed_names(market)
-    for kept_source, kept_name, kept_names, kept_race, kept_resolution in kept_boards:
-        if kept_source == source or kept_race != race:
+    next_team = _search_next_team_key(market)
+    for (
+        kept_source,
+        kept_name,
+        kept_names,
+        kept_race,
+        kept_resolution,
+        kept_next_team,
+    ) in kept_boards:
+        if kept_source == source or kept_race != race or kept_next_team != next_team:
             continue
         if not _search_boards_list_the_same_field(names, kept_names):
             continue
@@ -1081,7 +1094,7 @@ def _search_same_question_folded_ids(
     left out of the comparison and kept.
     """
     folded: set[int] = set()
-    kept: list[tuple] = []  # (listed names, card item), rank order
+    kept: list[tuple] = []  # (next-team key, listed names, card item)
     for m in markets:
         if _search_same_question_as_a_kept_card(
             m, withheld_by_market.get(m.id), kept
@@ -1164,6 +1177,7 @@ def _search_same_question_as_a_kept_card(market, withheld, kept: list) -> bool:
     from app.utils.discover_bundles import fold_same_question_cards
 
     try:
+        next_team = _search_next_team_key(market)
         item = {
             "type": "futures",
             "data": {
@@ -1180,13 +1194,18 @@ def _search_same_question_as_a_kept_card(market, withheld, kept: list) -> bool:
             getattr(market, "id", None), exc_info=True,
         )
         return False
-    if any(
-        _search_boards_list_the_same_field(names, kept_names)
-        and len(fold_same_question_cards([kept_item, item])) == 1
-        for kept_names, kept_item in kept
-    ):
-        return True
-    kept.append((names, item))
+    for kept_next_team, kept_names, kept_item in kept:
+        if next_team != kept_next_team:
+            continue
+        if next_team is not None:
+            if market.source != kept_item["data"]["source"]:
+                return True
+        elif (
+            _search_boards_list_the_same_field(names, kept_names)
+            and len(fold_same_question_cards([kept_item, item])) == 1
+        ):
+            return True
+    kept.append((next_team, names, item))
     return False
 
 
@@ -1219,11 +1238,35 @@ def _search_ladder_key(market) -> Optional[str]:
     return "ladder:" + _SEARCH_LADDER_LINE.sub(r"\1#", name.lower())
 
 
+_SEARCH_NEXT_TEAM_TITLE = re.compile(
+    r"\bnext\s+team(?:\s+(?:before|by)\s+[^?!]+)?\s*[?!]?\s*$", re.I
+)
+
+
+def _search_next_team_key(market) -> str | None:
+    """Call 260: one open next-team field per player across venues in Search."""
+    if (
+        getattr(market, "market_type", None) != "field"
+        or getattr(market, "mutually_exclusive", None) is not True
+        or getattr(market, "status", None) not in ("open", "active")
+        or not getattr(market, "source", None)
+    ):
+        return None
+    name = futures_reader_name(market) or ""
+    if not _SEARCH_NEXT_TEAM_TITLE.search(name):
+        return None
+    from app.utils.futures_categorization import detect_player_destination
+    from app.utils.name_normalization import strip_diacritics
+
+    return detect_player_destination(strip_diacritics(name))
+
+
 def _admit_search_future(
     market, seen_keys: set, kept_sources_by_question: dict, kept_boards: list
 ) -> bool:
     """The search page's per-row dedup decision, and its bookkeeping.
 
+    Call 260 keeps the ranked leader for a player's next-team field across venues.
     False = drop the row: its tiered key is already on the page (the rule since
     #993/#1769), or it is another venue's copy of a question already kept
     (#8378), or another series of one race (#8410), or another rung of an O/U
@@ -1235,6 +1278,10 @@ def _admit_search_future(
     required, not defaulted, for the same reason.
     """
     dkey = _normalize_futures_dedup_key(market)
+    next_team = _search_next_team_key(market)
+    if next_team is not None:
+        dkey = f"next-team:{dkey}"
+
     lkey = _search_ladder_key(market)
     if (
         dkey in seen_keys
@@ -1258,6 +1305,7 @@ def _admit_search_future(
             _search_listed_names(market),
             _search_award_race(market),
             getattr(market, "resolution_date", None),
+            next_team,
         )
     )
     return True
