@@ -73,6 +73,23 @@ final class DailyGame12619Tests: XCTestCase {
         return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
     }
 
+    func testPlayDoorNeedsFifteenAnswersEvenAfterEasyEarnsPlayedToday() throws {
+        let suite = "firstDailyDoor.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let day = DailyGameBadge625A.pacificDayString(for: date)
+        tracker.recordPlayedToday(dayPT: day)
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false, todayDayPT: day)
+        XCTAssertTrue(vm.isPlayedToday)
+        XCTAssertFalse(vm.hasCompletedTodayOnDevice(date: date))
+        XCTAssertFalse(vm.hasFinishedAnyGameOnDevice(date: date))
+        tracker.saveLocalCompletion(.init(dayPT: day, answers: Array(repeating: 0, count: 15), timedOutIndices: []))
+        XCTAssertTrue(vm.hasCompletedTodayOnDevice(date: date))
+        XCTAssertTrue(vm.hasFinishedAnyGameOnDevice(date: date))
+    }
+
     // MARK: - Condition 1 & 4: Feature-flag parsing, view isolation, old quiz preserved
 
     func testDailyGameSwitchFollowsBuildSettingAndIsolatesLegacyQuizViews() throws {
