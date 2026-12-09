@@ -3971,6 +3971,7 @@ class LiveBlendRefresher:
         #: #10090 preview receipt — capacity passes by `end`, and the
         #: per-minute line itself (`app.utils.preview_receipt`). Log only.
         self._capacity_ends: dict[str, int] = {}
+        self._preview_error_steps: dict[str, int] = {}
         self.preview_receipt = None
         if self.preview:
             from app.utils.preview_receipt import PreviewReceipt
@@ -5312,8 +5313,7 @@ class LiveBlendRefresher:
     def _record_preview_error(self, step: str) -> None:
         """Increment cumulative ``publish_errors`` and its per-step ``error_at`` breakdown."""
         self.preview_stats["publish_errors"] = self.preview_stats.get("publish_errors", 0) + 1
-        key = f"error_at:{step}"
-        self.preview_stats[key] = self.preview_stats.get(key, 0) + 1
+        self._preview_error_steps[step] = self._preview_error_steps.get(step, 0) + 1
 
     def _preview_receipt_counters(self) -> dict:
         """This arm's cumulative counts for the preview receipt. Reads the
@@ -5325,9 +5325,6 @@ class LiveBlendRefresher:
             "withdrawn", "fenced", "authority_refused", "publish_errors")}
         counts["no_reading"] = self.stats.get("no_reading", 0)
         counts["observation_timeouts"] = self.preview_stats.get("observation_timeouts", 0)
-        for key, value in self.preview_stats.items():
-            if key.startswith("error_at:"):
-                counts[key] = value
         registry = blend_preview._REGISTRY
         for (source, status), n in getattr(registry, "refusal_counts", {}).items():
             if source == self.source:
@@ -5337,6 +5334,8 @@ class LiveBlendRefresher:
                 counts[f"read_required:{phase}"] = n
         for end, n in self._capacity_ends.items():
             counts[f"capacity:{end}"] = n
+        for step, n in self._preview_error_steps.items():
+            counts[f"error_at:{step}"] = n
         return counts
 
     def _preview_observer(self, *, authority_bound: bool = False):
