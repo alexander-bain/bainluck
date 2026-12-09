@@ -73,6 +73,17 @@ final class DailyGame12619Tests: XCTestCase {
         return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
     }
 
+    func testTemporaryEditionFailureAndUnscheduledDayGiveDifferentAdvice() async {
+        for (body, message) in [
+            (#"{"detail":"Edition temporarily unavailable"}"#, APIError.httpError(statusCode: 503, body: nil).errorDescription!),
+            (#"{"reason":"unscheduled","detail":"No cards"}"#, DailyGameCopy12619.unscheduledDetailFallback)
+        ] {
+            let vm = DailyGameViewModel12619(loader: { throw APIError.httpError(statusCode: 503, body: body) }, runClockLoop: false)
+            await vm.load()
+            XCTAssertEqual(vm.phase, .failed(message))
+        }
+    }
+
     // MARK: - Condition 1 & 4: Feature-flag parsing, view isolation, old quiz preserved
 
     func testDailyGameSwitchFollowsBuildSettingAndIsolatesLegacyQuizViews() throws {

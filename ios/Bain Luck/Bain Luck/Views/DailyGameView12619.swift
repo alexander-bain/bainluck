@@ -48,9 +48,12 @@ struct DailyGameView12619: View {
     @State private var keptGroupCodeState: String?
     @State private var savedBoardNameState: String?
     @State private var activeBoardNicknameState: String?
+    @State private var boardPostError: String?
+    @State private var isPostingFinishedScore = false
     @State private var boardNameSavedNote: String?
     @State private var draftBoardName: String = ""
     @State private var boardNamePromptPurpose: BoardNamePromptPurpose?
+    @State private var challengeShareFailed: Bool
     @State private var pendingShareItem: DailyGameShareItem12619?
     @State private var queuedShareItemAfterNameSheet: DailyGameShareItem12619?
     @State private var isPreparingChallenge = false
@@ -98,7 +101,8 @@ struct DailyGameView12619: View {
         morningReminder: DailyGameMorningReminder14725 = .shared,
         initialShowInPlayGraphsCall218: Bool = false,
         initialNotificationsAuthorized: Bool? = nil,
-        initialMorningReminderEnabled: Bool? = nil
+        initialMorningReminderEnabled: Bool? = nil,
+        initialChallengeShareFailed: Bool = false
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -129,6 +133,7 @@ struct DailyGameView12619: View {
         self._savedBoardNameState = State(initialValue: groupStore.boardName)
         self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
         self._showInPlayGraphsCall218 = State(initialValue: initialShowInPlayGraphsCall218)
+        self._challengeShareFailed = State(initialValue: initialChallengeShareFailed)
     }
 
     var body: some View {
@@ -355,14 +360,16 @@ struct DailyGameView12619: View {
             boardNameSheet(purpose: purpose)
                 .presentationDetents([.medium])
         }
-        .sheet(
-            item: $pendingShareItem,
-            onDismiss: {
-                vm.advancePostResultAsk(isSignedIn: isSignedIn)
-            }
-        ) { item in
-            DailyGameShareSheet12619(text: item.text) { completed in
+        .sheet(item: $pendingShareItem, onDismiss: {
+            #if !os(iOS)
+            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+            #endif
+        }) { item in
+            DailyGameShareSheet12619(text: item.text, onFailure: {
+                challengeShareFailed = true
+            }) { completed in
                 Self.handleChallengeShareCompletion728(completed: completed, vm: vm)
+                vm.advancePostResultAsk(isSignedIn: isSignedIn)
             }
                 .onAppear {
                     AnalyticsService.trackShareOpened(
@@ -1660,6 +1667,10 @@ struct DailyGameView12619: View {
                 EmptyView()
             }
 
+            if challengeShareFailed {
+                Text("The challenge couldn’t be sent. Try sending it again.")
+                    .font(.footnote)
+            }
             backTomorrowCard
 
             if let forecastPercent = vm.returnForecastPercent {
@@ -1727,6 +1738,13 @@ struct DailyGameView12619: View {
                         }
                     )
                 }
+            }
+            if let boardPostError {
+                Text(boardPostError).font(.footnote)
+                Button("Retry posting my score") {
+                    Task { await autoSyncFinishedBoard(pack: pack) }
+                }
+                .disabled(isPostingFinishedScore)
             }
             Color.clear
                 .frame(height: 0)
@@ -1898,7 +1916,13 @@ struct DailyGameView12619: View {
                             cardId: card.id
                         )
                     } label: {
-                        Text("\(card.emoji) \(card.short)")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(card.emoji) \(card.short)")
+                            if let error = cardRatingController.errorMessage(forDay: vm.edition?.day ?? pack.id, cardId: card.id),
+                               cardRatingController.vote(forDay: vm.edition?.day ?? pack.id, cardId: card.id) == nil {
+                                Text(error)
+                            }
+                        }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(isSelected ? DS.textOnAccent : DS.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1941,6 +1965,10 @@ struct DailyGameView12619: View {
         guard !wasSelected else { return nil }
         return Task { @MainActor in
             await cardRatingController.submitVote(day: day, cardId: cardId, vote: .up)
+            if cardRatingController.vote(forDay: day, cardId: cardId) == nil,
+               vm.likedCardIds.contains(cardId) {
+                vm.toggleLikedCard(cardId)
+            }
         }
     }
 
@@ -2806,7 +2834,9 @@ struct DailyGameView12619: View {
 
     @MainActor
     func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
-        guard !vm.isPracticeReplay else { return }
+        guard !vm.isPracticeReplay, !isPostingFinishedScore else { return }
+        isPostingFinishedScore = true
+        defer { isPostingFinishedScore = false }
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
@@ -2832,10 +2862,14 @@ struct DailyGameView12619: View {
             syncedNickname = nickname
             explicitEntryId = nil
             wasAlreadySent = true
-        case .skippedIncomplete, .skippedNoSavedGame, .failed:
+        case .failed(let message):
+            boardPostError = message
+            return
+        case .skippedIncomplete, .skippedNoSavedGame:
             return
         }
 
+        boardPostError = nil
         keptGroupCodeState = syncedCode
         activeBoardNicknameState = syncedNickname
         canReloadExistingBoard = true
@@ -2921,6 +2955,7 @@ struct DailyGameView12619: View {
         guard !vm.isPracticeReplay else { return }
         guard !isPreparingChallenge else { return }
         guard let pack = vm.pack else { return }
+        challengeShareFailed = false
         isPreparingChallenge = true
         defer { isPreparingChallenge = false }
 
@@ -3445,15 +3480,21 @@ private struct DailyGameLockInButtonStyle: ButtonStyle {
 #if os(iOS)
 struct DailyGameShareSheet12619: UIViewControllerRepresentable {
     let text: String
+    var onFailure: (@MainActor () -> Void)? = nil
     var onCompletion: (@MainActor (Bool) -> Void)? = nil
 
     func makeActivityViewController() -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)
         let completionHandler = onCompletion
-        controller.completionWithItemsHandler = { _, completed, _, _ in
-            guard let completionHandler else { return }
+        let failureHandler = onFailure
+        controller.completionWithItemsHandler = { _, completed, _, error in
+            let failed = error != nil
             Task { @MainActor in
-                completionHandler(completed)
+                if failed {
+                    failureHandler?()
+                } else {
+                    completionHandler?(completed)
+                }
             }
         }
         return controller
@@ -3467,6 +3508,7 @@ struct DailyGameShareSheet12619: UIViewControllerRepresentable {
 #else
 struct DailyGameShareSheet12619: View {
     let text: String
+    var onFailure: (@MainActor () -> Void)? = nil
     var onCompletion: (@MainActor (Bool) -> Void)? = nil
     var body: some View {
         VStack(spacing: 12) {

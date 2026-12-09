@@ -882,6 +882,30 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         )
     }
 
+    func testFinisherCanRetryALikedCardWhoseVoteFailed() async throws {
+        let suite = "firstDailyLikedCard.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var attempts = 0
+        let controller = DailyGameCardRatingController15018(store: .init(defaults: defaults)) { request in
+            attempts += 1
+            if attempts == 1 { throw URLError(.notConnectedToInternet) }
+            return .init(status: "recorded", day: request.day, cardId: request.cardId,
+                         target: request.target, vote: request.vote.rawValue)
+        }
+        let edition = try Self.makeFinishedEdition()
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished)
+        let day = edition.day
+        let cardID = edition.pack.cards[0].id
+        await DailyGameView12619.handleLikedCardTap(vm: vm, cardRatingController: controller, day: day, cardId: cardID)?.value
+        XCTAssertFalse(vm.likedCardIds.contains(cardID))
+        XCTAssertEqual(controller.errorMessage(forDay: day, cardId: cardID), DailyGameCopy12619.cardRatingNotSaved)
+        await DailyGameView12619.handleLikedCardTap(vm: vm, cardRatingController: controller, day: day, cardId: cardID)?.value
+        XCTAssertTrue(vm.likedCardIds.contains(cardID))
+        XCTAssertEqual(controller.vote(forDay: day, cardId: cardID), .up)
+    }
+
     func testLikedCardTapSendsOneUpVoteAndSecondTapChangesLookOnly() async throws {
         let suiteName = "FirstRun14966.LikedCardVote.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
