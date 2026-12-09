@@ -2361,44 +2361,52 @@ export default function ChanceGame({
     [cardVotes, isLegacyPack, pack.id, voteKey],
   );
 
+  const recordAllFifteenFinished = useCallback(() => {
+    const primary = game.here[0];
+    const scorePoints = primary ? totalPoints(pack, primary) : 0;
+    const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
+    justFinishedRef.current = true;
+    recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
+    trackGuessGameFinish({
+      guess_day: pack.id,
+      total_cards: total,
+      total_seconds: totalSeconds,
+      score_points: scorePoints,
+      player_count: game.here.length,
+      has_group: Boolean(groupCode),
+      is_legacy_pack: isLegacyPack,
+    });
+  }, [total, game.here, pack, groupCode, isLegacyPack]);
+
   const next = useCallback(
     (rating: number) => {
       if (game.index + 1 === pack.perRound) {
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
+      if (game.index + 1 >= total) {
+        recordAllFifteenFinished();
+      }
       setGame((g) => {
         const here = g.here.map((p, i) => (i === 0 && rating > 0 ? { ...p, ratings: p.ratings.map((v, c) => (c === g.index ? rating : v)) } : p));
+        if (g.index + 1 >= total) return { ...g, here, phase: "results" };
         if ((g.index + 1) % pack.perRound === 0) return { ...g, here, phase: "round" };
         return { ...g, here, index: g.index + 1, phase: "play", turn: 0 };
       });
       window.scrollTo(0, 0);
     },
-    [game.index, pack.perRound],
+    [game.index, pack.perRound, total, recordAllFifteenFinished],
   );
 
   const leaveRound = useCallback(() => {
     if (game.index + 1 >= total) {
-      const primary = game.here[0];
-      const scorePoints = primary ? totalPoints(pack, primary) : 0;
-      const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
-      justFinishedRef.current = true;
-      recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
-      trackGuessGameFinish({
-        guess_day: pack.id,
-        total_cards: total,
-        total_seconds: totalSeconds,
-        score_points: scorePoints,
-        player_count: game.here.length,
-        has_group: Boolean(groupCode),
-        is_legacy_pack: isLegacyPack,
-      });
+      recordAllFifteenFinished();
     }
     setGame((g) => {
       if (g.index + 1 >= total) return { ...g, phase: "results" };
       return { ...g, index: g.index + 1, phase: "play", turn: 0 };
     });
     window.scrollTo(0, 0);
-  }, [total, game.index, game.here, pack, groupCode, isLegacyPack]);
+  }, [total, game.index, recordAllFifteenFinished]);
 
   useEffect(() => {
     if (game.phase !== "results") {
@@ -3526,8 +3534,9 @@ export default function ChanceGame({
             : undefined,
       }))
       .sort((a, b) => b.points - a.points);
+    const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
-    const nextWord = lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
+    const nextWord = lastOfGame ? "See today's result" : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
     const answered = people.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(
