@@ -1184,8 +1184,6 @@ nonisolated struct FeedFuturesData: Decodable, Identifiable, Sendable {
     var deadlineMember: FeedDeadlineMemberContract? = nil
     /// #14758: optional short label emitted on question-named sibling_family cards.
     var shortLabel: String? = nil
-    /// #15187: parent board market id when hydrated from `FuturesMarketDetail.parentLadder`.
-    var parentLadderId: Int? = nil
 
     /// Resolves the served `SourceMark` for a specific outcome (or the card's primary outcome when `outcome` is nil),
     /// checking outcome-level `sourceMark`, cumulative deadline `Yes`/`No` marks (`#12884`), and market-level `sourceMark`.

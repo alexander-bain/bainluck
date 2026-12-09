@@ -190,19 +190,15 @@ private struct MyStuffLandingBody295A: View {
     }
 
     private var displayedPinnedPins: [SavedPin] {
-        let base: [SavedPin]
         if landingVM.isPreloadedSnapshot {
-            base = landingVM.committedPinnedPins ?? []
-        } else {
-            guard pinsConfirmed14460 else { return [] }
-            let current = Set(pinManager.savedPins)
-            if let committed = landingVM.committedPinnedPins {
-                base = committed.filter { current.contains($0) }
-            } else {
-                base = pinManager.savedPins
-            }
+            return landingVM.committedPinnedPins ?? []
         }
-        return SavedPinContent.dedupePins(base, content: pinContent?.content ?? [:])
+        guard pinsConfirmed14460 else { return [] }
+        let current = Set(pinManager.savedPins)
+        if let committed = landingVM.committedPinnedPins {
+            return committed.filter { current.contains($0) }
+        }
+        return pinManager.savedPins
     }
 
     private var stripPinnedCount: Int {
@@ -637,7 +633,7 @@ private struct MyStuffLandingBody295A: View {
 
     @ViewBuilder
     private func pinnedCardsGrid(content: [SavedPin: SavedPinContent]) -> some View {
-        masonryCards(items: SavedPinContent.dedupePins(displayedPinnedPins, content: content), id: \.id) { pin in
+        masonryCards(items: displayedPinnedPins, id: \.id) { pin in
             let state = MyStuffPinnedSlotState14337.resolve(
                 pin: pin,
                 feed: signedInItemsForPins14337,
