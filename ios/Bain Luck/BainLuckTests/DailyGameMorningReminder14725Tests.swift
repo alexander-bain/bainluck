@@ -192,6 +192,27 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
     }
 
     @MainActor
+    func testFirstDailyReminderCompletesOnlyWhenSchedulingSucceeds() async throws {
+        let suite = "firstReminder.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reminder = DailyGameMorningReminder14725(defaults: defaults,
+            addRequestHandler: { _ in throw URLError(.cannotWriteToFile) },
+            cancelRequestsHandler: { _ in }, authorizationStatusHandler: { .authorized },
+            dailyGameEnabledProvider: { true })
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        for alreadyAuthorized in [false, true] {
+            let receipt = await DailyGameView12619.performChecklistReminderOptIn728(
+                notificationsAuthorized: alreadyAuthorized, vm: vm, isSignedIn: false,
+                playedToday: true, onRequestReminder: { true }, morningReminder: reminder)
+            XCTAssertTrue(receipt.authorized)
+            XCTAssertFalse(receipt.accepted)
+            XCTAssertFalse(receipt.reminderEnabled)
+            XCTAssertFalse(reminder.isEnabled)
+        }
+    }
+
+    @MainActor
     func testSharedStorageWithDailyGameBadgeAndHostOnRequestReminderSchedulesNotification() async {
         let suiteName = "DailyGameMorningReminder14725Tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

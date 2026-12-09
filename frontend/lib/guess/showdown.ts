@@ -6,15 +6,15 @@
 //   • Ten sliders, one phone, read aloud. No clock.
 //   • Every miss (the distance from the world's number) goes into a player's
 //     average. The lowest average wins, as in golf.
-//   • Pure Luck plays too, and always says 50%: the middle of every slider, the
-//     same seat it holds in the daily game (`engine.ts`).
+//   • Pure Luck plays too, drawing a plain random integer from 0 to 100 on each
+//     slider card without reading the card's answer (Ruling 742 / #15315 Step 4).
 //   • After every card: everyone's average, Pure Luck's, and each seat's chance
 //     to win. Those four things are what the owner ruled the group game keeps.
 //
 // THE CHANCE TO WIN HERE IS A PROTOTYPE'S ESTIMATE. It plays the remaining cards
 // many times over, drawing each player's coming misses from the misses they
 // have made so far (blended with a plain starting guess while they have made
-// few) and Pure Luck's from what saying 50% costs across the bank. The daily
+// few) and Pure Luck's from a plain 0–100 draw against coming card answers. The daily
 // game's `winChance.ts` is the considered one; if this version of Showdown is
 // the one kept, it moves onto that.
 
@@ -93,22 +93,27 @@ export function unseenCount(bankIds: string[], seenIds: string[]): number {
   return bankIds.filter((id) => !seen.has(id)).length;
 }
 
-/** What saying 50% costs on each card of a bank: Pure Luck's coming misses are drawn from this. */
+/** What saying 50% costs on each card of a bank (retained for cross-client #14919 parity fixture). */
 export function luckPool(answers: number[]): number[] {
   return answers.map((a) => Math.abs(PURE_LUCK_GUESS - a));
 }
 
-/**
- * Each seat's chance, in percent, of finishing with the lowest total miss.
- * `random` is injected so a test can fix it. With no cards left it is the
- * result: the winner at 100, a tie shared.
- */
-export function winChances(
+/** Ruling 742 plain draw: one integer in [0, 100], never reading any card's answer. */
+export function drawPureLuckGuess(random: () => number = Math.random): number {
+  return Math.max(0, Math.min(100, Math.floor(random() * 101)));
+}
+
+/** Draw Pure Luck's guesses for a full round up front without reading card answers. */
+export function drawPureLuckRound(count = SHOWDOWN_CARDS, random: () => number = Math.random): number[] {
+  return Array.from({ length: count }, () => drawPureLuckGuess(random));
+}
+
+function simulateWinChances(
   seats: Seat[],
   remaining: number,
-  pool: number[],
-  random: () => number = Math.random,
-  rounds = 4000,
+  nextLuckMiss: () => number,
+  random: () => number,
+  rounds: number,
 ): number[] {
   const wins = seats.map(() => 0);
   const pick = (list: number[]) => list[Math.min(list.length - 1, Math.floor(random() * list.length))];
@@ -121,7 +126,7 @@ export function winChances(
       let total = totals[seat];
       const own = seats[seat].misses;
       for (let card = 0; card < remaining; card += 1) {
-        if (seats[seat].isLuck) total += pool.length > 0 ? pick(pool) : 25;
+        if (seats[seat].isLuck) total += nextLuckMiss();
         else if (own.length === 0 || random() < STARTING_WEIGHT / (STARTING_WEIGHT + own.length)) total += pick(STARTING_MISSES);
         else total += pick(own);
       }
@@ -135,6 +140,53 @@ export function winChances(
     for (const seat of leaders) wins[seat] += 1 / leaders.length;
   }
   return wins.map((w) => (w / plays) * 100);
+}
+
+/**
+ * Each seat's chance, in percent, of finishing with the lowest total miss
+ * using a precomputed Pure Luck miss pool (#14919 parity).
+ */
+export function winChances(
+  seats: Seat[],
+  remaining: number,
+  pool: number[],
+  random: () => number = Math.random,
+  rounds = 4000,
+): number[] {
+  return simulateWinChances(
+    seats,
+    remaining,
+    () => (pool.length > 0 ? pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))] : 25),
+    random,
+    rounds,
+  );
+}
+
+/**
+ * Each seat's chance, in percent, of finishing with the lowest total miss when
+ * Pure Luck's coming cards each take a plain 0–100 draw against `answers`
+ * (#15315 Step 4 / Ruling 742).
+ */
+export function winChancesPlainDraw(
+  seats: Seat[],
+  remaining: number,
+  answers: number[],
+  random: () => number = Math.random,
+  rounds = 4000,
+): number[] {
+  return simulateWinChances(
+    seats,
+    remaining,
+    () => {
+      const answer =
+        answers.length > 0
+          ? answers[Math.min(answers.length - 1, Math.floor(random() * answers.length))]
+          : PURE_LUCK_GUESS;
+      return Math.abs(drawPureLuckGuess(random) - answer);
+    },
+    random,
+    rounds,
+  );
 }
 
 /** While cards remain nobody is shown 0% or 100%: nothing is settled until it is. */

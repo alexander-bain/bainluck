@@ -101,6 +101,69 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         return (soloBoardVM, publicBoardVM, autoSender)
     }
 
+    func testUnsuccessfulReminderPromptLeavesTheCurrentInvitationAvailable() async throws {
+        let (tracker, defaults, suite) = makeIsolatedTracker()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let edition = try loadServerBuiltEdition()
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: Array(repeating: 0, count: 15),
+                          phase: .finished, backTomorrowChoice: .yes, postResultAsk: .reminder)
+        let result = await DailyGameView12619.performChecklistReminderOptIn728(
+            notificationsAuthorized: false, vm: vm, isSignedIn: false, playedToday: true,
+            onRequestReminder: { false })
+        XCTAssertFalse(result.accepted)
+        XCTAssertFalse(result.reminderEnabled)
+        XCTAssertEqual(vm.postResultAsk, .reminder)
+    }
+
+    #if os(iOS)
+    func testReminderPermissionAndSchedulingFailureMessagesRenderAt390ptOrdinarySize() throws {
+        let edition = try loadServerBuiltEdition()
+        let (tracker, defaults, suite) = makeIsolatedTracker()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let answers = edition.pack.cards.map { Optional(DailyGameScoring12619.fullGuess($0)) }
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: answers.count - 1, answers: answers, phase: .finished,
+                          backTomorrowChoice: .yes, postResultAsk: .reminder)
+        let exportDir = ProcessInfo.processInfo.environment["EXPORT_15329_C3_DIR"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15329_C3_DIR"]
+
+        let permNote = "Couldn’t request notification permission. Try again."
+        let permView = DailyGameView12619(
+            vm: vm, isSignedIn: false,
+            initialNotificationsAuthorized: false,
+            initialMorningReminderEnabled: false,
+            initialReminderPermissionNote: permNote
+        )
+        let (permImg, permLabels, permOcr) = try Self.renderPhoneScrolledTo(
+            permView, dynamicType: .large, uiSize: .large, matchingAnyOf: [DailyGameCopy12619.backTomorrowPrompt]
+        )
+        XCTAssertTrue((permLabels + [permOcr]).joined(separator: " ").contains(permNote), "\(permLabels)")
+
+        let schedNote = "The reminder couldn’t be scheduled. Try again."
+        let schedView = DailyGameView12619(
+            vm: vm, isSignedIn: false,
+            initialNotificationsAuthorized: true,
+            initialMorningReminderEnabled: false,
+            initialReminderSchedulingFailed: true
+        )
+        let (schedImg, schedLabels, schedOcr) = try Self.renderPhoneScrolledTo(
+            schedView, dynamicType: .large, uiSize: .large, matchingAnyOf: [DailyGameCopy12619.backTomorrowPrompt]
+        )
+        XCTAssertTrue((schedLabels + [schedOcr]).joined(separator: " ").contains(schedNote), "\(schedLabels)")
+
+        if let exportDir, !exportDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            if let png1 = permImg.pngData() {
+                try png1.write(to: URL(fileURLWithPath: exportDir).appendingPathComponent("15329-f12-permission-error-390.png"))
+            }
+            if let png2 = schedImg.pngData() {
+                try png2.write(to: URL(fileURLWithPath: exportDir).appendingPathComponent("15329-f23-scheduler-failure-390.png"))
+            }
+        }
+    }
+    #endif
+
     func testBackTomorrowYesAndChallengeSentPersistAcrossReload() async throws {
         let edition = try loadServerBuiltEdition()
         let (tracker, defaults, suiteName) = makeIsolatedTracker()
@@ -304,6 +367,31 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
     }
 
     #if os(iOS)
+    func testYesShowsTheChecklistAsTheOnlyPostResultInvitation() throws {
+        let edition = try loadServerBuiltEdition()
+        let (tracker, defaults, suite) = makeIsolatedTracker()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        let answers = edition.pack.cards.map { Optional(DailyGameScoring12619.fullGuess($0)) }
+        for choice in [DailyGameBackTomorrowChoice12619.maybe, .yes] {
+            vm.seedForTesting(edition, startAtIndex: answers.count - 1, answers: answers, phase: .finished,
+                              backTomorrowChoice: choice, postResultAsk: .challenge)
+            let view = DailyGameView12619(vm: vm, isSignedIn: false,
+                                         initialNotificationsAuthorized: false, initialMorningReminderEnabled: false)
+            let heading = DailyGameCopy12619.challengeHeading(score: vm.totalPoints)
+            let (image, labels, _) = try Self.renderPhoneScrolledTo(view, dynamicType: .large, uiSize: .large,
+                                                                matchingAnyOf: [DailyGameCopy12619.backTomorrowPrompt])
+            if choice == .yes,
+               let exportDir = ProcessInfo.processInfo.environment["EXPORT_15329_C1_DIR"]
+                ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15329_C1_DIR"],
+               let png = image.pngData() {
+                try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+                try png.write(to: URL(fileURLWithPath: exportDir).appendingPathComponent("15329-f04-yes-single-invite-390.png"))
+            }
+            XCTAssertEqual(labels.contains(where: { $0.contains(heading) }), choice == .maybe)
+        }
+    }
+
     func testYesOpensChecklistNoDoesNotCheckedStatesAllDoneAndSoloBoardAt390ptDefaultAndAX5() async throws {
         let edition = try loadServerBuiltEdition()
         let (tracker, defaults, suiteName) = makeIsolatedTracker()

@@ -72,6 +72,12 @@ function trackedEventsOf(name: string): Record<string, unknown>[] {
 }
 
 describe("Daily Guess post-result check-in rotation (471: A, #12619 Item 2)", () => {
+  it("asks about interest without offering an unavailable reminder", async () => {
+    const reminder = DAILY_CHECK_INS.find((item) => item.topic === "reminder");
+    expect(reminder?.prompt).toBe("Would a reminder for tomorrow’s set be useful?");
+    expect(reminder?.options.map((option) => option.value)).toEqual(["yes", "no"]);
+  });
+
   it("contains the exact three prompt wordings and option sets", () => {
     expect(DAILY_CHECK_INS).toEqual([
       {
@@ -94,7 +100,7 @@ describe("Daily Guess post-result check-in rotation (471: A, #12619 Item 2)", ()
       },
       {
         topic: "reminder",
-        prompt: "Want a reminder when tomorrow's set is ready?",
+        prompt: "Would a reminder for tomorrow’s set be useful?",
         options: [
           { value: "yes", label: "Yes" },
           { value: "no", label: "No" },

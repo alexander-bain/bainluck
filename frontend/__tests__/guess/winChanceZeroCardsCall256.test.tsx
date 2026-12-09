@@ -99,6 +99,17 @@ describe("#15273 Call 256 — hide N% to win at zero answered cards", () => {
     }
   });
 
+  it("exposes the first reveal points exactly once to a screen reader", async () => {
+    saveBetCheckAnswer("no");
+    await act(async () => root?.render(<ChanceGame pack={INVENTED_PACK} autoStartFromDoor />));
+    await flushUi();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="card"] button')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="lock-button"]')!.click());
+    const verdict = host.querySelector('[data-testid="reveal-verdict"]')!.cloneNode(true) as HTMLElement;
+    verdict.querySelectorAll('[aria-hidden="true"]').forEach((node) => node.remove());
+    expect(verdict.textContent).toMatch(/^(Right|Missed), \+\d+ points$/);
+  });
+
   it("shows no 'to win' text at 0 answered cards, then shows it after card 1 is answered", async () => {
     saveBetCheckAnswer("no");
 

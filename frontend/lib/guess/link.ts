@@ -80,6 +80,7 @@ export function decodeGroup(pack: GamePack, fragment: string): DecodedGroup {
   if (!/^[a-z0-9]{1,6}$/i.test(code)) return { ok: false, reason: "unreadable" };
   if (code !== pack.code) return { ok: false, reason: "other-edition" };
 
+  if (parts.length === 0) return { ok: true, players: [] };
   const n = pack.cards.length;
   const steps = pack.steps.length;
   const players: PlayerEntry[] = [];
