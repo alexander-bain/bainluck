@@ -4,17 +4,30 @@ import SwiftUI
 /// Drawings 4 & 5 and `frontend/app/guess/showdown/page.tsx`.
 struct ShowdownView14973: View {
     @StateObject private var vm: ShowdownViewModel14973
+    @StateObject private var sharePlayVM: ShowdownSharePlayViewModel15250
+    @ObservedObject private var sharePlayCoordinator: ShowdownSharePlayCoordinator15250
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let onBack: (() -> Void)?
+    private let sharePlayEnabled: Bool
 
     init(
         viewModel: ShowdownViewModel14973? = nil,
+        sharePlayViewModel: ShowdownSharePlayViewModel15250? = nil,
+        sharePlayCoordinator: ShowdownSharePlayCoordinator15250 = .shared,
+        sharePlayEnabled: Bool = ShowdownSharePlayFeature15250.isEnabled,
         onBack: (() -> Void)? = nil
     ) {
         _vm = StateObject(wrappedValue: viewModel ?? ShowdownViewModel14973())
+        _sharePlayVM = StateObject(wrappedValue: sharePlayViewModel ?? ShowdownSharePlayViewModel15250())
+        self.sharePlayCoordinator = sharePlayCoordinator
+        self.sharePlayEnabled = sharePlayEnabled
         self.onBack = onBack
+    }
+
+    private var isSharePlaySessionViewActive: Bool {
+        sharePlayEnabled && (sharePlayCoordinator.hasActiveSession || sharePlayVM.phase != .lobby)
     }
 
     var body: some View {
@@ -27,19 +40,25 @@ struct ShowdownView14973: View {
 
                     headerSection
 
-                    switch vm.phase {
-                    case .loading:
-                        loadingPanel
-                    case .failed(let message):
-                        errorPanel(message: message)
-                    case .setup:
-                        setupPanel
-                    case .guess, .reveal:
-                        if let card = vm.currentCard {
-                            inPlaySection(card: card)
+                    if isSharePlaySessionViewActive {
+                        ShowdownSharePlayGameView15250(vm: sharePlayVM) {
+                            sharePlayCoordinator.leaveSession()
                         }
-                    case .final:
-                        finalSection
+                    } else {
+                        switch vm.phase {
+                        case .loading:
+                            loadingPanel
+                        case .failed(let message):
+                            errorPanel(message: message)
+                        case .setup:
+                            setupPanel
+                        case .guess, .reveal:
+                            if let card = vm.currentCard {
+                                inPlaySection(card: card)
+                            }
+                        case .final:
+                            finalSection
+                        }
                     }
 
                     privacyFooter
@@ -67,14 +86,38 @@ struct ShowdownView14973: View {
         }
         .task {
             await vm.loadIfNeeded()
+            if sharePlayVM.bank.isEmpty && !vm.bank.isEmpty {
+                sharePlayVM.updateBank(vm.bank)
+            }
+            if sharePlayEnabled {
+                if !sharePlayVM.hasTransport {
+                    sharePlayVM.attachTransport(sharePlayCoordinator)
+                }
+                sharePlayCoordinator.onParticipantLeft = { [weak sharePlayVM] leftID in
+                    sharePlayVM?.receive(.playerLeft(playerID: leftID))
+                }
+            }
         }
+        .onChange(of: vm.bank) { _, bank in
+            if !bank.isEmpty {
+                sharePlayVM.updateBank(bank)
+            }
+        }
+        #if os(iOS)
+        .sheet(isPresented: Binding(
+            get: { sharePlayEnabled && sharePlayCoordinator.showingSharingSheet },
+            set: { sharePlayCoordinator.showingSharingSheet = $0 }
+        )) {
+            GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
+        }
+        #endif
     }
 
     // MARK: - Header
 
     private var headerSection: some View {
         VStack(spacing: 4) {
-            Text(ShowdownCopy14973.tagline)
+            Text(isSharePlaySessionViewActive ? ShowdownSharePlayCopy15250.sharePlayTagline : ShowdownCopy14973.tagline)
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .multilineTextAlignment(.center)
@@ -210,6 +253,12 @@ struct ShowdownView14973: View {
                             .accessibilityIdentifier("showdown14973.removePlayer")
                         }
                     }
+                }
+            }
+
+            if sharePlayEnabled {
+                ShowdownSharePlayEntryCard15250 {
+                    Task { await sharePlayCoordinator.startSharePlay() }
                 }
             }
 
@@ -474,7 +523,7 @@ struct ShowdownView14973: View {
                     .accessibilityIdentifier("showdown14973.numbersRead")
             }
 
-            Text(ShowdownCopy14973.localDevicePrivacyNote)
+            Text(isSharePlaySessionViewActive ? ShowdownSharePlayCopy15250.lobbyPrivacyNote : ShowdownCopy14973.localDevicePrivacyNote)
                 .font(.footnote)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .frame(maxWidth: .infinity, alignment: .leading)
