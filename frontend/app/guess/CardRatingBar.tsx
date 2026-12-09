@@ -86,6 +86,7 @@ export default function CardRatingBar({
         setReasons((prev) => ({ ...prev, [key]: reason }));
         return;
       }
+      setQuietDismissed((prev) => ({ ...prev, [key]: true }));
       void submitCardRating({ day, cardId, target: "card", vote: "down", reason })
         .then(() => {
           saveCardVote(day, cardId, "card", "down");
@@ -95,7 +96,6 @@ export default function CardRatingBar({
         })
         .catch(() => {
           enqueueFailedCardRating({ day, cardId, target: "card", vote: "down", reason });
-          setQuietDismissed((prev) => ({ ...prev, [key]: true }));
         });
     },
     [cardId, currentReason, currentVote, day, isQuietDismissed, key, skipNetwork],
