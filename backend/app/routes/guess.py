@@ -2224,7 +2224,7 @@ async def get_guess_reminder_edition(
         rollback_fn = getattr(db, "rollback", None)
         if callable(rollback_fn):
             await rollback_fn()
-        logger.warning("GET /api/guess/reminder-edition/%s database failure: %s", day_str, exc)
+        logger.warning("GET /api/guess/reminder-edition database failure: %s", type(exc).__name__)
         raise HTTPException(status_code=404, detail="Reminder edition not found")
 
     if edition is None:

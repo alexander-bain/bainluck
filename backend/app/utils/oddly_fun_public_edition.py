@@ -168,7 +168,7 @@ def normalize_story_route(route: Any) -> str:
         return ""
     if not pathname.startswith("/"):
         pathname = f"/{pathname}"
-    collapsed = re.sub(r"/+$", "", pathname) or "/"
+    collapsed = pathname.rstrip("/") or "/"
     return collapsed.lower()
 
 
