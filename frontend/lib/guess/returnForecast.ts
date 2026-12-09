@@ -249,7 +249,7 @@ function normalizeAsksAccepted(raw: unknown): ReturnAskKind[] {
 }
 
 function readStoredForecast(): StoredLocalForecast | null {
-  if (typeof window === "undefined" || !window.localStorage) return null;
+  if (typeof window === "undefined") return null;
   const raw = window.localStorage.getItem(LOCAL_STORE_NAME);
   if (!raw) return null;
   const parsed = JSON.parse(raw) as Partial<StoredLocalForecast & { day?: string }>;
@@ -270,7 +270,7 @@ function readStoredForecast(): StoredLocalForecast | null {
 }
 
 export function hasEarlierGuessGameInBrowser(currentDay: string): boolean {
-  if (typeof window === "undefined" || !window.localStorage) return false;
+  if (typeof window === "undefined") return false;
   try {
     const prefix = "bainluck_guess_v1:";
     for (let i = 0; i < window.localStorage.length; i += 1) {
@@ -300,7 +300,7 @@ function normalizeStoredPct(value: number | null): number | null {
 }
 
 export function resolveLocalReturnStage(currentDay: string, currentPct: number | null): LocalReturnResolution {
-  if (typeof window === "undefined" || !window.localStorage) {
+  if (typeof window === "undefined") {
     return { stage: "first_session", line: null };
   }
   const normalizedPct = normalizeStoredPct(currentPct);
@@ -372,7 +372,7 @@ export function resolveLocalReturnStage(currentDay: string, currentPct: number |
 }
 
 export function updateFirstSessionReturnPct(currentDay: string, currentPct: number | null): void {
-  if (typeof window === "undefined" || !window.localStorage) return;
+  if (typeof window === "undefined") return;
   const normalizedPct = normalizeStoredPct(currentPct);
   try {
     const prev = readStoredForecast();
@@ -396,7 +396,7 @@ export function readFirstSessionSelections(currentDay: string): {
   selfForecast: ReturnSelfForecast | null;
   asksAccepted: ReturnAskKind[];
 } {
-  if (typeof window === "undefined" || !window.localStorage) {
+  if (typeof window === "undefined") {
     return { selfForecast: null, asksAccepted: [] };
   }
   try {
@@ -414,7 +414,7 @@ export function readFirstSessionSelections(currentDay: string): {
 }
 
 export function saveFirstSessionSelfForecast(currentDay: string, selfForecast: ReturnSelfForecast): void {
-  if (typeof window === "undefined" || !window.localStorage) return;
+  if (typeof window === "undefined") return;
   try {
     const prev = readStoredForecast();
     if (prev && (prev.gradedDay !== null || prev.firstDay !== currentDay)) return;
@@ -434,7 +434,7 @@ export function saveFirstSessionSelfForecast(currentDay: string, selfForecast: R
 }
 
 export function saveFirstSessionAskAccepted(currentDay: string, ask: ReturnAskKind): void {
-  if (typeof window === "undefined" || !window.localStorage) return;
+  if (typeof window === "undefined") return;
   try {
     const prev = readStoredForecast();
     if (prev && (prev.gradedDay !== null || prev.firstDay !== currentDay)) return;
@@ -508,7 +508,7 @@ function pendingReturnForecastKey(dayPt: string): string {
 }
 
 export function loadPendingReturnForecastSelection(dayPt: string): PendingReturnForecastSelection | null {
-  if (typeof window === "undefined" || !window.localStorage || !dayPt) return null;
+  if (typeof window === "undefined" || !dayPt) return null;
   try {
     const raw = window.localStorage.getItem(pendingReturnForecastKey(dayPt));
     if (!raw) return null;
@@ -528,7 +528,7 @@ function savePendingReturnForecastSelection(
   dayPt: string,
   input: { self_forecast?: ReturnSelfForecast; ask_accepted?: ReturnAskKind },
 ): PendingReturnForecastSelection | null {
-  if (typeof window === "undefined" || !window.localStorage || !dayPt) return null;
+  if (typeof window === "undefined" || !dayPt) return null;
   const prev = loadPendingReturnForecastSelection(dayPt);
   const next: PendingReturnForecastSelection = {
     dayPt,
@@ -546,7 +546,7 @@ function savePendingReturnForecastSelection(
 }
 
 function clearPendingReturnForecastSelection(dayPt: string): void {
-  if (typeof window === "undefined" || !window.localStorage || !dayPt) return;
+  if (typeof window === "undefined" || !dayPt) return;
   try {
     window.localStorage.removeItem(pendingReturnForecastKey(dayPt));
   } catch {

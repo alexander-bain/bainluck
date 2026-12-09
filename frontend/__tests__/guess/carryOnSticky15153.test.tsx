@@ -17,7 +17,7 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { FIRST_SCREEN_STICKY_CTA_CLASS } from "@/app/guess/FirstScreenHero";
 import { emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
 import { LATEST_PACK } from "@/lib/guess/packs";
-import { hasAnsweredBetCheck, saveGame } from "@/lib/guess/storage";
+import { clearGame, hasAnsweredBetCheck, loadGame, saveGame } from "@/lib/guess/storage";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -65,6 +65,28 @@ describe("#15153 saved-game Carry on pinned above fold", () => {
       root = null;
     }
     host.remove();
+  });
+
+  it("resumes the latest same-tab answer when a durable write fails", async () => {
+    const entry = emptyEntry(LATEST_PACK, "You", "here");
+    const first = { packId: LATEST_PACK.id, phase: "play" as const, index: 0, turn: 0, here: [entry], link: [] };
+    expect(saveGame(first)).toBe(true);
+    const setItem = Storage.prototype.setItem;
+    const quota = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (this === window.localStorage) throw new DOMException("Quota exceeded", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    try {
+      entry.guesses[0] = fullGuess(LATEST_PACK.cards[0]);
+      saveGame({ ...first, phase: "reveal" });
+      expect(loadGame(LATEST_PACK)?.here[0].guesses[0]).toBe(entry.guesses[0]);
+      expect(loadGame(LATEST_PACK)?.phase).toBe("reveal");
+      clearGame(LATEST_PACK.id);
+      expect(loadGame(LATEST_PACK)).toBeNull();
+    } finally {
+      quota.mockRestore();
+      window.sessionStorage.clear();
+    }
   });
 
   it("pins Carry on with waiting sentence in FIRST_SCREEN_STICKY_CTA_CLASS, keeps Start over lower, and resumes at card 3 on tap", async () => {
