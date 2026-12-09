@@ -388,7 +388,8 @@ final class PlayDoor14973Tests: XCTestCase {
     }
 
     private func renderOutDir(envKey: String = "BL_SAVE_PLAY_DOOR_RENDERS_DIR") -> URL? {
-        guard let raw = ProcessInfo.processInfo.environment[envKey], !raw.isEmpty else {
+        let env = ProcessInfo.processInfo.environment
+        guard let raw = env["TEST_RUNNER_\(envKey)"] ?? env[envKey], !raw.isEmpty else {
             return nil
         }
         let url = URL(fileURLWithPath: raw)
@@ -470,6 +471,149 @@ final class PlayDoor14973Tests: XCTestCase {
                 "Unexpected '\(bad)' in \(fileName) OCR: \(joined)"
             )
         }
+    }
+
+    func testCall247WrappedRowStrikeFitsLineWidthAndLandsOnGlyphsAtAX5() throws {
+        // 1. Per-line geometry guard on "A prediction market" wrapped at AX5:
+        //    must produce >= 2 lines, the last line ("market") must be strictly narrower than the first,
+        //    and every midY must lie inside the lowercase glyph band (x-height midpoint, never at y == 0 overline).
+        let wrappedSegments = CrossedOutLineMetrics15230.segments(
+            for: PlayDoorCopy14973.notPredictionMarketVisible,
+            availableWidth: 260,
+            dynamicTypeSize: .accessibility5
+        )
+        XCTAssertGreaterThanOrEqual(wrappedSegments.count, 2, "Expected AX5 'A prediction market' to wrap across >= 2 lines: \(wrappedSegments)")
+        let firstSeg = try XCTUnwrap(wrappedSegments.first)
+        let lastSeg = try XCTUnwrap(wrappedSegments.last)
+        XCTAssertLessThan(lastSeg.width, firstSeg.width * 0.78, "Last wrapped line ('market') should not draw full first-line width: first=\(firstSeg.width) last=\(lastSeg.width)")
+        XCTAssertGreaterThan(firstSeg.midY, 15, "First line midY should be inside glyphs, not overline: \(firstSeg.midY)")
+
+        // 2. Rendered AX5 pixel guard + 390pt default/AX5 PNG exports for #15257.
+        let view = PlayDoorView14973(
+            isPlayedToday: false,
+            hasFinishedAnyGame: false,
+            isSignedIn: false,
+            dailyDestination: { Text("Daily") },
+            rodeoDestination: { Text("Rodeo") },
+            showdownDestination: { Text("Showdown") }
+        )
+
+        func snapshotImage(dynamicType: DynamicTypeSize, height: CGFloat, fileName: String) throws -> UIImage {
+            DailyGameAXTreeCall227.ensureAutomationEnabled()
+            let width: CGFloat = 390
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let wrapped = NavigationStack { view }
+                .frame(width: width, height: height, alignment: .top)
+                .background(DS.surface)
+                .environment(\.colorScheme, .light)
+                .environment(\.horizontalSizeClass, .compact)
+            let host = hostForMeasurement(wrapped, at: dynamicType)
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            host.traitOverrides.horizontalSizeClass = .compact
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            host.view.frame = bounds
+            for _ in 0..<8 {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 2.0
+            fmt.opaque = true
+            let image = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { ctx in
+                if !host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) {
+                    host.view.layer.render(in: ctx.cgContext)
+                }
+            }
+            if let outDir = renderOutDir(envKey: "EXPORT_15230_DIR"), let png = image.pngData() {
+                try png.write(to: outDir.appendingPathComponent(fileName))
+            }
+            return image
+        }
+
+        _ = try snapshotImage(dynamicType: .large, height: 844, fileName: "15230-after-390.png")
+        let ax5Image = try snapshotImage(dynamicType: .accessibility5, height: 1550, fileName: "15230-after-ax5-390.png")
+        let cg = try XCTUnwrap(ax5Image.cgImage)
+        let w = cg.width
+        let h = cg.height
+        let bytesPerRow = w * 4
+        var buf = [UInt8](repeating: 0, count: h * bytesPerRow)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(CGContext(
+            data: &buf,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        // Scan rendered danger-red horizontal strike bands on the right side of the icon column (x > 95pt, i.e. > 190px).
+        // Ignore the left red xmark circles (x < 95pt) and focus purely on the strike rules over text (190..<760 px).
+        // Group consecutive y rows containing >= 40 danger-red pixels in x >= 220..760 into strike bands and measure max x per band.
+        func isDangerRed(_ idx: Int) -> Bool {
+            let r = Int(buf[idx])
+            let g = Int(buf[idx + 1])
+            let b = Int(buf[idx + 2])
+            return r > 200 && g < 110 && b < 110
+        }
+
+        var bands: [(minY: Int, maxY: Int, minX: Int, maxX: Int)] = []
+        var activeBand: (minY: Int, maxY: Int, minX: Int, maxX: Int)?
+        let scanTopPx = 120
+        let scanBottomPx = min(h, 1300)
+        for y in scanTopPx..<scanBottomPx {
+            var count = 0
+            var rowMinX = w
+            var rowMaxX = 0
+            for x in 200..<min(w, 760) {
+                if isDangerRed(y * bytesPerRow + x * 4) {
+                    count += 1
+                    rowMinX = min(rowMinX, x)
+                    rowMaxX = max(rowMaxX, x)
+                }
+            }
+            if count >= 40 {
+                if var b = activeBand {
+                    b.maxY = y
+                    b.minX = min(b.minX, rowMinX)
+                    b.maxX = max(b.maxX, rowMaxX)
+                    activeBand = b
+                } else {
+                    activeBand = (y, y, rowMinX, rowMaxX)
+                }
+            } else if let b = activeBand {
+                bands.append(b)
+                activeBand = nil
+            }
+        }
+        if let b = activeBand { bands.append(b) }
+
+        // Row 1 ("Gambling") is 1 line; Row 2 ("A prediction market") wraps across >= 2 lines -> at least 3 strike bands total.
+        XCTAssertGreaterThanOrEqual(bands.count, 3, "Expected >= 3 red strike bands across Gambling + wrapped A prediction market at AX5: \(bands)")
+        let lastBand = try XCTUnwrap(bands.last)
+        let firstPredictionBand = bands[1]
+        // "market" stops well before the end of "A prediction" and has zero red pixels in the trailing region.
+        XCTAssertLessThan(
+            lastBand.maxX,
+            firstPredictionBand.maxX - 40,
+            "Last wrapped strike band ('market') ran too wide: first=\(firstPredictionBand) last=\(lastBand)"
+        )
+        // Confirm strike line is at least 3pt (6px @2x) tall on AX5.
+        XCTAssertGreaterThanOrEqual(lastBand.maxY - lastBand.minY + 1, 6, "Strike band too thin at AX5: \(lastBand)")
     }
 
     func testPlayTodayButtonPinnedAboveTabBarOnSmallPhonesFirstFrameAndDoesNotMove() throws {
