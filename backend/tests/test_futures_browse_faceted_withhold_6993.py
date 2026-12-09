@@ -386,10 +386,12 @@ class TestTheRuleStaysInOnePlace:
 
         import app.routes.futures as fr
 
+        trade_screen = inspect.getsource(fr._trade_supported_market_prices)
+        assert "_withheld_price_outcome_ids" in trade_screen
         for fn in (fr.browse_futures, fr.faceted_futures_search):
             src = inspect.getsource(fn)
             assert (
-                "_withheld_price_outcome_ids" in src
+                "_trade_supported_market_prices" in src
             ), f"{fn.__name__} must ask the composed union"
             for arm in (
                 "_unsupported_price_outcome_ids",

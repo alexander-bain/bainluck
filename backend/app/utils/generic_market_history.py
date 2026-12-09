@@ -67,6 +67,8 @@ SCHEMA = "generic-market-history"
 #: BUMP when the payload shape changes. A reader that cannot tell v1 from v2
 #: draws last week's shape from this week's code (the concept cache's own rule).
 CACHE_VERSION = "v1"
+# A recent attempt, including an empty one, suppresses another venue request.
+REFRESH_AFTER_SECONDS = 3 * 3600
 
 #: The one scale this cache holds: the venue's raw YES probability for the exact
 #: contract — the same quantity the venue's own `futures_odds_snapshots` rows
@@ -77,6 +79,7 @@ SCALE = "venue_yes_probability_raw"
 #: Sources with a history endpoint. Anything else has no venue series to fetch
 #: and its captures are all there is.
 VENUE_SOURCES = ("kalshi", "polymarket")
+TRADE_EXECUTION_TIER = "venue_trade_execution"
 
 #: A cached point may not claim to have been observed after the payload that
 #: carries it was built. The slack absorbs venue/our clock skew and a candle
@@ -119,6 +122,19 @@ def durable_identity(market_id: int) -> str:
     row as ``wrong_version`` and refuses to serve it. Same guarantee, no orphans.
     """
     return f"generic-history:{int(market_id)}"
+
+
+def durable_trade_identity(market_id: int) -> str:
+    """A tape lives under a stable identity the quote-only worker cannot write."""
+    return f"{durable_identity(market_id)}:executions"
+
+
+def payload_has_trade_tape(payload: dict | None) -> bool:
+    outcomes = payload.get("outcomes") if isinstance(payload, dict) else None
+    return isinstance(outcomes, dict) and any(
+        isinstance(entry, dict) and isinstance(entry.get("executions"), list)
+        for entry in outcomes.values()
+    )
 
 
 def claim_key(market_id: int) -> str:
@@ -327,15 +343,19 @@ def build_payload(
     outcomes: dict[str, dict] = {}
     for outcome_id, entry in entries.items():
         points: Sequence[VenuePoint] = entry.get("points") or []
-        if not points:
+        executions = entry.get("executions")
+        if not points and executions is None:
             continue
-        outcomes[str(int(outcome_id))] = {
+        item = {
             "outcome_id": int(outcome_id),
             "contract": entry["contract"],
             "points": [p.as_row() for p in points],
-            "observed_through": points[-1].observed_at.isoformat(),
+            "observed_through": points[-1].observed_at.isoformat() if points else None,
         }
-    status = "degraded" if degraded else ("ok" if outcomes else "empty")
+        if executions is not None:
+            item["executions"] = [trade.as_row() for trade in executions]
+        outcomes[str(int(outcome_id))] = item
+    status = "degraded" if degraded else ("ok" if any(e["points"] for e in outcomes.values()) else "empty")
     return {
         "schema": SCHEMA,
         "version": CACHE_VERSION,

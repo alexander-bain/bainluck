@@ -84,8 +84,11 @@ from app.utils.sport_keys import (
     sport_family_key,
 )
 from app.utils.team_search_dedupe import dedupe_generic_womens_team_rows
+from app.utils.futures_dated_trades import TRADE_OUTCOMES, marked_trade_outcome_ids
 from app.utils.futures_price_screen import (
+    dated_trade_points,
     free_per_leg_withheld_outcome_ids,
+    project_dated_trade_outcome,
     withheld_team_market_price_ids,
     withheld_price_outcome_ids_for_markets as _CANONICAL_WITHHELD_PRICE_FN,
 )
@@ -1918,7 +1921,8 @@ async def _team_outcome_prices(
         for market in markets:
             stopped = await _board_staleness_withheld(db, market)
             if stopped:
-                withheld[market.id] = withheld.get(market.id, set()) | stopped
+                prices = withheld.setdefault(market.id, set())
+                prices.update(stopped - dated_trade_points(prices).keys())
         await screen.commit()
     except Exception:  # noqa: BLE001 — refuse, never patch unscreened
         await screen.rollback()
@@ -1940,6 +1944,7 @@ async def _team_outcome_prices(
         revision = outcome.__dict__.get("last_updated")
         if isinstance(revision, datetime) and revision.tzinfo is None:
             revision = revision.replace(tzinfo=timezone.utc)
+        outcome = project_dated_trade_outcome(outcome, withheld.get(market.id))
         items.append({
             "outcome_id": outcome.id,
             "market_id": market.id,
@@ -2019,6 +2024,7 @@ class _LiteScreenOutcome:
         "volume_24h",
         "volume_24h_at",
         "last_updated",
+        "external_id",
     )
 
     def __init__(self, row: Any) -> None:
@@ -2033,6 +2039,7 @@ class _LiteScreenOutcome:
             self.volume_24h,
             self.volume_24h_at,
             self.last_updated,
+            self.external_id,
         ) = row
 
 
@@ -2147,6 +2154,7 @@ async def _load_pg_screen_wave(
                 FuturesOutcome.volume_24h,
                 FuturesOutcome.volume_24h_at,
                 FuturesOutcome.last_updated,
+                FuturesOutcome.external_id,
             ).where(FuturesOutcome.market_id.in_(list(by_market.keys())))
         )
     ).all()
@@ -3507,6 +3515,11 @@ async def _query_team_futures(
                 _market_source_by_id[_m.id] = getattr(_m, "source", None)
 
         _eng_key_mkt = _cache_scope_key(db)
+        _trade_marked_mids = {
+            mid for mid, market in _preloaded_screen_markets.items()
+            if isinstance((metadata := getattr(market, "market_metadata", None)), dict)
+            and metadata.get(TRADE_OUTCOMES)
+        }
         _real_pg = is_real_pg_engine(db)
         _shared_cache_on = _real_pg and team_futures_shared_cache_enabled()
         _cached_stats_ts_by_mid: dict[int, float] = {}
@@ -3597,14 +3610,15 @@ async def _query_team_futures(
                         _fleet_newest_val = await _shared_fleet_newest(db, *_wave_markets)
                     for _m in _wave_markets:
                         _stopped = await _fn(db, _m, fleet_newest=_fleet_newest_val)
-                        _stopped_set = set(_stopped) if _stopped else set()
+                        _marked = marked_trade_outcome_ids(_m)
+                        _stopped_set = set(_stopped or ()) - _marked
                         _pre_refused = set(_stopped_set)
                         if _apply_free_skip:
                             try:
                                 _free_set = free_per_leg_withheld_outcome_ids(_m)
                             except Exception:  # noqa: BLE001 — delegate poison market handling downstream
                                 _free_set = set()
-                            _pre_refused |= _free_set
+                            _pre_refused |= _free_set - _marked
                         _stopped_by_mid[_m.id] = _pre_refused
                         _m_oids = {o.id for o in getattr(_m, "outcomes", None) or ()}
                         _all_outcomes_pre_refused[_m.id] = bool(_m_oids) and (_m_oids <= _pre_refused)
@@ -3615,14 +3629,15 @@ async def _query_team_futures(
                 else:
                     for _m in _wave_markets:
                         _stopped = await _fn(db, _m)
-                        _stopped_set = set(_stopped) if _stopped else set()
+                        _marked = marked_trade_outcome_ids(_m)
+                        _stopped_set = set(_stopped or ()) - _marked
                         _pre_refused = set(_stopped_set)
                         if _apply_free_skip:
                             try:
                                 _free_set = free_per_leg_withheld_outcome_ids(_m)
                             except Exception:  # noqa: BLE001 — delegate poison market handling downstream
                                 _free_set = set()
-                            _pre_refused |= _free_set
+                            _pre_refused |= _free_set - _marked
                         _stopped_by_mid[_m.id] = _pre_refused
                         _m_oids = {o.id for o in getattr(_m, "outcomes", None) or ()}
                         _all_outcomes_pre_refused[_m.id] = bool(_m_oids) and (_m_oids <= _pre_refused)
@@ -3664,12 +3679,8 @@ async def _query_team_futures(
                         db, _surviving_markets, **_screen_call_kw
                     )
                     for _pmid, _poids in _price_withheld.items():
-                        if _poids:
-                            withheld_by_market[_pmid] = (
-                                withheld_by_market.get(_pmid, set()) | _poids
-                            )
-                        else:
-                            withheld_by_market.setdefault(_pmid, set())
+                        _poids.update(withheld_by_market.get(_pmid, ()))
+                        withheld_by_market[_pmid] = _poids
                     for _market in _surviving_markets:
                         _ids = withheld_by_market.setdefault(_market.id, set())
                         _ids |= withheld_team_market_price_ids(_market, _ids)
@@ -3678,6 +3689,8 @@ async def _query_team_futures(
                     _surviving_ids = {_m.id for _m in _surviving_markets}
                     for _m in _wave_markets:
                         _mid = _m.id
+                        if _mid in _trade_marked_mids or dated_trade_points(_price_withheld.get(_mid)):
+                            continue  # The shared set-only cache cannot carry dated trades.
                         if _mid in _surviving_ids:
                             if _mid in _price_withheld and _mid not in _partially_screened_mids:
                                 _screen_to_write[_mid] = (
@@ -3746,6 +3759,8 @@ async def _query_team_futures(
                     _market_stats[_mid] = (_tot, _fsum)
                     _cached_stats_ts_by_mid[_mid] = _wts
                 for _mid, (_wset, _wts) in _cached_screen_hits.items():
+                    if _mid in _trade_marked_mids:
+                        continue
                     _cached_screen_verdicts[_mid] = _wset
                     _cached_screen_ts_by_mid[_mid] = _wts
 
@@ -4078,13 +4093,23 @@ async def _query_team_futures(
     # Process matched result rows in original candidate order using single-pass matched_rows.
     per_team_items: dict[int, list[dict]] = {}
     seen_market_ids: set[int] = set()  # Deduplicate: one outcome per market
-    for oid, mid, item in candidate_items:
+    for (oid, mid, item), (outcome, market, _, _) in zip(candidate_items, matched_rows):
         if (_screen_early_stopped or _screen_incomplete) and mid not in _screened_mids:
             continue
         if mid in seen_market_ids:
             continue
         if oid in withheld_by_market.get(mid, ()):
             continue  # #8503: the market page refuses this price
+        screened = project_dated_trade_outcome(outcome, withheld_by_market.get(mid))
+        if screened is not outcome:
+            probability = float(screened.current_probability)
+            item.update(
+                probability=probability,
+                probability_change_24h=None,
+                source_mark=futures_outcome_source_mark(
+                    market, screened, {"probability": probability}
+                ),
+            )
         seen_market_ids.add(mid)
         per_team_items.setdefault(item["matched_team"]["id"], []).append(item)
 

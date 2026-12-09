@@ -5,7 +5,10 @@ can apply the same price rules without loading the API router.
 """
 
 import logging
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Optional, Sequence
 
 from sqlalchemy import and_, func, select
@@ -13,7 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.models import FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
+from app.services.generic_market_history_cache import read_durable_trade_histories
 from app.utils.feed_market_quality import is_empty_book_midpoint
+from app.utils.futures_dated_trades import TRADE_DISPLAY_MAX_AGE, marked_trade_outcome_ids
 from app.utils.futures_unsupported_price import (
     MIDPOINT_TRADE_SOURCES,
     field_names_two_favourites,
@@ -30,6 +35,12 @@ from app.utils.futures_unsupported_price import (
     price_refuted_by_live_book,
     row_carries_a_verdict,
     unsupported_legs_above_the_supported_head,
+)
+from app.utils.generic_market_history import (
+    TRADE_EXECUTION_TIER,
+    VenuePoint,
+    payload_attempted_at,
+    validate_payload,
 )
 from app.utils.kalshi_empty_book import KALSHI_BOOKMAKER
 from app.utils.outcome_display import open_kalshi_yes_bid
@@ -484,6 +495,224 @@ async def _newest_venue_trade_rows(
     return out
 
 
+async def _read_durable_histories(
+    db: AsyncSession, market_ids: list[int], *, now: datetime
+) -> tuple[dict[int, dict], set[int]]:
+    """Read retained trade evidence for marked boards with one bounded query."""
+    if not market_ids:
+        return {}, set()
+    try:
+        nested = await db.begin_nested()
+        try:
+            return await read_durable_trade_histories(db, market_ids, now=now)
+        finally:
+            # The read's SET LOCAL timeout must end with this savepoint.
+            await nested.rollback()
+    except Exception:
+        logger.warning("could not read the candidate boards' venue history", exc_info=True)
+        return {}, set(market_ids)
+
+
+TradeRefreshCandidate = tuple[str, str, str | None]
+
+
+@dataclass
+class ThinMidpointTrades:
+    points: dict[int, VenuePoint | None] = field(default_factory=dict)
+    history: dict[int, tuple[VenuePoint, ...]] = field(default_factory=dict)
+    unavailable_market_ids: set[int] = field(default_factory=set)
+    # Market id -> venue, an eligible contract, and the last saved attempt.
+    refresh_candidates: dict[str, TradeRefreshCandidate] = field(default_factory=dict)
+
+    def for_market(self, market: FuturesMarket, withheld: Collection[int]) -> "MarketPriceScreen":
+        refresh = self.refresh_candidates.get(str(market.id))
+        trades = {
+            outcome.id: self.points[outcome.id]
+            for outcome in market.outcomes
+            if outcome.id in self.points
+        } if refresh else {}
+        return MarketPriceScreen(
+            withheld,
+            trades=trades,
+            refresh=refresh,
+            needs_repair=bool(
+                refresh and (refresh[2] is None or market.id in self.unavailable_market_ids)
+            ),
+            history={oid: self.history[oid] for oid in trades},
+        )
+
+
+class MarketPriceScreen(set[int]):
+    """The refused ids and replacement prices from the same market read."""
+
+    def __init__(
+        self,
+        withheld: Collection[int] = (),
+        *,
+        trades: dict[int, VenuePoint | None] | None = None,
+        refresh: TradeRefreshCandidate | None = None,
+        needs_repair: bool = False,
+        history: dict[int, tuple[VenuePoint, ...]] | None = None,
+    ):
+        super().__init__(withheld)
+        self.trades: dict[int, VenuePoint | None] = dict(
+            dated_trade_points(withheld) if trades is None else trades
+        )
+        self.refresh = refresh
+        self.needs_repair = needs_repair
+        self.history = history or {}
+
+    def include(self, screen: Collection[int]) -> None:
+        """Carry both parts of a screen into an aggregate result."""
+        self.update(screen)
+        self.trades.update(dated_trade_points(screen))
+
+
+def dated_trade_points(screen: Collection[int] | None) -> dict[int, VenuePoint | None]:
+    return screen.trades if isinstance(screen, MarketPriceScreen) else {}
+
+
+def served_outcome_probability(
+    outcome_id: int, stored_probability, screen: Collection[int] | None
+):
+    """Read the current number from a screen before looking at the stored quote."""
+    if screen is not None and outcome_id in screen:
+        return None
+    trades = dated_trade_points(screen)
+    if outcome_id in trades:
+        point = trades[outcome_id]
+        return Decimal(str(point.probability)) if point is not None else None
+    return stored_probability
+
+
+class _TradeReadView:
+    """A reader's overlay on loaded fields. It never changes a mapped row."""
+
+    def __init__(self, row, **values):
+        self.__dict__.update({
+            key: value for key, value in getattr(row, "__dict__", {}).items()
+            if key != "_sa_instance_state"
+        })
+        self.__dict__.update(values)
+        self._row = row
+
+    def __getattr__(self, name):
+        return getattr(self._row, name)
+
+
+def project_dated_trade_outcome(outcome, screen: Collection[int] | None):
+    """Put the screened number in a row that legacy formatting can read."""
+    trades = dated_trade_points(screen)
+    if not trades or outcome.id not in trades:
+        return outcome
+    from app.utils import probability_to_american
+
+    probability = served_outcome_probability(outcome.id, None, screen)
+    point = trades[outcome.id]
+    observed_at = point.observed_at if probability is not None and point else None
+    return _TradeReadView(
+        outcome,
+        current_probability=probability,
+        current_american_odds=(
+            probability_to_american(float(probability)) if probability is not None else None
+        ),
+        probability_change_24h=None,
+        opening_probability=None,
+        current_yes_bid=None,
+        current_yes_ask=None,
+        last_updated=observed_at,
+        dated_trade_observed_at=observed_at,
+    )
+
+
+def project_dated_trade_market(market, screen: Collection[int] | None):
+    trades = dated_trade_points(screen)
+    if not trades or not any(outcome.id in trades for outcome in market.outcomes):
+        return market
+    return _TradeReadView(
+        market,
+        outcomes=[project_dated_trade_outcome(outcome, screen) for outcome in market.outcomes],
+        has_dated_trade_prices=True,
+    )
+
+
+async def load_thin_midpoint_trades(
+    db: AsyncSession, markets: Sequence[FuturesMarket], *, now: datetime | None = None,
+) -> ThinMidpointTrades:
+    """Read the latest dated execution for each open, trade-backed outcome.
+
+    A candidate with no execution in the display window has a null value.
+    The window applies to the venue's execution time (Decision 663).
+    Unavailable banks withhold their marked outcomes and remain eligible for a
+    refill. Book captures lack execution time.
+    """
+    candidates: dict[int, tuple[FuturesMarket, list[FuturesOutcome]]] = {}
+    for market in markets:
+        venue = getattr(market, "source", None)
+        status = getattr(market, "status", None)
+        if venue not in MIDPOINT_TRADE_SOURCES or status not in {"open", "active"}:
+            continue
+        outcomes = []
+        try:
+            marked = marked_trade_outcome_ids(market)
+            if not marked:
+                continue
+            for outcome in market.outcomes:
+                if (
+                    outcome.id not in marked
+                    or getattr(outcome, "is_winner", None) is True
+                    or row_carries_a_verdict(getattr(outcome, "resolution_source", None))
+                ):
+                    continue
+                bid = _as_float(getattr(outcome, "current_yes_bid", None))
+                if venue == KALSHI_BOOKMAKER and bid == 0:
+                    continue  # Ruling 418-A already withholds the no-bid row.
+                outcomes.append(outcome)
+        except Exception:
+            logger.warning(
+                "thin-midpoint screen could not read market %s",
+                getattr(market, "id", None),
+                exc_info=True,
+            )
+            continue
+        if outcomes:
+            candidates[market.id] = (market, outcomes)
+
+    if not candidates:
+        return ThinMidpointTrades()
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - TRADE_DISPLAY_MAX_AGE
+    banks, unavailable = await _read_durable_histories(db, list(candidates), now=now)
+    result = ThinMidpointTrades(unavailable_market_ids=unavailable)
+    for market_id, (market, outcomes) in candidates.items():
+        bank = banks.get(market_id)
+        attempted_at = payload_attempted_at(bank)
+        result.refresh_candidates[str(market_id)] = (
+            market.source,
+            outcomes[0].external_id,
+            attempted_at.isoformat() if attempted_at else None,
+        )
+        series, refusals = validate_payload(bank, market, outcomes)
+        if market_id in unavailable or (
+            bank is not None and any(
+                r["reason"] != "not_a_charted_outcome_of_this_market" for r in refusals
+            )
+        ):
+            logger.warning("dated trades: unreadable history for market %s", market_id)
+            result.unavailable_market_ids.add(market_id)
+        for outcome in outcomes:
+            history = tuple(
+                point for point in series.get(outcome.id, ())
+                if point.tier == TRADE_EXECUTION_TIER
+                and point.observed_at <= now
+                and 0 < point.probability < 1
+            )
+            result.history[outcome.id] = history
+            latest = history[-1] if history else None
+            result.points[outcome.id] = latest if latest and latest.observed_at >= cutoff else None
+    return result
+
+
 def _closest_trade_by_outcome(candidates: list, rows: list) -> dict:
     """Per leg, the newest-capture trade nearest its served midpoint (#7632 split).
 
@@ -904,8 +1133,9 @@ def withheld_team_market_price_ids(
     priced = [
         outcome.id
         for outcome in _team_recommendation_field(market)
-        if outcome.id not in already_withheld
-        and getattr(outcome, "current_probability", None) is not None
+        if served_outcome_probability(
+            outcome.id, getattr(outcome, "current_probability", None), already_withheld
+        ) is not None
     ]
     return set(priced) if len(priced) == 1 else set()
 
@@ -1000,10 +1230,18 @@ async def withheld_price_outcome_ids_for_markets(
     kalshi_ids: list[int] = []
     venue_ids: dict[str, list[int]] = {}
     unreadable: set[int] = set()
+    trade_read = await load_thin_midpoint_trades(db, markets)
+    trades = trade_read.points
 
     for market in markets:
         try:
             free_ids = free_per_leg_withheld_outcome_ids(market)
+            if str(market.id) in trade_read.refresh_candidates:
+                free_ids.difference_update(trades)
+                free_ids.update(
+                    outcome.id for outcome in market.outcomes
+                    if outcome.id in trades and trades[outcome.id] is None
+                )
             scoped_oids: set[int] | None = None
             if (
                 only_outcome_ids_by_market is not None
@@ -1015,10 +1253,12 @@ async def withheld_price_outcome_ids_for_markets(
             ):
                 scoped_oids = only_outcome_ids_by_market[market.id]
             raw_unsupported = [
-                o for o in _unsupported_price_candidates(market) if o.id not in free_ids
+                o for o in _unsupported_price_candidates(market)
+                if o.id not in free_ids and o.id not in trades
             ]
             raw_midpoint = [
-                o for o in _refuted_midpoint_candidates(market) if o.id not in free_ids
+                o for o in _refuted_midpoint_candidates(market)
+                if o.id not in free_ids and o.id not in trades
             ]
             # Scoped callers already keep proved exclusive fields whole. For
             # the other team fields, read unchecked peers only if they can
@@ -1101,6 +1341,10 @@ async def withheld_price_outcome_ids_for_markets(
     withheld: dict[int, set[int]] = {}
     for market in markets:
         if getattr(market, "id", None) in unreadable:
+            if str(market.id) in trade_read.refresh_candidates:
+                price_screen = trade_read.for_market(market, ())
+                price_screen.update(price_screen.trades)
+                withheld[market.id] = price_screen
             continue
         try:
             ids: set[int] = set(free_by_market.get(market.id, ()))
@@ -1118,8 +1362,13 @@ async def withheld_price_outcome_ids_for_markets(
                     _closest_trade_by_outcome(midpoint, venue_rows.get(venue, [])),
                 )
             # Match the per-market order so the field rules see the same survivors.
-            ids |= _unlocated_in_broken_field_outcome_ids(market, ids)
-            ids |= _unsupported_head_outcome_ids(market, ids)
+            prices = (
+                trade_read.for_market(market, ids)
+                if str(market.id) in trade_read.refresh_candidates else None
+            )
+            view = project_dated_trade_market(market, prices)
+            ids |= _unlocated_in_broken_field_outcome_ids(view, ids) - trades.keys()
+            ids |= _unsupported_head_outcome_ids(view, ids) - trades.keys()
         except Exception:
             logger.warning(
                 "withheld-price screen could not grade market %s — its card "
@@ -1127,8 +1376,16 @@ async def withheld_price_outcome_ids_for_markets(
                 getattr(market, "id", None),
                 exc_info=True,
             )
+            if str(market.id) in trade_read.refresh_candidates:
+                price_screen = trade_read.for_market(market, ())
+                price_screen.update(price_screen.trades)
+                withheld[market.id] = price_screen
             continue
-        withheld[market.id] = ids
+        if prices is not None:
+            prices.update(ids)
+            withheld[market.id] = prices
+        else:
+            withheld[market.id] = ids
     return withheld
 
 
@@ -1138,4 +1395,4 @@ async def withheld_price_outcome_ids(
 ) -> set[int]:
     """Return withheld outcome ids for one loaded market without route imports."""
     by_market = await withheld_price_outcome_ids_for_markets(db, [market])
-    return set(by_market.get(market.id, ()))
+    return by_market.get(market.id, set())

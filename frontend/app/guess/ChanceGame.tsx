@@ -31,6 +31,7 @@ import { useOptionalAuthContext } from "@/components/AuthProvider";
 import BainLuckMark from "@/components/BainLuckMark";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
+import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
 import { BACKEND_AUTH_KEY } from "@/lib/firebase";
 import {
   cleanName,
@@ -114,11 +115,14 @@ import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "./FirstScreenHer
 export const GAME_STICKY_CTA_CLASS =
   "sticky bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+8px)] z-40 mt-3 md:bottom-4";
 import {
+  BACK_TOMORROW_CHECKLIST_COPY,
   BackTomorrowChecklist,
+  SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
   SoloBoardInviteCard,
   loadChecklistDone,
   saveChecklistDone,
   type ChecklistDoneState,
+  type ReminderEmailStatus,
 } from "./BackTomorrowChecklist";
 import CardRatingBar from "./CardRatingBar";
 import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
@@ -1651,6 +1655,7 @@ export default function ChanceGame({
   expiredDayNotice = null,
   betCheckYesPct = null,
   examples,
+  showDailyEmailReminder = SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
 }: {
   pack: GamePack;
   initialGroupCode?: string | null;
@@ -1662,6 +1667,7 @@ export default function ChanceGame({
   expiredDayNotice?: string | null;
   betCheckYesPct?: number | null;
   examples?: readonly GuessFirstScreenExample[] | null;
+  showDailyEmailReminder?: boolean;
 }) {
   const isDesktop = useIsDesktopGuess();
   const [hydrated, setHydrated] = useState(!autoStartFromDoor);
@@ -1721,6 +1727,10 @@ export default function ChanceGame({
   const [returnAsksAccepted, setReturnAsksAccepted] = useState<ReturnAskKind[]>([]);
   const [checklistDoneState, setChecklistDoneState] = useState<ChecklistDoneState>({});
   const [checklistLinkCopied, setChecklistLinkCopied] = useState(false);
+  const [reminderStatus, setReminderStatus] = useState<ReminderEmailStatus>("unknown");
+  const [reminderError, setReminderError] = useState<string | null>(null);
+  const pendingRemindOptInRef = useRef(false);
+  const reminderBusyRef = useRef(false);
   const [settledOnHomeThisVisit, setSettledOnHomeThisVisit] = useState(false);
   const resolvedPackRef = useRef<string | null>(null);
   const returnActivityRef = useRef<Set<string>>(new Set());
@@ -1745,6 +1755,8 @@ export default function ChanceGame({
   const dailyCheckIn = useMemo(() => dailyCheckInForPack(pack.id), [pack.id]);
   const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
   const auth = useOptionalAuthContext();
+  const latestAuthRef = useRef(auth);
+  latestAuthRef.current = auth;
   const authUserKey = auth?.isAuthenticated ? (auth.user?.uid || "signed-in") : null;
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
@@ -2997,6 +3009,86 @@ export default function ChanceGame({
     boardEntryId,
     groupCode,
   ]);
+
+  const persistOddlyFunReminder = useCallback(async (enabled: boolean) => {
+    if (!showDailyEmailReminder || reminderBusyRef.current) return;
+    reminderBusyRef.current = true;
+    setReminderError(null);
+    setReminderStatus("saving");
+    try {
+      const token = (await latestAuthRef.current?.getToken?.()) ?? null;
+      const resp = await updateEmailPreferences({ oddly_fun: enabled }, token);
+      if (enabled) {
+        if (resp?.email_preferences?.oddly_fun === true) {
+          setReminderStatus("on");
+        } else {
+          setReminderStatus("off");
+          setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.failedError);
+        }
+      } else if (resp?.email_preferences?.oddly_fun === false) {
+        setReminderStatus("off");
+      } else {
+        setReminderStatus("on");
+        setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.failedError);
+      }
+    } catch {
+      setReminderStatus(enabled ? "off" : "on");
+      setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.failedError);
+    } finally {
+      reminderBusyRef.current = false;
+    }
+  }, [showDailyEmailReminder]);
+
+  const startReminderSignIn = useCallback(async (provider: "apple" | "google") => {
+    const activeAuth = latestAuthRef.current;
+    if (!showDailyEmailReminder || !activeAuth || reminderBusyRef.current || pendingRemindOptInRef.current) return;
+    setReminderError(null);
+    setReminderStatus("saving");
+    pendingRemindOptInRef.current = true;
+    try {
+      await (provider === "apple" ? activeAuth.signInWithApple() : activeAuth.signInWithGoogle());
+      await Promise.resolve();
+      await Promise.resolve();
+      if (pendingRemindOptInRef.current && !latestAuthRef.current?.isAuthenticated) {
+        pendingRemindOptInRef.current = false;
+        setReminderStatus("off");
+        setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.cancelledError);
+      }
+    } catch {
+      pendingRemindOptInRef.current = false;
+      setReminderStatus("off");
+      setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.cancelledError);
+    }
+  }, [showDailyEmailReminder]);
+
+  useEffect(() => {
+    if (!showDailyEmailReminder || isLegacyPack || game.phase !== "results") return;
+    if (!auth?.isAuthenticated) {
+      if (!pendingRemindOptInRef.current) {
+        setReminderStatus("off");
+      }
+      return;
+    }
+    if (pendingRemindOptInRef.current) {
+      pendingRemindOptInRef.current = false;
+      void persistOddlyFunReminder(true);
+      return;
+    }
+    let cancelled = false;
+    fetchUserPreferences()
+      .then((prefs) => {
+        if (cancelled) return;
+        setReminderStatus(prefs?.email_preferences?.oddly_fun === true ? "on" : "off");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setReminderStatus((prev) => (prev === "unknown" ? "off" : prev));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showDailyEmailReminder, isLegacyPack, game.phase, auth?.isAuthenticated, persistOddlyFunReminder]);
 
   // Wait for any initial group board read to settle before picking a default
   // `Player NNNN` nickname, so we avoid collisions with names already on that board.
@@ -4354,11 +4446,26 @@ export default function ChanceGame({
                   isAuthenticated={Boolean(auth?.isAuthenticated)}
                   challengeDone={Boolean(checklistDoneState.challenge) || returnAsksAccepted.includes("challenge")}
                   challengeCopied={checklistLinkCopied}
+                  showDailyEmailReminder={showDailyEmailReminder}
+                  reminderStatus={reminderStatus}
+                  reminderError={reminderError}
                   onSignIn={() => {
                     void auth?.signInWithGoogle();
                   }}
                   onSendChallenge={() => {
                     void handleSendChallenge();
+                  }}
+                  onRemindWithApple={() => {
+                    void startReminderSignIn("apple");
+                  }}
+                  onRemindWithGoogle={() => {
+                    void startReminderSignIn("google");
+                  }}
+                  onTurnOnReminder={() => {
+                    void persistOddlyFunReminder(true);
+                  }}
+                  onTurnOffReminder={() => {
+                    void persistOddlyFunReminder(false);
                   }}
                 />
               ) : null
@@ -4377,7 +4484,15 @@ export default function ChanceGame({
           />
         )}
 
-        <ResultsMoreWaysPanel onBeforeSignIn={() => acceptReturnAsk("account")} />
+        <ResultsMoreWaysPanel
+          onBeforeSignIn={() => acceptReturnAsk("account")}
+          hideSignInAsk={
+            showDailyEmailReminder &&
+            !isLegacyPack &&
+            effectiveReturnStage === "first_session" &&
+            returnSelfForecast === "yes"
+          }
+        />
 
         <section className={PANEL} data-testid="fun-vote">
           <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>

@@ -28,6 +28,7 @@ import { usePairedMetricSetStream } from "@/hooks/usePairedMetricSetStream";
 import { usePriceVisibility } from "@/hooks/usePriceVisibility";
 import { patchMachineryVisualBlock } from "@/lib/machineryVisualBlockPatch";
 import { priceKey } from "@/lib/discover/priceRefresh";
+import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import {
   acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, fetchCollection, openCollectionRead, reconcileCollectionContext,
   isNflWeekCollectionSlug, pricedCollectionMember, relatedMarketLinks, servedSettledMember, settleCollectionPage, settleCollectionRead,
@@ -385,6 +386,7 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
   })();
 
   return <div className={`mx-auto w-full space-y-6${slug === "midterms-2026" ? "" : " max-w-4xl"}`} data-collection-hub={slug}>
+    <ReminderStoryAnswerCard pathname={`/collections/${slug}`} />
     <header className="space-y-2" data-collection-header>
       {shown?.parent && (
         <Link href={shown.parent.href} data-collection-parent={shown.parent.slug} className="inline-flex items-center gap-1 text-sm font-medium text-text-secondary hover:text-text-primary hover:underline">

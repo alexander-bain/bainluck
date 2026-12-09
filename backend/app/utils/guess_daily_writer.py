@@ -196,7 +196,7 @@ _DISALLOWED_ELECTION_RE = re.compile(
     r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
     r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
     r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
-    r"\b(?:prime\s+minister|chancellor|governor|senators?|congress(?:man|woman|ional)|parliament)\b|"
+    r"\b(?:prime\s+minister|chancellor|governor|senate|(?<!ottawa\s)senators?|congress(?:man|woman|ional)|parliament)\b|"
     r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
     r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
     r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
@@ -680,7 +680,22 @@ def is_disallowed_daily_subject(*texts: str, category: str = "") -> bool:
     cat_low = str(category or "").casefold()
     if not combined:
         return False
-    if _DISALLOWED_ELECTION_RE.search(combined) or _DISALLOWED_WAR_RE.search(combined):
+    if _DISALLOWED_ELECTION_RE.search(combined):
+        # Allow NHL Senators plural team name when hockey/NHL category confirms sports context.
+        if not (
+            re.search(r"\bsenators\b", combined, re.IGNORECASE)
+            and any(tok in cat_low for tok in ("nhl", "hockey"))
+            and not re.search(
+                r"\b(?:senate|vote|votes|voting|bill|bills|congress|republican|democratic|gop)\b",
+                combined,
+                re.IGNORECASE,
+            )
+            and not _DISALLOWED_ELECTION_RE.search(
+                re.sub(r"\bsenators\b", "team", combined, flags=re.IGNORECASE)
+            )
+        ):
+            return True
+    if _DISALLOWED_WAR_RE.search(combined):
         return True
     if _DISALLOWED_DEATH_DISASTER_RE.search(combined):
         # Allow Carolina/Miami Hurricanes sports markets when category confirms sports.
@@ -1878,6 +1893,7 @@ def validate_written_card(
     used_market_ids: Optional[set[int]] = None,
     used_subject_keys: Optional[set[str]] = None,
     reasons_out: Optional[list[str]] = None,
+    reserved_stories: Optional[Any] = None,
 ) -> bool:
     """Return True iff `template` passes zero-repeat, truth-grounding, copy, lean, subject, and live market checks."""
 
@@ -1943,6 +1959,13 @@ def validate_written_card(
                 subject_cats.append(cat)
     if is_disallowed_daily_subject(*subject_texts, category=" ".join(subject_cats)):
         return _reject("disallowed_subject")
+    if reserved_stories is not None:
+        from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
+
+        if template_conflicts_with_reservation(
+            template, reserved_stories, market_details=market_details
+        ):
+            return _reject("reserved_by_reminder_mail")
 
     if kind in ("side", "four", "chance"):
         src = template.get("source")
@@ -3740,6 +3763,7 @@ async def write_guess_daily_day(
     model_override: Optional[str] = None,
     effort_override: Any = _UNSET,
     advisor_config: Optional[Mapping[str, Any]] = None,
+    reserved_stories: Optional[Any] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets."""
     call_day_early = today or reference_time.date()
@@ -3790,6 +3814,22 @@ async def write_guess_daily_day(
         reference_time=reference_time,
         played_fps=accepted_fps,
     )
+    if reserved_stories is not None:
+        from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
+
+        candidates = [
+            cand
+            for cand in candidates
+            if template_conflicts_with_reservation(
+                {
+                    "market_id": cand.get("id"),
+                    "name": cand.get("n") or cand.get("name"),
+                },
+                reserved_stories,
+                market_details=market_details,
+            )
+            is None
+        ]
     candidates_by_id: dict[int, Mapping[str, Any]] = {int(c["id"]): c for c in candidates}
     allowed_candidate_outcomes: dict[int, set[str]] = {
         int(cand["id"]): {
@@ -4351,6 +4391,7 @@ async def write_guess_daily_day(
                 used_market_ids=batch_seen_market_ids,
                 used_subject_keys=batch_seen_subjects,
                 reasons_out=reasons,
+                reserved_stories=reserved_stories,
             )
             if not passed and reasons and set(reasons).issubset(
                 {"context_ungrounded_fact", "roast_ungrounded_fact"}
@@ -4374,6 +4415,7 @@ async def write_guess_daily_day(
                         used_market_ids=batch_seen_market_ids,
                         used_subject_keys=batch_seen_subjects,
                         reasons_out=reasons,
+                        reserved_stories=reserved_stories,
                     )
                     if passed:
                         card = sanitized_card
