@@ -182,6 +182,12 @@ STEP_ENV_KEYS[("change-scope", "Decide this run's shard timings (once)")] = {"GH
 STEP_ENV_KEYS[("fast-gate", "Python 3.11 syntax, smoke test and change-scope selected tests")] = {
     "SELECTED_TESTS",
 }
+STEP_ENV_KEYS[("change-scope", "Select impacted Jest tests on master server push (668)")] = {
+    "PUSH_BASE",
+}
+STEP_ENV_KEYS[("frontend-build", "Cross-tier unit tests (subset)")] = {
+    "FRONTEND_TESTS",
+}
 
 # #10708: the native leg step reads the native job's result as data; the native
 # job reads change-scope's computed test list as data.
@@ -256,7 +262,12 @@ def _current_checkout(job):
         "fetch-depth",
         "filter",
     }, "foreign/relocated/unreviewed checkout"
-    assert step.get("if") in (None, RUNS, REUSE)
+    assert step.get("if") in (
+        None,
+        RUNS,
+        REUSE,
+        f"{REUSE} && needs.change-scope.outputs.frontend_mode != 'skip'",
+    )
     assert "GITHUB_SHA" not in job.get("env", {})
     assert all("GITHUB_SHA" not in s.get("env", {}) for s in job["steps"])
     return step

@@ -418,18 +418,31 @@ def expected_steps(kind, value, count, block):
         "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.has_ios == 'true'",
         "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.frontend_reader_tests != '[]' && needs.change-scope.outputs.frontend_reader_tests != ''",
         "needs.change-scope.outputs.scope == 'native' && needs.change-scope.outputs.live != 'true'",
+        "github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.decide.outputs.scope == 'full'",
+        "needs.change-scope.outputs.frontend_mode == 'skip'",
+        "needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.frontend_mode == 'subset'",
     }
     # #10708: a push run is never native, so `scope != 'native'` beside
     # `scope != 'frontend'` executes exactly where the frontend clause alone did.
     native_clause = f"{scope} && needs.change-scope.outputs.scope != 'native'"
     pr_full_clause = " && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))"
+    frontend_full_clause = (
+        " && needs.change-scope.outputs.frontend_mode != 'skip'"
+        " && needs.change-scope.outputs.frontend_mode != 'subset'"
+    )
+    frontend_active_clause = " && needs.change-scope.outputs.frontend_mode != 'skip'"
     required = []
     for definition in re.split(r"^      - ", block, flags=re.M)[1:]:
         match = re.match(r"name: (.+)\n", definition)
         condition = re.search(r"^        if: (.+)$", definition, re.M)
         expression = condition.group(1) if condition else None
         if expression:
-            expression = expression.replace(native_clause, scope).replace(pr_full_clause, "")
+            expression = (
+                expression.replace(native_clause, scope)
+                .replace(pr_full_clause, "")
+                .replace(frontend_full_clause, "")
+                .replace(frontend_active_clause, "")
+            )
         if kind == "database-integration":
             continuation = re.fullmatch(r"\$\{\{ !cancelled\(\) && \((.+)\) \}\}", expression or "")
             if continuation:
