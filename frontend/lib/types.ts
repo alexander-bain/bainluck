@@ -1734,6 +1734,12 @@ export interface UserPreferencesResponse {
   sport_affinities: Record<string, number>;
   onboarding_completed: boolean;
   favorites: UserFavoriteItem[];
+  email_preferences?: {
+    digest?: boolean;
+    bug_updates?: boolean;
+    market_alerts?: boolean;
+    oddly_fun?: boolean;
+  };
 }
 
 export interface OnboardingSubmission {

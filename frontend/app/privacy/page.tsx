@@ -1,5 +1,6 @@
 "use client";
 
+import { SHOW_WEBSITE_DAILY_EMAIL_REMINDER } from "@/app/guess/BackTomorrowChecklist";
 import { usePageTracking, useScrollDepth, useEngagementTime } from "@/hooks";
 
 export default function PrivacyPage() {
@@ -215,6 +216,14 @@ export default function PrivacyPage() {
             you give are kept with your account. Only the owner of Bain Luck
             sees them by person.
           </li>
+          {SHOW_WEBSITE_DAILY_EMAIL_REMINDER && (
+            <li>
+              <strong className="font-semibold text-text-primary">
+                The daily email, if you ask for it,
+              </strong>{" "}
+              and what you open and tap in it.
+            </li>
+          )}
         </ul>
       </section>
 

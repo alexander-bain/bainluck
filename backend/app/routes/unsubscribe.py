@@ -19,6 +19,12 @@ from app.utils.email_compliance import (
     get_default_email_preferences,
     verify_unsubscribe_token,
 )
+from app.utils.oddly_fun_email_prefs import (
+    ODDLY_FUN_PREF_KEY,
+    ODDLY_FUN_STOP_CONFIRMATION,
+    apply_explicit_oddly_fun_preference,
+    get_oddly_fun_list_adapter,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +126,16 @@ async def _handle_unsubscribe(
     db: AsyncSession,
 ) -> HTMLResponse:
     """Shared unsubscribe logic for GET and POST handlers."""
+    if pref is not None and pref not in EMAIL_PREF_KEYS:
+        logger.warning("Invalid unsubscribe scope rejected")
+        return HTMLResponse(
+            content=_unsubscribe_html(
+                False,
+                "This unsubscribe link has an invalid preference scope.",
+            ),
+            status_code=400,
+        )
+
     user_id = verify_unsubscribe_token(token)
     if user_id is None:
         logger.warning("Invalid unsubscribe token: %s", token[:20] if token else "empty")
@@ -149,9 +165,19 @@ async def _handle_unsubscribe(
     # Build the updated preferences
     current_prefs = user.email_preferences if isinstance(user.email_preferences, dict) else {}
     new_prefs = dict(current_prefs)
+    stop_oddly_fun = False
+    should_persist = True
 
-    if pref and pref in EMAIL_PREF_KEYS:
+    if pref == ODDLY_FUN_PREF_KEY:
+        new_prefs, stop_oddly_fun = apply_explicit_oddly_fun_preference(
+            current_prefs,
+            enabled=False,
+        )
+        should_persist = stop_oddly_fun
+        message = ODDLY_FUN_STOP_CONFIRMATION
+    elif pref and pref in EMAIL_PREF_KEYS:
         # Unsubscribe from a specific email type
+        should_persist = bool(current_prefs.get(pref, False))
         new_prefs[pref] = False
         message = (
             f"You have been unsubscribed from {pref.replace('_', ' ')} emails. "
@@ -159,23 +185,45 @@ async def _handle_unsubscribe(
         )
     else:
         # Unsubscribe from ALL email types
-        new_prefs = get_default_email_preferences()
+        if bool(current_prefs.get(ODDLY_FUN_PREF_KEY, False)):
+            new_prefs, stop_oddly_fun = apply_explicit_oddly_fun_preference(
+                new_prefs,
+                enabled=False,
+            )
+        for key in EMAIL_PREF_KEYS:
+            new_prefs[key] = False
         message = (
             "You have been unsubscribed from all Bain Luck emails. "
             "You can re-enable notifications in the app anytime."
         )
 
-    # Use Core update to avoid JSONB ORM assignment issues (Gotcha #4)
-    await db.execute(
-        update(User)
-        .where(User.id == user_id)
-        .values(email_preferences=new_prefs)
-    )
-    await db.commit()
+    if should_persist:
+        # Use Core update to avoid JSONB ORM assignment issues (Gotcha #4)
+        await db.execute(
+            update(User)
+            .where(User.id == user_id)
+            .values(email_preferences=new_prefs)
+        )
+        await db.commit()
+
+    if stop_oddly_fun:
+        get_oddly_fun_list_adapter().sync_stop(
+            user_id=user_id,
+            email=getattr(user, "email", None),
+        )
+
+    log_pref = "all"
+    if pref == ODDLY_FUN_PREF_KEY:
+        log_pref = ODDLY_FUN_PREF_KEY
+    elif pref in EMAIL_PREF_KEYS:
+        for _allowed_key in EMAIL_PREF_KEYS:
+            if pref == _allowed_key:
+                log_pref = _allowed_key
+                break
 
     logger.info(
-        "User %d unsubscribed (pref=%s, new_prefs=%s)",
-        user_id, pref or "all", new_prefs,
+        "User %d unsubscribed (pref=%s, changed=%s)",
+        user_id, log_pref, should_persist,
     )
 
     return HTMLResponse(

@@ -118,12 +118,15 @@ enum DailyGameCopy12619 {
         }
     }
 
-    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619) -> String {
+    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619, yesPercent: Int? = nil) -> String {
         switch choice {
         case .yes:
-            return "Nope. Nothing to bet, nothing to buy."
+            if let yesPercent, (10...100).contains(yesPercent) {
+                return "Many people say yes (\(yesPercent)% so far). Nope: nothing to bet, nothing to buy. You just guess."
+            }
+            return "Nope: nothing to bet, nothing to buy. You just guess."
         case .no:
-            return "Right. Nothing to bet, nothing to buy."
+            return "Right: nothing to bet, nothing to buy. You just guess."
         }
     }
 
@@ -172,14 +175,16 @@ enum DailyGameCopy12619 {
 
     static let likedCardsHeading = "Which of these were good? Tap any you liked."
 
-    static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int) -> String {
+    static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int, maxPoints: Int) -> String {
+        let comparison: String
         if yourTotal > pureLuckTotal {
-            return "You beat Pure Luck, \(yourTotal) to \(pureLuckTotal)."
+            comparison = "You beat Pure Luck by \(yourTotal - pureLuckTotal)."
         } else if yourTotal < pureLuckTotal {
-            return "Pure Luck beat you, \(pureLuckTotal) to \(yourTotal)."
+            comparison = "Pure Luck beat you by \(pureLuckTotal - yourTotal)."
         } else {
-            return "You and Pure Luck tied at \(yourTotal)."
+            comparison = "You tied Pure Luck."
         }
+        return "You \(yourTotal) of \(maxPoints), Pure Luck \(pureLuckTotal). \(comparison)"
     }
 
     static let easyMilestoneHeadline = "Played today unlocked"
@@ -257,6 +262,27 @@ enum DailyGameCopy12619 {
     static func returnForecastText(percent: Int) -> String {
         "Chance you're back tomorrow: \(percent)%"
     }
+
+    // MARK: - Decision 728 (Post-Result Checklist & Solo Board Invitation)
+    static let backTomorrowChecklistHeading = "Get set for tomorrow"
+
+    static func backTomorrowChecklistCount(done: Int, total: Int = 3) -> String {
+        "\(done) of \(total)"
+    }
+
+    static let checklistSignInTitle = "Sign in"
+    // Kept as one constant until #15290 adds signed-in Daily score sync on the app.
+    static let checklistSignInLine = "Unlocks the Rodeo and Showdown."
+    static let checklistSignInCTA = "Sign in"
+
+    static let checklistNotificationsTitle = "Turn on notifications"
+    static let checklistNotificationsLine = "Know when a new game is ready."
+    static let checklistNotificationsCTA = "Turn on"
+
+    static let checklistChallengeTitle = "Challenge a friend"
+    static let checklistChallengeLine = "Same 15 cards. Bragging rights."
+    static let checklistChallengeCTA = "Send"
+    static let soloBoardWaitingLine = "You're the first score on today's board."
 
     static func challengeHeading(score: Int) -> String {
         "Which friend could beat \(score)? 🤔"

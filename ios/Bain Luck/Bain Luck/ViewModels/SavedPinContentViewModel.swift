@@ -237,7 +237,8 @@ extension FeedFuturesData {
         }
         let leaders = ordered.prefix(Self.previewRowLimit(d.previewOutcomeLimit)).enumerated().map { index, o in
             var leader = FeedFuturesOutcome(id: o.id, name: o.name, probability: o.probability,
-                                            rank: index + 1, movement: o.probabilityChange24h)
+                                            rank: index + 1, movement: o.probabilityChange24h,
+                                            isWinner: o.isWinner, resolutionSource: o.resolutionSource)
             leader.renderedPercent = o.renderedPercent
             if d.previewOutcomeLimit != nil { leader.sourceMark = o.sourceMark }
             return leader

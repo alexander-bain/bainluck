@@ -90,6 +90,7 @@ nonisolated struct WidgetFuturesData: Decodable {
     let sport: String?
     let llmSportCategory: String?
     let topOutcomes: [WidgetOutcome]?
+    let outcomeCount: Int?
     let hookDescription: String?
     // L2-225 — terminal lifecycle authority. The widget decoded NONE of these, so
     // it had no way to tell a settled market from a live one and rendered whatever
@@ -189,4 +190,5 @@ nonisolated struct WidgetOutcome: Decodable {
     let name: String
     let probability: Double?
     let movement: Double?
+    var renderedPercent: Int? = nil
 }

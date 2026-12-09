@@ -432,9 +432,9 @@ final class DailyGameBoards15024Tests: XCTestCase {
             try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
         }
 
-        let scenarios: [(slug: String, response: DailyGameGroupBoardResponse12619, sender: String?, requiredText: [String])] = [
-            ("solo", soloResponse, nil, ["Group standings", "Player 4821 (You)", "On today's board as Player 4821", "Join a friend's board"]),
-            ("friend", friendResponse, "Maya", ["Group standings", "Maya", "sent the link", "Player 4821 (You)"]),
+        let scenarios: [(slug: String, response: DailyGameGroupBoardResponse12619, sender: String?, requiredText: [String], forbiddenText: [String])] = [
+            ("solo", soloResponse, nil, ["Group standings", "Challenge a friend", "Same 15 cards. Bragging rights.", "Send", "On today's board as Player 4821", "Join a friend's board"], ["Player 4821 (You)"]),
+            ("friend", friendResponse, "Maya", ["Group standings", "Maya", "sent the link", "Player 4821 (You)"], []),
         ]
 
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -496,6 +496,9 @@ final class DailyGameBoards15024Tests: XCTestCase {
                     let joined = lines.joined(separator: " | ")
                     for token in scenario.requiredText {
                         XCTAssertTrue(joined.contains(token), "Missing '\(token)' in \(scenario.slug): \(joined)")
+                    }
+                    for forbidden in scenario.forbiddenText {
+                        XCTAssertFalse(joined.contains(forbidden), "Unexpected '\(forbidden)' in \(scenario.slug): \(joined)")
                     }
                 }
             }
