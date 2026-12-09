@@ -1202,7 +1202,6 @@ struct DailyGameView12619: View {
                         .overlay(Capsule().stroke(DS.border, lineWidth: 1))
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("dailyGame12619.revealOptionPureLuckChip")
-
                         let percentText = Text("\(opt.percent)%")
                             .font(.caption.weight(.bold).monospacedDigit())
                             .foregroundStyle(DS.textPrimary)
@@ -1519,17 +1518,18 @@ struct DailyGameView12619: View {
                     if let finishedLuckPose {
                         PureLuckFaceView716A(pose: finishedLuckPose, size: 24)
                     }
-                    Text(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: vm.totalPoints, pureLuckTotal: vm.pureLuckTotalPoints))
+                    Text(
+                        DailyGameCopy12619.finishedTotalsSummaryLine(
+                            yourTotal: vm.totalPoints,
+                            pureLuckTotal: vm.pureLuckTotalPoints,
+                            maxPoints: vm.maxPossiblePoints
+                        )
+                    )
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(DS.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
                 }
-                Text(DailyGameCopy12619.scoreRatioLabel(points: vm.totalPoints, maxPoints: vm.maxPossiblePoints))
-                    .font(.system(size: finishedScoreFontSize, weight: .heavy).monospacedDigit())
-                    .foregroundStyle(DS.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 2)
                 if postResultBoardContextLine == nil {
                     Text(DailyGameCopy12619.keptOnPhoneNote)
                         .font(.caption)
