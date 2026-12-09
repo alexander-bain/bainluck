@@ -380,6 +380,31 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
     }
 
     #if os(iOS)
+    func testYesShowsTheChecklistAsTheOnlyPostResultInvitation() throws {
+        let edition = try loadServerBuiltEdition()
+        let (tracker, defaults, suite) = makeIsolatedTracker()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        let answers = edition.pack.cards.map { Optional(DailyGameScoring12619.fullGuess($0)) }
+        for choice in [DailyGameBackTomorrowChoice12619.maybe, .yes] {
+            vm.seedForTesting(edition, startAtIndex: answers.count - 1, answers: answers, phase: .finished,
+                              backTomorrowChoice: choice, postResultAsk: .challenge)
+            let view = DailyGameView12619(vm: vm, isSignedIn: false,
+                                         initialNotificationsAuthorized: false, initialMorningReminderEnabled: false)
+            let heading = DailyGameCopy12619.challengeHeading(score: vm.totalPoints)
+            let (image, labels, _) = try Self.renderPhoneScrolledTo(view, dynamicType: .large, uiSize: .large,
+                                                                matchingAnyOf: [DailyGameCopy12619.backTomorrowPrompt])
+            if choice == .yes,
+               let exportDir = ProcessInfo.processInfo.environment["EXPORT_15329_C1_DIR"]
+                ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15329_C1_DIR"],
+               let png = image.pngData() {
+                try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+                try png.write(to: URL(fileURLWithPath: exportDir).appendingPathComponent("15329-f04-yes-single-invite-390.png"))
+            }
+            XCTAssertEqual(labels.contains(where: { $0.contains(heading) }), choice == .maybe)
+        }
+    }
+
     func testYesOpensChecklistNoDoesNotCheckedStatesAllDoneAndSoloBoardAt390ptDefaultAndAX5() async throws {
         let edition = try loadServerBuiltEdition()
         let (tracker, defaults, suiteName) = makeIsolatedTracker()

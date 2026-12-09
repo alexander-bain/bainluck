@@ -280,25 +280,31 @@ final class DailyGameViewModel12619: ObservableObject {
         }
     }
 
-    var coinComparison: (playerCorrect: Int, coinCorrect: Int, totalTaps: Int)? {
-        guard let pack, let coinTaps = pack.coinTaps, !coinTaps.isEmpty else { return nil }
-        var playerHits = 0
-        var coinHits = 0
-        var tapTotal = 0
-        for (idx, card) in pack.cards.enumerated() where DailyGameScoring12619.isTap(card) && idx < coinTaps.count {
-            tapTotal += 1
-            let full = DailyGameScoring12619.fullPoints(card)
-            let guess = idx < answers.count ? answers[idx] : nil
-            if DailyGameScoring12619.pointsFor(card, guess: guess) == full {
-                playerHits += 1
-            }
-            if let coinTap = coinTaps[idx],
-               DailyGameScoring12619.pointsFor(card, guess: coinTap) == full {
-                coinHits += 1
+    var coinComparison: (playerBetter: Int, coinBetter: Int, level: Int, totalCards: Int)? {
+        cardByCardComparison(upTo: pack?.cards.count ?? 0)
+    }
+
+    func cardByCardComparison(upTo limit: Int) -> (playerBetter: Int, coinBetter: Int, level: Int, totalCards: Int)? {
+        guard let pack, !pack.cards.isEmpty else { return nil }
+        let playedCount = min(limit, min(pack.cards.count, answers.count))
+        guard playedCount > 0 else { return nil }
+        var playerBetter = 0
+        var coinBetter = 0
+        var level = 0
+        for idx in 0..<playedCount {
+            let card = pack.cards[idx]
+            let playerPts = DailyGameScoring12619.pointsFor(card, guess: answers[idx])
+            let coinPick = DailyGameWinChanceA9.coinGuess(pack: pack, index: idx)
+            let coinPts = DailyGameScoring12619.pointsFor(card, guess: coinPick)
+            if playerPts > coinPts {
+                playerBetter += 1
+            } else if coinPts > playerPts {
+                coinBetter += 1
+            } else {
+                level += 1
             }
         }
-        guard tapTotal > 0 else { return nil }
-        return (playerHits, coinHits, tapTotal)
+        return (playerBetter, coinBetter, level, playedCount)
     }
 
     var canLockInDraft: Bool {
@@ -337,36 +343,16 @@ final class DailyGameViewModel12619: ObservableObject {
         return (start..<end).filter { $0 < answers.count }.count
     }
 
-    /// Synchronously checks whether today's Daily has already been finished or reached
-    /// the `"Played today"` milestone on this device, before any network call runs.
+    /// The Play door promises a result only after a full Daily.
     func hasCompletedTodayOnDevice(date: Date = Date()) -> Bool {
-        if isPlayedToday {
-            return true
-        }
-        if case .finished = phase {
-            return true
-        }
-        let currentDay = DailyGameBadge625A.pacificDayString(for: date)
-        if tracker.isPlayedToday(dayPT: currentDay)
-            || tracker.loadLocalCompletion(for: currentDay) != nil {
-            return true
-        }
-        if let editionDay = edition?.day, !editionDay.isEmpty,
-           tracker.isPlayedToday(dayPT: editionDay)
-            || tracker.loadLocalCompletion(for: editionDay) != nil {
-            return true
-        }
-        if let packId = edition?.pack.id, !packId.isEmpty,
-           tracker.isPlayedToday(dayPT: packId)
-            || tracker.loadLocalCompletion(for: packId) != nil {
-            return true
-        }
-        return false
+        let day = DailyGameBadge625A.pacificDayString(for: date)
+        if edition?.pack.id == day, phase == .finished { return true }
+        return tracker.loadLocalCompletion(for: day) != nil
     }
 
     /// Refreshes `isPlayedToday` synchronously from on-device completion storage.
     func refreshPlayedTodayFromTracker(date: Date = Date()) {
-        if hasCompletedTodayOnDevice(date: date), !isPlayedToday {
+        if tracker.isPlayedToday(dayPT: DailyGameBadge625A.pacificDayString(for: date)) {
             isPlayedToday = true
         }
     }
