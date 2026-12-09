@@ -47,6 +47,7 @@ async def load_midterms_cards(
 ) -> tuple[dict, dict, list]:
     from app.routes.events import _format_futures_for_search
     from app.routes.futures import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import project_dated_trade_market
 
     ids = set(market_ids) & set(MARKET_IDS)
     if not ids:
@@ -133,6 +134,7 @@ async def load_midterms_cards(
             # #11948: search's top-five preview is not the collection's field.
             # Carry every real leg at its own screened venue price. In
             # particular, never normalize a truncated preview to sum to 100%.
+            market = project_dated_trade_market(market, withheld.get(mid))
             originals = list(clean_outcomes(market.outcomes))
             known = {id(o) for o in originals}
             originals.extend(

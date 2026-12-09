@@ -3547,6 +3547,7 @@ async def produce_nfl_division_roundup(db: Any) -> Any:
 
     from app.models import FuturesMarket
     from app.routes.futures import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import project_dated_trade_market
 
     identities = register_identities()
     clauses = [
@@ -3652,6 +3653,8 @@ async def produce_nfl_division_roundup(db: Any) -> Any:
                 )
                 return RoundupRefusal(((b.division, "withheld_kalshi_price"),))
         try:
+            if not isinstance(m_row, Mapping):
+                m_row = project_dated_trade_market(m_row, w_ids)
             kalshi_cards[k_id] = _format_kalshi_roundup_base_card(m_row, w_ids)
         except Exception:  # noqa: BLE001
             log.exception("nfl_division_roundup: kalshi market %s card failed", k_id)

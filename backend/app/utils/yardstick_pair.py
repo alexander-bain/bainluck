@@ -802,6 +802,7 @@ async def _load_markets_from_db(
 
     from app.models import FuturesMarket
     from app.routes.futures import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import project_dated_trade_market
 
     clean_ids = [
         int(mid)
@@ -837,7 +838,9 @@ async def _load_markets_from_db(
 
     mapped: dict[int, dict[str, Any]] = {}
     for m in orm_rows:
-        conv = _orm_market_to_dict(m)
+        conv = _orm_market_to_dict(
+            project_dated_trade_market(m, withheld.get(getattr(m, "id", None)))
+        )
         if conv is not None:
             mapped[int(conv["id"])] = conv
     return mapped, withheld

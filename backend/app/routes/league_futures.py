@@ -2901,12 +2901,17 @@ async def _page_withheld_outcome_ids(db: AsyncSession, market) -> set[int]:
         unobserved_board_keys,
     )
 
-    withheld = set(await _withheld_price_outcome_ids(db, market))
+    from app.utils.futures_price_screen import dated_trade_points
+
+    withheld = await _withheld_price_outcome_ids(db, market)
+    trades = dated_trade_points(withheld)
     outcomes = getattr(market, "outcomes", None) or []
     # `getattr`, because a row that never loaded the stamp must read as "never
     # observed", which both rules take as "withhold nothing", and must not raise
     # and take the card down with it.
-    observations = [(o.id, getattr(o, "last_updated", None)) for o in outcomes]
+    observations = [
+        (o.id, getattr(o, "last_updated", None)) for o in outcomes if o.id not in trades
+    ]
     status = getattr(market, "status", None)
     if status == "open":
         withheld |= stale_observation_keys(observations)
@@ -2942,6 +2947,15 @@ def _serialize_outcomes(
     nothing else, so the false result is unmakeable from here and no component
     changes.
     """
+    from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_outcome
+
+    trades = dated_trade_points(withheld_ids)
+    if trades:
+        sorted_outcomes = sorted(
+            (project_dated_trade_outcome(o, withheld_ids) for o in sorted_outcomes),
+            key=lambda o: float(o.current_probability or 0),
+            reverse=True,
+        )
     labels = (
         sided_yes_no_labels(
             getattr(market, "name", None),
@@ -3064,12 +3078,12 @@ def _serialize_outcomes(
     comparisons = normalized_field_comparisons(
         market,
         rows,
-        field_complete=prices_withheld == 0,
+        field_complete=prices_withheld == 0 and not trades,
     )
     scaled = normalize_display_probs(
         rows,
         mutually_exclusive=getattr(market, "mutually_exclusive", True),
-        field_complete=prices_withheld == 0,
+        field_complete=prices_withheld == 0 and not trades,
         question=getattr(market, "name", None),
     )
     if comparisons is not None:

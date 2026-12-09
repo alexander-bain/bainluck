@@ -902,7 +902,7 @@ def select_field_leaders(
             for oid, label, p_val, obs in raw_buckets
         ]
         prices_scaled = False
-        if require_guard_11995:
+        if require_guard_11995 and not m.get("has_dated_trade_prices"):
             divisor = display_probability_divisor(
                 outcome_dicts,
                 mutually_exclusive=True,
@@ -1109,6 +1109,7 @@ async def _load_field_leaders_from_db(
 
     from app.models import FuturesMarket
     from app.routes.futures import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import project_dated_trade_market
 
     effective_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     window_floor = effective_now - timedelta(days=1)
@@ -1206,6 +1207,7 @@ async def _load_field_leaders_from_db(
         if not isinstance(raw_mid, int) or isinstance(raw_mid, bool) or raw_mid <= 0:
             continue
         mid = int(raw_mid)
+        m = project_dated_trade_market(m, withheld.get(mid))
         outcomes_list = [
             {
                 "id": int(o.id),
@@ -1239,6 +1241,7 @@ async def _load_field_leaders_from_db(
             "updated_at": getattr(m, "updated_at", None),
             "prices_updated_at": getattr(m, "prices_updated_at", None),
             "market_metadata": getattr(m, "market_metadata", None),
+            "has_dated_trade_prices": getattr(m, "has_dated_trade_prices", False),
             "outcomes": outcomes_list,
         }
     return by_id, {int(k): set(v) for k, v in (withheld or {}).items()}

@@ -381,24 +381,21 @@ class TestDiscoverHideBehavior:
         )
         assert is_sport_hidden(ctx_both_fball, sport_key=None, sport_category="football") is True
 
-    def test_prefs_rev_cache_key_preserves_anon_keys_and_invalidates_on_bump(self):
-        base = feed_response_cache_key(user_id=None, session_id=None, limit=20, offset=0)
-        with_none = feed_response_cache_key(
-            user_id=None, session_id=None, limit=20, offset=0, prefs_rev=None
-        )
-        assert with_none == base
-
-        user_rev0 = feed_response_cache_key(
-            user_id=9, session_id=None, limit=20, offset=0, prefs_rev=None
-        )
-        user_rev1 = feed_response_cache_key(
-            user_id=9, session_id=None, limit=20, offset=0, prefs_rev="1"
-        )
-        user_rev2 = feed_response_cache_key(
-            user_id=9, session_id=None, limit=20, offset=0, prefs_rev="2"
-        )
-        assert user_rev0 != user_rev1
-        assert user_rev1 != user_rev2
+    @pytest.mark.parametrize(
+        "principal",
+        [{}, {"user_id": 9}, {"session_id": "test-session"}],
+        ids=["anonymous", "signed-in", "session"],
+    )
+    def test_prefs_rev_cache_key_invalidates_on_bump(self, principal):
+        shape = {**principal, "limit": 20, "offset": 0}
+        base = feed_response_cache_key(**shape)
+        assert feed_response_cache_key(**shape, prefs_rev=None) == base
+        keys = {
+            base,
+            feed_response_cache_key(**shape, prefs_rev="1"),
+            feed_response_cache_key(**shape, prefs_rev="2"),
+        }
+        assert len(keys) == 3
 
     @pytest.mark.asyncio
     async def test_prefs_rev_helpers_reuse_shared_client_never_aclose_and_fail_open(
