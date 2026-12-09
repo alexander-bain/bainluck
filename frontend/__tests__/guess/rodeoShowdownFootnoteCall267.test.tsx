@@ -1,10 +1,10 @@
 /** @jest-environment jsdom */
 /**
- * #15092 / Call 267 — Signed-in vs signed-out footnotes on Showdown and Rodeo:
- *  - Showdown signed in: "Your finished games are saved to your account. The other players' names and guesses stay on this device."
- *  - Showdown signed out: "The names and the guesses stay on this device."
- *  - Rodeo signed in: "Your finished games are saved to your account. Your handicap stays on this device."
- *  - Rodeo signed out: "Your runs and your handicap are saved on this device."
+ * #15092 / Call 268 (replaces Call 267) — Product pages do not say where data
+ * is kept or that anything stays anywhere:
+ *  - Showdown & Rodeo footnotes omit storage and anonymous-counting sentences
+ *    whether signed out or signed in, while keeping the card-read timestamp.
+ *  - Legacy Daily name-board hints omit the trailing "Names stay on ..." sentence.
  */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -53,6 +53,8 @@ jest.mock("@/lib/firebase", () => ({
   ),
 }));
 
+import fs from "node:fs";
+import path from "node:path";
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
 
@@ -67,7 +69,7 @@ async function flushUi(rounds = 6): Promise<void> {
   }
 }
 
-describe("#15092 / Call 267 — Rodeo and Showdown storage footnotes respect sign-in state", () => {
+describe("#15092 / Call 268 — Rodeo and Showdown omit storage footnotes regardless of sign-in state", () => {
   const origFetch = globalThis.fetch;
   let host: HTMLDivElement;
   let root: Root | null = null;
@@ -120,7 +122,7 @@ describe("#15092 / Call 267 — Rodeo and Showdown storage footnotes respect sig
     globalThis.fetch = origFetch;
   });
 
-  it("Showdown: shows device-only copy when signed out and account+other-players copy when signed in", async () => {
+  it("Showdown: keeps card-read line and omits storage/counting lines when signed out or signed in", async () => {
     mockAuthState = {
       ...mockAuthState,
       user: null,
@@ -134,10 +136,11 @@ describe("#15092 / Call 267 — Rodeo and Showdown storage footnotes respect sig
     await flushUi();
 
     const signedOutFootnote = host.querySelector('[data-testid="showdown-footnote"]')?.textContent ?? "";
-    expect(signedOutFootnote).toContain(
-      "The names and the guesses stay on this device. Games are counted with no name on them.",
-    );
-    expect(signedOutFootnote).not.toContain("Your finished games are saved to your account.");
+    expect(signedOutFootnote).toContain("and do not update.");
+    expect(signedOutFootnote).not.toContain("stay on this device");
+    expect(signedOutFootnote).not.toContain("saved on this device");
+    expect(signedOutFootnote).not.toContain("saved to your account");
+    expect(signedOutFootnote).not.toContain("Games are counted with no name on them.");
 
     mockAuthState = {
       ...mockAuthState,
@@ -152,13 +155,14 @@ describe("#15092 / Call 267 — Rodeo and Showdown storage footnotes respect sig
     await flushUi();
 
     const signedInFootnote = host.querySelector('[data-testid="showdown-footnote"]')?.textContent ?? "";
-    expect(signedInFootnote).toContain(
-      "Your finished games are saved to your account. The other players' names and guesses stay on this device. Games are counted with no name on them.",
-    );
-    expect(signedInFootnote).not.toContain("The names and the guesses stay on this device.");
+    expect(signedInFootnote).toContain("and do not update.");
+    expect(signedInFootnote).not.toContain("stay on this device");
+    expect(signedInFootnote).not.toContain("saved on this device");
+    expect(signedInFootnote).not.toContain("saved to your account");
+    expect(signedInFootnote).not.toContain("Games are counted with no name on them.");
   });
 
-  it("Rodeo: shows device-only copy when signed out and account+handicap copy when signed in", async () => {
+  it("Rodeo: keeps card-read line and omits storage/counting lines when signed out or signed in", async () => {
     mockAuthState = {
       ...mockAuthState,
       user: null,
@@ -172,10 +176,11 @@ describe("#15092 / Call 267 — Rodeo and Showdown storage footnotes respect sig
     await flushUi();
 
     const signedOutFootnote = host.querySelector('[data-testid="rodeo-footnote"]')?.textContent ?? "";
-    expect(signedOutFootnote).toContain(
-      "Your runs and your handicap are saved on this device. Plays are counted with no name on them.",
-    );
-    expect(signedOutFootnote).not.toContain("Your finished games are saved to your account.");
+    expect(signedOutFootnote).toContain("and do not update.");
+    expect(signedOutFootnote).not.toContain("saved on this device");
+    expect(signedOutFootnote).not.toContain("stays on this device");
+    expect(signedOutFootnote).not.toContain("saved to your account");
+    expect(signedOutFootnote).not.toContain("Plays are counted with no name on them.");
 
     mockAuthState = {
       ...mockAuthState,
@@ -190,10 +195,17 @@ describe("#15092 / Call 267 — Rodeo and Showdown storage footnotes respect sig
     await flushUi();
 
     const signedInFootnote = host.querySelector('[data-testid="rodeo-footnote"]')?.textContent ?? "";
-    expect(signedInFootnote).toContain(
-      "Your finished games are saved to your account. Your handicap is saved on this device. Plays are counted with no name on them.",
-    );
-    expect(signedInFootnote).not.toContain("Your runs and your handicap are saved on this device.");
+    expect(signedInFootnote).toContain("and do not update.");
+    expect(signedInFootnote).not.toContain("saved on this device");
     expect(signedInFootnote).not.toContain("stays on this device");
+    expect(signedInFootnote).not.toContain("saved to your account");
+    expect(signedInFootnote).not.toContain("Plays are counted with no name on them.");
+  });
+
+  it("ChanceGame legacy name-board hints end without 'Names stay on ...'", () => {
+    const src = fs.readFileSync(path.resolve(__dirname, "../../app/guess/ChanceGame.tsx"), "utf8");
+    expect(src).toContain('"One name to play alone. Add more to take turns."');
+    expect(src).toContain('"One name to play alone. Add more to pass one phone around."');
+    expect(src).not.toContain("Names stay on");
   });
 });

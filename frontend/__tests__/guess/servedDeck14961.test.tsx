@@ -319,7 +319,9 @@ describe("the pages on the served deck", () => {
     expect(note).toContain(`The numbers on these cards were read at ${READ_LABEL}.`);
     expect(note).not.toContain("do not update");
     expect(note).not.toContain("A prototype");
-    expect(note).toContain("Your finished games are saved to your account. Your handicap is saved on this device.");
+    expect(note).not.toContain("saved on this device");
+    expect(note).not.toContain("saved to your account");
+    expect(note).not.toContain("counted with no name on them");
     expect(findBannedCopy(host.textContent, ALL_COPY_BANS)).toEqual([]);
   });
 
@@ -482,7 +484,8 @@ describe("the promises the pages made on their starter bank still hold on it", (
     expect(byTestId(host, "rodeo-guess")?.textContent).toBe("50%");
     expect(text).toContain(NOT_BETTING);
     expect(text).toContain(`read at ${RODEO_BANK_READ} and do not update`);
-    expect(text).toContain("saved on this device");
+    expect(text).not.toContain("saved on this device");
+    expect(text).not.toContain("stay on this device");
     expect(byTestId(host, "rodeo-lock")).toBeDefined();
     expect(byTestId(host, "rodeo-verdict")).toBeUndefined();
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
