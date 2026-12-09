@@ -169,7 +169,7 @@ export default function GuessPage({
             initialGroupError: null,
             earlierDayNotice: null,
             expiredDayNotice: null,
-            fallbackNotice: `That day's cards are gone. We couldn't load today's cards. You can play the ${formatDayLabel(LATEST_PACK.id) || LATEST_PACK.asOf} set.`,
+            fallbackNotice: "That day's cards are gone. We couldn't load today's cards. You can play the latest set.",
             betCheckYesPct: null,
           });
           return;
