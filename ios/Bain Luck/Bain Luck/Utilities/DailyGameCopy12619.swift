@@ -205,10 +205,8 @@ enum DailyGameCopy12619 {
     static let pointsSuffix = "pts"
     static let stepBreakdownHeading = "Step by step"
     static let topicBreakdownHeading = "Your numbers by topic"
-    static let coinComparisonHeading = "You vs Pure Luck (taps)"
-
-    static func coinComparisonValue(playerTapsCorrect: Int, coinTapsCorrect: Int, tapCardCount: Int) -> String {
-        "You \(playerTapsCorrect)/\(tapCardCount) · Pure Luck \(coinTapsCorrect)/\(tapCardCount)"
+    static func cardByCardSummaryLine(playerBetter: Int, pureLuckBetter: Int, level: Int) -> String {
+        "Card by card: you did better on \(playerBetter), Pure Luck on \(pureLuckBetter), level on \(level)."
     }
 
     static func scoreRatioLabel(points: Int, maxPoints: Int) -> String {
