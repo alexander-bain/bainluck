@@ -36,7 +36,7 @@ import {
 import {
   averageMiss,
   dealRound,
-  luckPool,
+  drawPureLuckRound,
   MAX_NAME_LENGTH,
   MAX_PLAYERS,
   PURE_LUCK,
@@ -47,7 +47,7 @@ import {
   shownChance,
   standingsByAverage,
   unseenCount,
-  winChances,
+  winChancesPlainDraw,
   winners,
 } from "@/lib/guess/showdown";
 
@@ -131,8 +131,8 @@ function Board({
 function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
   const auth = useOptionalAuthContext();
   const authUserKey = auth?.user?.uid ?? null;
-  // What saying 50% costs on each card of this deck, and the deck's ids.
-  const pool = useMemo(() => luckPool(bank.map((c) => c.answer)), [bank]);
+  // Each card's answer in this deck, used to simulate remaining cards in winChances.
+  const answers = useMemo(() => bank.map((c) => c.answer), [bank]);
   const bankIds = useMemo(() => bank.map((c) => c.id), [bank]);
   const ratingDay = useMemo(() => pacificTodayPackId(), []);
 
@@ -142,6 +142,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const [cards, setCards] = useState<RodeoCard[]>([]);
   const [index, setIndex] = useState(0);
   const [guesses, setGuesses] = useState<number[]>([]);
+  const [luckGuesses, setLuckGuesses] = useState<number[]>([]);
   const [history, setHistory] = useState<number[][]>([]);
   const [accountSyncPending, setAccountSyncPending] = useState(false);
   const roundIdRef = useRef<string>(newClientGameToken("s"));
@@ -190,13 +191,16 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
 
   const players = seats.filter((s) => !s.isLuck).length;
   const card = cards[index];
+  const luckGuess = luckGuesses[index] ?? PURE_LUCK_GUESS;
 
   const start = useCallback(() => {
     const names = typed.map((t, i) => seatName(t, i));
     const fresh: Seat[] = [...names.map((name) => ({ name, misses: [], isLuck: false })), { name: PURE_LUCK, misses: [], isLuck: true }];
     const dealt = dealRound(bankIds, seen).map((i) => bank[i]);
+    const drawnLuck = drawPureLuckRound(SHOWDOWN_CARDS);
     setSeats(fresh);
     setCards(dealt);
+    setLuckGuesses(drawnLuck);
     const nextSeen = [...seen, ...dealt.map((c) => c.id)];
     setSeen(nextSeen);
     saveShowdownSeen(nextSeen);
@@ -204,24 +208,24 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     setGuesses(names.map(() => PURE_LUCK_GUESS));
     primaryGuessesRef.current = [];
     roundIdRef.current = newClientGameToken("s");
-    setHistory([winChances(fresh, SHOWDOWN_CARDS, pool)]);
+    setHistory([winChancesPlainDraw(fresh, SHOWDOWN_CARDS, answers)]);
     setPhase("guess");
     trackGuessShowdownStart({ player_count: typed.length });
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [bank, bankIds, pool, seen, typed]);
+  }, [answers, bank, bankIds, seen, typed]);
 
   const show = useCallback(() => {
     const firstPlayerGuess = guesses[0] ?? PURE_LUCK_GUESS;
     primaryGuessesRef.current = [...primaryGuessesRef.current.slice(0, index), firstPlayerGuess];
     const next = seats.map((seat, i) => ({
       ...seat,
-      misses: [...seat.misses, Math.abs((seat.isLuck ? PURE_LUCK_GUESS : guesses[i]) - card.answer)],
+      misses: [...seat.misses, Math.abs((seat.isLuck ? luckGuess : guesses[i]) - card.answer)],
     }));
     setSeats(next);
-    setHistory((h) => [...h, winChances(next, SHOWDOWN_CARDS - (index + 1), pool)]);
+    setHistory((h) => [...h, winChancesPlainDraw(next, SHOWDOWN_CARDS - (index + 1), answers)]);
     setPhase("reveal");
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [card, guesses, index, pool, seats]);
+  }, [answers, card, guesses, index, luckGuess, seats]);
 
   const advance = useCallback(() => {
     if (index + 1 < SHOWDOWN_CARDS) {
@@ -256,7 +260,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
 
   const chances = history[history.length - 1] ?? [];
   const before = history.length > 1 ? history[history.length - 2] : null;
-  const said = useMemo(() => seats.map((seat, i) => (seat.isLuck ? PURE_LUCK_GUESS : guesses[i])), [guesses, seats]);
+  const said = useMemo(() => seats.map((seat, i) => (seat.isLuck ? luckGuess : guesses[i])), [guesses, luckGuess, seats]);
   const won = phase === "final" ? winners(seats) : [];
   const wonAverage = phase === "final" ? standingsByAverage(seats)[0]?.average ?? null : null;
 
@@ -266,7 +270,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
           <div className={`${PANEL} space-y-3`} data-testid="showdown-setup">
             <ul className="list-disc space-y-1 pl-5 text-base text-text-primary">
               <li>Every miss goes into your average. The lowest average wins, as in golf.</li>
-              <li>{PURE_LUCK} plays too, and always says {PURE_LUCK_GUESS}%.</li>
+              <li>{PURE_LUCK} plays too, with a random guess on each card.</li>
               <li>Take your time. Talk it out.</li>
             </ul>
             <p className="text-base font-bold text-text-primary">Who is playing?</p>
@@ -333,7 +337,9 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                     seat.isLuck ? (
                       <div key={seat.name} className="flex items-center justify-between border-t border-surface-border pt-2">
                         <span className="text-base font-black text-text-secondary">{seat.name}</span>
-                        <span className="text-2xl font-black tabular-nums text-text-primary">{PURE_LUCK_GUESS}%</span>
+                        <span className="text-2xl font-black tabular-nums text-text-primary" data-testid="showdown-luck-guess">
+                          {luckGuess}%
+                        </span>
                       </div>
                     ) : (
                       <div key={i} className="border-t border-surface-border pt-2">

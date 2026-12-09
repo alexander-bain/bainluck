@@ -497,7 +497,7 @@ describe("the promises the pages made on their starter bank still hold on it", (
     expect(text).toContain("Who is playing?");
     expect(text).toContain(NOT_BETTING);
     expect(text).toContain("No clock");
-    expect(text).toContain("Pure Luck plays too, and always says 50%.");
+    expect(text).toContain("Pure Luck plays too, with a random guess on each card.");
     expect(byTestId(host, "showdown-start")).toBeDefined();
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
   });
