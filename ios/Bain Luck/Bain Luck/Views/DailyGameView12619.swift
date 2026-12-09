@@ -1428,11 +1428,6 @@ struct DailyGameView12619: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
                 }
-                Text(DailyGameCopy12619.scoreRatioLabel(points: vm.totalPoints, maxPoints: vm.maxPossiblePoints))
-                    .font(.system(size: finishedScoreFontSize, weight: .heavy).monospacedDigit())
-                    .foregroundStyle(DS.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 2)
                 if postResultBoardContextLine == nil {
                     Text(DailyGameCopy12619.keptOnPhoneNote)
                         .font(.caption)

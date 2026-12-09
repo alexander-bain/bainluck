@@ -222,6 +222,14 @@ final class DailyGameFirstRunCalls240_241_15198Tests: XCTestCase {
                     strings.contains { $0.contains("You \(vm.totalPoints), Pure Luck") },
                     "Bare total without 'of \(expectedMax)' must never render: \(strings)"
                 )
+                XCTAssertFalse(
+                    strings.contains { $0.contains("\(vm.totalPoints) / \(expectedMax) pts") },
+                    "Removed older pts ratio line must not repeat below summary: \(strings)"
+                )
+                XCTAssertTrue(
+                    strings.contains { $0.contains(DailyGameCopy12619.keptOnPhoneNote) },
+                    "Expected kept-on-phone note below summary: \(strings)"
+                )
             }
         }
     }
