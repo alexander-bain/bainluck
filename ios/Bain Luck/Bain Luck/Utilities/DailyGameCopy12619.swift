@@ -263,6 +263,27 @@ enum DailyGameCopy12619 {
         "Chance you're back tomorrow: \(percent)%"
     }
 
+    // MARK: - Decision 728 (Post-Result Checklist & Solo Board Invitation)
+    static let backTomorrowChecklistHeading = "Get set for tomorrow"
+
+    static func backTomorrowChecklistCount(done: Int, total: Int = 3) -> String {
+        "\(done) of \(total)"
+    }
+
+    static let checklistSignInTitle = "Sign in"
+    // Kept as one constant until #15290 adds signed-in Daily score sync on the app.
+    static let checklistSignInLine = "Unlocks the Rodeo and Showdown."
+    static let checklistSignInCTA = "Sign in"
+
+    static let checklistNotificationsTitle = "Turn on notifications"
+    static let checklistNotificationsLine = "Know when a new game is ready."
+    static let checklistNotificationsCTA = "Turn on"
+
+    static let checklistChallengeTitle = "Challenge a friend"
+    static let checklistChallengeLine = "Same 15 cards. Bragging rights."
+    static let checklistChallengeCTA = "Send"
+    static let soloBoardWaitingLine = "You're the first score on today's board."
+
     static func challengeHeading(score: Int) -> String {
         "Which friend could beat \(score)? 🤔"
     }
