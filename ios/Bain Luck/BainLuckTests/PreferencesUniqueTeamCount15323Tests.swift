@@ -129,8 +129,8 @@ final class PreferencesUniqueTeamCount15323Tests: XCTestCase {
         let teamsHeaderIdx = try XCTUnwrap(strings.firstIndex { $0.contains("Your Teams") }, "Missing 'Your Teams' in AX strings: \(strings)")
         let headerSlice = Array(strings.dropFirst(teamsHeaderIdx).prefix(3))
         XCTAssertEqual(headerSlice, ["🏆 Your Teams", "3", "items"], "Expected unique team count beside 'Your Teams': \(strings)")
-        let loveIdx = try XCTUnwrap(strings.firstIndex(of: "Love"), "Missing Teams stat badge in AX strings: \(strings)")
-        XCTAssertEqual(strings[loveIdx + 1], "3", "Expected unique team count in profile Teams badge: \(strings)")
+        XCTAssertTrue(strings.contains("3 Teams"), "Expected unique team count in profile Teams stat badge: \(strings)")
+        XCTAssertFalse(strings.contains("4 Teams"), "Teams stat badge must not sum duplicates across lists: \(strings)")
     }
     #endif
 }

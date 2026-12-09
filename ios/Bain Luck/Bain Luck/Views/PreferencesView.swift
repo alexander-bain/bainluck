@@ -447,6 +447,9 @@ struct PreferencesView: View {
                     value: "\(viewModel.uniqueTeamCount)",
                     label: "Teams"
                 )
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(viewModel.uniqueTeamCount) Teams")
+                .accessibilityIdentifier("preferences.teamsBadge")
                 statBadge(
                     icon: "sparkles",
                     value: "\(viewModel.sportAffinities.filter { $0.value > 0 }.count)",
