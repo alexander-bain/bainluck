@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from app.utils.draw_priced_winner import rendered_three_way_percents
 from app.utils.graded_card import duel_percents_by_side, rendered_card_percents, rendered_percent
+from app.utils.guess_daily_writer import is_disallowed_daily_subject
 from app.utils.market_staleness import is_title_implied_stale
 
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
@@ -139,7 +140,7 @@ _EXCLUDED_ELECTION_OFFICE_RE = re.compile(
     r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
     r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
     r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
-    r"\b(?:prime\s+minister|chancellor|governor|senate|(?<!ottawa\s)senator|(?:u\.?s\.?|us|state|federal)\s+senators?|congress(?:man|woman|ional)|parliament|mayor)\b|"
+    r"\b(?:prime\s+minister|chancellor|governor|senate|(?<!ottawa\s)senators?|congress(?:man|woman|ional)|parliament|mayor)\b|"
     r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
     r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
     r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
@@ -563,7 +564,19 @@ def check_disallowed_email_subject(d: Mapping[str, Any]) -> str | None:
     if _EXCLUDED_WAR_RE.search(combined):
         return "excluded_subject_war"
     if _EXCLUDED_ELECTION_OFFICE_RE.search(combined):
-        return "excluded_subject_election_or_office"
+        if not (
+            re.search(r"\bsenators\b", combined, re.IGNORECASE)
+            and (_tokenize_category(cat_blob) & {"nhl", "hockey"})
+            and not re.search(
+                r"\b(?:senate|vote|votes|voting|bill|bills|congress|republican|democratic|gop)\b",
+                combined,
+                re.IGNORECASE,
+            )
+            and not _EXCLUDED_ELECTION_OFFICE_RE.search(
+                re.sub(r"\bsenators\b", "team", combined, flags=re.IGNORECASE)
+            )
+        ):
+            return "excluded_subject_election_or_office"
     if _EXCLUDED_CRIMINAL_RE.search(combined):
         return "excluded_subject_criminal"
     if _EXCLUDED_DEATH_ILLNESS_DISASTER_RE.search(combined):
@@ -577,6 +590,8 @@ def check_disallowed_email_subject(d: Mapping[str, Any]) -> str | None:
             if _tokenize_category(cat_blob) & {"nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"}:
                 return None
         return "excluded_subject_death_illness_disaster"
+    if is_disallowed_daily_subject(*text_parts, category=cat_blob):
+        return "excluded_subject_daily_writer_disallowed"
     return None
 
 
