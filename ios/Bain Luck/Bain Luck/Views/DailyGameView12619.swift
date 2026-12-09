@@ -310,17 +310,30 @@ struct DailyGameView12619: View {
                 break
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                vm.flushPendingBackTomorrowIfNeeded(isSignedIn: isSignedIn)
+                if isSignedIn {
+                    accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+                }
+            }
+        }
         .onChange(of: isSignedIn) { _, signedIn in
-            guard signedIn, vm.phase == .finished, !vm.isPracticeReplay, let pack = vm.pack else { return }
+            guard signedIn else { return }
+            vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
+            guard vm.phase == .finished, !vm.isPracticeReplay, let pack = vm.pack else { return }
             let uid = resolvedAccountUserId
             accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
             let payload = buildFinishedSyncPayload(pack: pack, source: "device")
             accountSyncController.carryInIfNeeded(payload: payload, isSignedIn: true, userId: uid)
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active, isSignedIn {
-                accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+        .task(id: "\(vm.phase == .finished)-\(isSignedIn)-\(vm.backTomorrowSyncState == .failed)") {
+            guard vm.phase == .finished,
+                  isSignedIn,
+                  vm.backTomorrowSyncState == .failed else {
+                return
             }
+            await monitorBackTomorrowReconnect()
         }
         .task(id: "\(vm.phase == .finished)-\(isSignedIn)-\(accountSyncController.state == .failed)") {
             guard vm.phase == .finished,
@@ -2296,7 +2309,19 @@ struct DailyGameView12619: View {
                 }
 
                 if let chosen = vm.backTomorrowChoice {
-                    if chosen == .yes {
+                    if vm.backTomorrowSyncState == .failed && isSignedIn {
+                        Button {
+                            vm.retryPendingBackTomorrow(isSignedIn: isSignedIn)
+                        } label: {
+                            Text(DailyGameCopy12619.cardRatingNotSaved)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("dailyGame12619.backTomorrow.notSavedRetry")
+                    } else if chosen == .yes {
                         backTomorrowChecklistView
                     } else {
                         HStack(spacing: 6) {
@@ -2321,7 +2346,34 @@ struct DailyGameView12619: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(DS.border, lineWidth: 1)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame12619.backTomorrowCard")
+    }
+
+    @MainActor
+    private func monitorBackTomorrowReconnect() async {
+        let monitor = NWPathMonitor()
+        let queue = DispatchQueue(label: "com.bainluck.back-tomorrow-reconnect")
+        var sawOffline = false
+        let stream = AsyncStream<NWPath.Status> { continuation in
+            monitor.pathUpdateHandler = { path in
+                continuation.yield(path.status)
+            }
+            continuation.onTermination = { _ in
+                monitor.cancel()
+            }
+            monitor.start(queue: queue)
+        }
+        for await status in stream {
+            if Task.isCancelled { break }
+            if status != .satisfied {
+                sawOffline = true
+            } else if sawOffline {
+                vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
+                break
+            }
+        }
+        monitor.cancel()
     }
 
     @ViewBuilder
@@ -2442,6 +2494,7 @@ struct DailyGameView12619: View {
             )
             .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.challenge")
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame12619.backTomorrow.checklist")
     }
 
@@ -3342,6 +3395,7 @@ struct DailyGameTabHost12619: View {
     @MainActor
     private func reloadIfPacificDayChanged() async {
         await vm.reloadIfPacificDayChanged()
+        vm.flushPendingBackTomorrowIfNeeded(isSignedIn: authManager.isAuthenticated)
         syncFinishedDailyAccountState15290(source: "device")
         await syncBadgeState(playedToday: vm.isPlayedToday)
     }
