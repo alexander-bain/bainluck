@@ -18,6 +18,17 @@
 export type FunnelDoor = "G" | "S" | "E";
 export type WebFunnelDoor = "G" | "E";
 
+export const REMINDER_MAIL_CAMPAIGNS = [
+  "ofgame",
+  "of1",
+  "of2",
+  "of3",
+] as const;
+
+export type ReminderMailCampaign = (typeof REMINDER_MAIL_CAMPAIGNS)[number];
+
+const ALLOWED_REMINDER_CAMPAIGNS = new Set<string>(REMINDER_MAIL_CAMPAIGNS);
+
 export const FUNNEL_CAMPAIGNS = [
   "family",
   "friends",
@@ -25,6 +36,7 @@ export const FUNNEL_CAMPAIGNS = [
   "post2",
   "test",
   "invite",
+  ...REMINDER_MAIL_CAMPAIGNS,
   "m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08", "m09", "m10",
   "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19", "m20",
   "m21", "m22", "m23", "m24", "m25", "m26", "m27", "m28", "m29", "m30",
@@ -70,6 +82,8 @@ export const FUNNEL_STEPS = [
   "back_after_invite_sent",
   "back_after_first_follow",
   "back_after_account_yes",
+  "reminder_arrived",
+  "reminder_played",
 ] as const;
 
 export type FunnelStep = (typeof FUNNEL_STEPS)[number];
@@ -116,9 +130,16 @@ const FIRST_FOLLOW_FLAG = "bl_608a_first_follow_sent";
 const STEP_SENT_PREFIX = "bl_608a_step_sent";
 const SESSION_CAMPAIGN_KEY = "bl_617a_campaign";
 const FIRST_CAMPAIGN_KEY = "bl_617a_first_campaign";
+const REMINDER_ARRIVED_SESSION_KEY = "bl_15245_rem_arrived_v1";
+const REMINDER_LAST_TAP_KEY = "bl_15245_rem_last_tap_v1";
+const REMINDER_PLAYED_PREFIX = "bl_15245_rem_played_v1:";
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const REMINDER_LANDING_RE = /^\/(?:guess(?:\/.*)?|futures\/.+|events\/.+|sport\/.+|sports\/.+|collections\/.+|tournaments\/.+|hub\/.+|playoffs\/.+)$/;
 
 const pendingCounts = new Map<string, FunnelCountPayloadItem>();
 const recordedStepsInMemory = new Set<string>();
+const reminderArrivedInMemory = new Set<string>();
+let pendingVisibilityCleanup: (() => void) | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let lifecycleBound = false;
 
@@ -145,6 +166,20 @@ export function resolveWebFunnelCampaign(override?: string | null): FunnelCampai
   const campaign = parseFunnelCampaign(
     explicitCampaign !== null ? explicitCampaign : params.get("utm_campaign"),
   );
+  // Reminder mail slots (`ofgame`, `of1`..`of3`) never overwrite original acquisition campaign (#15245 Child I).
+  if (ALLOWED_REMINDER_CAMPAIGNS.has(campaign)) {
+    try {
+      const sessionCampaign = parseFunnelCampaign(window.sessionStorage?.getItem(SESSION_CAMPAIGN_KEY));
+      if (sessionCampaign !== "none") return sessionCampaign;
+    } catch {
+      // Ignore storage failures.
+    }
+    try {
+      return parseFunnelCampaign(window.localStorage?.getItem(FIRST_CAMPAIGN_KEY));
+    } catch {
+      return "none";
+    }
+  }
   if (explicitCampaign !== null || campaign !== "none") {
     try {
       if (campaign === "none") {
@@ -453,9 +488,219 @@ export function recordFirstFollowOnce(
   return sentFollow;
 }
 
+export function parseReminderLinkParams(
+  search: string,
+): { slot: ReminderMailCampaign; day: string } | null {
+  const params = new URLSearchParams(search || "");
+  const rawCode = params.get("c") ?? params.get("utm_campaign");
+  const slot = parseFunnelCampaign(rawCode);
+  if (!ALLOWED_REMINDER_CAMPAIGNS.has(slot)) return null;
+  const rawDay = (params.get("day") ?? "").trim();
+  if (!ISO_DAY_RE.test(rawDay)) return null;
+  return { slot: slot as ReminderMailCampaign, day: rawDay };
+}
+
+export function isReminderLandingPath(pathname: string): boolean {
+  return REMINDER_LANDING_RE.test(pathname || "");
+}
+
+function enqueueReminderCount(
+  step: "reminder_arrived" | "reminder_played",
+  dayPt: string,
+  slot: ReminderMailCampaign,
+  flushImmediately = true,
+): boolean {
+  bindLifecycleFlush();
+  const key = `G|${step}|${dayPt}|${slot}`;
+  if (!pendingCounts.has(key)) {
+    pendingCounts.set(key, {
+      step,
+      door: "G",
+      day_pt: dayPt,
+      app_version: WEB_APP_VERSION,
+      campaign: slot,
+      count: 1,
+    });
+  }
+  if (flushImmediately) {
+    void flushFunnelCounts();
+    return true;
+  }
+  if (flushTimer === null && !(typeof process !== "undefined" && process.env?.JEST_WORKER_ID)) {
+    flushTimer = setTimeout(() => {
+      void flushFunnelCounts();
+    }, 800);
+  }
+  return true;
+}
+
+function readArrivedTabKeys(): Set<string> {
+  if (typeof window === "undefined" || !window.sessionStorage) return new Set();
+  try {
+    const raw = window.sessionStorage.getItem(REMINDER_ARRIVED_SESSION_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveArrivedTabKey(visitKey: string): void {
+  if (typeof window === "undefined" || !window.sessionStorage) return;
+  try {
+    const next = readArrivedTabKeys();
+    next.add(visitKey);
+    window.sessionStorage.setItem(REMINDER_ARRIVED_SESSION_KEY, JSON.stringify(Array.from(next)));
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+export function recordReminderArrival(opts?: {
+  search?: string;
+  pathname?: string;
+  now?: Date;
+  flushImmediately?: boolean;
+}): boolean {
+  if (typeof window === "undefined") return false;
+  const pathname = opts?.pathname ?? window.location?.pathname ?? "";
+  const search = opts?.search ?? window.location?.search ?? "";
+  if (!isReminderLandingPath(pathname)) return false;
+  const parsed = parseReminderLinkParams(search);
+  if (!parsed) return false;
+
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+    pendingVisibilityCleanup?.();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        document.removeEventListener("visibilitychange", onVisible);
+        pendingVisibilityCleanup = null;
+        recordReminderArrival({
+          search,
+          pathname,
+          now: opts?.now ?? new Date(),
+          flushImmediately: opts?.flushImmediately,
+        });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    pendingVisibilityCleanup = () => document.removeEventListener("visibilitychange", onVisible);
+    return false;
+  }
+
+  const todayPt = pacificTodayString(opts?.now);
+  try {
+    window.sessionStorage?.setItem(
+      REMINDER_LAST_TAP_KEY,
+      JSON.stringify({
+        day: parsed.day,
+        slot: parsed.slot,
+        recordedAtDayPt: todayPt,
+      }),
+    );
+  } catch {
+    // Ignore storage failures.
+  }
+
+  const visitKey = `${parsed.day}|${parsed.slot}`;
+  if (reminderArrivedInMemory.has(visitKey) || readArrivedTabKeys().has(visitKey)) {
+    reminderArrivedInMemory.add(visitKey);
+    return false;
+  }
+  reminderArrivedInMemory.add(visitKey);
+  saveArrivedTabKey(visitKey);
+
+  return enqueueReminderCount(
+    "reminder_arrived",
+    parsed.day,
+    parsed.slot,
+    opts?.flushImmediately ?? true,
+  );
+}
+
+export function recordReminderPlayed(
+  playedDayPt: string,
+  opts?: { now?: Date; flushImmediately?: boolean },
+): boolean {
+  if (typeof window === "undefined" || !ISO_DAY_RE.test(playedDayPt)) return false;
+  const todayPt = pacificTodayString(opts?.now);
+
+  let rawTap: string | null = null;
+  try {
+    rawTap = window.sessionStorage?.getItem(REMINDER_LAST_TAP_KEY) ?? null;
+  } catch {
+    rawTap = null;
+  }
+  if (!rawTap) return false;
+
+  let tap: { day?: unknown; slot?: unknown; recordedAtDayPt?: unknown } | null = null;
+  try {
+    tap = JSON.parse(rawTap) as { day?: unknown; slot?: unknown; recordedAtDayPt?: unknown };
+  } catch {
+    tap = null;
+  }
+  if (
+    !tap ||
+    typeof tap.day !== "string" ||
+    !ISO_DAY_RE.test(tap.day) ||
+    typeof tap.slot !== "string" ||
+    !ALLOWED_REMINDER_CAMPAIGNS.has(tap.slot) ||
+    typeof tap.recordedAtDayPt !== "string"
+  ) {
+    try {
+      window.sessionStorage?.removeItem(REMINDER_LAST_TAP_KEY);
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+
+  // Expire prior Pacific days cleanly so direct tomorrow visits / stale tabs earn no play.
+  if (tap.recordedAtDayPt !== todayPt) {
+    try {
+      window.sessionStorage?.removeItem(REMINDER_LAST_TAP_KEY);
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+
+  // Playing a different day's edition never earns an unrelated edition a play.
+  if (tap.day !== playedDayPt) {
+    return false;
+  }
+
+  try {
+    window.sessionStorage?.removeItem(REMINDER_LAST_TAP_KEY);
+  } catch {
+    // ignore
+  }
+
+  const playedKey = `${REMINDER_PLAYED_PREFIX}${tap.day}`;
+  try {
+    if (window.localStorage?.getItem(playedKey) === "1") {
+      return false;
+    }
+    window.localStorage?.setItem(playedKey, "1");
+  } catch {
+    // Continue if storage is restricted.
+  }
+
+  return enqueueReminderCount(
+    "reminder_played",
+    tap.day,
+    tap.slot as ReminderMailCampaign,
+    opts?.flushImmediately ?? true,
+  );
+}
+
 export function _resetFunnelQueueForTest(): void {
   pendingCounts.clear();
   recordedStepsInMemory.clear();
+  reminderArrivedInMemory.clear();
+  pendingVisibilityCleanup?.();
+  pendingVisibilityCleanup = null;
   if (flushTimer !== null) {
     clearTimeout(flushTimer);
     flushTimer = null;
