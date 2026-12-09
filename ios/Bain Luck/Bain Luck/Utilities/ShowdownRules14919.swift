@@ -10,6 +10,105 @@ nonisolated enum ShowdownRules14919 {
     static let maxNameLength = 12
     static let startingMisses = [4, 7, 9, 11, 13, 16, 19, 23, 28, 34]
     static let startingWeight = 3.0
+    static let cardRuleLine = "Closest guess wins each card. Most cards of ten wins (smaller total miss breaks ties)."
+
+    nonisolated struct CardStanding: Equatable, Sendable {
+        let seat: Int
+        let name: String
+        let isLuck: Bool
+        let cardsWon: Int
+        let totalMiss: Int
+        let average: Double?
+        let last: Int?
+        let wonLast: Bool
+    }
+
+    nonisolated struct PlaceChances: Equatable, Sendable {
+        let first: [Double]
+        let second: [Double]
+    }
+
+    /// Plain integer draw in `0...100` for Pure Luck without reading card answers (Decision 742).
+    static func drawPureLuckGuess(random: () -> Double = { Double.random(in: 0..<1) }) -> Int {
+        max(0, min(100, Int(floor(random() * 101.0))))
+    }
+
+    /// Up-front Pure Luck guesses for a round.
+    static func drawPureLuckRound(
+        count: Int = cardsPerRound,
+        random: () -> Double = { Double.random(in: 0..<1) }
+    ) -> [Int] {
+        (0..<max(0, count)).map { _ in drawPureLuckGuess(random: random) }
+    }
+
+    static func totalMiss(_ misses: [Int]) -> Int {
+        misses.reduce(0, +)
+    }
+
+    /// Cards won by each seat (closest guess wins the card; ties award 1 to each closest seat).
+    static func cardsWonBySeat(_ seats: [ShowdownSeat14919]) -> [Int] {
+        guard !seats.isEmpty else { return [] }
+        var wins = Array(repeating: 0, count: seats.count)
+        let played = seats.map(\.misses.count).min() ?? 0
+        for card in 0..<played {
+            let best = seats.map { $0.misses[card] }.min() ?? 0
+            for seatIndex in 0..<seats.count where seats[seatIndex].misses[card] == best {
+                wins[seatIndex] += 1
+            }
+        }
+        return wins
+    }
+
+    /// Standings sorted by most cards won, smaller total miss tiebreak, then seat order.
+    static func standingsByCards(_ seats: [ShowdownSeat14919]) -> [CardStanding] {
+        guard !seats.isEmpty else { return [] }
+        let cards = cardsWonBySeat(seats)
+        let played = seats.map(\.misses.count).min() ?? 0
+        let lastBest = played > 0 ? (seats.map { $0.misses[played - 1] }.min() ?? Int.max) : Int.max
+        return seats.enumerated().map { index, seat in
+            CardStanding(
+                seat: index,
+                name: seat.name,
+                isLuck: seat.isLuck,
+                cardsWon: cards[index],
+                totalMiss: totalMiss(seat.misses),
+                average: averageMiss(seat.misses),
+                last: seat.misses.last,
+                wonLast: played > 0 && seat.misses[played - 1] == lastBest
+            )
+        }
+        .sorted { lhs, rhs in
+            if seats[lhs.seat].misses.isEmpty || seats[rhs.seat].misses.isEmpty {
+                return lhs.seat < rhs.seat
+            }
+            if lhs.cardsWon != rhs.cardsWon {
+                return lhs.cardsWon > rhs.cardsWon
+            }
+            if lhs.totalMiss != rhs.totalMiss {
+                return lhs.totalMiss < rhs.totalMiss
+            }
+            return lhs.seat < rhs.seat
+        }
+    }
+
+    private static func topStandingsByCards(_ rows: [CardStanding]) -> [CardStanding] {
+        guard let bestCards = rows.map(\.cardsWon).max() else { return [] }
+        let atBestCards = rows.filter { $0.cardsWon == bestCards }
+        guard let bestMiss = atBestCards.map(\.totalMiss).min() else { return [] }
+        return atBestCards.filter { $0.totalMiss == bestMiss }
+    }
+
+    /// Everyone holding the top `(cardsWon, smallest totalMiss)` once cards have been played.
+    static func winnersByCards(_ seats: [ShowdownSeat14919]) -> [CardStanding] {
+        guard !seats.isEmpty, !seats.allSatisfy({ $0.misses.isEmpty }) else { return [] }
+        return topStandingsByCards(standingsByCards(seats).filter { !seats[$0.seat].misses.isEmpty })
+    }
+
+    /// Best human seat(s) by `(cardsWon, smallest totalMiss)`, shown when Pure Luck takes most cards.
+    static func bestHumanByCards(_ seats: [ShowdownSeat14919]) -> [CardStanding] {
+        let humans = standingsByCards(seats).filter { !$0.isLuck && !seats[$0.seat].misses.isEmpty }
+        return topStandingsByCards(humans)
+    }
 
     static func averageMiss(_ misses: [Int]) -> Double? {
         guard !misses.isEmpty else { return nil }
@@ -114,6 +213,95 @@ nonisolated enum ShowdownRules14919 {
             }
         }
         return wins.map { ($0 / Double(plays)) * 100.0 }
+    }
+
+    /// Each seat's chance (percent) of finishing 1st (most cards, smaller total miss tiebreak)
+    /// and 2nd under Decision 743: A, drawing Pure Luck's coming cards as plain `0...100`
+    /// integers against `answers` (Decision 742).
+    static func placeChancesByCards(
+        seats: [ShowdownSeat14919],
+        remaining: Int,
+        answers: [Int],
+        random: () -> Double = { Double.random(in: 0..<1) },
+        rounds: Int = 4000
+    ) -> PlaceChances {
+        guard !seats.isEmpty else {
+            return PlaceChances(first: [], second: [])
+        }
+        var first = Array(repeating: 0.0, count: seats.count)
+        var second = Array(repeating: 0.0, count: seats.count)
+        let baseCards = cardsWonBySeat(seats)
+        let baseTotals = seats.map { totalMiss($0.misses) }
+        let plays = remaining == 0 ? 1 : rounds
+
+        @inline(__always)
+        func pick(from list: [Int]) -> Int {
+            let idx = min(list.count - 1, Int(floor(random() * Double(list.count))))
+            return list[idx]
+        }
+
+        for _ in 0..<plays {
+            var simCards = baseCards
+            var simTotals = baseTotals
+            for _ in 0..<remaining {
+                let answer = answers.isEmpty ? pureLuckGuess : pick(from: answers)
+                var cardMisses = Array(repeating: 0, count: seats.count)
+                var bestCardMiss = Int.max
+                for seatIndex in 0..<seats.count {
+                    let seat = seats[seatIndex]
+                    let own = seat.misses
+                    let miss: Int
+                    if seat.isLuck {
+                        miss = abs(drawPureLuckGuess(random: random) - answer)
+                    } else if own.isEmpty || random() < startingWeight / (startingWeight + Double(own.count)) {
+                        miss = pick(from: startingMisses)
+                    } else {
+                        miss = pick(from: own)
+                    }
+                    cardMisses[seatIndex] = miss
+                    simTotals[seatIndex] += miss
+                    if miss < bestCardMiss {
+                        bestCardMiss = miss
+                    }
+                }
+                for seatIndex in 0..<seats.count where cardMisses[seatIndex] == bestCardMiss {
+                    simCards[seatIndex] += 1
+                }
+            }
+
+            let maxCards = simCards.max() ?? 0
+            let topCardSeats = (0..<seats.count).filter { simCards[$0] == maxCards }
+            let bestTopMiss = topCardSeats.map { simTotals[$0] }.min() ?? 0
+            let firstGroup = topCardSeats.filter { simTotals[$0] == bestTopMiss }
+            let firstShare = 1.0 / Double(firstGroup.count)
+            for seatIndex in firstGroup {
+                first[seatIndex] += firstShare
+            }
+
+            if seats.count >= 2 {
+                if firstGroup.count >= 2 {
+                    for seatIndex in firstGroup {
+                        second[seatIndex] += firstShare
+                    }
+                } else {
+                    let firstSet = Set(firstGroup)
+                    let rest = (0..<seats.count).filter { !firstSet.contains($0) }
+                    let maxRestCards = rest.map { simCards[$0] }.max() ?? 0
+                    let bestRestCards = rest.filter { simCards[$0] == maxRestCards }
+                    let minRestMiss = bestRestCards.map { simTotals[$0] }.min() ?? 0
+                    let secondGroup = bestRestCards.filter { simTotals[$0] == minRestMiss }
+                    let secondShare = 1.0 / Double(secondGroup.count)
+                    for seatIndex in secondGroup {
+                        second[seatIndex] += secondShare
+                    }
+                }
+            }
+        }
+
+        return PlaceChances(
+            first: first.map { ($0 / Double(plays)) * 100.0 },
+            second: second.map { ($0 / Double(plays)) * 100.0 }
+        )
     }
 
     static func shownChance(percent: Double, cardsRemain: Bool) -> Int {

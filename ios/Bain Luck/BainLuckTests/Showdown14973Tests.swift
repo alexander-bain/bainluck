@@ -295,22 +295,25 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-reveal-default-390.png",
             dynamicType: .large,
             height: 980,
-            expectedWords: ["Next card", "AFTER CARD 4", "AVERAGE MISS"]
+            expectedWords: ["Next card", "AFTER CARD 4", "CARDS", "CHANCE"]
         )
         try renderAndVerify(
             view: ShowdownStandingsBoardView14973(
                 title: ShowdownCopy14973.standingsAfterRevealTitle(cardNumber: 4),
-                rows: guessVM.standingsRows,
+                rows: guessVM.cardStandings,
                 said: guessVM.saidGuessesBySeat,
                 cardsRemain: true,
+                showSecond: guessVM.showSecondChanceColumn,
                 displayedChance: { guessVM.displayedChance(forSeat: $0) },
-                chanceDelta: { guessVM.chanceDelta(forSeat: $0) }
+                chanceDelta: { guessVM.chanceDelta(forSeat: $0) },
+                displayedSecondChance: { guessVM.displayedSecondChance(forSeat: $0) },
+                secondChanceDelta: { guessVM.secondChanceDelta(forSeat: $0) }
             )
             .padding(16),
             fileName: "showdown-board-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 1700,
-            expectedWords: ["AFTER CARD 4", "Maya", "Average miss:", "Chance to win:", "Pure Luck", "down 32"]
+            height: 2200,
+            expectedWords: ["AFTER CARD 4", "Maya", "Cards:", "Chance 1st:", "Chance 2nd:", "Pure Luck"]
         )
 
         // 4) Final phase
