@@ -16,6 +16,13 @@ import UIKit
 @MainActor
 final class PlayDoor14973Tests: XCTestCase {
 
+    #if os(iOS)
+    override func setUp() async throws {
+        try await super.setUp()
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+    }
+    #endif
+
     func testCopyMatchesDecision674A678AndCall191() {
         XCTAssertEqual(PlayDoorCopy14973.notGamblingVisible, "Gambling")
         XCTAssertEqual(PlayDoorCopy14973.notGamblingAccessibility, "Not gambling")
@@ -37,6 +44,22 @@ final class PlayDoor14973Tests: XCTestCase {
         let combinedSignInCopy = "\(PlayDoorCopy14973.signInHeadline) \(PlayDoorCopy14973.signInSubheadline)".lowercased()
         XCTAssertFalse(combinedSignInCopy.contains("save"))
         XCTAssertFalse(combinedSignInCopy.contains("device"))
+    }
+
+    func testCall247CrossedOutIntroRowsUseDrawnDangerLineAtLeastThreePointsAndScalingRule() throws {
+        // Guard: line thickness scales ~1/10 of text height and is 3 pt at ordinary size.
+        XCTAssertEqual(PlayDoorView14973<Text, Text, Text>.crossedOutLineThickness15230(lineHeight: 15), 3.0, accuracy: 0.01)
+        XCTAssertEqual(PlayDoorView14973<Text, Text, Text>.crossedOutLineThickness15230(lineHeight: 18), 3.0, accuracy: 0.01)
+        XCTAssertEqual(PlayDoorView14973<Text, Text, Text>.crossedOutLineThickness15230(lineHeight: 54), 5.4, accuracy: 0.01)
+
+        // Source guard: PlayDoorView14973 must not revert to SwiftUI's thin `.strikethrough(` on intro rows.
+        let viewPath = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck/Views/PlayDoorView14973.swift")
+        let source = try String(contentsOf: viewPath, encoding: .utf8)
+        XCTAssertFalse(source.contains(".strikethrough("), "Crossed-out intro rows must use a drawn danger line, not .strikethrough")
+        XCTAssertTrue(source.contains("crossedOutLineThickness15230"), "Expected drawn Call 247 thickness helper")
     }
 
     #if os(iOS)
@@ -444,18 +467,7 @@ final class PlayDoor14973Tests: XCTestCase {
     }
 
     func testPlayTodayButtonPinnedAboveTabBarOnSmallPhonesFirstFrameAndDoesNotMove() throws {
-        if let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-           let symbol = dlsym(lib, "_AXSSetAutomationEnabled") {
-            typealias SetEnabled = @convention(c) (Int32) -> Void
-            unsafeBitCast(symbol, to: SetEnabled.self)(1)
-        }
-        defer {
-            if let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-               let symbol = dlsym(lib, "_AXSSetAutomationEnabled") {
-                typealias SetEnabled = @convention(c) (Int32) -> Void
-                unsafeBitCast(symbol, to: SetEnabled.self)(0)
-            }
-        }
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
 
         let examples3: [GuessFirstScreenExample14966] = [
             GuessFirstScreenExample14966(percent: 18, clause: "the Harbor City Comets win the North Cup", emoji: "🏒"),

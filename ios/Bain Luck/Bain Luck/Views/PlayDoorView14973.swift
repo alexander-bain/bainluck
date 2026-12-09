@@ -107,6 +107,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.showdownDestination = showdownDestination
     }
 
+    @ScaledMetric(relativeTo: .subheadline) private var introMarkCircleSize: CGFloat = 18
     @ScaledMetric(relativeTo: .title3) private var exampleEmojiColumnWidth: CGFloat = 28
     @ScaledMetric(relativeTo: .title3) private var examplePercentColumnWidth: CGFloat = 58
 
@@ -274,24 +275,48 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         .padding(.top, isPlayedToday ? 2 : 12)
     }
 
+    /// Call 247 (#15230, amended): drawn danger strikethrough thickness (~1/10 of text height, 3 pt at ordinary size).
+    nonisolated static func crossedOutLineThickness15230(lineHeight: CGFloat) -> CGFloat {
+        max(3.0, lineHeight * 0.1)
+    }
+
     private func crossedOutIntroRow(
         visibleText: String,
         accessibilityText: String,
         identifier: String
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "xmark")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(DS.danger)
-                .frame(width: 18, alignment: .center)
-                .accessibilityHidden(true)
+        let strikeThickness = Self.crossedOutLineThickness15230(lineHeight: introMarkCircleSize)
+        return HStack(alignment: .center, spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(DS.danger)
+                Image(systemName: "xmark")
+                    .font(.system(size: introMarkCircleSize * 0.52, weight: .heavy))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: introMarkCircleSize, height: introMarkCircleSize)
+            .accessibilityHidden(true)
 
             Text(visibleText)
                 .font(.subheadline)
                 .foregroundStyle(DS.textPrimary)
-                .strikethrough(true, color: DS.danger)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
+                .overlay {
+                    GeometryReader { geo in
+                        let lineCount = max(1, Int((geo.size.height / max(1, introMarkCircleSize)).rounded()))
+                        ForEach(0..<lineCount, id: \.self) { index in
+                            Rectangle()
+                                .fill(DS.danger)
+                                .frame(width: geo.size.width, height: strikeThickness)
+                                .position(
+                                    x: geo.size.width * 0.5,
+                                    y: geo.size.height * ((CGFloat(index) + 0.5) / CGFloat(lineCount))
+                                )
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
@@ -299,12 +324,16 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     }
 
     private func checkedIntroRow(text: String, identifier: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "checkmark")
-                .font(.headline.weight(.bold))
-                .foregroundStyle(DS.greenReadable)
-                .frame(width: 18, alignment: .center)
-                .accessibilityHidden(true)
+        HStack(alignment: .center, spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(DS.greenReadable)
+                Image(systemName: "checkmark")
+                    .font(.system(size: introMarkCircleSize * 0.52, weight: .heavy))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: introMarkCircleSize, height: introMarkCircleSize)
+            .accessibilityHidden(true)
 
             Text(text)
                 .font(.headline.weight(.bold))
