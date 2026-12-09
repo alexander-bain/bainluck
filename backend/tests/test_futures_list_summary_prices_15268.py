@@ -26,7 +26,8 @@ class _ListSession(_Session):
 
 
 @pytest.mark.asyncio
-async def test_list_ranks_the_five_supported_outcomes_from_detail(monkeypatch):
+@pytest.mark.parametrize("supported_count", [5, 4])
+async def test_list_ranks_supported_outcomes_from_detail(monkeypatch, supported_count):
     observed = datetime(2026, 12, 9, 15, tzinfo=timezone.utc)
     unsupported = _outcome(
         1, "Oak Harbor", 0.99, yes_bid=0.47, yes_ask=0.49, last_updated=observed
@@ -42,7 +43,9 @@ async def test_list_ranks_the_five_supported_outcomes_from_detail(monkeypatch):
             yes_ask=price + 0.01,
             last_updated=observed,
         )
-        for oid, price in enumerate((0.35, 0.25, 0.20, 0.12, 0.08), start=2)
+        for oid, price in enumerate(
+            (0.35, 0.25, 0.20, 0.12, 0.08)[:supported_count], start=2
+        )
     ]
     supported[0].current_american_odds = 186
     supported[0].probability_change_24h = 0.02
@@ -63,10 +66,7 @@ async def test_list_ranks_the_five_supported_outcomes_from_detail(monkeypatch):
     assert all(detail_rows[outcome.id]["probability"] is not None for outcome in supported)
 
     (summary,) = listing["markets"]
-    assert [
-        (row["id"], row["probability"], row["american_odds"], row["movement"])
-        for row in summary["top_outcomes"]
-    ] == [
+    expected = [
         (
             outcome.id,
             outcome.current_probability,
@@ -75,3 +75,9 @@ async def test_list_ranks_the_five_supported_outcomes_from_detail(monkeypatch):
         )
         for outcome in supported
     ]
+    if supported_count == 4:
+        expected.append((unsupported.id, None, None, None))
+    assert [
+        (row["id"], row["probability"], row["american_odds"], row["movement"])
+        for row in summary["top_outcomes"]
+    ] == expected
