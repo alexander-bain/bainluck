@@ -362,17 +362,11 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     expect(container!.querySelector('[data-testid="checklist-remind-off"]')).toBeNull();
     expect(preferencesRequests).toHaveLength(0);
 
-    // 3. /privacy hides the daily-email row while the switch is off
+    // 3. Under Ruling 740, /privacy carries the short general policy without the old daily-email row
     await act(async () => {
       root!.render(<PrivacyPage />);
     });
-    const signInHeading = Array.from(container!.querySelectorAll("h2")).find(
-      (el) => el.textContent === "If you sign in",
-    );
-    expect(signInHeading).toBeDefined();
-    expect(signInHeading!.parentElement!.textContent).not.toContain(
-      "The daily email, if you ask for it,",
-    );
+    expect(container!.textContent).not.toContain("The daily email, if you ask for it,");
   });
 
   it("regular Sign in leaves oddly_fun off and hides duplicate account prompt in ResultsMoreWaysPanel", async () => {
@@ -562,7 +556,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     expect(container!.querySelector('[data-testid="checklist-remind-on"]')).not.toBeNull();
   });
 
-  it("Ruling 738: B — adds exact daily-email row in /privacy 'If you sign in' list when release switch is on", async () => {
+  it("Ruling 740 — /privacy omits the daily-email row and switch even when BackTomorrowChecklist switch is on", async () => {
     let SwitchedOnPrivacyPage: typeof PrivacyPage = PrivacyPage;
     jest.isolateModules(() => {
       jest.doMock("@/hooks", () => ({
@@ -581,20 +575,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     await act(async () => {
       root!.render(<SwitchedOnPrivacyPage />);
     });
-    const signInHeading = Array.from(container!.querySelectorAll("h2")).find(
-      (el) => el.textContent === "If you sign in",
-    );
-    expect(signInHeading).toBeDefined();
-    const listItems = Array.from(signInHeading!.parentElement!.querySelectorAll("ul > li"));
-    const matchingRow = listItems.find((li) =>
-      li.textContent?.includes("The daily email, if you ask for it,"),
-    );
-    expect(matchingRow).toBeDefined();
-    expect(matchingRow!.querySelector("strong")?.textContent).toBe(
-      "The daily email, if you ask for it,",
-    );
-    expect(matchingRow!.textContent?.replace(/\s+/g, " ").trim()).toBe(
-      "The daily email, if you ask for it, and what you open and tap in it.",
-    );
+    expect(container!.textContent).toContain("What we keep");
+    expect(container!.textContent).not.toContain("The daily email, if you ask for it,");
   });
 });
