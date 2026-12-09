@@ -41,7 +41,7 @@ export const DAILY_CHECK_INS: readonly DailyCheckInSpec[] = [
   },
   {
     topic: "reminder",
-    prompt: "Want a reminder when tomorrow's set is ready?",
+    prompt: "Would a reminder for tomorrow’s set be useful?",
     options: [
       { value: "yes", label: "Yes" },
       { value: "no", label: "No" },

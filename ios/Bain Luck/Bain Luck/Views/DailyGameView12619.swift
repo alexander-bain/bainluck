@@ -310,17 +310,30 @@ struct DailyGameView12619: View {
                 break
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                vm.flushPendingBackTomorrowIfNeeded(isSignedIn: isSignedIn)
+                if isSignedIn {
+                    accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+                }
+            }
+        }
         .onChange(of: isSignedIn) { _, signedIn in
-            guard signedIn, vm.phase == .finished, !vm.isPracticeReplay, let pack = vm.pack else { return }
+            guard signedIn else { return }
+            vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
+            guard vm.phase == .finished, !vm.isPracticeReplay, let pack = vm.pack else { return }
             let uid = resolvedAccountUserId
             accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
             let payload = buildFinishedSyncPayload(pack: pack, source: "device")
             accountSyncController.carryInIfNeeded(payload: payload, isSignedIn: true, userId: uid)
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active, isSignedIn {
-                accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+        .task(id: "\(vm.phase == .finished)-\(isSignedIn)-\(vm.backTomorrowSyncState == .failed)") {
+            guard vm.phase == .finished,
+                  isSignedIn,
+                  vm.backTomorrowSyncState == .failed else {
+                return
             }
+            await monitorBackTomorrowReconnect()
         }
         .task(id: "\(vm.phase == .finished)-\(isSignedIn)-\(accountSyncController.state == .failed)") {
             guard vm.phase == .finished,
@@ -1229,13 +1242,14 @@ struct DailyGameView12619: View {
             }
 
             let luckPose = pureLuckRevealPose(pack: pack, cardIndex: reveal.cardIndex)
+            let luckGuess = DailyGameWinChanceA9.coinGuess(pack: pack, index: reveal.cardIndex)
 
             if hasRows {
                 VStack(spacing: 6) {
                     ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
                         let isRightRow = rightOptionIndex == idx
                         let isPlayerRow = reveal.guess == idx
-                        let isPureLuckRow = reveal.coinTapIndex == idx
+                        let isPureLuckRow = luckGuess == idx
                         let rowLabel = "\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces)
 
                         let rightMarkView = ZStack {
@@ -1361,11 +1375,11 @@ struct DailyGameView12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if card.tapOptions.isEmpty, let coinPick = reveal.coinTapIndex {
-                let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: coinPick)
+            if card.tapOptions.isEmpty {
+                let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: luckGuess)
                 HStack(alignment: .center, spacing: 6) {
                     PureLuckFaceView716A(pose: luckPose, size: 22)
-                    Text(coinPick == reveal.guess
+                    Text(luckGuess == reveal.guess
                          ? DailyGameCopy12619.coinSamePick
                          : "\(DailyGameCopy12619.coinCompareTitle): \(coinSummary)")
                         .font(.caption.weight(.medium))
@@ -1536,6 +1550,20 @@ struct DailyGameView12619: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dailyGame12619.stepComplete.runningTotals")
 
+            if let stepComparison = vm.cardByCardComparison(upTo: completedCards) {
+                Text(
+                    DailyGameCopy12619.cardByCardSummaryLine(
+                        playerBetter: stepComparison.playerBetter,
+                        pureLuckBetter: stepComparison.coinBetter,
+                        level: stepComparison.level
+                    )
+                )
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dailyGame12619.stepComplete.cardByCard")
+            }
+
             DailyGameResultGraphsViewCall213(
                 pack: pack,
                 playerAnswers: vm.answers,
@@ -1653,7 +1681,9 @@ struct DailyGameView12619: View {
                 returnForecastBanner(percent: forecastPercent)
             }
 
-            postResultAskCard(pack: pack)
+            if vm.backTomorrowChoice != .yes {
+                postResultAskCard(pack: pack)
+            }
 
             if let boardContextLine = postResultBoardContextLine {
                 Text(boardContextLine)
@@ -1801,23 +1831,23 @@ struct DailyGameView12619: View {
                 }
             }
 
-            if let coin = vm.coinComparison {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 4) {
-                            coinComparisonLabels(coin: coin)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        HStack {
-                            coinComparisonLabels(coin: coin)
-                        }
-                    }
-                }
+            if let comparison = vm.coinComparison {
+                Text(
+                    DailyGameCopy12619.cardByCardSummaryLine(
+                        playerBetter: comparison.playerBetter,
+                        pureLuckBetter: comparison.coinBetter,
+                        level: comparison.level
+                    )
+                )
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(DS.cardBg)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+                .accessibilityIdentifier("dailyGame12619.cardByCardSummary")
             }
 
             DailyGameResultGraphsViewCall213(
@@ -1947,25 +1977,6 @@ struct DailyGameView12619: View {
         .background(DS.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
-    }
-
-    @ViewBuilder
-    private func coinComparisonLabels(coin: (playerCorrect: Int, coinCorrect: Int, totalTaps: Int)) -> some View {
-        Text(DailyGameCopy12619.coinComparisonHeading)
-            .font(.caption.weight(.bold))
-            .foregroundStyle(DS.textSecondaryReadable)
-            .fixedSize(horizontal: false, vertical: true)
-        if !dynamicTypeSize.isAccessibilitySize {
-            Spacer()
-        }
-        Text(DailyGameCopy12619.coinComparisonValue(
-            playerTapsCorrect: coin.playerCorrect,
-            coinTapsCorrect: coin.coinCorrect,
-            tapCardCount: coin.totalTaps
-        ))
-        .font(.subheadline.weight(.bold).monospacedDigit())
-        .foregroundStyle(coin.playerCorrect >= coin.coinCorrect ? DS.greenReadable : DS.textPrimary)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Group Board & Winner Crown (`#12619` Slice 2 + `640: A`)
@@ -2296,7 +2307,19 @@ struct DailyGameView12619: View {
                 }
 
                 if let chosen = vm.backTomorrowChoice {
-                    if chosen == .yes {
+                    if vm.backTomorrowSyncState == .failed && isSignedIn {
+                        Button {
+                            vm.retryPendingBackTomorrow(isSignedIn: isSignedIn)
+                        } label: {
+                            Text(DailyGameCopy12619.cardRatingNotSaved)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("dailyGame12619.backTomorrow.notSavedRetry")
+                    } else if chosen == .yes {
                         backTomorrowChecklistView
                     } else {
                         HStack(spacing: 6) {
@@ -2321,7 +2344,34 @@ struct DailyGameView12619: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(DS.border, lineWidth: 1)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame12619.backTomorrowCard")
+    }
+
+    @MainActor
+    private func monitorBackTomorrowReconnect() async {
+        let monitor = NWPathMonitor()
+        let queue = DispatchQueue(label: "com.bainluck.back-tomorrow-reconnect")
+        var sawOffline = false
+        let stream = AsyncStream<NWPath.Status> { continuation in
+            monitor.pathUpdateHandler = { path in
+                continuation.yield(path.status)
+            }
+            continuation.onTermination = { _ in
+                monitor.cancel()
+            }
+            monitor.start(queue: queue)
+        }
+        for await status in stream {
+            if Task.isCancelled { break }
+            if status != .satisfied {
+                sawOffline = true
+            } else if sawOffline {
+                vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
+                break
+            }
+        }
+        monitor.cancel()
     }
 
     @ViewBuilder
@@ -2442,6 +2492,7 @@ struct DailyGameView12619: View {
             )
             .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.challenge")
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame12619.backTomorrow.checklist")
     }
 
@@ -3342,6 +3393,7 @@ struct DailyGameTabHost12619: View {
     @MainActor
     private func reloadIfPacificDayChanged() async {
         await vm.reloadIfPacificDayChanged()
+        vm.flushPendingBackTomorrowIfNeeded(isSignedIn: authManager.isAuthenticated)
         syncFinishedDailyAccountState15290(source: "device")
         await syncBadgeState(playedToday: vm.isPlayedToday)
     }

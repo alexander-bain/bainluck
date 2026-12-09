@@ -12,6 +12,7 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import GuessPage from "@/app/guess/GuessPageClient";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { decodeGroup, encodeGroup, shareMessage } from "@/lib/guess/link";
+import { packForHash } from "@/lib/guess/packs";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
@@ -64,6 +65,20 @@ describe("#15273 Block 7 — share links keep the game's promises", () => {
     }
     host.remove();
     globalThis.fetch = origFetch;
+  });
+
+  it("keeps an unnamed guest’s fallback edition in the outgoing link", async () => {
+    saveBetCheckAnswer("no");
+    await act(async () => root?.render(<ChanceGame pack={GUESS_PACK} isLegacyPack autoStartFromDoor />));
+    await flushUi(10);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="card"] button')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="lock-button"]')!.click());
+    const box = host.querySelector('[data-testid="reveal-send-game"]')!;
+    const message = box.querySelector("textarea")!.value;
+    const link = new URL(message.split("\n").pop()!);
+    expect(packForHash(link.hash)?.id).toBe(GUESS_PACK.id);
+    expect(decodeGroup(GUESS_PACK, link.hash)).toEqual({ ok: true, players: [] });
+    expect(box.textContent).not.toContain("see your answers");
   });
 
   it("capitalizes Pure Luck in all shareMessage branches and preserves #g= decoding", () => {

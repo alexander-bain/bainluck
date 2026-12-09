@@ -418,3 +418,60 @@ def test_near_identical_sibling_families_never_sit_together_in_discover_feed() -
     ]
 
 
+def test_multi_qualify_group_uses_plural_heading_while_single_prize_stays_singular() -> None:
+    import json
+    from pathlib import Path
+    from app.utils.sibling_family_proposer import _MULTI_QUALIFY_SUFFIX_RE
+
+    containers_dir = Path(__file__).resolve().parents[1] / "data" / "containers"
+    nhl_def = json.loads((containers_dir / "nhl-playoffs-2026-27.json").read_text())
+    assert nhl_def["name"] == "Which teams will make the 2026-27 NHL Playoffs?"
+    assert nhl_def["rule"]["title_template"] == "Which teams will make the 2026-27 NHL Playoffs?"
+
+    # Plural side: a group where several teams can qualify asks in the plural.
+    playoff_markets = [
+        {"name": "Will the Colorado Avalanche make the 2026-27 NHL Playoffs?"},
+        {"name": "Will the Dallas Stars make the 2026-27 NHL Playoffs?"},
+        {"name": "Will the Carolina Hurricanes make the 2026-27 NHL Playoffs?"},
+    ]
+    plural_heading = _build_default_heading(
+        "will the * make the 2026-27 nhl playoffs",
+        [m["name"] for m in playoff_markets],
+        subject_unit="teams",
+    )
+    assert plural_heading == "Which teams will make the 2026-27 NHL Playoffs?"
+    assert verify_heading_from_market_words(plural_heading, playoff_markets, subject_unit="teams")
+
+    for path in sorted(containers_dir.glob("*.json")):
+        data = json.loads(path.read_text())
+        for text in (data.get("name"), (data.get("rule") or {}).get("title_template")):
+            if isinstance(text, str) and _MULTI_QUALIFY_SUFFIX_RE.search(text):
+                assert not text.startswith(("Which team ", "Which club ")), (
+                    f"{path.name} uses singular interrogative for multi-qualify heading: {text!r}"
+                )
+
+    # Singular side: a prize with one winner still asks in the singular.
+    nba_heading = _build_default_heading(
+        "will the * win the 2027 nba finals",
+        [
+            "Will the Dallas Mavericks win the 2027 NBA Finals?",
+            "Will the Boston Celtics win the 2027 NBA Finals?",
+            "Will the Los Angeles Lakers win the 2027 NBA Finals?",
+        ],
+        subject_unit="teams",
+    )
+    assert nba_heading == "Which team will win the 2027 NBA Finals?"
+
+    stanley_heading = _build_default_heading(
+        "will the * win the 2027 stanley cup",
+        [
+            "Will the Colorado Avalanche win the 2027 Stanley Cup?",
+            "Will the Florida Panthers win the 2027 Stanley Cup?",
+            "Will the Edmonton Oilers win the 2027 Stanley Cup?",
+        ],
+        subject_unit="teams",
+    )
+    assert stanley_heading == "Which team will win the 2027 Stanley Cup?"
+
+
+

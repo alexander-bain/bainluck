@@ -278,18 +278,38 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
               <div className="text-center text-6xl font-black tabular-nums text-text-primary" data-testid="rodeo-guess" aria-live="polite">
                 {guess}%
               </div>
-              <input
-                id="rodeo-slider"
-                type="range"
-                min={1}
-                max={99}
-                step={1}
-                value={guess}
-                onChange={(e) => setGuess(Number(e.target.value))}
-                aria-label="Your guess, in percent"
-                data-testid="rodeo-slider"
-                className="h-10 w-full touch-none accent-accent-brand"
-              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setGuess((g) => Math.max(1, Math.min(99, g - 1)))}
+                  aria-label="Down 1"
+                  data-testid="rodeo-step-down"
+                  className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
+                >
+                  −1
+                </button>
+                <input
+                  id="rodeo-slider"
+                  type="range"
+                  min={1}
+                  max={99}
+                  step={1}
+                  value={guess}
+                  onChange={(e) => setGuess(Number(e.target.value))}
+                  aria-label="Your guess, in percent"
+                  data-testid="rodeo-slider"
+                  className="h-10 min-w-0 flex-1 touch-none accent-accent-brand"
+                />
+                <button
+                  type="button"
+                  onClick={() => setGuess((g) => Math.max(1, Math.min(99, g + 1)))}
+                  aria-label="Up 1"
+                  data-testid="rodeo-step-up"
+                  className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
+                >
+                  +1
+                </button>
+              </div>
               <div className="flex justify-between text-sm font-semibold text-text-secondary">
                 <span>1%</span>
                 <span>50% even chance</span>
