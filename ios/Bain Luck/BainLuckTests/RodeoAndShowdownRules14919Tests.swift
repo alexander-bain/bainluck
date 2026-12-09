@@ -279,6 +279,38 @@ final class RodeoAndShowdownRules14919Tests: XCTestCase {
         }
     }
 
+    func testStep4PlainDrawCoversZeroToHundredAndSimulatesComingPureLuckCards() {
+        XCTAssertEqual(ShowdownRules14919.drawPureLuckGuess(random: { 0.0 }), 0)
+        XCTAssertEqual(ShowdownRules14919.drawPureLuckGuess(random: { 0.5 }), 50)
+        XCTAssertEqual(ShowdownRules14919.drawPureLuckGuess(random: { 0.999999 }), 100)
+
+        let rng1 = DeterministicRNG(seed: 17)
+        let round1 = ShowdownRules14919.drawPureLuckRound(count: ShowdownRules14919.cardsPerRound, random: rng1.next)
+        let rng2 = DeterministicRNG(seed: 17)
+        let round2 = ShowdownRules14919.drawPureLuckRound(count: ShowdownRules14919.cardsPerRound, random: rng2.next)
+        XCTAssertEqual(round1, round2)
+        XCTAssertEqual(round1.count, ShowdownRules14919.cardsPerRound)
+        XCTAssertTrue(round1.allSatisfy { (0...100).contains($0) })
+
+        // With all answers at 50, a fixed-50 Pure Luck would take 0 miss on every remaining card
+        // and dominate Maya (who averages 10 miss). Under Decision 742 plain 0...100 draw, Maya wins > 80%.
+        let seats = [
+            ShowdownSeat14919(name: "Maya", misses: [10], isLuck: false),
+            ShowdownSeat14919(name: ShowdownRules14919.pureLuck, misses: [10], isLuck: true),
+        ]
+        let simRng = DeterministicRNG(seed: 42)
+        let probs = ShowdownRules14919.winChancesPlainDraw(
+            seats: seats,
+            remaining: 9,
+            answers: [50, 50, 50, 50],
+            random: simRng.next,
+            rounds: 1000
+        )
+        XCTAssertEqual(probs.count, 2)
+        XCTAssertGreaterThan(probs[0], 80.0)
+        XCTAssertLessThan(probs[1], 20.0)
+    }
+
     func testFetchRodeoCards14919DecodesServerShapeAndSurfaces503() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubRodeoURLProtocol.self]

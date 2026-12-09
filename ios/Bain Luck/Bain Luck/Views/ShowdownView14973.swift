@@ -142,7 +142,7 @@ struct ShowdownView14973: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 bulletRow(ShowdownCopy14973.setupBulletGolf)
-                bulletRow(ShowdownCopy14973.setupBulletPureLuck(ShowdownRules14919.pureLuckGuess))
+                bulletRow(ShowdownCopy14973.setupBulletPureLuckPlainDraw)
                 bulletRow(ShowdownCopy14973.setupBulletPace)
             }
 
@@ -291,9 +291,10 @@ struct ShowdownView14973: View {
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 12)
-                            Text("\(ShowdownRules14919.pureLuckGuess)%")
+                            Text("\(vm.currentPureLuckGuess)%")
                                 .font(.title2.weight(.heavy).monospacedDigit())
                                 .foregroundStyle(DS.textPrimary)
+                                .accessibilityIdentifier("showdown14973.luckGuess")
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 6) {

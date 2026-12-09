@@ -242,7 +242,7 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-setup-default-390.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Who is playing?", "Deal ten cards"]
+            expectedWords: ["Who is playing?", "random guess on each card", "Deal ten cards"]
         )
 
         // 2) Guess phase on Card 4 with Standings (Drawing 4 parity) — default + AX5
@@ -275,7 +275,7 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-guess-default-390.png",
             dynamicType: .large,
             height: 1020,
-            expectedWords: ["Card 4 of 10", "Maya", "Devon", "Pure Luck", "Show the world"]
+            expectedWords: ["Card 4 of 10", "Maya", "Devon", "Pure Luck", "\(guessVM.currentPureLuckGuess)%", "Show the world"]
         )
         try renderAndVerify(
             view: ShowdownView14973(viewModel: guessVM),
@@ -297,6 +297,10 @@ final class Showdown14973Tests: XCTestCase {
             height: 980,
             expectedWords: ["Next card", "AFTER CARD 4", "AVERAGE MISS"]
         )
+        var boardExpected = ["AFTER CARD 4", "Maya", "Average miss:", "Chance to win:", "Pure Luck"]
+        if let delta = guessVM.chanceDelta(forSeat: 0) {
+            boardExpected.append(ShowdownCopy14973.chanceDeltaLabel(delta))
+        }
         try renderAndVerify(
             view: ShowdownStandingsBoardView14973(
                 title: ShowdownCopy14973.standingsAfterRevealTitle(cardNumber: 4),
@@ -310,7 +314,7 @@ final class Showdown14973Tests: XCTestCase {
             fileName: "showdown-board-ax5-390.png",
             dynamicType: .accessibility5,
             height: 1700,
-            expectedWords: ["AFTER CARD 4", "Maya", "Average miss:", "Chance to win:", "Pure Luck", "down 32"]
+            expectedWords: boardExpected
         )
 
         // 4) Final phase
@@ -329,6 +333,67 @@ final class Showdown14973Tests: XCTestCase {
             height: 900,
             expectedWords: ["FINAL STANDINGS", "Same players", "Change players"]
         )
+    }
+
+    func testStep4PlainDrawNeverReadsCardAnswersAndScoresPureLuckFromDraw() {
+        let (defaultsA, suiteA) = makeIsolatedDefaults()
+        let (defaultsB, suiteB) = makeIsolatedDefaults()
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        let bankA = makeBank(count: 14)
+        let bankB = bankA.map { card in
+            RodeoCard14919(
+                id: card.id,
+                cardId: card.cardId,
+                marketId: card.marketId,
+                outcomeId: card.outcomeId,
+                topic: card.topic,
+                prompt: card.prompt,
+                sub: card.sub,
+                answer: 99 - card.answer
+            )
+        }
+
+        var stateA: UInt64 = 12345
+        let rngA: () -> Double = {
+            stateA = (stateA &* 1664525 &+ 1013904223) & 0xFFFFFFFF
+            return Double(stateA) / 4294967296.0
+        }
+        var stateB: UInt64 = 12345
+        let rngB: () -> Double = {
+            stateB = (stateB &* 1664525 &+ 1013904223) & 0xFFFFFFFF
+            return Double(stateB) / 4294967296.0
+        }
+
+        let vmA = ShowdownViewModel14973(
+            randomSource: rngA,
+            winChanceRounds: 200,
+            seenStore: ShowdownSeenStore14973(defaults: defaultsA),
+            initialBank: bankA
+        )
+        let vmB = ShowdownViewModel14973(
+            randomSource: rngB,
+            winChanceRounds: 200,
+            seenStore: ShowdownSeenStore14973(defaults: defaultsB),
+            initialBank: bankB
+        )
+        vmA.startRound()
+        vmB.startRound()
+
+        XCTAssertEqual(vmA.pureLuckGuesses.count, ShowdownRules14919.cardsPerRound)
+        XCTAssertEqual(vmA.pureLuckGuesses, vmB.pureLuckGuesses)
+        XCTAssertGreaterThan(Set(vmA.pureLuckGuesses).count, 1)
+
+        // Verify scoring uses the drawn Pure Luck guess rather than fixed 50%.
+        let card0 = vmA.cards[0]
+        let drawn0 = vmA.currentPureLuckGuess
+        vmA.revealCurrentCard()
+        let luckSeat = vmA.seats.first { $0.isLuck }
+        XCTAssertEqual(luckSeat?.misses.first, abs(card0.answer - drawn0))
+        XCTAssertEqual(vmA.saidGuessesBySeat?.last, drawn0)
     }
 
     private func renderOutDir() -> URL? {

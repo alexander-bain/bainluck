@@ -6,6 +6,7 @@ nonisolated enum ShowdownRules14919 {
     static let cardsPerRound = 10
     static let pureLuck = RodeoRules14919.coinName
     static let pureLuckGuess = 50
+    static let defaultSliderGuess = 50
     static let maxPlayers = 6
     static let maxNameLength = 12
     static let startingMisses = [4, 7, 9, 11, 13, 16, 19, 23, 28, 34]
@@ -67,12 +68,25 @@ nonisolated enum ShowdownRules14919 {
         answers.map { abs(pureLuckGuess - $0) }
     }
 
-    static func winChances(
+    /// Plain draw in `0...100` for Pure Luck without reading any card answer (#15315 Step 4 / Decision 742).
+    static func drawPureLuckGuess(random: () -> Double = { Double.random(in: 0..<1) }) -> Int {
+        min(100, max(0, Int(floor(random() * 101.0))))
+    }
+
+    /// Pre-draws Pure Luck's guesses for a round up front without reading card answers (#15315 Step 4).
+    static func drawPureLuckRound(
+        count: Int = cardsPerRound,
+        random: () -> Double = { Double.random(in: 0..<1) }
+    ) -> [Int] {
+        (0..<max(0, count)).map { _ in drawPureLuckGuess(random: random) }
+    }
+
+    private static func simulateWinChances(
         seats: [ShowdownSeat14919],
         remaining: Int,
-        pool: [Int],
-        random: () -> Double = { Double.random(in: 0..<1) },
-        rounds: Int = 4000
+        nextLuckMiss: () -> Double,
+        random: () -> Double,
+        rounds: Int
     ) -> [Double] {
         guard !seats.isEmpty else { return [] }
         var wins = Array(repeating: 0.0, count: seats.count)
@@ -94,7 +108,7 @@ nonisolated enum ShowdownRules14919 {
                 let own = seat.misses
                 for _ in 0..<remaining {
                     if seat.isLuck {
-                        total += pool.isEmpty ? 25.0 : Double(pick(from: pool))
+                        total += nextLuckMiss()
                     } else if own.isEmpty || random() < startingWeight / (startingWeight + Double(own.count)) {
                         total += Double(pick(from: startingMisses))
                     } else {
@@ -114,6 +128,53 @@ nonisolated enum ShowdownRules14919 {
             }
         }
         return wins.map { ($0 / Double(plays)) * 100.0 }
+    }
+
+    static func winChances(
+        seats: [ShowdownSeat14919],
+        remaining: Int,
+        pool: [Int],
+        random: () -> Double = { Double.random(in: 0..<1) },
+        rounds: Int = 4000
+    ) -> [Double] {
+        simulateWinChances(
+            seats: seats,
+            remaining: remaining,
+            nextLuckMiss: {
+                guard !pool.isEmpty else { return 25.0 }
+                let idx = min(pool.count - 1, Int(floor(random() * Double(pool.count))))
+                return Double(pool[idx])
+            },
+            random: random,
+            rounds: rounds
+        )
+    }
+
+    /// Simulates win chances when Pure Luck draws a plain `0...100` integer for each remaining card
+    /// against an answer drawn from `answers` (#15315 Step 4 / Decision 742).
+    static func winChancesPlainDraw(
+        seats: [ShowdownSeat14919],
+        remaining: Int,
+        answers: [Int],
+        random: () -> Double = { Double.random(in: 0..<1) },
+        rounds: Int = 4000
+    ) -> [Double] {
+        simulateWinChances(
+            seats: seats,
+            remaining: remaining,
+            nextLuckMiss: {
+                let answer: Int
+                if answers.isEmpty {
+                    answer = drawPureLuckGuess(random: random)
+                } else {
+                    let idx = min(answers.count - 1, Int(floor(random() * Double(answers.count))))
+                    answer = answers[idx]
+                }
+                return Double(abs(drawPureLuckGuess(random: random) - answer))
+            },
+            random: random,
+            rounds: rounds
+        )
     }
 
     static func shownChance(percent: Double, cardsRemain: Bool) -> Int {

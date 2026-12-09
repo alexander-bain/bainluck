@@ -19,9 +19,7 @@ nonisolated enum ShowdownCopy14973 {
 
     // MARK: - Setup Phase
     static let setupBulletGolf = "Every miss goes into your average. The lowest average wins, as in golf."
-    static func setupBulletPureLuck(_ guess: Int) -> String {
-        "\(ShowdownRules14919.pureLuck) plays too, and always says \(guess)%."
-    }
+    static let setupBulletPureLuckPlainDraw = "\(ShowdownRules14919.pureLuck) plays too, with a random guess on each card."
     static let setupBulletPace = "Take your time. Talk it out."
     static let whoIsPlayingHeading = "Who is playing?"
     static func playerPlaceholder(seatIndex: Int) -> String {
