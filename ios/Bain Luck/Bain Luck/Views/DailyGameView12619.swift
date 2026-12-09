@@ -18,7 +18,7 @@ struct DailyGameView12619: View {
     let onAppleSignIn: () -> Void
     let onGoogleSignIn: () -> Void
     let onRequestSignIn: (() async -> Bool)?
-    let onRequestReminder: (() async -> Bool)?
+    let onRequestReminder: (() async throws -> Bool)?
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
     @StateObject private var publicBoardVM: DailyGamePublicBoardViewModel12619
     @StateObject private var boardReportController: DailyGameBoardReportController15010
@@ -38,8 +38,10 @@ struct DailyGameView12619: View {
     @ScaledMetric(relativeTo: .title2) private var revealVerdictMarkSize: CGFloat = 24
     @ScaledMetric(relativeTo: .subheadline) private var revealRowMarkSize: CGFloat = 18
     @Environment(\.scenePhase) private var scenePhase
+    @State private var reminderSchedulingFailed: Bool
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
+    @State private var reminderPermissionNote: String?
     @State private var notificationsAuthorizedState = false
     @State private var morningReminderEnabledState = false
     @State private var showChecklistSignInChoices = false
@@ -89,7 +91,7 @@ struct DailyGameView12619: View {
         onAppleSignIn: @escaping () -> Void = {},
         onGoogleSignIn: @escaping () -> Void = {},
         onRequestSignIn: (() async -> Bool)? = nil,
-        onRequestReminder: (() async -> Bool)? = nil,
+        onRequestReminder: (() async throws -> Bool)? = nil,
         groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
         groupStore: DailyGameGroupStore12619 = .shared,
         crownSwitch: DailyGameWinnerCrownSwitch640A = .shared,
@@ -102,7 +104,9 @@ struct DailyGameView12619: View {
         initialShowInPlayGraphsCall218: Bool = false,
         initialNotificationsAuthorized: Bool? = nil,
         initialMorningReminderEnabled: Bool? = nil,
-        initialChallengeShareFailed: Bool = false
+        initialChallengeShareFailed: Bool = false,
+        initialReminderPermissionNote: String? = nil,
+        initialReminderSchedulingFailed: Bool = false
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -134,6 +138,8 @@ struct DailyGameView12619: View {
         self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
         self._showInPlayGraphsCall218 = State(initialValue: initialShowInPlayGraphsCall218)
         self._challengeShareFailed = State(initialValue: initialChallengeShareFailed)
+        self._reminderPermissionNote = State(initialValue: initialReminderPermissionNote)
+        self._reminderSchedulingFailed = State(initialValue: initialReminderSchedulingFailed)
     }
 
     var body: some View {
@@ -2505,6 +2511,11 @@ struct DailyGameView12619: View {
                 onTap: triggerChecklistReminderOptIn
             )
             .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.notifications")
+            if reminderSchedulingFailed {
+                Text("Couldn't turn on the reminder. Try again.").font(.footnote)
+            } else if let reminderPermissionNote, !notificationsAuthorizedState {
+                Text(reminderPermissionNote).font(.footnote)
+            }
 
             DailyGameChecklistRowView728(
                 showStatusCircle: true,
@@ -2599,7 +2610,7 @@ struct DailyGameView12619: View {
         vm: DailyGameViewModel12619,
         isSignedIn: Bool,
         playedToday: Bool,
-        onRequestReminder: (() async -> Bool)?,
+        onRequestReminder: (() async throws -> Bool)?,
         morningReminder: DailyGameMorningReminder14725 = .shared,
         fallbackPermissionRequester: () async -> Bool = {
             let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
@@ -2608,25 +2619,32 @@ struct DailyGameView12619: View {
     ) async -> (accepted: Bool, authorized: Bool, reminderEnabled: Bool) {
         if notificationsAuthorized {
             morningReminder.setEnabled(true)
-            await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak)
+            guard await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak) else {
+                morningReminder.setEnabled(false)
+                return (false, true, false)
+            }
             vm.recordReminderOutcome(accepted: true)
             vm.advancePostResultAsk(isSignedIn: isSignedIn)
             return (true, true, morningReminder.isEnabled)
         }
+        var authorizedDuringRequest = false
         let accepted = await performReminderOptIn14725(
             vm: vm,
             isSignedIn: isSignedIn,
             playedToday: playedToday,
             onRequestReminder: onRequestReminder,
             morningReminder: morningReminder,
-            fallbackPermissionRequester: fallbackPermissionRequester
+            fallbackPermissionRequester: fallbackPermissionRequester,
+            onSchedulingFailure: { authorizedDuringRequest = true }
         )
-        return (accepted, accepted, accepted && morningReminder.isEnabled)
+        return (accepted, accepted || authorizedDuringRequest, accepted && morningReminder.isEnabled)
     }
 
     private func triggerChecklistReminderOptIn() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
+        reminderSchedulingFailed = false
+        reminderPermissionNote = nil
         Task {
             defer { isReminderBusy = false }
             let result = await Self.performChecklistReminderOptIn728(
@@ -2639,11 +2657,20 @@ struct DailyGameView12619: View {
             )
             if result.authorized {
                 notificationsAuthorizedState = true
+            } else {
+                await showReminderPermissionNote()
             }
-            if result.reminderEnabled {
-                morningReminderEnabledState = true
-            }
+            morningReminderEnabledState = result.reminderEnabled
+            reminderSchedulingFailed = result.authorized && !result.reminderEnabled
         }
+    }
+
+    @MainActor
+    private func showReminderPermissionNote() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        reminderPermissionNote = settings.authorizationStatus == .denied
+            ? "Notifications are off. You can turn them on in Settings."
+            : "Couldn't turn on the reminder. Try again."
     }
 
     private func triggerChecklistChallengeSend() {
@@ -3158,6 +3185,11 @@ struct DailyGameView12619: View {
                 .font(.headline.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+            if reminderSchedulingFailed {
+                Text("Couldn't turn on the reminder. Try again.").font(.footnote)
+            } else if let reminderPermissionNote {
+                Text(reminderPermissionNote).font(.footnote)
+            }
             Text(DailyGameCopy12619.reminderBody)
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
@@ -3219,39 +3251,60 @@ struct DailyGameView12619: View {
         vm: DailyGameViewModel12619,
         isSignedIn: Bool,
         playedToday: Bool,
-        onRequestReminder: (() async -> Bool)?,
+        onRequestReminder: (() async throws -> Bool)?,
         morningReminder: DailyGameMorningReminder14725 = .shared,
         fallbackPermissionRequester: () async -> Bool = {
             let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
             return GameAlertsPreference13083.isNotificationAuthorized(status)
-        }
+        },
+        onSchedulingFailure: () -> Void = {}
     ) async -> Bool {
         let accepted: Bool
         if let onRequestReminder {
-            accepted = await onRequestReminder()
+            do {
+                accepted = try await onRequestReminder()
+            } catch {
+                return false
+            }
         } else {
             accepted = await fallbackPermissionRequester()
         }
-        if accepted {
-            morningReminder.setEnabled(true)
-            await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak)
+        guard accepted else {
+            vm.recordReminderOutcome(accepted: false)
+            return false
         }
-        vm.recordReminderOutcome(accepted: accepted)
+        morningReminder.setEnabled(true)
+        guard await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak) else {
+            morningReminder.setEnabled(false)
+            onSchedulingFailure()
+            return false
+        }
+        vm.recordReminderOutcome(accepted: true)
         vm.advancePostResultAsk(isSignedIn: isSignedIn)
-        return accepted
+        return true
     }
 
     private func triggerReminderOptIn() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
+        reminderSchedulingFailed = false
+        reminderPermissionNote = nil
         Task {
             defer { isReminderBusy = false }
-            await Self.performReminderOptIn14725(
+            var schedulingFailed = false
+            let accepted = await Self.performReminderOptIn14725(
                 vm: vm,
                 isSignedIn: isSignedIn,
                 playedToday: vm.isPlayedToday,
-                onRequestReminder: onRequestReminder
+                onRequestReminder: onRequestReminder,
+                morningReminder: morningReminder,
+                onSchedulingFailure: { schedulingFailed = true }
             )
+            if schedulingFailed {
+                reminderSchedulingFailed = true
+            } else if !accepted {
+                await showReminderPermissionNote()
+            }
         }
     }
 
@@ -3411,9 +3464,9 @@ struct DailyGameTabHost12619: View {
             onAppleSignIn: { authManager.signInWithApple() },
             onGoogleSignIn: { authManager.signInWithGoogle() },
             onRequestReminder: {
-                let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
+                let granted = try await UNUserNotificationCenter.current().requestAuthorization(
                     options: [.alert, .sound, .badge]
-                )) ?? false
+                )
                 DailyGameBadge625A.setDailyReminderEnabled(granted)
                 await DailyGameBadge625A.syncAppIconBadge(
                     isPlayedToday: vm.isPlayedToday,
