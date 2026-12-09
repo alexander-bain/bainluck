@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from app.utils.draw_priced_winner import rendered_three_way_percents
 from app.utils.graded_card import duel_percents_by_side, rendered_card_percents, rendered_percent
+from app.utils.guess_daily_writer import is_disallowed_daily_subject
 from app.utils.market_staleness import is_title_implied_stale
 
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
@@ -577,6 +578,8 @@ def check_disallowed_email_subject(d: Mapping[str, Any]) -> str | None:
             if _tokenize_category(cat_blob) & {"nhl", "hockey", "ncaa", "college", "football", "basketball", "sports"}:
                 return None
         return "excluded_subject_death_illness_disaster"
+    if is_disallowed_daily_subject(*text_parts, category=cat_blob):
+        return "excluded_subject_daily_writer_disallowed"
     return None
 
 

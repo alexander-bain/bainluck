@@ -195,7 +195,7 @@ _DISALLOWED_ELECTION_RE = re.compile(
     r"\b(?:democratic|republican|gop|party|presidential|senate|gubernatorial|mayoral|parliamentary)\s+"
     r"(?:nominee|nomination|nominations|primary|candidate|race|ticket)\b|"
     r"\bwin(?:s|ning)?\s+(?:the\s+)?(?:20\d{2}\s+)?(?:democratic|republican|gop|presidential|party)\b|"
-    r"\b(?:prime\s+minister|chancellor|governor|senators?|congress(?:man|woman|ional)|parliament)\b|"
+    r"\b(?:prime\s+minister|chancellor|governor|senate|(?<!ottawa\s)senator|(?:u\.?s\.?|us|state|federal)\s+senators?|congress(?:man|woman|ional)|parliament)\b|"
     r"\b(?:next|u\.s\.|us|presidential)\s+president\b|"
     r"\bpresident\s+of\s+(?:the\s+united\s+states|france|brazil|mexico|south\s+korea|russia|ukraine|israel|taiwan|germany|canada)\b|"
     r"\belected\s+(?:president|mayor|governor|senator|prime\s+minister)\b|"
