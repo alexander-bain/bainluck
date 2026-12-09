@@ -259,7 +259,7 @@ final class FeedViewModelSportsLoadTests: XCTestCase {
     func testMainTabRequestsSportsContractPlusEventBackfillAndGrouped() async throws {
         let fake = FakeSportsClient(
             main: .success(try feed([eventJSON(1, status: "scheduled"), futuresJSON(10)])),
-            backfill: .success(try emptyFeed()),
+            backfill: .success(try feed([], total: 0)),
             grouped: .success(try emptyGrouped())
         )
         let vm = FeedViewModel(client: fake, telemetry: nil, autoRefreshEnabled: false)
@@ -843,13 +843,13 @@ final class FeedViewModelSportsLoadTests: XCTestCase {
             steps: [
                 .init(
                     main: .success(try feed([eventJSON(1, status: "live")])),
-                    backfill: .success(try feed([eventJSON(101, status: "live"), eventJSON(102, status: "scheduled")])),
+                    backfill: .success(try feed([eventJSON(101, status: "live"), eventJSON(102, status: "scheduled")], total: 2)),
                     backfillArrived: nil,
                     backfillGate: nil
                 ),
                 .init(
                     main: .success(try feed([eventJSON(1, status: "live"), eventJSON(2, status: "scheduled")])),
-                    backfill: .success(try feed([eventJSON(103, status: "live")])),
+                    backfill: .success(try feed([eventJSON(103, status: "live")], total: 1)),
                     backfillArrived: refreshBackfillArrived,
                     backfillGate: refreshBackfillGate
                 ),
@@ -898,7 +898,7 @@ final class FeedViewModelSportsLoadTests: XCTestCase {
             steps: [
                 .init(
                     main: .success(try feed([eventJSON(1, status: "scheduled")])),
-                    backfill: .success(try feed([eventJSON(101, status: "live")])),
+                    backfill: .success(try feed([eventJSON(101, status: "live")], total: 1)),
                     backfillArrived: nil,
                     backfillGate: nil
                 ),
@@ -944,7 +944,7 @@ final class FeedViewModelSportsLoadTests: XCTestCase {
             steps: [
                 .init(
                     main: .success(try feed([eventJSON(1, status: "scheduled")])),
-                    backfill: .success(try feed([eventJSON(101, status: "live")])),
+                    backfill: .success(try feed([eventJSON(101, status: "live")], total: 1)),
                     backfillArrived: nil,
                     backfillGate: nil
                 ),
