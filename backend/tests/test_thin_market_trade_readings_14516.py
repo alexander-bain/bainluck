@@ -427,6 +427,8 @@ _SCREEN_NAMES = {"withheld_price_outcome_ids_for_markets", "_withheld_price_outc
 _PRICE_SCREEN_READERS = [
     ("routes.futures", "browse_futures", "served_outcome_probability"),
     ("routes.futures", "faceted_futures_search", "served_outcome_probability"),
+    ("routes.futures", "list_futures_markets", "_format_market_summary"),
+    ("routes.futures", "_format_market_summary", "project_dated_trade_market"),
     ("routes.futures", "get_group", "served_outcome_probability"),
     ("routes.futures", "_format_market_detail", "served_outcome_probability"),
     ("routes.futures", "_withheld_price_outcome_ids", "load_thin_midpoint_trades"),

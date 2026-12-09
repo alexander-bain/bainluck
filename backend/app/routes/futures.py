@@ -2836,9 +2836,14 @@ async def list_futures_markets(
                 "sources": sorted(row.sources) if row.sources else [],
             }
 
+    withheld_by_market = (
+        await withheld_price_outcome_ids_for_markets(db, markets) if markets else {}
+    )
     return {
         "markets": [
-            _format_market_summary(market, source_count_map)
+            _format_market_summary(
+                market, source_count_map, withheld=withheld_by_market.get(market.id)
+            )
             for market in markets
         ],
         "count": len(markets),
@@ -12082,20 +12087,23 @@ async def get_futures_history(
     return response
 
 
-def _format_market_summary(market: FuturesMarket, source_count_map: dict = None) -> dict:
-    """Format a market for list view with top outcomes."""
+def _format_market_summary(
+    market: FuturesMarket,
+    source_count_map: dict | None = None,
+    *,
+    withheld: set[int] | None = None,
+) -> dict:
+    """Format the list's top outcomes using their screened prices."""
+    if withheld is None:
+        withheld = set()
+    dated_trades = futures_price_screen.dated_trade_points(withheld)
+    market = futures_price_screen.project_dated_trade_market(market, withheld)
+
     # Filter out placeholder outcomes before sorting/display
     real_outcomes = [
         o for o in market.outcomes
         if not _GARBAGE_OUTCOME_RE.match(o.name or "")
     ]
-
-    # Sort outcomes by probability
-    sorted_outcomes = sorted(
-        real_outcomes,
-        key=lambda o: o.current_probability or 0,
-        reverse=True
-    )
 
     outcome_dicts = [
         {
@@ -12121,8 +12129,23 @@ def _format_market_summary(market: FuturesMarket, source_count_map: dict = None)
                 else None
             ),
         }
-        for o in sorted_outcomes
+        for o in real_outcomes
     ]
+    lone_quote = _lone_market_page_quote(market, real_outcomes, withheld)
+    if lone_quote is not None:
+        withheld = withheld | {lone_quote}
+    for row in outcome_dicts:
+        if row["id"] in withheld:
+            for field in WITHHELD_PRICE_FIELDS:
+                if field in row:
+                    row[field] = None
+        elif row["id"] in dated_trades:
+            row["american_odds"] = None
+            row["movement"] = None
+    outcome_dicts.sort(
+        key=lambda row: (row["probability"] is not None, row["probability"] or 0),
+        reverse=True,
+    )
     if getattr(market, "status", None) == "open":
         from app.utils.outcome_display import drop_incoherent_ladder_outcomes
 
