@@ -9,6 +9,7 @@ import UserNotifications
 struct DailyGameView12619: View {
     @ObservedObject var vm: DailyGameViewModel12619
     let isSignedIn: Bool
+    let accountUserId: String?
     let playerName: String?
     let groupCode: String?
     let isSigningIn: Bool
@@ -22,6 +23,7 @@ struct DailyGameView12619: View {
     @StateObject private var publicBoardVM: DailyGamePublicBoardViewModel12619
     @StateObject private var boardReportController: DailyGameBoardReportController15010
     @StateObject private var cardRatingController: DailyGameCardRatingController15018
+    @StateObject private var accountSyncController: DailyGameAccountSyncController15290
     private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
     private let boardAutoSender: DailyGameBoardAutoSenderCall211
@@ -75,6 +77,7 @@ struct DailyGameView12619: View {
     init(
         vm: DailyGameViewModel12619,
         isSignedIn: Bool = false,
+        accountUserId: String? = nil,
         playerName: String? = nil,
         groupCode: String? = nil,
         isSigningIn: Bool = false,
@@ -90,6 +93,7 @@ struct DailyGameView12619: View {
         publicBoardVM: DailyGamePublicBoardViewModel12619? = nil,
         boardReportController: DailyGameBoardReportController15010? = nil,
         cardRatingController: DailyGameCardRatingController15018? = nil,
+        accountSyncController: DailyGameAccountSyncController15290? = nil,
         boardAutoSender: DailyGameBoardAutoSenderCall211? = nil,
         morningReminder: DailyGameMorningReminder14725 = .shared,
         initialShowInPlayGraphsCall218: Bool = false,
@@ -98,6 +102,7 @@ struct DailyGameView12619: View {
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
+        self.accountUserId = accountUserId
         self.playerName = playerName
         self.groupCode = groupCode
         self.isSigningIn = isSigningIn
@@ -111,6 +116,7 @@ struct DailyGameView12619: View {
         self._publicBoardVM = StateObject(wrappedValue: publicBoardVM ?? DailyGamePublicBoardViewModel12619())
         self._boardReportController = StateObject(wrappedValue: boardReportController ?? .shared)
         self._cardRatingController = StateObject(wrappedValue: cardRatingController ?? DailyGameCardRatingController15018())
+        self._accountSyncController = StateObject(wrappedValue: accountSyncController ?? DailyGameAccountSyncController15290())
         self.groupStore = groupStore
         self.crownSwitch = crownSwitch
         self.boardAutoSender = boardAutoSender ?? DailyGameBoardAutoSenderCall211(store: groupStore)
@@ -280,10 +286,26 @@ struct DailyGameView12619: View {
                 await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
             }
         }
-        .onChange(of: vm.phase) { _, newPhase in
+        .onChange(of: vm.phase) { oldPhase, newPhase in
             switch newPhase {
-            case .loading, .stepComplete, .finished:
+            case .loading, .stepComplete:
                 showInPlayGraphsCall218 = false
+            case .finished:
+                showInPlayGraphsCall218 = false
+                if !vm.isPracticeReplay, let pack = vm.pack, isSignedIn {
+                    let uid = resolvedAccountUserId
+                    accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
+                    let payload = buildFinishedSyncPayload(pack: pack, source: oldPhase == .loading ? "device" : "live")
+                    if oldPhase == .loading {
+                        if accountSyncController.state == .failed {
+                            accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: uid)
+                        } else if accountSyncController.state == .idle {
+                            accountSyncController.carryInIfNeeded(payload: payload, isSignedIn: true, userId: uid)
+                        }
+                    } else {
+                        accountSyncController.saveFinishedDaily(payload: payload, isSignedIn: true, userId: uid)
+                    }
+                }
             case .failed, .betCheckGate, .playingCard, .revealedCard:
                 break
             }
@@ -291,12 +313,19 @@ struct DailyGameView12619: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 vm.flushPendingBackTomorrowIfNeeded(isSignedIn: isSignedIn)
+                if isSignedIn {
+                    accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+                }
             }
         }
         .onChange(of: isSignedIn) { _, signedIn in
-            if signedIn {
-                vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
-            }
+            guard signedIn else { return }
+            vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
+            guard vm.phase == .finished, !vm.isPracticeReplay, let pack = vm.pack else { return }
+            let uid = resolvedAccountUserId
+            accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
+            let payload = buildFinishedSyncPayload(pack: pack, source: "device")
+            accountSyncController.carryInIfNeeded(payload: payload, isSignedIn: true, userId: uid)
         }
         .task(id: "\(vm.phase == .finished)-\(isSignedIn)-\(vm.backTomorrowSyncState == .failed)") {
             guard vm.phase == .finished,
@@ -305,6 +334,14 @@ struct DailyGameView12619: View {
                 return
             }
             await monitorBackTomorrowReconnect()
+        }
+        .task(id: "\(vm.phase == .finished)-\(isSignedIn)-\(accountSyncController.state == .failed)") {
+            guard vm.phase == .finished,
+                  isSignedIn,
+                  accountSyncController.state == .failed else {
+                return
+            }
+            await monitorAccountSyncReconnect15290()
         }
         .sheet(
             item: $boardNamePromptPurpose,
@@ -1579,7 +1616,19 @@ struct DailyGameView12619: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
                 }
-                if postResultBoardContextLine == nil {
+                if isSignedIn && accountSyncController.state == .failed {
+                    Button {
+                        accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+                    } label: {
+                        Text(DailyGameCopy12619.cardRatingNotSaved)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dailyGame15290.result.notSavedRetry")
+                } else if postResultBoardContextLine == nil,
+                          !(isSignedIn && accountSyncController.state == .saved) {
                     Text(DailyGameCopy12619.keptOnPhoneNote)
                         .font(.caption)
                         .foregroundStyle(DS.textSecondaryReadable)
@@ -2197,6 +2246,51 @@ struct DailyGameView12619: View {
 
     // MARK: - Post-Result Cards (`627: A` & `633`)
 
+    private var resolvedAccountUserId: String? {
+        guard isSignedIn else { return nil }
+        let trimmed = accountUserId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty == false) ? trimmed : "signed-in"
+    }
+
+    private func buildFinishedSyncPayload(pack: DailyGamePack12619, source: String) -> DailyGameSyncSavePayload15290 {
+        DailyGameAccountSyncBuilder15290.buildDailyPayload(
+            pack: pack,
+            dayPT: vm.edition?.day ?? pack.id,
+            answers: vm.answers,
+            stepTimes: vm.stepTimes,
+            boardEntryId: currentPlayerPublicBoardEntryId,
+            groupCode: activeGroupBoardCode,
+            source: source
+        )
+    }
+
+    @MainActor
+    private func monitorAccountSyncReconnect15290() async {
+        let monitor = NWPathMonitor()
+        let queue = DispatchQueue(label: "com.bainluck.daily-sync-reconnect")
+        var sawOffline = false
+        let stream = AsyncStream<NWPath.Status> { continuation in
+            monitor.pathUpdateHandler = { path in
+                continuation.yield(path.status)
+            }
+            continuation.onTermination = { _ in
+                monitor.cancel()
+            }
+            monitor.start(queue: queue)
+        }
+        for await status in stream {
+            if Task.isCancelled { break }
+            if status != .satisfied {
+                sawOffline = true
+            } else if sawOffline {
+                accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+                break
+            }
+        }
+        monitor.cancel()
+    }
+
+    @ViewBuilder
     private var backTomorrowCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(DailyGameCopy12619.backTomorrowPrompt)
@@ -3185,6 +3279,7 @@ struct DailyGameView12619: View {
 /// and mounted only when `ReleaseSurfaces.dailyGameEnabled` is true.
 struct DailyGameTabHost12619: View {
     @StateObject private var vm = DailyGameViewModel12619()
+    @StateObject private var accountSyncController = DailyGameAccountSyncController15290()
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @Environment(\.scenePhase) private var scenePhase
@@ -3241,6 +3336,11 @@ struct DailyGameTabHost12619: View {
                 Task { await reloadIfPacificDayChanged() }
             }
         }
+        .onChange(of: authManager.isAuthenticated) { _, signedIn in
+            if signedIn {
+                syncFinishedDailyAccountState15290(source: "device")
+            }
+        }
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }
         }
@@ -3250,6 +3350,7 @@ struct DailyGameTabHost12619: View {
         DailyGameView12619(
             vm: vm,
             isSignedIn: authManager.isAuthenticated,
+            accountUserId: authManager.user.map { String($0.id) },
             playerName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName),
             groupCode: groupCode,
             isSigningIn: authManager.isSigningIn,
@@ -3267,7 +3368,8 @@ struct DailyGameTabHost12619: View {
                     dailyReminderEnabled: granted
                 )
                 return granted
-            }
+            },
+            accountSyncController: accountSyncController
         )
     }
 
@@ -3275,7 +3377,32 @@ struct DailyGameTabHost12619: View {
     private func reloadIfPacificDayChanged() async {
         await vm.reloadIfPacificDayChanged()
         vm.flushPendingBackTomorrowIfNeeded(isSignedIn: authManager.isAuthenticated)
+        syncFinishedDailyAccountState15290(source: "device")
         await syncBadgeState(playedToday: vm.isPlayedToday)
+    }
+
+    @MainActor
+    private func syncFinishedDailyAccountState15290(source: String) {
+        guard authManager.isAuthenticated,
+              vm.phase == .finished,
+              !vm.isPracticeReplay,
+              let pack = vm.pack,
+              let userId = authManager.user.map({ String($0.id) }) else {
+            return
+        }
+        accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: userId)
+        if accountSyncController.state == .failed {
+            accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: userId)
+        } else if accountSyncController.state == .idle {
+            let payload = DailyGameAccountSyncBuilder15290.buildDailyPayload(
+                pack: pack,
+                dayPT: vm.edition?.day ?? pack.id,
+                answers: vm.answers,
+                stepTimes: vm.stepTimes,
+                source: source
+            )
+            accountSyncController.carryInIfNeeded(payload: payload, isSignedIn: true, userId: userId)
+        }
     }
 
     @MainActor

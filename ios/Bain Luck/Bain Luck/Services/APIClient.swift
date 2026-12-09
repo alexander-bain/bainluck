@@ -2176,6 +2176,20 @@ actor APIClient {
         )
     }
 
+    /// Saves a finished Daily game for the signed-in player (`POST /api/guess/me/games`, `#15290`).
+    func saveGuessDailyGame15290(
+        _ payload: DailyGameSyncSavePayload15290
+    ) async throws -> DailyGameSyncSaveResponse15290 {
+        try await postEncodable("/api/guess/me/games", body: payload)
+    }
+
+    /// Carries in finished on-device Daily games on sign-in (`POST /api/guess/me/games/carry-in`, `#15290`).
+    func carryInGuessDailyGames15290(
+        _ games: [DailyGameSyncSavePayload15290]
+    ) async throws -> DailyGameSyncCarryInResponse15290 {
+        try await postEncodable("/api/guess/me/games/carry-in", body: DailyGameCarryInRequest15290(games: games))
+    }
+
     /// Fetches one Pacific day's paged public standings (`GET /api/guess/board`).
     func fetchDailyGamePublicBoard12619(
         day: String? = nil,
