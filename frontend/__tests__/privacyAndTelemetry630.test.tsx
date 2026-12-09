@@ -79,6 +79,8 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
       "It cannot be turned back into your address, and it is gone within 26 hours.",
     );
     expect(plain).not.toContain("None of these receive anything about you.");
+    expect(plain).not.toContain("Advertising identifiers");
+    expect(plain).not.toContain("We do not follow you into other apps or sites.");
     expect(markup).not.toContain("text-text-muted");
 
     /* eslint-disable @typescript-eslint/no-var-requires */
