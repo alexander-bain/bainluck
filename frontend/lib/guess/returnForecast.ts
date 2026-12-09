@@ -495,39 +495,137 @@ export async function fetchReturnForecast(fallbackDay: string): Promise<ReturnFo
   }
 }
 
+const PENDING_RETURN_FORECAST_PREFIX = "bainluck_guess_pending_return_forecast_v1:";
+
+export interface PendingReturnForecastSelection {
+  dayPt: string;
+  self_forecast?: ReturnSelfForecast;
+  ask_accepted?: ReturnAskKind;
+}
+
+function pendingReturnForecastKey(dayPt: string): string {
+  return `${PENDING_RETURN_FORECAST_PREFIX}${dayPt}`;
+}
+
+export function loadPendingReturnForecastSelection(dayPt: string): PendingReturnForecastSelection | null {
+  if (typeof window === "undefined" || !window.localStorage || !dayPt) return null;
+  try {
+    const raw = window.localStorage.getItem(pendingReturnForecastKey(dayPt));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingReturnForecastSelection>;
+    if (!parsed || parsed.dayPt !== dayPt) return null;
+    return {
+      dayPt,
+      ...(parsed.self_forecast ? { self_forecast: parsed.self_forecast } : {}),
+      ...(parsed.ask_accepted ? { ask_accepted: parsed.ask_accepted } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePendingReturnForecastSelection(
+  dayPt: string,
+  input: { self_forecast?: ReturnSelfForecast; ask_accepted?: ReturnAskKind },
+): PendingReturnForecastSelection | null {
+  if (typeof window === "undefined" || !window.localStorage || !dayPt) return null;
+  const prev = loadPendingReturnForecastSelection(dayPt);
+  const next: PendingReturnForecastSelection = {
+    dayPt,
+    ...(prev?.self_forecast ? { self_forecast: prev.self_forecast } : {}),
+    ...(prev?.ask_accepted ? { ask_accepted: prev.ask_accepted } : {}),
+    ...(input.self_forecast ? { self_forecast: input.self_forecast } : {}),
+    ...(input.ask_accepted ? { ask_accepted: input.ask_accepted } : {}),
+  };
+  try {
+    window.localStorage.setItem(pendingReturnForecastKey(dayPt), JSON.stringify(next));
+  } catch {
+    // Ignore storage failures cleanly.
+  }
+  return next;
+}
+
+function clearPendingReturnForecastSelection(dayPt: string): void {
+  if (typeof window === "undefined" || !window.localStorage || !dayPt) return;
+  try {
+    window.localStorage.removeItem(pendingReturnForecastKey(dayPt));
+  } catch {
+    // Ignore storage failures cleanly.
+  }
+}
+
+async function resolveAccountToken(getToken?: () => Promise<string | null>): Promise<string | null> {
+  if (getToken) {
+    try {
+      const explicit = await getToken();
+      if (explicit) return explicit;
+    } catch {
+      // Fall through to Firebase helper below.
+    }
+  }
+  try {
+    const { getIdTokenAfterAuthReady } = await import("@/lib/firebase");
+    return await getIdTokenAfterAuthReady();
+  } catch {
+    return null;
+  }
+}
+
+async function isSignedInReturnForecast(explicitAuth?: boolean): Promise<boolean> {
+  if (explicitAuth === true) return true;
+  if (explicitAuth === false) return false;
+  try {
+    const { hasStoredAccountSession } = await import("@/lib/adminAccountSession");
+    const { BACKEND_AUTH_KEY } = await import("@/lib/firebase");
+    const { SIGNED_IN_MARKER } = await import("@/hooks/useAuth");
+    return hasStoredAccountSession(SIGNED_IN_MARKER, BACKEND_AUTH_KEY);
+  } catch {
+    return false;
+  }
+}
+
 export async function recordReturnForecastSelection(
   dayPt: string,
   input: { self_forecast?: ReturnSelfForecast; ask_accepted?: ReturnAskKind },
-): Promise<void> {
-  if (typeof window === "undefined") return;
-  let handledByAccount = false;
-  try {
-    const { hasStoredAccountSession } = await import("@/lib/adminAccountSession");
-    const { BACKEND_AUTH_KEY, getIdTokenAfterAuthReady } = await import("@/lib/firebase");
-    const { SIGNED_IN_MARKER } = await import("@/hooks/useAuth");
-    if (hasStoredAccountSession(SIGNED_IN_MARKER, BACKEND_AUTH_KEY)) {
-      const token = await getIdTokenAfterAuthReady();
-      if (token) {
-        handledByAccount = true;
-        await fetch(`${API_URL}/api/guess/return-forecast/activity`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            day_pt: dayPt,
-            stage: "signal_update",
-            ...(input.self_forecast ? { self_forecast: input.self_forecast } : {}),
-            ...(input.ask_accepted ? { ask_accepted: input.ask_accepted } : {}),
-          }),
-        });
-      }
+  options?: { isAuthenticated?: boolean; getToken?: () => Promise<string | null> },
+): Promise<{ ok: boolean; mode: "account" | "guest" }> {
+  if (typeof window === "undefined") return { ok: false, mode: "guest" };
+  const signedIn = await isSignedInReturnForecast(options?.isAuthenticated);
+  if (signedIn) {
+    const pending = savePendingReturnForecastSelection(dayPt, input) ?? { dayPt, ...input };
+    const token = await resolveAccountToken(options?.getToken);
+    if (!token) {
+      return { ok: false, mode: "account" };
     }
-  } catch {
-    // Fall through to signed-out identifier-free funnel count if no account session exists.
+    try {
+      const resp = await fetch(`${API_URL}/api/guess/return-forecast/activity`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          day_pt: dayPt,
+          stage: "signal_update",
+          ...(pending.self_forecast ? { self_forecast: pending.self_forecast } : {}),
+          ...(pending.ask_accepted ? { ask_accepted: pending.ask_accepted } : {}),
+        }),
+      });
+      if (!resp.ok) {
+        return { ok: false, mode: "account" };
+      }
+      const data = (await resp.json().catch(() => null)) as { recorded?: unknown } | null;
+      if (data?.recorded !== true) {
+        return { ok: false, mode: "account" };
+      }
+      clearPendingReturnForecastSelection(dayPt);
+      return { ok: true, mode: "account" };
+    } catch {
+      return { ok: false, mode: "account" };
+    }
   }
-  if (!handledByAccount) {
+
+  try {
     if (input.self_forecast) {
       await sendAnonymousGuessReturnFunnelStep(`back_${input.self_forecast}`);
     }
@@ -540,7 +638,28 @@ export async function recordReturnForecastSelection(
       };
       await sendAnonymousGuessReturnFunnelStep(factMap[input.ask_accepted]);
     }
+  } catch {
+    // Identifier-free telemetry fails open.
   }
+  return { ok: true, mode: "guest" };
+}
+
+export async function flushPendingReturnForecastSelection(
+  dayPt: string,
+  options?: { isAuthenticated?: boolean; getToken?: () => Promise<string | null> },
+): Promise<{ ok: boolean; pending: boolean }> {
+  const existing = loadPendingReturnForecastSelection(dayPt);
+  if (!existing) return { ok: true, pending: false };
+  const res = await recordReturnForecastSelection(
+    dayPt,
+    {
+      ...(existing.self_forecast ? { self_forecast: existing.self_forecast } : {}),
+      ...(existing.ask_accepted ? { ask_accepted: existing.ask_accepted } : {}),
+    },
+    options,
+  );
+  if (res.mode === "guest") return { ok: true, pending: false };
+  return { ok: res.ok, pending: !res.ok };
 }
 
 export async function recordReturnForecastPlayActivity(
