@@ -132,7 +132,12 @@ final class DailyGameBoardAutoSenderCall211 {
                 }
                 let finalNickname = DailyGameChallengeLink639A.cleanNickname(matched?.nickname)
                     ?? candidateNickname
-                store.recordSubmitted(groupCode: code, dayPT: trimmedDay, nickname: finalNickname)
+                store.recordSubmitted(
+                    groupCode: code,
+                    dayPT: trimmedDay,
+                    nickname: finalNickname,
+                    entryId: matched?.entryId
+                )
                 if !usingGeneratedDefault {
                     store.saveBoardName(finalNickname)
                 }

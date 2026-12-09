@@ -1500,11 +1500,16 @@ struct DailyGameView12619: View {
                 localGuesses.append(guess)
             }
         }
+        let selfGroupEntryId = currentPlayerGroupEntryId()
         var players: [DailyGameRoastPlayer14803] = []
         if case .loaded(let board) = groupBoardVM.state, !board.entries.isEmpty {
             for entry in board.entries where !entry.answers.isEmpty {
                 let entryClean = DailyGameChallengeLink639A.cleanNickname(entry.nickname) ?? "You"
-                if entryClean.caseInsensitiveCompare(localClean) != .orderedSame {
+                if let selfGroupEntryId {
+                    if entry.entryId != selfGroupEntryId {
+                        players.append(DailyGameRoastPlayer14803(name: entryClean, guesses: entry.answers))
+                    }
+                } else if entryClean.caseInsensitiveCompare(localClean) != .orderedSame {
                     players.append(DailyGameRoastPlayer14803(name: entryClean, guesses: entry.answers))
                 }
             }
@@ -1704,6 +1709,7 @@ struct DailyGameView12619: View {
                     vm: groupBoardVM,
                     groupCode: activeGroupCode,
                     day: effectiveGroupDay,
+                    currentPlayerEntryId: currentPlayerGroupEntryId(for: activeGroupCode, dayPT: effectiveGroupDay),
                     currentPlayerNickname: activeBoardDisplayNickname(for: activeGroupCode),
                     senderNickname: groupStore.senderNickname(forGroupCode: activeGroupCode),
                     addScoreTitle: boardAddScoreTitle(for: activeGroupCode),
@@ -2013,13 +2019,34 @@ struct DailyGameView12619: View {
             ?? groupStore.boardName
     }
 
-    private var currentPlayerPublicBoardEntryId: Int? {
-        guard case .loaded(let board) = groupBoardVM.state else { return nil }
+    private func currentPlayerGroupEntryId(for groupCode: String? = nil, dayPT: String? = nil) -> Int? {
+        let code = groupCode ?? activeGroupBoardCode
+        let targetDay = dayPT ?? currentBoardDayPT ?? effectiveGroupDay
+        if let code, let targetDay,
+           let storedId = groupStore.submittedEntryId(groupCode: code, dayPT: targetDay) {
+            return storedId
+        }
+        guard case .loaded(let board) = groupBoardVM.state,
+              code == nil || board.groupCode == code else {
+            return nil
+        }
         let boardNickname = activeBoardDisplayNickname(for: board.groupCode)
         return DailyGamePublicBoardLogic12619.currentPlayerEntryId(
             from: board,
             playerNickname: boardNickname
         )
+    }
+
+    private var currentPlayerPublicBoardEntryId: Int? {
+        if let stored = currentPlayerGroupEntryId() {
+            return stored
+        }
+        if case .loaded(let pubBoard) = publicBoardVM.state,
+           let meEntryId = pubBoard.me?.entryId,
+           meEntryId > 0 {
+            return meEntryId
+        }
+        return nil
     }
 
     @ViewBuilder
@@ -2185,6 +2212,7 @@ struct DailyGameView12619: View {
         let hasSubmitted = groupStore.hasSubmitted(groupCode: board.groupCode, dayPT: board.day)
         return DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
             entries: board.entries,
+            currentPlayerEntryId: currentPlayerGroupEntryId(for: board.groupCode, dayPT: board.day),
             playerNickname: boardNickname,
             hasSubmittedOnThisDevice: hasSubmitted
         )
@@ -2227,6 +2255,7 @@ struct DailyGameView12619: View {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let rows = DailyGameGroupBoardLogic12619.annotatedRows(
                 from: board.entries,
+                currentPlayerEntryId: currentPlayerGroupEntryId(for: activeGroupCode, dayPT: targetDay),
                 currentPlayerNickname: activeBoardDisplayNickname(for: activeGroupCode),
                 senderNickname: sender
             )
