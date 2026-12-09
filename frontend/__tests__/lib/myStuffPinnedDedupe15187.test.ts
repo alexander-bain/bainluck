@@ -47,9 +47,9 @@ describe("dedupePinnedFuturesByParentBoard (#15187)", () => {
     expect(out.map((item) => item.id)).toEqual([900201, 900202]);
   });
 
-  it("collapses a member with no parent_ladder when its group_id matches a pinned board", () => {
+  it("keeps a member with no parent_ladder even when its group_id matches a pinned board", () => {
     const out = dedupePinnedFuturesByParentBoard([memberGroupOnly, board]);
-    expect(out.map((item) => item.id)).toEqual([900101]);
+    expect(out.map((item) => item.id)).toEqual([900203, 900101]);
   });
 
   it("keeps a member with no parent_ladder when its group_id matches nothing pinned", () => {
