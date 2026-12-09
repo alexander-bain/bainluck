@@ -140,11 +140,12 @@ async def run_write_guess_daily_cards(
 
     try:
         # Point 5: read candidates & played claims, close DB session, THEN call model.
+        reserved_stories = None
         max_attempts = max(1, int(candidate_load_max_attempts))
         for attempt in range(1, max_attempts + 1):
             try:
                 async with get_task_session() as db:
-                    from app.services.oddly_fun_game_reservation import read_game_day_reservation
+                    from app.services.oddly_fun_reservation_reader import read_game_day_reservation
 
                     played_fps = await collect_all_played_fingerprints(db, day)
                     candidates, market_details = await load_candidate_markets_for_writer(

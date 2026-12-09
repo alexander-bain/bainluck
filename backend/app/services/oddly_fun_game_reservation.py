@@ -14,19 +14,20 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import GuessDailyEdition
 from app.services.durable_snapshots import (
     STATUS_CAS_MISS,
     publish_cas_snapshot_in_txn,
-    read_snapshot,
+)
+from app.services.oddly_fun_reservation_reader import (
+    read_game_day_reservation,
+    read_game_day_reservation_with_generation,
+    reservation_identity,
 )
 from app.utils.durable_state import DurableEnvelope
 from app.utils.oddly_fun_spoiler_guard import (
-    GAME_DAY_RESERVATION_IDENTITY_PREFIX,
-    GAME_DAY_RESERVATION_MAX_AGE_S,
     GAME_DAY_RESERVATION_SCHEMA_VERSION,
     GameDayClueSet,
     PublicStoryReservation,
@@ -38,54 +39,13 @@ from app.utils.oddly_fun_spoiler_guard import (
 
 logger = logging.getLogger(__name__)
 
-
-def reservation_identity(target_day: date | str) -> str:
-    """Canonical `durable_state_snapshots.identity` for one game day's mail reservation."""
-    day_str = target_day.isoformat() if isinstance(target_day, date) else str(target_day).strip()
-    return f"{GAME_DAY_RESERVATION_IDENTITY_PREFIX}{day_str}"
-
-
-async def read_game_day_reservation_with_generation(
-    db: AsyncSession,
-    target_day: date | str,
-    *,
-    now: datetime | None = None,
-) -> tuple[PublicStoryReservation | None, int | None]:
-    """Read a game day's reserved public stories plus current snapshot generation."""
-    identity = reservation_identity(target_day)
-    try:
-        read = await read_snapshot(
-            db,
-            identity,
-            expected_version=GAME_DAY_RESERVATION_SCHEMA_VERSION,
-            max_age_s=GAME_DAY_RESERVATION_MAX_AGE_S,
-            now=now,
-        )
-    except (OperationalError, ProgrammingError):
-        rollback_fn = getattr(db, "rollback", None)
-        if callable(rollback_fn):
-            await rollback_fn()
-        return None, None
-    if read.missing or not read.ok or read.envelope is None:
-        return None, None
-    payload = read.envelope.payload
-    if not isinstance(payload, Mapping):
-        return None, None
-    parsed = PublicStoryReservation.from_dict(payload)
-    if parsed is None:
-        return None, None
-    return parsed, read.envelope.generation
-
-
-async def read_game_day_reservation(
-    db: AsyncSession,
-    target_day: date | str,
-    *,
-    now: datetime | None = None,
-) -> PublicStoryReservation | None:
-    """Read a game day's reserved public stories, or `None` when absent/unreadable."""
-    reservation, _ = await read_game_day_reservation_with_generation(db, target_day, now=now)
-    return reservation
+__all__ = [
+    "load_two_day_clues_for_mail",
+    "read_game_day_reservation",
+    "read_game_day_reservation_with_generation",
+    "reservation_identity",
+    "reserve_public_stories_for_mail",
+]
 
 
 async def load_two_day_clues_for_mail(

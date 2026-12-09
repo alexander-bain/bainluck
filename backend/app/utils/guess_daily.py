@@ -2411,7 +2411,7 @@ async def stage_written_daily_draft(
     enforce_reservation: bool = True,
 ) -> GuessDailyEdition:
     """Stage tomorrow's evening-written /guess draft in `GuessDailyEdition` (470: A/574: A)."""
-    from app.services.oddly_fun_game_reservation import read_game_day_reservation
+    from app.services.oddly_fun_reservation_reader import read_game_day_reservation
     from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
 
     now = written_at or datetime.now(timezone.utc)
@@ -2539,7 +2539,7 @@ async def get_or_freeze_daily_edition(
     await _acquire_advisory_lock(
         db, _EDITION_LOCK_NS, int(day.strftime("%Y%m%d"))
     )
-    from app.services.oddly_fun_game_reservation import read_game_day_reservation
+    from app.services.oddly_fun_reservation_reader import read_game_day_reservation
 
     reserved_stories = await read_game_day_reservation(db, day, now=now)
     existing = await db.scalar(

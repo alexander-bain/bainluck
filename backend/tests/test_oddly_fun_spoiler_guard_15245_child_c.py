@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from app.services import oddly_fun_game_reservation as res_svc
+from app.services import oddly_fun_reservation_reader as res_reader
 from app.utils import guess_daily as gd
 from app.utils.guess_daily_writer import validate_written_card
 from app.utils.oddly_fun_spoiler_guard import (
@@ -547,6 +548,7 @@ class TestConcurrentLockReservationAndPackEnforcement:
                 return self.rows[-1] if self.rows else None
 
         monkeypatch.setattr(res_svc, "read_game_day_reservation_with_generation", fake_read_res)
+        monkeypatch.setattr(res_reader, "read_game_day_reservation_with_generation", fake_read_res)
         monkeypatch.setattr(res_svc, "publish_cas_snapshot_in_txn", fake_pub_cas)
         monkeypatch.setattr(res_svc, "load_two_day_clues_for_mail", fake_load_clues)
 
@@ -630,3 +632,33 @@ class TestConcurrentLockReservationAndPackEnforcement:
         )
         assert res_disjoint["status"] == "reserved"
         assert shared_state["snapshot"] is not None
+
+    @pytest.mark.asyncio
+    async def test_read_game_day_reservation_rolls_back_savepoint_only_when_table_missing(self, monkeypatch):
+        from contextlib import asynccontextmanager
+        from app.utils.durable_state import failed_read
+
+        events: list[str] = []
+
+        class FakeOuterDB:
+            @asynccontextmanager
+            async def begin_nested(self):
+                events.append("sp_begin")
+                try:
+                    yield
+                except BaseException:
+                    events.append("sp_rollback")
+                    raise
+                else:
+                    events.append("sp_commit")
+
+            async def rollback(self):
+                events.append("outer_rollback")
+
+        async def fake_unavailable_snapshot(db, identity, *, expected_version=None, max_age_s=0, now=None):
+            return failed_read("durable", RuntimeError("relation durable_state_snapshots does not exist"))
+
+        monkeypatch.setattr(res_reader, "read_snapshot", fake_unavailable_snapshot)
+        res = await res_reader.read_game_day_reservation(FakeOuterDB(), TOMORROW_DAY, now=NOW_UTC)
+        assert res is None
+        assert events == ["sp_begin", "sp_rollback"]
