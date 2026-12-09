@@ -215,6 +215,12 @@ export default function PrivacyPage() {
             you give are kept with your account. Only the owner of Bain Luck
             sees them by person.
           </li>
+          <li>
+            <strong className="font-semibold text-text-primary">
+              The daily email, if you ask for it,
+            </strong>{" "}
+            and what you open and tap in it.
+          </li>
         </ul>
       </section>
 

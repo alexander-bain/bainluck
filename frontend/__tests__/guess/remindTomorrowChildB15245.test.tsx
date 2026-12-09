@@ -50,6 +50,7 @@ jest.mock("@/components/AuthProvider", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
+import PrivacyPage from "@/app/privacy/page";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 
@@ -487,5 +488,26 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
 
     expect(container!.querySelector('[data-testid="checklist-reminder-confirmed"]')).toBeNull();
     expect(container!.querySelector('[data-testid="checklist-remind-on"]')).not.toBeNull();
+  });
+
+  it("Ruling 738: B — adds exact daily-email row in /privacy 'If you sign in' list alongside the first ask", async () => {
+    await act(async () => {
+      root!.render(<PrivacyPage />);
+    });
+    const signInHeading = Array.from(container!.querySelectorAll("h2")).find(
+      (el) => el.textContent === "If you sign in",
+    );
+    expect(signInHeading).toBeDefined();
+    const listItems = Array.from(signInHeading!.parentElement!.querySelectorAll("ul > li"));
+    const matchingRow = listItems.find((li) =>
+      li.textContent?.includes("The daily email, if you ask for it,"),
+    );
+    expect(matchingRow).toBeDefined();
+    expect(matchingRow!.querySelector("strong")?.textContent).toBe(
+      "The daily email, if you ask for it,",
+    );
+    expect(matchingRow!.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "The daily email, if you ask for it, and what you open and tap in it.",
+    );
   });
 });
