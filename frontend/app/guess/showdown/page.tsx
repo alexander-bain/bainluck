@@ -52,7 +52,20 @@ import {
 } from "@/lib/guess/showdown";
 
 import CardRatingBar from "../CardRatingBar";
+import { LineChart, type ChartSeries } from "../GameCharts";
 import SignInGate from "../SignInGate";
+
+const LINES = [
+  "text-emerald-600",
+  "text-violet-600",
+  "text-amber-500",
+  "text-sky-600",
+  "text-rose-500",
+  "text-teal-600",
+  "text-fuchsia-600",
+  "text-orange-500",
+];
+const HOUSE_LINE = "text-text-muted";
 
 const PRIMARY =
   "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95";
@@ -263,6 +276,21 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const said = useMemo(() => seats.map((seat, i) => (seat.isLuck ? luckGuess : guesses[i])), [guesses, luckGuess, seats]);
   const won = phase === "final" ? winners(seats) : [];
   const wonAverage = phase === "final" ? standingsByAverage(seats)[0]?.average ?? null : null;
+  const chanceSeries = useMemo<ChartSeries[]>(() => {
+    if (phase !== "final" || seats.length === 0) return [];
+    const perCard = history.slice(1);
+    if (perCard.length === 0) return [];
+    const ordered = standingsByAverage(seats);
+    return ordered.map((row) => {
+      const seat = seats[row.seat];
+      return {
+        name: seat.name,
+        values: perCard.map((snap) => snap[row.seat] ?? 0),
+        color: seat.isLuck ? HOUSE_LINE : LINES[row.seat % LINES.length],
+        dashed: seat.isLuck,
+      };
+    });
+  }, [history, phase, seats]);
 
   return (
     <>
@@ -448,6 +476,24 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
               </button>
             </div>
             <Board title="Final standings" seats={seats} chances={chances} before={null} said={null} cardsRemain={false} />
+            {chanceSeries.length > 0 && (
+              <div data-testid="showdown-end-chart">
+                <LineChart
+                  title="Chance of winning, card by card"
+                  note="Our estimate after each card, from the cards played so far."
+                  series={chanceSeries}
+                  yMax={100}
+                  yLabel={(v) => `${Math.round(v)}%`}
+                  roundAt={0}
+                  xTicks={
+                    chanceSeries[0].values.length >= 10
+                      ? [0, 4, chanceSeries[0].values.length - 1]
+                      : undefined
+                  }
+                  xLabel={(i) => `card ${i + 1}`}
+                />
+              </div>
+            )}
           </>
         )}
 
