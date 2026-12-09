@@ -636,31 +636,12 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Button(action: onAppleSignIn) {
-                HStack(spacing: 8) {
-                    Image(systemName: "apple.logo")
-                        .font(.subheadline.weight(.semibold))
-                    Text(PlayDoorCopy14973.appleSignInButton)
-                        .font(.subheadline.weight(.semibold))
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .foregroundStyle(Color.white)
-                .background(
-                    Color.black,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
+            SystemAppleSignInButton14822(
+                minHeight: 50,
+                accessibilityIdentifier: "playDoor14973.appleSignIn",
+                action: onAppleSignIn
+            )
             .disabled(isSigningIn)
-            .accessibilityIdentifier("playDoor14973.appleSignIn")
 
             Button(action: onGoogleSignIn) {
                 HStack(spacing: 8) {
