@@ -35,13 +35,17 @@ nonisolated enum FuturesRungDisplay {
         marketResolved: Bool = false
     ) -> OutcomeVerdict? {
         // CAL-P056: a retracted grade withholds any result.
-        if resolutionSource == OutcomeVerdict.retractedResolutionSource {
+        let trimmedSource = resolutionSource?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedSource == OutcomeVerdict.retractedResolutionSource {
             return nil
         }
         if isWinner == true {
             return .won
         }
-        if isWinner == false && marketResolved {
+        // Only treat `isWinner == false` on a resolved market as `.lost` when backed by
+        // a real non-nil, non-empty, non-retracted `resolutionSource`.
+        if isWinner == false && marketResolved,
+           let trimmedSource, !trimmedSource.isEmpty {
             return .lost
         }
         return nil
