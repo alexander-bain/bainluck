@@ -64,6 +64,11 @@ jest.mock("@/components/AuthProvider", () => ({
   useOptionalAuthContext: () => mockAuth,
 }));
 
+import {
+  enqueueFailedCardRating,
+  flushPendingCardRatings,
+  MAX_RATING_RETRY_ATTEMPTS,
+} from "@/lib/guess/ratingRetry";
 import ChanceGame from "@/app/guess/ChanceGame";
 import { SHOW_WEBSITE_GET_APP_ROW } from "@/app/guess/BackTomorrowChecklist";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
@@ -253,6 +258,50 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     });
     await flushUi();
   }
+
+  it("keeps the actual link available when first-game sharing fails", async () => {
+    const button = (id: string) => container!.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+    const share = jest
+      .fn()
+      .mockRejectedValueOnce(new DOMException("Cancelled", "AbortError"))
+      .mockRejectedValue(new DOMException("Unavailable", "NotAllowedError"));
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    mockPublicBoard(1);
+    await finishGameToResults();
+    const panel = container!.querySelector('[data-testid="share-panel"]')!;
+    await act(async () => button("share-panel-share").click());
+    expect(panel.querySelector("input")).toBeNull();
+    await act(async () => button("share-panel-share").click());
+    expect(panel.querySelector<HTMLInputElement>("input")?.value).toBe(share.mock.calls[1][0].url);
+    await act(async () => button("return-self-yes").click());
+    await act(async () => button("checklist-btn-challenge").click());
+    const row = container!.querySelector('[data-testid="checklist-row-challenge"]')!;
+    expect(row.querySelector<HTMLInputElement>("input")?.value).toBe(share.mock.calls[2][0].url);
+    expect(row.getAttribute("data-done")).toBe("no");
+    expect(recordedSteps).not.toContain("G:invite_sent");
+    Object.defineProperty(navigator, "share", { configurable: true, value: undefined });
+    mockClipboardWriteText.mockRejectedValueOnce(new Error("Denied"));
+    await act(async () => button("checklist-btn-challenge").click());
+    expect(row.querySelector<HTMLInputElement>("input")?.value).toBe(mockClipboardWriteText.mock.calls[0][0]);
+  });
+
+  it("gives the finisher a receipt when feedback cannot be delivered", async () => {
+    mockPublicBoard(1);
+    const normalFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (...args: Parameters<typeof fetch>) => {
+      if (String(args[0]).includes("/api/guess/rate")) throw new Error("offline");
+      return normalFetch(...args);
+    });
+    enqueueFailedCardRating({ day: SAMPLE_PACK.id, cardId: SAMPLE_PACK.cards[0].id, target: "card", vote: "up" });
+    await finishGameToResults();
+    expect(container!.querySelector('[data-testid="rating-delivery"]')?.textContent).toContain("waiting to send");
+    for (let i = 0; i < MAX_RATING_RETRY_ATTEMPTS; i++) {
+      await act(async () => {
+        await flushPendingCardRatings(SAMPLE_PACK.id);
+      });
+    }
+    expect(container!.querySelector('[data-testid="rating-delivery"]')?.textContent).toContain("didn’t reach us");
+  });
 
   it("opens 2-row checklist on Yes only, hides Get the app while flag is off, checks off and persists across reload", async () => {
     expect(SHOW_WEBSITE_GET_APP_ROW).toBe(false);
