@@ -759,9 +759,8 @@ async def test_the_four_preference_states_are_distinct_at_the_route(seed, pg):
         tag: {_matchup(e): e for e in _mlb_events(await _feed(pg, seed.users[tag], mode="sports"))}
         for tag in ("nah", "unset", "wild", "love", "blank")
     }
-    for tag in ("nah", "unset", "love", "blank"):
+    for tag in ("nah", "unset", "wild", "love", "blank"):
         assert sorted(pages[tag]) == MLB_SLATE, f"{tag}: {sorted(pages[tag])}"
-    assert sorted(pages["wild"]) == LIVE_SLATE  # the bar, see the next test
     for name in LIVE_SLATE:
         # Nah and missing rank down; "if it's wild" ranks down less; love ranks
         # up (capped at the display ceiling); a never-onboarded reader is the
