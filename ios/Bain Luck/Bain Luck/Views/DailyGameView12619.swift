@@ -2321,27 +2321,19 @@ struct DailyGameView12619: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("dailyGame12619.backTomorrow.notSavedRetry")
-                    } else if vm.backTomorrowSyncState == .saving {
-                        Text("Saving")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("dailyGame12619.backTomorrow.saving")
+                    } else if chosen == .yes {
+                        backTomorrowChecklistView
                     } else {
-                        if chosen == .yes {
-                            backTomorrowChecklistView
-                        } else {
-                            HStack(spacing: 6) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(DS.blueReadable)
-                                Text(DailyGameCopy12619.backTomorrowConfirmation(for: chosen))
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(DS.textSecondaryReadable)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .accessibilityIdentifier("dailyGame12619.backTomorrow.confirmation")
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(DS.blueReadable)
+                            Text(DailyGameCopy12619.backTomorrowConfirmation(for: chosen))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        .accessibilityIdentifier("dailyGame12619.backTomorrow.confirmation")
                     }
                 }
             }
@@ -2354,6 +2346,7 @@ struct DailyGameView12619: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(DS.border, lineWidth: 1)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame12619.backTomorrowCard")
     }
 
@@ -2501,6 +2494,7 @@ struct DailyGameView12619: View {
             )
             .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.challenge")
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame12619.backTomorrow.checklist")
     }
 

@@ -361,114 +361,216 @@ final class DailyGameBackTomorrowPendingE2_15268Tests: XCTestCase {
     }
     #endif
 
-    func testBackTomorrowFailedStateRendersCall248NotSavedCopyAt390ptAndAX5() throws {
+    @MainActor
+    private func accessibilityIdentifiers(in root: NSObject) -> Set<String> {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        var identifiers: Set<String> = []
+        let selector = NSSelectorFromString("accessibilityIdentifier")
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            let ident = (current as? UIAccessibilityIdentification)?.accessibilityIdentifier
+                ?? (current.responds(to: selector) ? current.value(forKey: "accessibilityIdentifier") as? String : nil)
+            if let ident, !ident.isEmpty {
+                identifiers.insert(ident)
+            }
+            for child in DailyGameAXTreeCall227.children(of: current) {
+                if visited.insert(ObjectIdentifier(child)).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return identifiers
+    }
+
+    private func captureBackTomorrowCard(
+        edition: DailyGameEdition12619,
+        choice: DailyGameBackTomorrowChoice12619,
+        syncState: DailyGameViewModel12619.BackTomorrowSyncState15268,
+        dynamicType: DynamicTypeSize = .large,
+        scrollMatchTerms: [String]
+    ) -> (strings: [String], identifiers: Set<String>, hasSavingElement: Bool, checklistVisible: Bool, confirmationVisible: Bool, ocr: String, image: UIImage) {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
+        let vm = DailyGameViewModel12619(
+            loader: { edition },
+            tracker: DailyGameReturnPing12619(defaults: defaults, sender: nil),
+            runClockLoop: false,
+            todayDayPT: "2026-12-04"
+        )
+        vm.seedForTesting(
+            edition,
+            startAtIndex: 14,
+            answers: completeAnswers,
+            phase: .finished,
+            backTomorrowChoice: choice,
+            backTomorrowSyncState: syncState
+        )
+        let groupStore = DailyGameGroupStore12619(defaults: defaults)
+        let view = NavigationStack {
+            DailyGameView12619(
+                vm: vm,
+                isSignedIn: true,
+                playerName: "Sam",
+                groupStore: groupStore
+            )
+        }
+        .environment(\.followManager295A, FollowManager295A(defaults: defaults))
+        .environment(\.colorScheme, .light)
+
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: dynamicType.isAccessibilitySize ? 1_100 : 844)
+        let host = hostForMeasurement(view, at: dynamicType)
+        host.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
+        host.view.frame = bounds
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        let fmt = UIGraphicsImageRendererFormat(for: UITraitCollection(traitsFrom: [
+            UITraitCollection(displayScale: 2.0),
+            UITraitCollection(userInterfaceStyle: UIUserInterfaceStyle.light)
+        ]))
+        fmt.opaque = true
+        func renderCurrentViewport() -> UIImage {
+            UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(window.bounds)
+                if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+                    window.layer.render(in: ctx.cgContext)
+                }
+            }
+        }
+
+        var capturedImage = renderCurrentViewport()
+        if let sv = firstScrollView(in: host.view), sv.contentSize.height > sv.bounds.height {
+            let topInset = sv.adjustedContentInset.top
+            let startY = -topInset
+            let maxOffset = max(startY, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
+            var y = startY
+            var foundImage: UIImage?
+            while true {
+                let clampedY = min(y, maxOffset)
+                sv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
+                for _ in 0..<4 {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                }
+                let frameImg = renderCurrentViewport()
+                #if canImport(Vision)
+                let ocr = visibleOCRText(in: frameImg)
+                if scrollMatchTerms.allSatisfy({ ocr.localizedCaseInsensitiveContains($0) }) {
+                    foundImage = frameImg
+                    break
+                }
+                #endif
+                if clampedY >= maxOffset - 0.5 { break }
+                y += 200
+            }
+            if let foundImage {
+                capturedImage = foundImage
+            }
+        }
+
+        let strings = DailyGameAXTreeCall227.strings(in: host)
+        let ids = accessibilityIdentifiers(in: host)
+        let hasSaving = ids.contains("dailyGame12619.backTomorrow.saving")
+        let checklistVisible = ids.contains("dailyGame12619.backTomorrow.checklistCount")
+            || strings.contains(DailyGameCopy12619.backTomorrowChecklistHeading)
+        let confirmationVisible = ids.contains("dailyGame12619.backTomorrow.confirmation")
+            || strings.contains(DailyGameCopy12619.backTomorrowConfirmation(for: choice))
+        let finalOCR: String
+        #if canImport(Vision)
+        finalOCR = visibleOCRText(in: capturedImage)
+        #else
+        finalOCR = ""
+        #endif
+        return (strings, ids, hasSaving, checklistVisible, confirmationVisible, finalOCR, capturedImage)
+    }
+
+    func testBackTomorrowSavingStateDrawsSameRowsAsSavedWithoutSavingElement() throws {
         let edition = try makeEdition()
-        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
-        tracker.savePendingBackTomorrowChoice(.yes, for: "2026-12-04")
+
+        let yesSaving = captureBackTomorrowCard(
+            edition: edition,
+            choice: .yes,
+            syncState: .saving,
+            scrollMatchTerms: ["Back tomorrow", DailyGameCopy12619.backTomorrowChecklistHeading]
+        )
+        let yesSaved = captureBackTomorrowCard(
+            edition: edition,
+            choice: .yes,
+            syncState: .saved,
+            scrollMatchTerms: ["Back tomorrow", DailyGameCopy12619.backTomorrowChecklistHeading]
+        )
+        XCTAssertTrue(yesSaving.identifiers.contains("dailyGame12619.backTomorrow.yes"), "Expected accessibility identifiers to populate in tree: \(yesSaving.identifiers)")
+        XCTAssertFalse(yesSaving.hasSavingElement, "Must not render dailyGame12619.backTomorrow.saving while saving")
+        XCTAssertTrue(yesSaving.checklistVisible, "Yes while saving must show the checklist immediately")
+        XCTAssertEqual(yesSaving.strings, yesSaved.strings, "Saving after Yes must draw the exact same rows as saved")
+        XCTAssertEqual(yesSaving.checklistVisible, yesSaved.checklistVisible)
+        #if canImport(Vision)
+        XCTAssertTrue(
+            yesSaving.ocr.localizedCaseInsensitiveContains(DailyGameCopy12619.backTomorrowChecklistHeading),
+            "Rendered checklist missing while saving after Yes: \(yesSaving.ocr)"
+        )
+        #endif
+
+        let noSaving = captureBackTomorrowCard(
+            edition: edition,
+            choice: .no,
+            syncState: .saving,
+            scrollMatchTerms: ["Back tomorrow", DailyGameCopy12619.backTomorrowConfirmation(for: .no)]
+        )
+        let noSaved = captureBackTomorrowCard(
+            edition: edition,
+            choice: .no,
+            syncState: .saved,
+            scrollMatchTerms: ["Back tomorrow", DailyGameCopy12619.backTomorrowConfirmation(for: .no)]
+        )
+        XCTAssertTrue(noSaving.identifiers.contains("dailyGame12619.backTomorrow.no"), "Expected accessibility identifiers to populate in tree: \(noSaving.identifiers)")
+        XCTAssertFalse(noSaving.hasSavingElement, "Must not render dailyGame12619.backTomorrow.saving while saving")
+        XCTAssertTrue(noSaving.confirmationVisible, "No while saving must show the confirmation line immediately")
+        XCTAssertEqual(noSaving.strings, noSaved.strings, "Saving after No must draw the exact same confirmation row as saved")
+        #if canImport(Vision)
+        XCTAssertTrue(
+            noSaving.ocr.localizedCaseInsensitiveContains(DailyGameCopy12619.backTomorrowConfirmation(for: .no)),
+            "Rendered confirmation line missing while saving after No: \(noSaving.ocr)"
+        )
+        #endif
+    }
+
+    func testBackTomorrowFailedStateRendersCall248NotSavedCopyAt390ptAndAX5() throws {
+        let edition = try makeEdition()
 
         for (dynamicType, fileName) in [
             (DynamicTypeSize.large, "15268-back-tomorrow-not-saved-390.png"),
             (DynamicTypeSize.accessibility5, "15268-back-tomorrow-not-saved-ax5-390.png"),
         ] {
-            let vm = DailyGameViewModel12619(
-                loader: { edition },
-                tracker: tracker,
-                runClockLoop: false,
-                todayDayPT: "2026-12-04"
+            let captured = captureBackTomorrowCard(
+                edition: edition,
+                choice: .yes,
+                syncState: .failed,
+                dynamicType: dynamicType,
+                scrollMatchTerms: ["Back tomorrow", "Not saved"]
             )
-            vm.seedForTesting(
-                edition,
-                startAtIndex: 14,
-                answers: completeAnswers,
-                phase: .finished,
-                backTomorrowChoice: .yes,
-                backTomorrowSyncState: .failed
-            )
-            let groupStore = DailyGameGroupStore12619(defaults: defaults)
-            let view = NavigationStack {
-                DailyGameView12619(
-                    vm: vm,
-                    isSignedIn: true,
-                    playerName: "Sam",
-                    groupStore: groupStore
-                )
-            }
-            .environment(\.followManager295A, FollowManager295A(defaults: defaults))
-            .environment(\.colorScheme, .light)
-
-            let bounds = CGRect(x: 0, y: 0, width: 390, height: dynamicType.isAccessibilitySize ? 1_100 : 844)
-            let host = hostForMeasurement(view, at: dynamicType)
-            host.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
-            host.view.frame = bounds
-            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-            let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
-            window.frame = bounds
-            window.overrideUserInterfaceStyle = UIUserInterfaceStyle.light
-            window.rootViewController = host
-            window.isHidden = false
-            window.makeKeyAndVisible()
-            defer {
-                window.isHidden = true
-                window.rootViewController = nil
-            }
-
-            for _ in 0..<8 {
-                host.view.setNeedsLayout()
-                host.view.layoutIfNeeded()
-                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
-            }
-
-            let fmt = UIGraphicsImageRendererFormat(for: UITraitCollection(traitsFrom: [
-                UITraitCollection(displayScale: 2.0),
-                UITraitCollection(userInterfaceStyle: UIUserInterfaceStyle.light)
-            ]))
-            fmt.opaque = true
-            func renderCurrentViewport() -> UIImage {
-                UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
-                    UIColor.white.setFill()
-                    ctx.fill(window.bounds)
-                    if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
-                        window.layer.render(in: ctx.cgContext)
-                    }
-                }
-            }
-
-            var capturedImage = renderCurrentViewport()
-            if let sv = firstScrollView(in: host.view), sv.contentSize.height > sv.bounds.height {
-                let topInset = sv.adjustedContentInset.top
-                let startY = -topInset
-                let maxOffset = max(startY, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
-                var y = startY
-                var foundImage: UIImage?
-                while true {
-                    let clampedY = min(y, maxOffset)
-                    sv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
-                    for _ in 0..<4 {
-                        host.view.setNeedsLayout()
-                        host.view.layoutIfNeeded()
-                        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
-                    }
-                    let frameImg = renderCurrentViewport()
-                    #if canImport(Vision)
-                    let ocr = visibleOCRText(in: frameImg)
-                    if ocr.localizedCaseInsensitiveContains("Back tomorrow"),
-                       ocr.localizedCaseInsensitiveContains("Not saved") {
-                        foundImage = frameImg
-                        break
-                    }
-                    #endif
-                    if clampedY >= maxOffset - 0.5 { break }
-                    y += 200
-                }
-                if let foundImage {
-                    capturedImage = foundImage
-                }
-            }
-
-            let strings = DailyGameAXTreeCall227.strings(in: host).joined(separator: " | ")
+            let strings = captured.strings.joined(separator: " | ")
+            XCTAssertFalse(captured.hasSavingElement)
             XCTAssertTrue(
                 strings.contains(DailyGameCopy12619.backTomorrowPrompt),
                 "Missing Back tomorrow? prompt: \(strings)"
@@ -482,14 +584,13 @@ final class DailyGameBackTomorrowPendingE2_15268Tests: XCTestCase {
                 "Must not claim Saved when Back tomorrow sync failed: \(strings)"
             )
             #if canImport(Vision)
-            let finalOCR = visibleOCRText(in: capturedImage)
             XCTAssertTrue(
-                finalOCR.localizedCaseInsensitiveContains("Not saved"),
-                "Rendered viewport missing 'Not saved. Tap again.': \(finalOCR)"
+                captured.ocr.localizedCaseInsensitiveContains("Not saved"),
+                "Rendered viewport missing 'Not saved. Tap again.': \(captured.ocr)"
             )
             #endif
 
-            if let dir = exportDir(), let data = capturedImage.pngData() {
+            if let dir = exportDir(), let data = captured.image.pngData() {
                 try data.write(to: dir.appendingPathComponent(fileName))
             }
         }
