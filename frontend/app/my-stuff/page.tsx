@@ -43,6 +43,7 @@ import {
 } from "@/lib/myStuffProgression";
 import { groupAwardRows, type AwardNominee } from "@/lib/myStuffAwards";
 import { MY_STUFF_FEED_PARAMS, followedSportFutures } from "@/lib/myStuffSections";
+import { dedupePinnedFuturesByParentBoard } from "@/lib/myStuffPinnedDedupe";
 import { isTournamentDecided, isTournamentLive } from "@/lib/tournamentLive";
 import { feedItemHasRenderableContent } from "@/components/discover/utils";
 import EntityImage from "@/components/EntityImage";
@@ -139,7 +140,13 @@ function SignedOutMyStuffView({
   const pinnedEvents = pinnedEventsBatch?.items;
   const failedPinnedEventIds =
     pinnedEventsBatch?.failedIds ?? (pinnedEventsBatchError ? pinnedIds : []);
-  const pinnedFutures = pinnedFuturesBatch?.items;
+  const pinnedFutures = useMemo(
+    () =>
+      pinnedFuturesBatch?.items
+        ? dedupePinnedFuturesByParentBoard(pinnedFuturesBatch.items)
+        : undefined,
+    [pinnedFuturesBatch?.items],
+  );
   const failedPinnedFuturesIds =
     pinnedFuturesBatch?.failedIds ?? (pinnedFuturesBatchError ? pinnedFuturesIds : []);
 
@@ -461,9 +468,10 @@ function MyTeamsFeed({ principal }: { principal: string }) {
 
   const pinnedFutures = useMemo(() => {
     const fetchedMap = new Map((fetchedPinnedFutures ?? []).map(f => [f.id, f]));
-    return pinnedFuturesIds
+    const ordered = pinnedFuturesIds
       .map(id => fetchedMap.get(id))
       .filter((f): f is FuturesMarketDetailResponse => f !== undefined);
+    return dedupePinnedFuturesByParentBoard(ordered);
   }, [fetchedPinnedFutures, pinnedFuturesIds]);
 
   // Group feed items into sections: Live → Upcoming → Recently Completed
