@@ -81,6 +81,7 @@ import OutcomeRow, {
 import RelatedByTag from "@/components/RelatedByTag";
 import FuturesBackControl from "@/components/futures/FuturesBackControl";
 import GamesThisWeek from "@/components/futures/GamesThisWeek";
+import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import { toTitleCaseAcronymSafe } from "@/lib/titleCase";
 import { categoryKeyLabel } from "@/lib/sportCategories";
 import { renderedPricesAsOf } from "@/lib/futuresCardPriceAge";
@@ -984,6 +985,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     return (
       <div className="space-y-6" aria-busy="true" aria-label="Loading market">
         {backLink}
+        {isValidId && <ReminderStoryAnswerCard pathname={`/futures/${marketId}`} />}
         <div className="animate-pulse space-y-6">
           {/* Hero: category + title + big number */}
           <div className="space-y-4">
@@ -1298,6 +1300,8 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
     <div className="space-y-6">
       {/* Navigation */}
       {backLink}
+
+      <ReminderStoryAnswerCard pathname={`/futures/${marketId}`} />
 
       {isSharedLink && (
         <div className="rounded-card border border-accent-brand/20 bg-accent-brand/5 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
