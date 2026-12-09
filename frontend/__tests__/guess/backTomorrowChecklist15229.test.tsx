@@ -1,0 +1,379 @@
+/** @jest-environment jsdom */
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { GamePack } from "@/lib/guess/types";
+
+const recordedSteps: string[] = [];
+
+jest.mock("next/navigation", () => ({
+  __esModule: true,
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), prefetch: jest.fn() }),
+}));
+
+jest.mock("@/hooks", () => ({
+  __esModule: true,
+  usePageTracking: () => undefined,
+  useScrollDepth: () => undefined,
+  useEngagementTime: () => undefined,
+}));
+
+jest.mock("@/lib/funnelCount", () => ({
+  __esModule: true,
+  recordFunnelStep: (door: string, step: string) => {
+    recordedSteps.push(`${door}:${step}`);
+  },
+  checkAndRecordFunnelReturn: () => undefined,
+  recordGuessFirstDayFact: () => false,
+  flushFunnelCounts: async () => undefined,
+}));
+
+jest.mock("@/lib/firebase", () => ({
+  __esModule: true,
+  preloadFirebaseAuth: jest.fn().mockResolvedValue(undefined),
+  BACKEND_AUTH_KEY: "bainluck_backendAuth",
+  getIdTokenAfterAuthReady: jest.fn().mockResolvedValue(null),
+}));
+
+interface MockAuthState {
+  user: null | { uid: string };
+  isAuthenticated: boolean;
+  isLoading: boolean;
+  isAuthAvailable: boolean;
+  authError: string | null;
+  signInWithGoogle: jest.Mock;
+  signInWithApple: jest.Mock;
+  signOut: jest.Mock;
+  getToken: jest.Mock;
+}
+
+const mockSignInGoogle = jest.fn().mockResolvedValue(undefined);
+let mockAuth: MockAuthState = {
+  user: null,
+  isAuthenticated: false,
+  isLoading: false,
+  isAuthAvailable: true,
+  authError: null,
+  signInWithGoogle: mockSignInGoogle,
+  signInWithApple: jest.fn().mockResolvedValue(undefined),
+  signOut: jest.fn().mockResolvedValue(undefined),
+  getToken: jest.fn().mockResolvedValue(null),
+};
+
+jest.mock("@/components/AuthProvider", () => ({
+  __esModule: true,
+  useOptionalAuthContext: () => mockAuth,
+}));
+
+import ChanceGame from "@/app/guess/ChanceGame";
+import { SHOW_WEBSITE_GET_APP_ROW } from "@/app/guess/BackTomorrowChecklist";
+import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const SAMPLE_PACK: GamePack = {
+  id: "2025-11-15",
+  code: "t3",
+  asOf: "Afternoon edition",
+  perRound: 1,
+  steps: [{ name: "Warm-up", how: "Tap above or below 50%." }],
+  topics: ["Tech"],
+  cards: [
+    {
+      id: "c-15229",
+      kind: "side",
+      flavor: "side",
+      ours: false,
+      topic: "Tech",
+      emoji: "🤖",
+      prompt: "Will Apex Robotics ship HomeBot this year?",
+      short: "HomeBot ships",
+      context: "Apex Robotics is racing two rivals to ship a home assistant.",
+      extras: [],
+      answer: 62,
+    },
+  ],
+};
+
+async function flushUi(rounds = 6): Promise<void> {
+  for (let i = 0; i < rounds; i++) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+  const origFetch = globalThis.fetch;
+  const origMatchMedia = window.matchMedia;
+  const origScrollTo = window.scrollTo;
+  const origClipboard = navigator.clipboard;
+  const origShare = (navigator as unknown as { share?: unknown }).share;
+  let mockClipboardWriteText: jest.Mock;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    recordedSteps.length = 0;
+    mockSignInGoogle.mockClear();
+    mockClipboardWriteText = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: mockClipboardWriteText },
+    });
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: undefined,
+    });
+    mockAuth = {
+      user: null,
+      isAuthenticated: false,
+      isLoading: false,
+      isAuthAvailable: true,
+      authError: null,
+      signInWithGoogle: mockSignInGoogle,
+      signInWithApple: jest.fn().mockResolvedValue(undefined),
+      signOut: jest.fn().mockResolvedValue(undefined),
+      getToken: jest.fn().mockResolvedValue(null),
+    };
+    window.matchMedia = (() => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    window.scrollTo = jest.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root!.unmount();
+      });
+    }
+    container?.remove();
+    container = null;
+    root = null;
+    globalThis.fetch = origFetch;
+    window.matchMedia = origMatchMedia;
+    window.scrollTo = origScrollTo;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: origClipboard,
+    });
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: origShare,
+    });
+  });
+
+  function mockPublicBoard(entriesCount: number) {
+    const entries = Array.from({ length: entriesCount }, (_, i) => ({
+      entry_id: 100 + i,
+      rank: i + 1,
+      nickname: i === 0 ? "Maya" : `Player ${i + 1}`,
+      points: 165 - i * 10,
+      step_points: [165 - i * 10],
+      step_labels: ["10/10"],
+      total_time_seconds: 12 + i,
+    }));
+    const fetchMock = jest.fn(async (url: string) => {
+      const s = String(url);
+      if (s.includes("/api/guess/board")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: SAMPLE_PACK.id,
+            edition_code: SAMPLE_PACK.code,
+            steps: SAMPLE_PACK.steps.map((st) => ({ name: st.name })),
+            page: 1,
+            page_size: 20,
+            total_count: entries.length,
+            total_pages: 1,
+            me: entries[0] ?? null,
+            pure_luck: {
+              nickname: "Pure Luck",
+              is_pure_luck: true,
+              rank: 2,
+              points: 132,
+              step_points: [132],
+              step_labels: ["7/10"],
+              total_time_seconds: 0,
+            },
+            entries,
+          }),
+        };
+      }
+      if (s.includes("/api/guess/me/games")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ games: [] }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          day: SAMPLE_PACK.id,
+          mode: "guest",
+          stage: "first_session",
+          pct: null,
+          basis: "",
+          asks_accepted: [],
+        }),
+      };
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  }
+
+  async function finishGameToResults() {
+    saveBetCheckAnswer("no");
+    const me = {
+      ...emptyEntry(SAMPLE_PACK, "Maya", "here"),
+      entryId: 100,
+      guesses: [fullGuess(SAMPLE_PACK.cards[0])],
+      times: [10],
+    };
+    saveGame({
+      packId: SAMPLE_PACK.id,
+      phase: "results",
+      index: 0,
+      turn: 0,
+      here: [me],
+      link: [],
+      groupCode: null,
+    });
+    await act(async () => {
+      root!.render(<ChanceGame pack={SAMPLE_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+  }
+
+  it("opens 2-row checklist on Yes only, hides Get the app while flag is off, checks off and persists across reload", async () => {
+    expect(SHOW_WEBSITE_GET_APP_ROW).toBe(false);
+    mockPublicBoard(2);
+    await finishGameToResults();
+
+    expect(container!.querySelector('[data-testid="back-tomorrow-checklist"]')).toBeNull();
+
+    // No does not open the checklist.
+    const noBtn = container!.querySelector<HTMLButtonElement>('[data-testid="return-self-no"]')!;
+    expect(noBtn).not.toBeNull();
+    await act(async () => {
+      noBtn.click();
+    });
+    await flushUi();
+    expect(container!.querySelector('[data-testid="back-tomorrow-checklist"]')).toBeNull();
+
+    // Yes opens the 2-row checklist ("0 of 2"), no Get the app row.
+    const yesBtn = container!.querySelector<HTMLButtonElement>('[data-testid="return-self-yes"]')!;
+    await act(async () => {
+      yesBtn.click();
+    });
+    await flushUi();
+
+    const checklist = container!.querySelector('[data-testid="back-tomorrow-checklist"]')!;
+    expect(checklist).not.toBeNull();
+    expect(checklist.querySelector('[data-testid="checklist-row-get-app"]')).toBeNull();
+    expect(checklist.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("0 of 2");
+
+    // Click Send (copies link when no native share sheet) -> checks off, shows "Link copied", count "1 of 2".
+    const sendBtn = checklist.querySelector<HTMLButtonElement>('[data-testid="checklist-btn-challenge"]')!;
+    await act(async () => {
+      sendBtn.click();
+    });
+    await flushUi();
+
+    expect(mockClipboardWriteText).toHaveBeenCalledTimes(1);
+    expect(container!.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("1 of 2");
+    const challengeRow = container!.querySelector('[data-testid="checklist-row-challenge"]')!;
+    expect(challengeRow.getAttribute("data-done")).toBe("yes");
+    expect(challengeRow.querySelector('[data-testid="checklist-mark-challenge"]')?.getAttribute("class") ?? "").toContain("bg-accent-brand");
+    expect(challengeRow.querySelector('[data-testid="checklist-btn-challenge"]')).toBeNull();
+    expect(challengeRow.querySelector('[data-testid="checklist-copied-challenge"]')?.textContent).toBe("Link copied");
+
+    // Simulate reload while signed in -> both rows checked ("2 of 2") and zero buttons inside checklist.
+    mockAuth = {
+      ...mockAuth,
+      user: { uid: "u-maya" },
+      isAuthenticated: true,
+    };
+    await act(async () => {
+      root!.unmount();
+    });
+    container!.remove();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<ChanceGame pack={SAMPLE_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+
+    const reloadedChecklist = container!.querySelector('[data-testid="back-tomorrow-checklist"]')!;
+    expect(reloadedChecklist).not.toBeNull();
+    expect(reloadedChecklist.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("2 of 2");
+    expect(reloadedChecklist.querySelectorAll('[data-testid^="checklist-btn-"]')).toHaveLength(0);
+  });
+
+  it("draws no public board table when only one player is on the board (#15234), showing row 3 invitation once", async () => {
+    mockPublicBoard(1);
+    await finishGameToResults();
+
+    const boardSection = container!.querySelector('[data-testid="public-board"]')!;
+    expect(boardSection).not.toBeNull();
+    expect(boardSection.querySelector('[data-testid="public-board-place"]')).toBeNull();
+    expect(boardSection.querySelector('[data-testid="public-board-table"]')).toBeNull();
+
+    const soloInvite = boardSection.querySelector('[data-testid="solo-board-invite"]')!;
+    expect(soloInvite).not.toBeNull();
+    expect(soloInvite.textContent).toContain("Challenge a friend");
+    expect(soloInvite.textContent).toContain("Same 15 cards. Bragging rights.");
+    expect(soloInvite.querySelector('[data-testid="solo-board-invite-button"]')?.textContent).toBe("Send");
+
+    // Item 2 (#15253 CHANGES): after clicking Yes, solo board replaces duplicate Challenge card with one plain line.
+    const yesBtn = container!.querySelector<HTMLButtonElement>('[data-testid="return-self-yes"]')!;
+    await act(async () => {
+      yesBtn.click();
+    });
+    await flushUi();
+
+    expect(boardSection.querySelector('[data-testid="solo-board-invite"]')).toBeNull();
+    expect(boardSection.querySelector('[data-testid="solo-board-invite-button"]')).toBeNull();
+    expect(boardSection.querySelector('[data-testid="solo-board-plain-note"]')).not.toBeNull();
+    const challengeMatches = (container!.textContent ?? "").match(/Challenge a friend/g) ?? [];
+    expect(challengeMatches).toHaveLength(1);
+  });
+
+  it("leaves the checklist row unticked when navigator.share is cancelled or rejects", async () => {
+    const mockShare = jest.fn().mockRejectedValue(new DOMException("Share canceled", "AbortError"));
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: mockShare,
+    });
+    mockPublicBoard(2);
+    await finishGameToResults();
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="return-self-yes"]')!.click();
+    });
+    await flushUi();
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="checklist-btn-challenge"]')!.click();
+    });
+    await flushUi();
+
+    expect(mockShare).toHaveBeenCalledTimes(1);
+    expect(container!.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("0 of 2");
+    const challengeRow = container!.querySelector('[data-testid="checklist-row-challenge"]')!;
+    expect(challengeRow.getAttribute("data-done")).toBe("no");
+    expect(challengeRow.querySelector('[data-testid="checklist-btn-challenge"]')).not.toBeNull();
+    expect(challengeRow.querySelector('[data-testid="checklist-copied-challenge"]')).toBeNull();
+  });
+});
