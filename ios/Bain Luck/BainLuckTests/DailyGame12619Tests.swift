@@ -73,6 +73,69 @@ final class DailyGame12619Tests: XCTestCase {
         return try JSONDecoder().decode(DailyGameEdition12619.self, from: data)
     }
 
+    func testRelaunchKeepsFirstGameAnswersAtOneFiveTenAndFifteen() async throws {
+        let edition = try makeEdition()
+        let suite = "dailyInterruption.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        tracker.recordBetCheckAnswered()
+        var vm = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+        await vm.load()
+        for index in edition.pack.cards.indices {
+            let card = edition.pack.cards[index]
+            if DailyGameScoring12619.isTap(card) { vm.selectTapOption(0) }
+            vm.advanceClock(by: 4)
+            vm.lockInCurrentAnswer()
+            if [1, 5, 10, 15].contains(index + 1) {
+                let answers = vm.answers
+                let times = vm.stepTimes
+                vm = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+                await vm.load()
+                XCTAssertEqual(vm.answers, answers)
+                XCTAssertEqual(vm.stepTimes, times)
+                guard vm.answers.count == index + 1 else { return }
+                if index == 14 { XCTAssertEqual(vm.phase, .finished) }
+            } else {
+                vm.advanceAfterReveal()
+            }
+            if case .stepComplete = vm.phase { vm.advanceToNextStep() }
+        }
+    }
+
+    func testFiveSlowAnswersKeepTheSameDecisionTimeAsWeb() async throws {
+        let edition = try makeEdition()
+        let suite = "firstDailyElapsed.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(edition, phase: .playingCard)
+        for seconds in [200, 40, 40, 40, 40] {
+            vm.advanceClock(by: seconds)
+            vm.selectTapOption(0)
+            vm.lockInCurrentAnswer()
+            vm.advanceAfterReveal()
+        }
+        let expected = 120 + 4 * 40
+        XCTAssertEqual(vm.submissionStepTimes[0], expected)
+
+        tracker.saveLocalCompletion(.init(
+            dayPT: edition.pack.id, answers: Array(repeating: 0, count: edition.pack.cards.count),
+            timedOutIndices: [], stepTimes: [expected, 20, 30]
+        ))
+        let sender = DailyGameBoardAutoSenderCall211(
+            store: DailyGameGroupStore12619(defaults: defaults), tracker: tracker,
+            submitter: { code, submission in
+                XCTAssertEqual(submission.stepTimes, [expected, 20, 30])
+                return DailyGameGroupBoardResponse12619(day: edition.pack.id, editionCode: edition.pack.code, groupCode: code, entries: [])
+            }
+        )
+        guard case .sent = await sender.catchUpTodayIfNeeded(pack: edition.pack) else {
+            return XCTFail("The same-day saved finish should be posted")
+        }
+    }
+
     func testPlayDoorNeedsFifteenAnswersEvenAfterEasyEarnsPlayedToday() throws {
         let suite = "firstDailyDoor.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
