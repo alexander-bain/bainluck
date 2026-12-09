@@ -213,6 +213,8 @@ async def test_completeness_watchdog_reads_zero_and_clears_cooldown_when_all_gam
     ):
         result = await watchdog._run_sports_tab_completeness_watchdog(NOW)
 
+    elapsed_ms = result.pop("elapsed_ms")
+    assert isinstance(elapsed_ms, int) and elapsed_ms >= 0
     assert result == {
         "status": "ok",
         "db_games": 3,
@@ -223,7 +225,8 @@ async def test_completeness_watchdog_reads_zero_and_clears_cooldown_when_all_gam
     alert.assert_not_called()
     clear_cd.assert_called_once_with("sports_tab_games_missing", "sports_tab")
     assert any(
-        "sports_tab_completeness: db_games=3 served_games=3 missing_games=0 status=ok" in rec.message
+        "sports_tab_completeness: db_games=3 served_games=3 missing_games=0 status=ok elapsed_ms="
+        in rec.message
         for rec in caplog.records
     )
 
@@ -258,6 +261,8 @@ async def test_completeness_watchdog_alerts_red_when_any_eligible_game_is_droppe
     ):
         result = await watchdog._run_sports_tab_completeness_watchdog(NOW)
 
+    elapsed_ms = result.pop("elapsed_ms")
+    assert isinstance(elapsed_ms, int) and elapsed_ms >= 0
     assert result == {
         "status": "red",
         "db_games": 3,
@@ -271,7 +276,52 @@ async def test_completeness_watchdog_alerts_red_when_any_eligible_game_is_droppe
     assert "missing_games=1" in alert.call_args.args[2]
     assert "15300802" in alert.call_args.args[2]
     assert any(
-        "sports_tab_completeness: db_games=3 served_games=2 missing_games=1 status=red" in rec.message
+        "sports_tab_completeness: db_games=3 served_games=2 missing_games=1 status=red elapsed_ms="
+        in rec.message
+        for rec in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_completeness_watchdog_logs_warning_when_unified_read_falls_back_to_raw_rows(
+    monkeypatch, caplog
+):
+    clear_shared_builds()
+    db = _mock_db_backed_by_sqlite(_sample_events())
+
+    @asynccontextmanager
+    async def _fake_session(**_kw):
+        yield db
+
+    from app.utils import unified_game_read as ugr_mod
+
+    orig_load = ugr_mod.load_unified_game_reads
+    calls = 0
+
+    async def _fail_first_load(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("unified read down")
+        return await orig_load(*args, **kwargs)
+
+    alert = Mock()
+    clear_cd = Mock()
+    monkeypatch.setattr("app.tasks.base.get_task_session", _fake_session)
+    monkeypatch.setattr(watchdog, "_alert", alert)
+    monkeypatch.setattr(watchdog, "_clear_alert_cooldown", clear_cd)
+    monkeypatch.setattr(ugr_mod, "load_unified_game_reads", _fail_first_load)
+
+    with (
+        patch.object(feed_mod, "_get_championship_probabilities", new=AsyncMock(return_value={})),
+        caplog.at_level(logging.WARNING, logger=watchdog.logger.name),
+    ):
+        result = await watchdog._run_sports_tab_completeness_watchdog(NOW)
+
+    assert result["status"] == "ok"
+    assert any(
+        rec.levelno >= logging.WARNING
+        and "unified game read failed; falling back to raw event rows" in rec.message
         for rec in caplog.records
     )
 
@@ -279,7 +329,9 @@ async def test_completeness_watchdog_alerts_red_when_any_eligible_game_is_droppe
 @pytest.mark.asyncio
 async def test_freshness_watchdog_includes_sports_tab_completeness_and_isolates_errors(monkeypatch):
     redis = Mock()
+    alert = Mock()
     monkeypatch.setattr(watchdog, "_bounded_rc", Mock(return_value=redis))
+    monkeypatch.setattr(watchdog, "_alert", alert)
     monkeypatch.setattr(watchdog, "_run_creation_freshness_watchdog", AsyncMock(return_value={}))
     monkeypatch.setattr(watchdog, "_run_phase_heartbeat_watchdog", Mock(return_value={}))
     monkeypatch.setattr(watchdog, "_run_bookmaker_curve_watchdog", Mock(return_value={}))
@@ -295,16 +347,19 @@ async def test_freshness_watchdog_includes_sports_tab_completeness_and_isolates_
         "served_games": 5,
         "missing_games": 0,
         "missing_event_ids": [],
+        "elapsed_ms": 12,
     }
     monkeypatch.setattr(
         watchdog, "_run_sports_tab_completeness_watchdog", AsyncMock(return_value=expected_ok)
     )
     summary = await watchdog._run_freshness_watchdog()
     assert summary["sports_tab_completeness"] == expected_ok
+    alert.assert_not_called()
     stored = json.loads(redis.setex.call_args.args[2])
     assert stored["sports_tab_completeness"] == expected_ok
 
-    # Belt-and-braces error isolation: an exception never aborts _run_freshness_watchdog.
+    # Belt-and-braces error isolation: an exception alerts loudly through the cooldown
+    # yet never aborts _run_freshness_watchdog.
     monkeypatch.setattr(
         watchdog,
         "_run_sports_tab_completeness_watchdog",
@@ -312,6 +367,18 @@ async def test_freshness_watchdog_includes_sports_tab_completeness_and_isolates_
     )
     degraded = await watchdog._run_freshness_watchdog()
     assert degraded["sports_tab_completeness"] == {"status": "unavailable", "reason": "raised"}
+    alert.assert_called_once()
+    assert alert.call_args.args[:2] == ("sports_tab_games_missing", "sports_tab")
+    assert "unavailable" in alert.call_args.args[2]
+    assert "boom" in alert.call_args.args[2]
+
+    # Even if _alert itself raises, sibling checks and summary persistence survive.
+    monkeypatch.setattr(watchdog, "_alert", Mock(side_effect=RuntimeError("sentry down")))
+    degraded_no_alert = await watchdog._run_freshness_watchdog()
+    assert degraded_no_alert["sports_tab_completeness"] == {
+        "status": "unavailable",
+        "reason": "raised",
+    }
 
 
 @pytest.mark.asyncio

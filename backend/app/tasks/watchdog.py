@@ -20,6 +20,7 @@ signal goes bad:
 import json
 import logging
 import re
+import time
 from datetime import datetime, timedelta, timezone
 
 import sentry_sdk
@@ -1190,6 +1191,7 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
     from app.utils.sports_all_order import order_sports_all_feed
     from app.utils.unified_game_read import load_unified_game_reads
 
+    started_mono = time.monotonic()
     check_now = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
     recent_cutoff = check_now - timedelta(hours=24)
     upcoming_cutoff = check_now + timedelta(hours=12)
@@ -1232,6 +1234,10 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
             canonical_events = list(unified.events)
             unified_by_id = unified.by_id
         except Exception:
+            logger.warning(
+                "sports_tab_completeness: unified game read failed; falling back to raw event rows",
+                exc_info=True,
+            )
             canonical_events = raw_events
             unified_by_id = {}
 
@@ -1303,13 +1309,15 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
     extra_ids = sorted(served_ids - db_expected_ids)
     missing_games = db_games - served_games
     status = "ok" if missing_games == 0 and not missing_ids and not extra_ids else "red"
+    elapsed_ms = int(round((time.monotonic() - started_mono) * 1000))
 
     logger.info(
-        "sports_tab_completeness: db_games=%d served_games=%d missing_games=%d status=%s",
+        "sports_tab_completeness: db_games=%d served_games=%d missing_games=%d status=%s elapsed_ms=%d",
         db_games,
         served_games,
         missing_games,
         status,
+        elapsed_ms,
     )
     if status == "red":
         _alert(
@@ -1330,6 +1338,7 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
         "served_games": served_games,
         "missing_games": missing_games,
         "missing_event_ids": missing_ids[:20],
+        "elapsed_ms": elapsed_ms,
     }
 
 
@@ -1366,8 +1375,16 @@ async def _run_freshness_watchdog():
         nba_pregame = {"status": "unavailable", "reason": "raised"}
     try:
         sports_tab_completeness = await _run_sports_tab_completeness_watchdog(now)
-    except Exception:
+    except Exception as exc:
         logger.exception("watchdog: Sports tab completeness check raised")
+        try:
+            _alert(
+                "sports_tab_games_missing",
+                "sports_tab",
+                f"Sports tab completeness check unavailable ({type(exc).__name__}: {exc})",
+            )
+        except Exception:
+            logger.exception("watchdog: alerting on Sports tab completeness failure raised")
         sports_tab_completeness = {"status": "unavailable", "reason": "raised"}
     summary = {
         "creation": creation,
