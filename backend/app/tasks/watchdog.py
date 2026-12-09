@@ -1160,6 +1160,179 @@ async def _run_nba_kalshi_pregame_watchdog(now: datetime) -> dict:
     }
 
 
+async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
+    """Compare Sports tab eligible games in DB vs served Sports tab games (#15300 Step 3).
+
+    Logs ``sports_tab_completeness: db_games=N served_games=M missing_games=K status=ok|red``
+    on every run and fires ``_alert("sports_tab_games_missing", "sports_tab", ...)`` when
+    ``missing_games != 0``.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.orm import defer, selectinload
+
+    from app.models import Event, Sport
+    from app.routes.feed import (
+        MARQUEE_UPCOMING_SPORT_KEYS,
+        MARQUEE_UPCOMING_WINDOW_HOURS,
+        _score_events,
+        apply_discover_display_chain,
+    )
+    from app.tasks.base import get_task_session
+    from app.utils.aggregation import compute_aggregate_probability
+    from app.utils.event_completion import EVENT_SUSPENDED
+    from app.utils.feed_event_candidates import (
+        candidate_window_conditions,
+        sports_tab_event_ids,
+    )
+    from app.utils.hero_probability import resolve_hero
+    from app.utils.personalization import PersonalizationContext
+    from app.utils.proven_duplicates import folded_card_numbers_batch
+    from app.utils.sports_all_order import order_sports_all_feed
+    from app.utils.unified_game_read import load_unified_game_reads
+
+    check_now = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    recent_cutoff = check_now - timedelta(hours=24)
+    upcoming_cutoff = check_now + timedelta(hours=12)
+    live_start_cutoff = check_now + timedelta(hours=1)
+    marquee_upcoming_cutoff = check_now + timedelta(hours=MARQUEE_UPCOMING_WINDOW_HOURS)
+
+    candidate_conditions = candidate_window_conditions(
+        now=check_now,
+        live_start_cutoff=live_start_cutoff,
+        upcoming_cutoff=upcoming_cutoff,
+        recent_cutoff=recent_cutoff,
+        marquee_upcoming_cutoff=marquee_upcoming_cutoff,
+        marquee_sport_keys=MARQUEE_UPCOMING_SPORT_KEYS,
+    )
+    db_stmt = (
+        select(Event)
+        .join(Sport, Event.sport_id == Sport.id)
+        .options(selectinload(Event.sport))
+        .options(defer(Event.box_score_data, raiseload=True))
+        .where(*candidate_conditions)
+        .where(Event.id.in_(sports_tab_event_ids(candidate_conditions)))
+        .order_by(Event.id)
+    )
+
+    async with get_task_session(statement_timeout_ms=5_000) as session:
+        raw_events = list((await session.execute(db_stmt)).scalars().all())
+        try:
+            unified = await load_unified_game_reads(
+                session,
+                raw_events,
+                sport_key=None,
+                collapse_in_page=True,
+                include_same_league_external=True,
+                include_odds=True,
+                fold_card_fn=folded_card_numbers_batch,
+                fault_tolerant_external=True,
+                fault_tolerant_odds=True,
+                now=check_now,
+            )
+            canonical_events = list(unified.events)
+            unified_by_id = unified.by_id
+        except Exception:
+            canonical_events = raw_events
+            unified_by_id = {}
+
+        db_expected_ids: set[int] = set()
+        stale_live_cutoff = check_now - timedelta(hours=8)
+        for ev in canonical_events:
+            commence = ev.commence_time
+            if commence is not None and commence.tzinfo is None:
+                commence = commence.replace(tzinfo=timezone.utc)
+            if ev.status == "live" and commence is not None and commence < stale_live_cutoff:
+                continue
+
+            uread = unified_by_id.get(int(ev.id)) if unified_by_id else None
+            ev_view = uread.blend_view if uread is not None else ev
+
+            prob = compute_aggregate_probability(ev_view)
+            if prob is None:
+                final_hero = resolve_hero(ev_view)
+                if final_hero is not None and final_hero.source == "settled":
+                    prob = final_hero.home_probability
+
+            if prob is None and ev.status == "scheduled":
+                continue
+            if (
+                prob is None
+                and ev.status in ("completed", "closed", EVENT_SUSPENDED)
+                and not ev.home_score
+                and not ev.away_score
+            ):
+                continue
+            db_expected_ids.add(int(ev.id))
+
+        if isinstance(session, AsyncSession):
+            session.expunge_all()
+
+        empty_ctx = PersonalizationContext()
+        scored_items = await _score_events(
+            session,
+            check_now,
+            None,
+            empty_ctx,
+            sports_mode=True,
+            share_inputs=False,
+            share_scored_events=False,
+        )
+        chain_items, _ = apply_discover_display_chain(
+            list(scored_items),
+            limit=max(len(scored_items), 50),
+            ctx=empty_ctx,
+            event_pct=None,
+            include_events=True,
+            include_futures=True,
+            my_teams_only=False,
+            sports_mode=True,
+            now=check_now,
+        )
+        ordered_items = order_sports_all_feed(chain_items, now=check_now)
+
+    served_ids = {
+        int(it["data"]["id"])
+        for it in ordered_items
+        if it.get("type") == "event"
+        and isinstance(it.get("data"), dict)
+        and it["data"].get("id") is not None
+    }
+    db_games = len(db_expected_ids)
+    served_games = len(served_ids)
+    missing_ids = sorted(db_expected_ids - served_ids)
+    extra_ids = sorted(served_ids - db_expected_ids)
+    missing_games = db_games - served_games
+    status = "ok" if missing_games == 0 and not missing_ids and not extra_ids else "red"
+
+    logger.info(
+        "sports_tab_completeness: db_games=%d served_games=%d missing_games=%d status=%s",
+        db_games,
+        served_games,
+        missing_games,
+        status,
+    )
+    if status == "red":
+        _alert(
+            "sports_tab_games_missing",
+            "sports_tab",
+            (
+                f"Sports tab completeness gap: db_games={db_games} "
+                f"served_games={served_games} missing_games={missing_games} "
+                f"(sample_missing={missing_ids[:10]}, sample_extra={extra_ids[:10]})"
+            ),
+        )
+    else:
+        _clear_alert_cooldown("sports_tab_games_missing", "sports_tab")
+
+    return {
+        "status": status,
+        "db_games": db_games,
+        "served_games": served_games,
+        "missing_games": missing_games,
+        "missing_event_ids": missing_ids[:20],
+    }
+
+
 async def _run_freshness_watchdog():
     """Combined entry: creation-freshness (async DB) + phase-heartbeat (Redis)."""
     creation = await _run_creation_freshness_watchdog()
@@ -1191,12 +1364,18 @@ async def _run_freshness_watchdog():
     except Exception:
         logger.exception("watchdog: NBA pregame check raised")
         nba_pregame = {"status": "unavailable", "reason": "raised"}
+    try:
+        sports_tab_completeness = await _run_sports_tab_completeness_watchdog(now)
+    except Exception:
+        logger.exception("watchdog: Sports tab completeness check raised")
+        sports_tab_completeness = {"status": "unavailable", "reason": "raised"}
     summary = {
         "creation": creation,
         "phase_heartbeat": phase,
         "bookmaker_curve": bookmaker_curve,
         "vacuum_block": vacuum_block,
         "nba_kalshi_pregame": nba_pregame,
+        "sports_tab_completeness": sports_tab_completeness,
         "generated_at": now.isoformat(),
     }
     # Persist the latest result so the admin dashboard / health surface can show
