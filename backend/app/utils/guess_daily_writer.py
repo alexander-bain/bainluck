@@ -1422,6 +1422,7 @@ def validate_written_card(
     used_market_ids: Optional[set[int]] = None,
     used_subject_keys: Optional[set[str]] = None,
     reasons_out: Optional[list[str]] = None,
+    reserved_stories: Optional[Any] = None,
 ) -> bool:
     """Return True iff `template` passes zero-repeat, truth-grounding, copy, lean, subject, and live market checks."""
 
@@ -1487,6 +1488,13 @@ def validate_written_card(
                 subject_cats.append(cat)
     if is_disallowed_daily_subject(*subject_texts, category=" ".join(subject_cats)):
         return _reject("disallowed_subject")
+    if reserved_stories is not None:
+        from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
+
+        if template_conflicts_with_reservation(
+            template, reserved_stories, market_details=market_details
+        ):
+            return _reject("reserved_by_reminder_mail")
 
     if kind in ("side", "four", "chance"):
         src = template.get("source")
@@ -3278,6 +3286,7 @@ async def write_guess_daily_day(
     model_override: Optional[str] = None,
     effort_override: Any = _UNSET,
     advisor_config: Optional[Mapping[str, Any]] = None,
+    reserved_stories: Optional[Any] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets."""
     call_day_early = today or reference_time.date()
@@ -3328,6 +3337,22 @@ async def write_guess_daily_day(
         reference_time=reference_time,
         played_fps=accepted_fps,
     )
+    if reserved_stories is not None:
+        from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
+
+        candidates = [
+            cand
+            for cand in candidates
+            if template_conflicts_with_reservation(
+                {
+                    "market_id": cand.get("id"),
+                    "name": cand.get("n") or cand.get("name"),
+                },
+                reserved_stories,
+                market_details=market_details,
+            )
+            is None
+        ]
     candidates_by_id: dict[int, Mapping[str, Any]] = {int(c["id"]): c for c in candidates}
     allowed_candidate_outcomes: dict[int, set[str]] = {
         int(cand["id"]): {
@@ -3889,6 +3914,7 @@ async def write_guess_daily_day(
                 used_market_ids=batch_seen_market_ids,
                 used_subject_keys=batch_seen_subjects,
                 reasons_out=reasons,
+                reserved_stories=reserved_stories,
             ):
                 batch_seen_fps.add(claim_fp)
                 batch_seen_fps.add(tmpl_fp)

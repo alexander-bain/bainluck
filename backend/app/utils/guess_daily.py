@@ -217,6 +217,10 @@ class GuessEditionUnavailableError(GuessError):
     """Daily schedule cannot produce 15 playable live cards without fabricating."""
 
 
+class GuessReservationConflictError(GuessEditionUnavailableError):
+    """Scheduled, draft, or stock /guess cards conflict with reserved morning mail."""
+
+
 class GuessEditionUnscheduledError(GuessEditionUnavailableError):
     """No schedule entry is configured for the requested PT day yet."""
 
@@ -1632,8 +1636,15 @@ def build_daily_pack(
     schedule_day: Mapping[str, Any],
     market_details: Mapping[int, Mapping[str, Any]],
     frozen_at: datetime,
+    *,
+    reserved_stories: Any = None,
+    matched_market_map: Optional[Mapping[int, Any]] = None,
+    market_to_event_map: Optional[Mapping[int, Any]] = None,
+    alias_map: Optional[Mapping[str, Any]] = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Resolve 15 live cards (5 per step), trying alternate spares on whole-day failure."""
+    from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
+
     steps = list(schedule_day.get("steps") or [])
     if len(steps) != 3:
         raise GuessEditionUnavailableError(f"Schedule for {day_pt} must define 3 steps.")
@@ -1641,6 +1652,18 @@ def build_daily_pack(
     spares = schedule_day.get("spares") or {}
     day_str = day_pt.isoformat()
     code = edition_code_for_day(day_pt)
+
+    def _reservation_hit(cand_tmpl: Mapping[str, Any]) -> Optional[str]:
+        if reserved_stories is None:
+            return None
+        return template_conflicts_with_reservation(
+            cand_tmpl,
+            reserved_stories,
+            market_details=market_details,
+            matched_market_map=matched_market_map,
+            market_to_event_map=market_to_event_map,
+            alias_map=alias_map,
+        )
 
     step_keys = ("easy", "medium", "hard")
     slots: list[tuple[int, str, int, Mapping[str, Any]]] = []
@@ -1663,6 +1686,7 @@ def build_daily_pack(
 
     last_invariant_error: Optional[GuessEditionUnavailableError] = None
     first_short_step: Optional[str] = None
+    saw_reservation_conflict = False
     invariant_attempts = 0
     max_invariant_attempts = 64
 
@@ -1691,7 +1715,7 @@ def build_daily_pack(
         return candidate_pack, [dict(p) for p in provenance]
 
     def _search(depth: int) -> Optional[tuple[dict[str, Any], list[dict[str, Any]]]]:
-        nonlocal first_short_step
+        nonlocal first_short_step, saw_reservation_conflict
         if depth == len(slots):
             return _finish_pack()
         if invariant_attempts >= max_invariant_attempts:
@@ -1701,16 +1725,22 @@ def build_daily_pack(
         prev_card = resolved_cards[-1] if resolved_cards else None
         kept_step = kept_by_step[step_idx]
         primary_refusals: list[str] = []
-        outcome = _resolve_with_step_fit(
-            tmpl,
-            market_details,
-            frozen_at,
-            day_seed=day_str,
-            step_key=step_key,
-            kept_in_step=kept_step,
-            prev_global_card=prev_card,
-            refusal_reasons_out=primary_refusals,
-        )
+        res_hit = _reservation_hit(tmpl)
+        if res_hit is not None:
+            saw_reservation_conflict = True
+            primary_refusals.append(res_hit)
+            outcome = None
+        else:
+            outcome = _resolve_with_step_fit(
+                tmpl,
+                market_details,
+                frozen_at,
+                day_seed=day_str,
+                step_key=step_key,
+                kept_in_step=kept_step,
+                prev_global_card=prev_card,
+                refusal_reasons_out=primary_refusals,
+            )
 
         candidates: list[tuple[Optional[int], dict[str, Any], list[dict[str, Any]]]] = []
         if outcome is not None:
@@ -1720,6 +1750,9 @@ def build_daily_pack(
             swap_reason = primary_refusals[0] if primary_refusals else "step_fit_rejected"
             for s_idx, spare_tmpl in enumerate(spare_pools[step_idx]):
                 if s_idx in consumed_by_step[step_idx]:
+                    continue
+                if _reservation_hit(spare_tmpl) is not None:
+                    saw_reservation_conflict = True
                     continue
                 spare_outcome = _resolve_with_step_fit(
                     spare_tmpl,
@@ -1781,6 +1814,10 @@ def build_daily_pack(
         return built
     if last_invariant_error is not None:
         raise last_invariant_error
+    if saw_reservation_conflict:
+        raise GuessReservationConflictError(
+            f"Insufficient non-reserved playable cards for {day_str} step '{first_short_step or 'easy'}'."
+        )
     raise GuessEditionUnavailableError(
         f"Insufficient live playable cards for {day_str} step '{first_short_step or 'easy'}'."
     )
@@ -1971,9 +2008,31 @@ def synthesize_daily_schedule_day(
     sched: Mapping[str, Any],
     *,
     extra_recent_fps: Optional[set[str]] = None,
+    reserved_stories: Any = None,
+    matched_market_map: Optional[Mapping[int, Any]] = None,
+    market_to_event_map: Optional[Mapping[int, Any]] = None,
+    alias_map: Optional[Mapping[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
     """Deterministically build a day's 15-card + spare bank entry when unscheduled (#14358)."""
+    from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
+
     bank, ref_meta = _extract_schedule_bank(sched, before_day=day_pt)
+    if reserved_stories is not None:
+        bank = {
+            step_key: [
+                (fp, tmpl)
+                for fp, tmpl in bank[step_key]
+                if template_conflicts_with_reservation(
+                    tmpl,
+                    reserved_stories,
+                    matched_market_map=matched_market_map,
+                    market_to_event_map=market_to_event_map,
+                    alias_map=alias_map,
+                )
+                is None
+            ]
+            for step_key in _STEP_KEYS
+        }
     if not ref_meta or any(len(bank[step]) < 5 for step in _STEP_KEYS):
         return None
 
@@ -2073,8 +2132,15 @@ def _repair_auto_bank_entry(
     schedule_day: Mapping[str, Any],
     market_details: Mapping[int, Mapping[str, Any]],
     frozen_at: datetime,
+    *,
+    reserved_stories: Any = None,
+    matched_market_map: Optional[Mapping[int, Any]] = None,
+    market_to_event_map: Optional[Mapping[int, Any]] = None,
+    alias_map: Optional[Mapping[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
     """Replace conflicting primaries with playable spares so live invariants hold."""
+    from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
+
     day_str = day_pt.isoformat()
     repaired = copy.deepcopy(dict(schedule_day))
     step_cards = repaired["step_cards"]
@@ -2083,12 +2149,43 @@ def _repair_auto_bank_entry(
 
     resolved_cache: dict[str, Optional[dict[str, Any]]] = {}
 
+    def _is_reserved(tmpl: Mapping[str, Any]) -> bool:
+        if reserved_stories is None:
+            return False
+        return (
+            template_conflicts_with_reservation(
+                tmpl,
+                reserved_stories,
+                market_details=market_details,
+                matched_market_map=matched_market_map,
+                market_to_event_map=market_to_event_map,
+                alias_map=alias_map,
+            )
+            is not None
+        )
+
     def _preview(tmpl: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+        if _is_reserved(tmpl):
+            return None
         cid = str(tmpl.get("id") or "")
         if cid not in resolved_cache:
             out = resolve_card_from_markets(tmpl, market_details, frozen_at, day_seed=day_str)
             resolved_cache[cid] = out[0] if out is not None else None
         return resolved_cache[cid]
+
+    if reserved_stories is not None:
+        for step_key in _STEP_KEYS:
+            for p_idx, p_tmpl in enumerate(step_cards[step_key]):
+                if not _is_reserved(p_tmpl):
+                    continue
+                for s_idx, s_tmpl in enumerate(spares[step_key]):
+                    if str(s_tmpl.get("kind") or "") != str(p_tmpl.get("kind") or ""):
+                        continue
+                    if _preview(s_tmpl) is None:
+                        continue
+                    step_cards[step_key][p_idx] = s_tmpl
+                    spares[step_key][s_idx] = p_tmpl
+                    break
 
     # Ensure Easy has both <50 and >50 playable `side` primaries when spares provide one.
     easy_sides = [
@@ -2311,11 +2408,32 @@ async def stage_written_daily_draft(
     *,
     written_at: Optional[datetime] = None,
     writer_metrics: Optional[Mapping[str, Any]] = None,
+    enforce_reservation: bool = True,
 ) -> GuessDailyEdition:
     """Stage tomorrow's evening-written /guess draft in `GuessDailyEdition` (470: A/574: A)."""
+    from app.services.oddly_fun_game_reservation import read_game_day_reservation
+    from app.utils.oddly_fun_spoiler_guard import template_conflicts_with_reservation
+
     now = written_at or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
+    if enforce_reservation:
+        await _acquire_advisory_lock(
+            db, _EDITION_LOCK_NS, int(target_day.strftime("%Y%m%d"))
+        )
+        reserved = await read_game_day_reservation(db, target_day, now=now)
+        if reserved is not None:
+            for bucket_name in ("step_cards", "spares"):
+                bucket = day_entry.get(bucket_name) or {}
+                for step_key in _STEP_KEYS:
+                    for tmpl in bucket.get(step_key) or ():
+                        if not isinstance(tmpl, Mapping):
+                            continue
+                        conflict = template_conflicts_with_reservation(tmpl, reserved)
+                        if conflict is not None:
+                            raise GuessReservationConflictError(
+                                f"Draft for {target_day} conflicts with reminder reservation ({conflict})."
+                            )
     draft_pack = {
         "status": "draft",
         "day_pt": target_day.isoformat(),
@@ -2421,6 +2539,9 @@ async def get_or_freeze_daily_edition(
     await _acquire_advisory_lock(
         db, _EDITION_LOCK_NS, int(day.strftime("%Y%m%d"))
     )
+    from app.services.oddly_fun_game_reservation import read_game_day_reservation
+
+    reserved_stories = await read_game_day_reservation(db, day, now=now)
     existing = await db.scalar(
         select(GuessDailyEdition)
         .where(GuessDailyEdition.day_pt == day)
@@ -2458,7 +2579,7 @@ async def get_or_freeze_daily_edition(
         )
         try:
             pack, provenance = build_daily_pack(
-                day, raw_day_entry, resolved_details, now
+                day, raw_day_entry, resolved_details, now, reserved_stories=reserved_stories
             )
         except GuessEditionUnavailableError as exc:
             _OVERRIDE_COOLDOWN[cooldown_key] = now
@@ -2522,7 +2643,9 @@ async def get_or_freeze_daily_edition(
             else await load_site_market_details(db, market_ids)
         )
         try:
-            pack, provenance = build_daily_pack(day, kept_draft_entry, resolved_details, now)
+            pack, provenance = build_daily_pack(
+                day, kept_draft_entry, resolved_details, now, reserved_stories=reserved_stories
+            )
             meta = {
                 "_writer_meta": True,
                 "status": "frozen",
@@ -2537,10 +2660,14 @@ async def get_or_freeze_daily_edition(
             await db.commit()
             return existing
         except GuessEditionUnavailableError as draft_exc:
-            repaired = _repair_auto_bank_entry(day, kept_draft_entry, resolved_details, now)
+            repaired = _repair_auto_bank_entry(
+                day, kept_draft_entry, resolved_details, now, reserved_stories=reserved_stories
+            )
             if repaired is not None:
                 try:
-                    pack, provenance = build_daily_pack(day, repaired, resolved_details, now)
+                    pack, provenance = build_daily_pack(
+                        day, repaired, resolved_details, now, reserved_stories=reserved_stories
+                    )
                     meta = {
                         "_writer_meta": True,
                         "status": "frozen",
@@ -2568,7 +2695,7 @@ async def get_or_freeze_daily_edition(
     if is_auto_bank:
         extra_recent = await _recent_frozen_bank_fps(db, day)
         day_entry = synthesize_daily_schedule_day(
-            day, sched, extra_recent_fps=extra_recent
+            day, sched, extra_recent_fps=extra_recent, reserved_stories=reserved_stories
         )
         if not fallback_used:
             fallback_used = True
@@ -2601,17 +2728,19 @@ async def get_or_freeze_daily_edition(
     )
 
     try:
-        pack, provenance = build_daily_pack(day, day_entry, resolved_details, now)
+        pack, provenance = build_daily_pack(
+            day, day_entry, resolved_details, now, reserved_stories=reserved_stories
+        )
     except GuessEditionUnavailableError as exc:
         if is_auto_bank:
             repaired_entry = _repair_auto_bank_entry(
-                day, day_entry, resolved_details, now
+                day, day_entry, resolved_details, now, reserved_stories=reserved_stories
             )
             try:
                 if repaired_entry is None:
                     raise exc
                 pack, provenance = build_daily_pack(
-                    day, repaired_entry, resolved_details, now
+                    day, repaired_entry, resolved_details, now, reserved_stories=reserved_stories
                 )
             except GuessEditionUnavailableError as repaired_exc:
                 resolved_count, refusals = _collect_bank_resolution_report(
