@@ -269,6 +269,12 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertTrue(reloaded.hasSentChallengeToday)
     }
 
+    func testShareDismissAdvancesForFinishedAndCancelledAndSkipsForFailed() {
+        XCTAssertTrue(DailyGameView12619.shouldAdvancePostResultAskOnShareDismiss(.finished))
+        XCTAssertTrue(DailyGameView12619.shouldAdvancePostResultAskOnShareDismiss(.cancelled))
+        XCTAssertFalse(DailyGameView12619.shouldAdvancePostResultAskOnShareDismiss(.failed))
+    }
+
     #if os(iOS)
     func testShareServiceFailureIsNotReportedAsUserCancellation() async {
         let sent = expectation(description: "share completed")

@@ -367,15 +367,17 @@ struct DailyGameView12619: View {
                 .presentationDetents([.medium])
         }
         .sheet(item: $pendingShareItem, onDismiss: {
-            #if !os(iOS)
-            vm.advancePostResultAsk(isSignedIn: isSignedIn)
-            #endif
+            let outcome: DailyGameShareOutcome12619 = challengeShareFailed
+                ? .failed
+                : (vm.hasSentChallengeToday ? .finished : .cancelled)
+            if Self.shouldAdvancePostResultAskOnShareDismiss(outcome) {
+                vm.advancePostResultAsk(isSignedIn: isSignedIn)
+            }
         }) { item in
             DailyGameShareSheet12619(text: item.text, onFailure: {
                 challengeShareFailed = true
             }) { completed in
                 Self.handleChallengeShareCompletion728(completed: completed, vm: vm)
-                vm.advancePostResultAsk(isSignedIn: isSignedIn)
             }
                 .onAppear {
                     AnalyticsService.trackShareOpened(
@@ -2681,6 +2683,18 @@ struct DailyGameView12619: View {
         }
     }
 
+    nonisolated enum DailyGameShareOutcome12619: Equatable, Sendable {
+        case finished
+        case cancelled
+        case failed
+    }
+
+    nonisolated static func shouldAdvancePostResultAskOnShareDismiss(
+        _ outcome: DailyGameShareOutcome12619
+    ) -> Bool {
+        outcome != .failed
+    }
+
     @MainActor
     static func handleChallengeShareCompletion728(
         completed: Bool,
@@ -3540,11 +3554,21 @@ struct DailyGameShareSheet12619: UIViewControllerRepresentable {
         let failureHandler = onFailure
         controller.completionWithItemsHandler = { _, completed, _, error in
             let failed = error != nil
-            Task { @MainActor in
-                if failed {
-                    failureHandler?()
-                } else {
-                    completionHandler?(completed)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    if failed {
+                        failureHandler?()
+                    } else {
+                        completionHandler?(completed)
+                    }
+                }
+            } else {
+                Task { @MainActor in
+                    if failed {
+                        failureHandler?()
+                    } else {
+                        completionHandler?(completed)
+                    }
                 }
             }
         }
