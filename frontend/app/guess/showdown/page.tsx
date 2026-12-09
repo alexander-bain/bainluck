@@ -54,7 +54,20 @@ import {
 } from "@/lib/guess/showdown";
 
 import CardRatingBar from "../CardRatingBar";
+import { LineChart, type ChartSeries } from "../GameCharts";
 import SignInGate from "../SignInGate";
+
+const LINES = [
+  "text-emerald-600",
+  "text-violet-600",
+  "text-amber-500",
+  "text-sky-600",
+  "text-rose-500",
+  "text-teal-600",
+  "text-fuchsia-600",
+  "text-orange-500",
+];
+const HOUSE_LINE = "text-text-muted";
 
 const PRIMARY =
   "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95";
@@ -167,6 +180,7 @@ function Board({
 function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
   const auth = useOptionalAuthContext();
   const authUserKey = auth?.user?.uid ?? null;
+  // Each card's answer in this deck, used to simulate remaining cards in placeChancesByCards.
   const answers = useMemo(() => bank.map((c) => c.answer), [bank]);
   const bankIds = useMemo(() => bank.map((c) => c.id), [bank]);
   const ratingDay = useMemo(() => pacificTodayPackId(), []);
@@ -305,6 +319,21 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const luckStanding = finalRows.find((r) => r.isLuck) ?? null;
   const luckTookMostCards = phase === "final" && luckStanding !== null && luckStanding.cardsWon === topCardsWon;
   const bestHumans = phase === "final" ? bestHumanByCards(seats) : [];
+  const chanceSeries = useMemo<ChartSeries[]>(() => {
+    if (phase !== "final" || seats.length === 0) return [];
+    const perCard = history.slice(1);
+    if (perCard.length === 0) return [];
+    const ordered = standingsByCards(seats);
+    return ordered.map((row) => {
+      const seat = seats[row.seat];
+      return {
+        name: seat.name,
+        values: perCard.map((snap) => snap[row.seat] ?? 0),
+        color: seat.isLuck ? HOUSE_LINE : LINES[row.seat % LINES.length],
+        dashed: seat.isLuck,
+      };
+    });
+  }, [history, phase, seats]);
 
   return (
     <>
@@ -394,17 +423,45 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                             {guesses[i]}%
                           </span>
                         </div>
-                        <input
-                          id={`showdown-slider-${i}`}
-                          type="range"
-                          min={1}
-                          max={99}
-                          step={1}
-                          value={guesses[i]}
-                          onChange={(e) => setGuesses(guesses.map((g, k) => (k === i ? Number(e.target.value) : g)))}
-                          aria-label={`${seat.name}, guess in percent`}
-                          className="h-10 w-full touch-none accent-accent-brand"
-                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGuesses((prev) =>
+                                prev.map((g, k) => (k === i ? Math.max(1, Math.min(99, g - 1)) : g)),
+                              )
+                            }
+                            aria-label={`Down 1 for ${seat.name}`}
+                            data-testid={`showdown-step-down-${i}`}
+                            className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
+                          >
+                            −1
+                          </button>
+                          <input
+                            id={`showdown-slider-${i}`}
+                            type="range"
+                            min={1}
+                            max={99}
+                            step={1}
+                            value={guesses[i]}
+                            onChange={(e) => setGuesses(guesses.map((g, k) => (k === i ? Number(e.target.value) : g)))}
+                            aria-label={`${seat.name}, guess in percent`}
+                            className="h-10 min-w-0 flex-1 touch-none accent-accent-brand"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGuesses((prev) =>
+                                prev.map((g, k) => (k === i ? Math.max(1, Math.min(99, g + 1)) : g)),
+                              )
+                            }
+                            aria-label={`Up 1 for ${seat.name}`}
+                            data-testid={`showdown-step-up-${i}`}
+                            className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
+                          >
+                            +1
+                          </button>
+                        </div>
                       </div>
                     ),
                   )}
@@ -495,6 +552,24 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
               said={null}
               cardsRemain={false}
             />
+            {chanceSeries.length > 0 && (
+              <div data-testid="showdown-end-chart">
+                <LineChart
+                  title="Chance of winning, card by card"
+                  note="Our estimate after each card, from the cards played so far."
+                  series={chanceSeries}
+                  yMax={100}
+                  yLabel={(v) => `${Math.round(v)}%`}
+                  roundAt={0}
+                  xTicks={
+                    chanceSeries[0].values.length >= 10
+                      ? [0, 4, chanceSeries[0].values.length - 1]
+                      : undefined
+                  }
+                  xLabel={(i) => `card ${i + 1}`}
+                />
+              </div>
+            )}
           </>
         )}
 

@@ -96,6 +96,7 @@ export function RevealVerdictBar({
       <VerdictCircleMark outcome={outcome} testId="verdict-mark" />
       {label && <span className="text-text-primary">{label}</span>}
       <span
+        aria-hidden="true"
         data-testid="reveal-verdict-points"
         className={`tabular-nums ${isRight ? "text-kit-accent" : "text-text-primary"}`}
       >

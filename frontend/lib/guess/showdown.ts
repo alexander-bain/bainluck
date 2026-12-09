@@ -6,15 +6,15 @@
 //   • Ten sliders, one phone, read aloud. No clock.
 //   • Every miss (the distance from the world's number) goes into a player's
 //     average. The lowest average wins, as in golf.
-//   • Pure Luck plays too, and always says 50%: the middle of every slider, the
-//     same seat it holds in the daily game (`engine.ts`).
+//   • Pure Luck plays too, drawing a plain random integer from 0 to 100 on each
+//     slider card without reading the card's answer (Ruling 742 / #15315 Step 4).
 //   • After every card: everyone's average, Pure Luck's, and each seat's chance
 //     to win. Those four things are what the owner ruled the group game keeps.
 //
 // THE CHANCE TO WIN HERE IS A PROTOTYPE'S ESTIMATE. It plays the remaining cards
 // many times over, drawing each player's coming misses from the misses they
 // have made so far (blended with a plain starting guess while they have made
-// few) and Pure Luck's from what saying 50% costs across the bank. The daily
+// few) and Pure Luck's from a plain 0–100 draw against coming card answers. The daily
 // game's `winChance.ts` is the considered one; if this version of Showdown is
 // the one kept, it moves onto that.
 
@@ -93,7 +93,7 @@ export function unseenCount(bankIds: string[], seenIds: string[]): number {
   return bankIds.filter((id) => !seen.has(id)).length;
 }
 
-/** What saying 50% costs on each card of a bank: Pure Luck's coming misses are drawn from this. */
+/** What saying 50% costs on each card of a bank (retained for cross-client #14919 parity fixture). */
 export function luckPool(answers: number[]): number[] {
   return answers.map((a) => Math.abs(PURE_LUCK_GUESS - a));
 }
@@ -222,9 +222,8 @@ function simulateWinChances(
 }
 
 /**
- * Each seat's chance, in percent, of finishing with the lowest total miss.
- * `random` is injected so a test can fix it. With no cards left it is the
- * result: the winner at 100, a tie shared.
+ * Each seat's chance, in percent, of finishing with the lowest total miss
+ * using a precomputed Pure Luck miss pool (#14919 parity).
  */
 export function winChances(
   seats: Seat[],

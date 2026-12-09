@@ -1253,6 +1253,45 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
             outcomes=outs,
             with_history=hist,
         )
+    # Dated events use official fixture and award keys. Use later start times so
+    # these rows exercise the scheduled-key read without changing generic slates.
+    for index, (sport, espn_key, away, home) in enumerate((
+        (nba, "401909456", "San Antonio Spurs", "Boston Celtics"),
+        (ncaaf, "401874295", "Indiana Hoosiers", "BYU Cougars"),
+        (ncaaf, "401874296", "Iowa Hawkeyes", "Tennessee Volunteers"),
+        (ncaaf, "401874297", "Boise State Broncos", "Texas Longhorns"),
+        (ncaaf, "401874298", "Texas Tech Red Raiders", "Miami Hurricanes"),
+    )):
+        session.add(Event(
+            sport_id=sport.id, external_id=f"fixture-{espn_key}", espn_id=espn_key,
+            home_team_name=home, away_team_name=away, status="scheduled",
+            commence_time=now_dt + timedelta(days=14, hours=index),
+            win_probability_sources=_wps(0.55),
+        ))
+
+    # Test values for the existing all-candidate preview test, including the
+    # positive controls that the dated public replies could not supply.
+    for provider, external, label, category, rows, exclusive in (
+        ("polymarket", "1308956", "NBA: 2026 NBA Cup MVP", "basketball",
+         [("Victor Wembanyama", .57), ("Jayson Tatum", .43)], True),
+        ("kalshi", "KXNBACUP1STTEAM-26", "Pro Basketball Cup All-Tournament Team Selections",
+         "basketball", [("Victor Wembanyama", .71), ("Jayson Tatum", .54)], False),
+        ("kalshi", "KXHEISMAN-27", "Heisman Trophy Winner", "football",
+         [("Jeremiah Smith", .55), ("Devon Dampier", .25), ("Darian Mensah", .15), ("Gio Lopez", .05)], True),
+        ("kalshi", "KXHEISMANSPECIAL-26CONF", "Conference of Heisman Trophy Winner", "football",
+         [("Big Ten", .55), ("Big 12", .25), ("ACC", .20)], True),
+        ("polymarket", "801462", "NCAA Football: Conference of Heisman Winner", "football",
+         [("Big Ten", .51), ("Big 12", .27), ("ACC", .22)], True),
+        ("kalshi", "KXHEISMANSPECIAL-26CLASS", "Class of Heisman Trophy Winner", "football",
+         [("Junior", .60), ("Senior/Graduate", .40)], True),
+        ("polymarket", "796722", "NCAA Football: Class of Heisman Winner", "football",
+         [("Junior", .40), ("Senior/Graduate", .60)], True),
+        ("kalshi", "KXHEISMANSPECIAL-26UNANIMOUS", "Will the 2026 Heisman Trophy winner be unanimous?",
+         "football", [("Yes", .07)], True),
+    ):
+        await _add_market(external_id=external, source=provider, name=label, category=category,
+                          outcomes=[(name, p, p) for name, p in rows], mutually_exclusive=exclusive)
+
     await session.commit()
 
 

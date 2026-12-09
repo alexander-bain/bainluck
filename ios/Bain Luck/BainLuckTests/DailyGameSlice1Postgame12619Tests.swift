@@ -421,7 +421,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 startAtIndex: 14,
                 answers: completeAnswers,
                 phase: .finished,
-                backTomorrowChoice: .yes,
+                backTomorrowChoice: .maybe,
                 postResultAsk: .challenge
             )
             let h = mountHarness(
@@ -458,7 +458,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 startAtIndex: 14,
                 answers: completeAnswers,
                 phase: .finished,
-                backTomorrowChoice: .yes,
+                backTomorrowChoice: .maybe,
                 postResultAsk: .follows
             )
             let h = mountHarness(
@@ -492,7 +492,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 startAtIndex: 14,
                 answers: completeAnswers,
                 phase: .finished,
-                backTomorrowChoice: .yes,
+                backTomorrowChoice: .maybe,
                 postResultAsk: .reminder
             )
             let h = mountHarness(
@@ -529,7 +529,7 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 startAtIndex: 14,
                 answers: completeAnswers,
                 phase: .finished,
-                backTomorrowChoice: .yes,
+                backTomorrowChoice: .maybe,
                 postResultAsk: .account
             )
             let h = mountHarness(

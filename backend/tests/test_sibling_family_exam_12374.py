@@ -544,7 +544,7 @@ class TestEveryGatePassOrFail:
         )
         assert (
             nhl_playoffs_defn["name"]
-            == "Which team will make the 2026-27 NHL Playoffs?"
+            == "Which teams will make the 2026-27 NHL Playoffs?"
         )
 
         defn = {

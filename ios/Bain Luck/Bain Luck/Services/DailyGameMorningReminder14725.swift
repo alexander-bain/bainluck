@@ -23,6 +23,7 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
 
     private let defaults: UserDefaults
     private let lock = NSLock()
+    private var scheduleGeneration: UInt64 = 0
     private let addRequestHandler: AddRequestHandler
     private let cancelRequestsHandler: CancelRequestsHandler
     private let authorizationStatusHandler: AuthorizationStatusHandler
@@ -59,7 +60,34 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
     func setEnabled(_ enabled: Bool) {
         lock.lock()
         DailyGameBadge625A.setDailyReminderEnabled(enabled, defaults: defaults)
+        scheduleGeneration &+= 1
         lock.unlock()
+        if !enabled {
+            cancelRequestsHandler([Self.notificationIdentifier])
+        }
+    }
+
+    private func currentGeneration() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return scheduleGeneration
+    }
+
+    @discardableResult
+    func optInAndRequestPermission(
+        requestPermission: () async -> UNAuthorizationStatus = {
+            await NotificationManager.shared.requestStandardPermissionForGameAlerts()
+        }
+    ) async -> UNAuthorizationStatus {
+        let optInGen = currentGeneration()
+        let status = await requestPermission()
+        guard currentGeneration() == optInGen else {
+            cancelRequestsHandler([Self.notificationIdentifier])
+            return status
+        }
+        let authorized = GameAlertsPreference13083.isNotificationAuthorized(status)
+        setEnabled(authorized)
+        return status
     }
 
     /// Proposed Strip 7 morning notification copy (zero ruled words).
@@ -135,9 +163,12 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
             cancelRequestsHandler([Self.notificationIdentifier])
             return false
         }
+        let syncGen = currentGeneration()
 
         let status = await authorizationStatusHandler()
-        guard GameAlertsPreference13083.isNotificationAuthorized(status) else {
+        guard GameAlertsPreference13083.isNotificationAuthorized(status),
+              isEnabled,
+              currentGeneration() == syncGen else {
             cancelRequestsHandler([Self.notificationIdentifier])
             return false
         }
@@ -149,6 +180,7 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
         content.title = copy.title
         content.body = copy.body
         content.sound = .default
+        content.badge = NSNumber(value: 1)
         content.userInfo = [
             "route": Self.routeKey,
             "kind": Self.kindKey,
@@ -167,6 +199,10 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
         )
         do {
             try await addRequestHandler(request)
+            guard isEnabled, currentGeneration() == syncGen else {
+                cancelRequestsHandler([Self.notificationIdentifier])
+                return false
+            }
             return true
         } catch {
             return false
