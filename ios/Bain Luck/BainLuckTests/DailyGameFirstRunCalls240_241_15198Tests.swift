@@ -273,35 +273,42 @@ final class DailyGameFirstRunCalls240_241_15198Tests: XCTestCase {
                 height: 1000
             )
 
-            XCTAssertTrue(strings.contains(DailyGameCopy12619.lockedHeading), "\(name) must show The world says: \(strings)")
-            let worldSummary = try XCTUnwrap(
-                strings.first { $0.hasPrefix("The world:") },
-                "\(name) must render world summary: \(strings)"
+            XCTAssertFalse(
+                strings.contains(DailyGameCopy12619.lockedHeading),
+                "\(name) non-exact reveal must follow Call 249 and omit 'The world says': \(strings)"
             )
-            if expectsChance {
-                let normalizedWorld = worldSummary
-                    .replacingOccurrences(of: DailyGameCopy12619.sideBelowLabel, with: "")
-                    .replacingOccurrences(of: DailyGameCopy12619.sideAboveLabel, with: "")
-                XCTAssertTrue(
-                    worldSummary.contains("% chance"),
-                    "\(name) world number must say chance: \(worldSummary)"
+            if card.tapOptions.isEmpty {
+                let worldSummary = try XCTUnwrap(
+                    strings.first { $0.hasPrefix("The world:") },
+                    "\(name) must render world summary: \(strings)"
                 )
-                XCTAssertFalse(
-                    hasBarePercent(normalizedWorld),
-                    "\(name) world number rendered bare % without chance: \(worldSummary)"
-                )
-                for opt in card.tapOptions {
+                if expectsChance {
+                    let normalizedWorld = worldSummary
+                        .replacingOccurrences(of: DailyGameCopy12619.sideBelowLabel, with: "")
+                        .replacingOccurrences(of: DailyGameCopy12619.sideAboveLabel, with: "")
                     XCTAssertTrue(
-                        strings.contains("\(opt.percent)% chance"),
-                        "\(name) reveal row must show '\(opt.percent)% chance': \(strings)"
+                        worldSummary.contains("% chance"),
+                        "\(name) world number must say chance: \(worldSummary)"
                     )
+                    XCTAssertFalse(
+                        hasBarePercent(normalizedWorld),
+                        "\(name) world number rendered bare % without chance: \(worldSummary)"
+                    )
+                } else {
+                    XCTAssertEqual(worldSummary, "The world: \(card.answer ?? 0)")
+                    XCTAssertFalse(worldSummary.contains("chance"))
                 }
             } else {
-                XCTAssertEqual(worldSummary, "The world: \(card.answer ?? 0)")
-                XCTAssertFalse(worldSummary.contains("chance"))
+                // Row cards (.versus, .leader) follow Call 249: rows show each option's % without "The world:" sentence.
+                for opt in card.tapOptions {
+                    XCTAssertTrue(
+                        strings.contains("\(opt.percent)%"),
+                        "\(name) reveal row must show '\(opt.percent)%': \(strings)"
+                    )
+                }
             }
 
-            if name == "leader" || name == "duo" || name == "versus" {
+            if name == "duo" || name == "leader" || name == "versus" {
                 let axStrings = try renderAndCapture(
                     NavigationStack { DailyGameView12619(vm: vm) },
                     fileName: name == "leader" ? "after-reveal-leader-390-ax5.png" : nil,
@@ -309,17 +316,20 @@ final class DailyGameFirstRunCalls240_241_15198Tests: XCTestCase {
                     width: 390,
                     height: 2400
                 )
-                let axSummary = try XCTUnwrap(axStrings.first { $0.hasPrefix("The world:") })
-                let normalizedAxSummary = axSummary
-                    .replacingOccurrences(of: DailyGameCopy12619.sideBelowLabel, with: "")
-                    .replacingOccurrences(of: DailyGameCopy12619.sideAboveLabel, with: "")
-                XCTAssertTrue(axSummary.contains("% chance"), "\(name) ax5 clipped 'chance': \(axSummary)")
-                XCTAssertFalse(hasBarePercent(normalizedAxSummary))
-                for opt in card.tapOptions {
-                    XCTAssertTrue(
-                        axStrings.contains("\(opt.percent)% chance"),
-                        "\(name) ax5 clipped row '\(opt.percent)% chance': \(axStrings)"
-                    )
+                if card.tapOptions.isEmpty {
+                    let axSummary = try XCTUnwrap(axStrings.first { $0.hasPrefix("The world:") })
+                    let normalizedAxSummary = axSummary
+                        .replacingOccurrences(of: DailyGameCopy12619.sideBelowLabel, with: "")
+                        .replacingOccurrences(of: DailyGameCopy12619.sideAboveLabel, with: "")
+                    XCTAssertTrue(axSummary.contains("% chance"), "\(name) ax5 clipped 'chance': \(axSummary)")
+                    XCTAssertFalse(hasBarePercent(normalizedAxSummary))
+                } else {
+                    for opt in card.tapOptions {
+                        XCTAssertTrue(
+                            axStrings.contains("\(opt.percent)%"),
+                            "\(name) ax5 clipped row '\(opt.percent)%': \(axStrings)"
+                        )
+                    }
                 }
             }
         }

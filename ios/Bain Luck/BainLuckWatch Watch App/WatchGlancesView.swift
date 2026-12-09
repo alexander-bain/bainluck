@@ -70,46 +70,7 @@ struct WatchGlancesView: View {
     }
 
     private func glanceRow(_ market: WatchMarket) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(market.dotColor)
-                .frame(width: 8, height: 8)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(market.name)
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(market.leader)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 2)
-
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(market.probabilityText)
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                    .accessibilityLabel(spokenProbabilityText(market.probabilityText))
-
-                if let movement = market.movement, movement != 0 {
-                    let delta = movement * 100.0
-                    let points = abs(Int(delta.rounded()))
-                    HStack(spacing: 1) {
-                        Image(systemName: movement > 0 ? "arrow.up" : "arrow.down")
-                            .font(.system(size: 11, weight: .bold))
-                        Text("\(points)")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(movement > 0 ? .green : .red)
-                }
-            }
-        }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 8)
-        .background(Color.white.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        WatchGlanceRowView15205(market: market)
     }
 }
 
@@ -134,24 +95,8 @@ final class WatchGlancesViewModel: ObservableObject {
             let feed = try await WatchAPIClient.shared.fetchFeed(limit: 20, forceRefresh: force)
             logger.info("Glances feed received: \(feed.items.count) items")
             markets = feed.items.compactMap { item -> WatchMarket? in
-                guard let f = item.futures,
-                      // L2-225: glances is a probability-only surface — a settled
-                      // market here reads as a live call with no way to tell.
-                      !f.isSettled(),
-                      let leader = f.topOutcomes?.first,
-                      let prob = leader.probability else { return nil }
-                return WatchMarket(
-                    id: f.id,
-                    name: f.name,
-                    leader: leader.name,
-                    probability: renderedPercent(prob) ?? {
-                        let scaled = prob * 100.0
-                        return Int(scaled.rounded())
-                    }(),
-                    movement: leader.movement,
-                    category: f.llmSportCategory,
-                    rawProbability: prob
-                )
+                guard let f = item.futures else { return nil }
+                return WatchMarquee.glanceMarket(from: f)
             }
             logger.info("Glances: \(self.markets.count) markets from \(feed.items.count) items")
             if let t = await WatchAPIClient.shared.lastFetchTime {

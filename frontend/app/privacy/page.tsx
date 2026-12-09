@@ -71,10 +71,12 @@ export default function PrivacyPage() {
           app&apos;s storage on an iPhone. The topics you picked for Discover
           are kept there too. So is the first-day guess about whether you will
           be back tomorrow. So are a few small notes that stop us counting you
-          twice: the first day you opened Bain Luck, and which steps you have
-          already been counted for. These notes stay on your device and are
-          never sent to us. Clearing the site&apos;s data, or deleting the app,
-          removes them.
+          twice: the first day you opened Bain Luck, which steps you have
+          already been counted for, and the campaign name from the link you
+          first followed, if it carried one. The first two stay on your device
+          and are never sent to us. The campaign name is sent with the anonymous
+          counts described below; it names a link, not you. Clearing the
+          site&apos;s data, or deleting the app, removes them.
         </p>
         <div className="space-y-3">
           <h3 className="text-base font-semibold text-text-primary">
@@ -301,10 +303,6 @@ export default function PrivacyPage() {
             </li>
             <li>Your contacts, photos, calendar or health data.</li>
             <li>Payment details. There is nothing to buy.</li>
-            <li>
-              Advertising identifiers. We do not follow you into other apps or
-              sites.
-            </li>
           </ul>
           <p className="text-base text-text-primary leading-relaxed">
             We never sell or rent information about you.

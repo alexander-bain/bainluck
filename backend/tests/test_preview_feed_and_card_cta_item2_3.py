@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,7 +33,16 @@ def _make_base_items(count: int = 30) -> list[dict[str, Any]]:
     return items
 
 
-def _make_machinery_feed_item(slug: str, *, stage: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _make_machinery_feed_item(
+    slug: str, *, stage: str, observed_at_iso: str | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    base = 10000 + sum((idx + 1) * ord(ch) for idx, ch in enumerate(slug)) * 10
+    obs_iso = observed_at_iso or datetime(2026, 11, 20, 19, 0, tzinfo=timezone.utc).isoformat()
+    rows = [
+        {"label": f"Alpha {base}", "probability": 0.55, "market_id": base},
+        {"label": f"Beta {base}", "probability": 0.45, "market_id": base + 1},
+        {"label": f"Gamma {base}", "probability": 0.35, "market_id": base + 2},
+    ]
     fi = {
         "type": "bundle",
         "score": 50.0,
@@ -40,6 +50,7 @@ def _make_machinery_feed_item(slug: str, *, stage: str) -> tuple[dict[str, Any],
             "id": f"roundup:{slug}",
             "title": f"Headline for {slug}",
             "shared_question": f"Headline for {slug}",
+            "member_ids": [base, base + 1, base + 2],
             "collection_ref": {
                 "slug": slug,
                 "name": f"Headline for {slug}",
@@ -48,10 +59,7 @@ def _make_machinery_feed_item(slug: str, *, stage: str) -> tuple[dict[str, Any],
             },
             "roundup": {
                 "kicker": "TEST",
-                "rows": [
-                    {"label": "Row A", "probability": 0.55, "market_id": 1001},
-                    {"label": "Row B", "probability": 0.45, "market_id": 1002},
-                ],
+                "rows": rows,
                 "footer": "",
                 "machinery_card": {
                     "slug": slug,
@@ -64,10 +72,26 @@ def _make_machinery_feed_item(slug: str, *, stage: str) -> tuple[dict[str, Any],
                     "subtitle": "",
                     "footer": "",
                     "destination_href": f"/collections/{slug}",
-                    "rows": [],
+                    "rows": rows,
                 },
             },
-            "items": [],
+            "items": [
+                {
+                    "type": "futures",
+                    "data": {
+                        "id": mid,
+                        "name": f"{name} {base}",
+                        "status": "open",
+                        "probability": prob,
+                        "price_observed_at": obs_iso,
+                    },
+                }
+                for mid, name, prob in (
+                    (base, "Alpha", 0.55),
+                    (base + 1, "Beta", 0.45),
+                    (base + 2, "Gamma", 0.35),
+                )
+            ],
         },
     }
     cp = {"slug": slug, "name": f"Headline for {slug}", "items": []}
@@ -165,6 +189,9 @@ class TestPreviewFeedResilienceItem2:
             async def rollback(self) -> None:
                 self.rollbacks += 1
 
+            async def execute(self, _stmt: Any) -> Any:
+                return SimpleNamespace(all=lambda: [])
+
         db = _FakeDB()
         result = await rc.add_roundup_feed_items(
             db,
@@ -234,8 +261,12 @@ class TestPreviewFeedResilienceItem2:
         monkeypatch.setattr(rc, "_load_last_good_roundup_copy", _load_last_good)
         monkeypatch.setattr(rc, "evaluate_roundup_producer", _fake_eval)
 
+        class _EmptyExecDB:
+            async def execute(self, _stmt: Any) -> Any:
+                return SimpleNamespace(all=lambda: [])
+
         result = await rc.add_roundup_feed_items(
-            object(),
+            _EmptyExecDB(),
             _make_base_items(30),
             budget_seconds=10.0,
             stage_budget_seconds=2.5,
@@ -279,8 +310,12 @@ class TestPreviewFeedResilienceItem2:
         monkeypatch.setattr(rc, "_load_last_good_roundup_copy", _no_last_good)
         monkeypatch.setattr(rc, "evaluate_roundup_producer", _fake_eval)
 
+        class _EmptyExecDB:
+            async def execute(self, _stmt: Any) -> Any:
+                return SimpleNamespace(all=lambda: [])
+
         result = await rc.add_roundup_feed_items(
-            object(),
+            _EmptyExecDB(),
             _make_base_items(30),
             budget_seconds=5.0,
             stage_budget_seconds=2.5,

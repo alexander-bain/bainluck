@@ -1834,73 +1834,110 @@ struct SearchView: View {
         prominent: Bool,
         isAccessibilitySize: Bool? = nil
     ) -> some View {
-        let isAX = isAccessibilitySize ?? dynamicTypeSize.isAccessibilitySize
-        return Group {
-            if isAX {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(market.name)
-                        .font(.subheadline)
-                        .fontWeight(prominent ? .semibold : .regular)
-                        .foregroundStyle(Color.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    searchFamilyRowTrailing(market, isAccessibilitySize: true)
-                }
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(market.name)
-                        .font(.subheadline)
-                        .fontWeight(prominent ? .semibold : .regular)
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(2)
-
-                    Spacer(minLength: 4)
-
-                    searchFamilyRowTrailing(market, isAccessibilitySize: false)
-                }
-            }
-        }
-        .padding(.vertical, 2)
+        SearchFamilyMarketRowView15205(
+            market: market,
+            prominent: prominent,
+            isAccessibilitySize: isAccessibilitySize ?? dynamicTypeSize.isAccessibilitySize
+        )
     }
 
-    @ViewBuilder
-    private func searchFamilyRowTrailing(
-        _ market: SearchFuturesMarket,
-        isAccessibilitySize: Bool
-    ) -> some View {
-        if let listing = market.relatedGameListing {
-            relatedGameListingText(listing, font: .caption)
-                .layoutPriority(1)
-        } else if let leader = market.dateLadderAnswer ?? SearchGrouping.leaderOutcome(market),
-           let probability = leader.probability {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(leader.name)
-                    .font(.caption)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .lineLimit(isAccessibilitySize ? nil : 1)
-                    .fixedSize(horizontal: false, vertical: isAccessibilitySize)
-                // #8640: a leader the venue has already called is a result,
-                // not a price — "Kevin Warsh Won", never "Kevin Warsh >99%".
-                if let verdict = leader.verdict(in: market) {
-                    searchVerdictText(verdict, font: .subheadline)
-                        .fixedSize(horizontal: true, vertical: false)
+    /// #15205: two-outcome family rows show both outcomes & fitted percentages,
+    /// while multi-outcome/ladder/verdict/related-game rows keep their leader readout.
+    struct SearchFamilyMarketRowView15205: View {
+        let market: SearchFuturesMarket
+        var prominent: Bool = true
+        var isAccessibilitySize: Bool = false
+
+        var body: some View {
+            Group {
+                if let pair = TwoOutcomePairDisplay15205.pair(for: market) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(market.name)
+                            .font(.subheadline)
+                            .fontWeight(prominent ? .semibold : .regular)
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(isAccessibilitySize ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        TwoOutcomeRowsView15205(
+                            rows: pair.rows,
+                            nameFont: .subheadline,
+                            percentFont: .subheadline.weight(.semibold),
+                            spacing: 4
+                        )
+                    }
+                } else if isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(market.name)
+                            .font(.subheadline)
+                            .fontWeight(prominent ? .semibold : .regular)
+                            .foregroundStyle(Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        searchFamilyRowTrailing(market, isAccessibilitySize: true)
+                    }
                 } else {
-                    Text(formatProbability(probability, renderedPercent: leader.renderedPercent))
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                        .foregroundStyle(Color.primary)
-                        .fixedSize(horizontal: true, vertical: false)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(market.name)
+                            .font(.subheadline)
+                            .fontWeight(prominent ? .semibold : .regular)
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(2)
+
+                        Spacer(minLength: 4)
+
+                        searchFamilyRowTrailing(market, isAccessibilitySize: false)
+                    }
                 }
             }
-            .layoutPriority(1)
-        } else if let count = market.outcomeCount {
-            // No priced leader is a real state, not a blank: a market with 48
-            // runners and no quote should say so rather than print nothing.
-            Text("\(count) outcome\(count == 1 ? "" : "s")")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .padding(.vertical, 2)
+        }
+
+        @ViewBuilder
+        private func searchFamilyRowTrailing(
+            _ market: SearchFuturesMarket,
+            isAccessibilitySize: Bool
+        ) -> some View {
+            if let listing = market.relatedGameListing {
+                Text(listing.label)
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+            } else if let leader = market.dateLadderAnswer ?? SearchGrouping.leaderOutcome(market),
+                      let probability = leader.probability {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(leader.name)
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .lineLimit(isAccessibilitySize ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: isAccessibilitySize)
+                    // #8640: a leader the venue has already called is a result,
+                    // not a price — "Kevin Warsh Won", never "Kevin Warsh >99%".
+                    if let verdict = leader.verdict(in: market) {
+                        Text(verdict.label)
+                            .font(.subheadline)
+                            .fontWeight(verdict == .won ? .semibold : .regular)
+                            .foregroundStyle(verdict == .won ? DS.emerald : Color.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        Text(formatProbability(probability, renderedPercent: leader.renderedPercent))
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                            .foregroundStyle(Color.primary)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
                 .layoutPriority(1)
+            } else if let count = market.outcomeCount {
+                // No priced leader is a real state, not a blank: a market with 48
+                // runners and no quote should say so rather than print nothing.
+                Text("\(count) outcome\(count == 1 ? "" : "s")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .layoutPriority(1)
+            }
         }
     }
 
@@ -1923,46 +1960,86 @@ struct SearchView: View {
     // MARK: - Futures Row
 
     private func searchFuturesRow(_ market: SearchFuturesMarket) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(market.name)
-                .font(.subheadline)
-                .fontWeight(.medium)
-                .lineLimit(2)
+        SearchFuturesRowView15205(market: market)
+    }
 
-            HStack(spacing: 6) {
-                if let category = market.llmSportCategory ?? market.category {
-                    // #5723: `.capitalized` printed the raw key — "ufc" returns
-                    // ten futures rows all labelled "Mma" (Alex, bug report 145,
-                    // the half #1938 closed without checking this tab), and a
-                    // table-tennis row read "Table_Tennis".
-                    Text(sportCategoryDisplayName(category))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                if let source = market.source {
-                    searchSourceBadge(source)
-                }
-            }
+    /// #15205: draws both outcomes + fitted percentages on two-outcome Search rows.
+    struct SearchFuturesRowView15205: View {
+        let market: SearchFuturesMarket
+        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-            if let listing = market.relatedGameListing {
-                relatedGameListingText(listing, font: .caption)
-            } else if let top = market.dateLadderAnswer ?? market.numericalLadderAnswer ?? market.topOutcomes?.first {
-                HStack(spacing: 4) {
-                    Text(top.name)
+        var body: some View {
+            VStack(alignment: .leading, spacing: 4) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    Text(market.name)
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(market.name)
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                }
+
+                HStack(spacing: 6) {
+                    if let category = market.llmSportCategory ?? market.category {
+                        // #5723: `.capitalized` printed the raw key — "ufc" returns
+                        // ten futures rows all labelled "Mma" (Alex, bug report 145,
+                        // the half #1938 closed without checking this tab), and a
+                        // table-tennis row read "Table_Tennis".
+                        Text(sportCategoryDisplayName(category))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let source = market.source,
+                       let sourceLabel = SourceLabels.cardFaceLabel(for: source) {
+                        let sourceColor: Color = source == "odds_api" ? Color(hex: "#d97706") : .secondary
+                        Text(sourceLabel)
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(sourceColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(sourceColor.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                }
+
+                if let listing = market.relatedGameListing {
+                    Text(listing.label)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let verdict = top.verdict(in: market) {
-                        searchVerdictText(verdict, font: .caption)
-                    } else if let prob = top.probability {
-                        Text(formatProbability(prob, renderedPercent: top.renderedPercent))
+                        .foregroundStyle(.blue)
+                        .lineLimit(1)
+                } else if let pair = TwoOutcomePairDisplay15205.pair(for: market) {
+                    TwoOutcomeRowsView15205(
+                        rows: pair.rows,
+                        nameFont: .caption,
+                        percentFont: .caption.weight(.semibold),
+                        spacing: 3
+                    )
+                } else if let top = market.dateLadderAnswer ?? market.numericalLadderAnswer ?? market.topOutcomes?.first {
+                    HStack(spacing: 4) {
+                        Text(top.name)
                             .font(.caption)
-                            .fontWeight(.medium)
-                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        if let verdict = top.verdict(in: market) {
+                            Text(verdict.label)
+                                .font(.caption)
+                                .fontWeight(verdict == .won ? .semibold : .regular)
+                                .foregroundStyle(verdict == .won ? DS.emerald : Color.secondary)
+                        } else if let prob = top.probability {
+                            Text(formatProbability(prob, renderedPercent: top.renderedPercent))
+                                .font(.caption)
+                                .fontWeight(.medium)
+                                .monospacedDigit()
+                        }
                     }
                 }
             }
+            .padding(.vertical, 2)
         }
-        .padding(.vertical, 2)
     }
 
     /// #10298 — a game's own venue listing, beside that game's card: a link

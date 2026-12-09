@@ -9,7 +9,7 @@ Covers:
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -32,7 +32,8 @@ NOW = datetime(2026, 11, 19, 21, 0, tzinfo=timezone.utc)
 
 
 def _sample_markets() -> list[dict]:
-    return [
+    obs_iso = (NOW - timedelta(hours=1)).isoformat()
+    markets = [
         # White Christmas
         {"id": 70170344, "name": "Will it snow in Pittsburgh on Christmas?", "status": "open", "source": "kalshi", "category": "weather", "outcomes": [{"id": 1, "name": "Above 0 inches", "probability": 0.44}]},
         {"id": 70170347, "name": "Will it snow in Milwaukee on Christmas?", "status": "open", "source": "kalshi", "category": "weather", "outcomes": [{"id": 2, "name": "Above 0 inches", "probability": 0.41}]},
@@ -55,6 +56,7 @@ def _sample_markets() -> list[dict]:
         {"id": 109394, "name": "Will Bobbi Althoff be engaged before 2027?", "status": "open", "source": "kalshi", "category": "entertainment", "outcomes": [{"id": 48, "name": "Yes", "probability": 0.14}]},
         {"id": 109389, "name": "IShowSpeed: Engaged before 2027?", "status": "open", "source": "kalshi", "category": "entertainment", "outcomes": [{"id": 49, "name": "Yes", "probability": 0.12}]},
     ]
+    return [{**m, "newest_outcome_updated_at": obs_iso} for m in markets]
 
 
 @pytest.mark.asyncio
@@ -226,9 +228,38 @@ async def test_preview_stage_hidden_from_public_machinery_feed_and_search_but_se
             machinery_only=True,
             include_preview=True,
         )
-        assert any(
-            ((it.get("data") or {}).get("collection_ref") or {}).get("slug") == "machinery-white-christmas"
+        promoted_cards = [
+            it
             for it in out_preview
+            if ((it.get("data") or {}).get("collection_ref") or {}).get("slug") == "machinery-white-christmas"
+        ]
+        assert promoted_cards
+        assert ((promoted_cards[0].get("data") or {}).get("roundup") or {}).get("machinery_card", {}).get("stage") == "public"
+
+        # A preview grouping that fails the gate (missing price timestamps -> Check 1 missing_time)
+        # stays out of both public and preview feeds.
+        db_missing_time = {
+            "events": [],
+            "markets": [
+                {k: v for k, v in m.items() if k != "newest_outcome_updated_at"}
+                for m in _sample_markets()
+            ],
+            "paired_sets": {},
+            "market_histories": {},
+        }
+        reset_roundup_cache_for_tests()
+        out_refused = await add_roundup_feed_items(
+            db_missing_time,
+            list(base),
+            page_window=20,
+            now=NOW,
+            include_machinery=True,
+            machinery_only=True,
+            include_preview=True,
+        )
+        assert not any(
+            ((it.get("data") or {}).get("collection_ref") or {}).get("slug") == "machinery-white-christmas"
+            for it in out_refused
         )
 
 

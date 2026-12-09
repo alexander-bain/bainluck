@@ -37,6 +37,7 @@ interface ResolvedEdition {
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
   fallbackNotice: string | null;
+  betCheckYesPct: number | null;
 }
 
 export default function GuessPage({
@@ -92,6 +93,7 @@ export default function GuessPage({
         earlierDayNotice: null,
         expiredDayNotice: null,
         fallbackNotice: null,
+        betCheckYesPct: null,
       });
       return;
     }
@@ -132,6 +134,7 @@ export default function GuessPage({
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
         fallbackNotice: null,
+        betCheckYesPct: resp.bet_check_yes_pct ?? null,
       });
     } catch (err) {
       if (activeRequest.current !== request) return;
@@ -149,6 +152,7 @@ export default function GuessPage({
             earlierDayNotice: null,
             expiredDayNotice: "That day's cards and board are not available. Here are today's cards.",
             fallbackNotice: null,
+            betCheckYesPct: todayResp.bet_check_yes_pct ?? null,
           });
           return;
         } catch {
@@ -163,6 +167,7 @@ export default function GuessPage({
             earlierDayNotice: null,
             expiredDayNotice: null,
             fallbackNotice: "That day's cards are gone. We couldn't load today's cards. You can play the latest set.",
+            betCheckYesPct: null,
           });
           return;
         }
@@ -180,6 +185,7 @@ export default function GuessPage({
         fallbackNotice: unscheduled
           ? "No new cards today. Here is the latest set."
           : "We couldn't load today's cards. You can play the latest set.",
+        betCheckYesPct: null,
       });
     } finally {
       clearTimeout(deadline);
@@ -229,6 +235,7 @@ export default function GuessPage({
           initialGroupError={edition.initialGroupError}
           earlierDayNotice={edition.earlierDayNotice}
           expiredDayNotice={edition.expiredDayNotice}
+          betCheckYesPct={edition.betCheckYesPct}
           examples={initialExamples}
         />
       ) : (

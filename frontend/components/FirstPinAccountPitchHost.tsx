@@ -9,6 +9,7 @@ import {
   dismissMoment,
   isMomentDismissed,
 } from "@/lib/accountPitchMoments";
+import { FIRST_PIN_NOTE } from "@/lib/firstTapNote13774";
 
 /**
  * #14536 Moment 1: non-blocking prompt after an anonymous reader's first pin in
@@ -67,7 +68,7 @@ export default function FirstPinAccountPitchHost() {
       >
         <AccountPitchCard
           moment="first_pin"
-          confirmationText="Pinned."
+          confirmationText={FIRST_PIN_NOTE}
           onSignInGoogle={auth.signInWithGoogle}
           onSignInApple={auth.signInWithApple}
           onDismiss={() => {

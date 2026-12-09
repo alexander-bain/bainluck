@@ -61,6 +61,9 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
     expect(plain).toContain("Analytics, reports and models");
     expect(plain).toContain("The rest");
     expect(plain).toContain(
+      "the first day you opened Bain Luck, which steps you have already been counted for, and the campaign name from the link you first followed, if it carried one. The first two stay on your device and are never sent to us. The campaign name is sent with the anonymous counts described below; it names a link, not you.",
+    );
+    expect(plain).toContain(
       "a campaign name if the link you followed carried one",
     );
     expect(plain).toContain("A board entry you saved: for as long as its board exists.");
@@ -76,6 +79,8 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
       "It cannot be turned back into your address, and it is gone within 26 hours.",
     );
     expect(plain).not.toContain("None of these receive anything about you.");
+    expect(plain).not.toContain("Advertising identifiers");
+    expect(plain).not.toContain("We do not follow you into other apps or sites.");
     expect(markup).not.toContain("text-text-muted");
 
     /* eslint-disable @typescript-eslint/no-var-requires */

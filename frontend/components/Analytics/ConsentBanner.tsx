@@ -61,9 +61,9 @@ export function ConsentBanner() {
       >
         {/* Main Banner — one slim horizontal row directly above BottomNav + safe-area inset on phones (#14729 Row 1) */}
         <div className="px-3 py-2 sm:p-6 flex flex-col min-h-0">
-          <div className="flex flex-row items-center justify-between gap-2 sm:items-start sm:gap-4 shrink-0">
+          <div className="flex flex-row items-center justify-between flex-wrap gap-x-2 gap-y-2 sm:flex-nowrap sm:items-start sm:gap-4 shrink-0">
             {/* Icon and Text */}
-            <div className="min-w-0 flex-1">
+            <div className="min-w-fit flex-1">
               <div className="flex items-center gap-1.5 sm:gap-2 sm:mb-2">
                 <span className="text-sm sm:text-xl shrink-0" aria-hidden="true">🍪</span>
                 <h3 className="text-xs sm:text-base font-semibold text-text-primary whitespace-nowrap">
@@ -95,7 +95,7 @@ export function ConsentBanner() {
             </div>
 
             {/* Buttons */}
-            <div className="flex flex-row gap-1.5 sm:gap-3 flex-shrink-0">
+            <div className="flex flex-row flex-wrap items-center gap-1.5 sm:gap-3 ml-auto max-w-full flex-shrink-0">
               <button
                 onClick={() => setConsent('none')}
                 className="px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-text-secondary bg-charcoal/10 hover:bg-charcoal/20 rounded-lg transition-colors whitespace-nowrap"

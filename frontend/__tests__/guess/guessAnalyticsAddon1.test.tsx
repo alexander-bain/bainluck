@@ -456,11 +456,8 @@ describe("Daily game add-on item 1 — analytics contract & funnel step emission
     });
 
     await advanceReveal(host);
-    const roundBtn = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
-    await act(async () => {
-      roundBtn.click();
-    });
-    await flushUi();
+    // Call 257 (#15273 Block 11): card 15 reveal transitions straight to results with no round stop.
+    expect(host.querySelector('[data-testid="round-button"]')).toBeNull();
 
     const finishes = trackedEventsOf("guess_game_finish");
     expect(finishes).toHaveLength(1);

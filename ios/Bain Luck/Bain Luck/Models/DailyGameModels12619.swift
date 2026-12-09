@@ -10,6 +10,7 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
     let editionCode: String
     let frozenAt: String?
     let returnForecastPercent: Int?
+    let betCheckYesPct: Int?
     let pack: DailyGamePack12619
 
     enum CodingKeys: String, CodingKey {
@@ -19,6 +20,7 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
         case editionCode = "edition_code"
         case frozenAt = "frozen_at"
         case returnForecastPercent = "return_forecast_percent"
+        case betCheckYesPct = "bet_check_yes_pct"
         case pack
     }
 
@@ -29,6 +31,7 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
         editionCode: String,
         frozenAt: String?,
         returnForecastPercent: Int? = nil,
+        betCheckYesPct: Int? = nil,
         pack: DailyGamePack12619
     ) {
         self.day = day
@@ -37,6 +40,7 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
         self.editionCode = editionCode
         self.frozenAt = frozenAt
         self.returnForecastPercent = returnForecastPercent
+        self.betCheckYesPct = betCheckYesPct
         self.pack = pack
     }
 }

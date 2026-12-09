@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -651,12 +651,29 @@ async def _drive_phone_feed(
         )
 
         async def _prod_odd(_db, *, now=None):
+            obs_iso = datetime.now(timezone.utc).isoformat()
+            rows = [
+                {"market_id": 9101, "outcome_id": 1, "label": "Mars", "probability": 0.35},
+                {"market_id": 9102, "outcome_id": 2, "label": "Venus", "probability": 0.25},
+                {"market_id": 9103, "outcome_id": 3, "label": "Europa", "probability": 0.15},
+            ]
             return RoundupMembers(
-                members=[{"type": "market", "id": 9101, "destination": "/futures/9101", "card": {"id": 9101, "name": "Mars"}}],
-                rows=[{"market_id": 9101, "outcome_id": 1, "label": "Mars", "probability": 0.35}],
+                members=[
+                    {"type": "market", "id": 9101, "destination": "/futures/9101", "card": {"id": 9101, "name": "Mars", "probability": 0.35, "price_observed_at": obs_iso}},
+                    {"type": "market", "id": 9102, "destination": "/futures/9102", "card": {"id": 9102, "name": "Venus", "probability": 0.25, "price_observed_at": obs_iso}},
+                    {"type": "market", "id": 9103, "destination": "/futures/9103", "card": {"id": 9103, "name": "Europa", "probability": 0.15, "price_observed_at": obs_iso}},
+                ],
+                rows=rows,
                 title="Long Shots",
                 kicker="ODD · LONG SHOTS",
                 destination_href="/collections/machinery-long-shots",
+                covered_market_ids=(9101, 9102, 9103),
+                machinery_card={
+                    "slug": "machinery-long-shots",
+                    "stage": "public",
+                    "form_id": "contender_spotlight",
+                    "rows": rows,
+                },
             )
 
         p_odd = RoundupProducer(
@@ -717,9 +734,18 @@ async def test_get_feed_phone_query_cold_build_defers_odd_for_new_and_swiped_rea
         "Long Shots",
         kicker="ODD · LONG SHOTS",
         category="ODD",
-        member_ids=[9101, 9102],
+        member_ids=[9101, 9102, 9103],
         score=99.5,
     )
+    for _ch in odd_card["data"]["items"]:
+        _ch["data"]["probability"] = 0.35
+        _ch["data"]["price_observed_at"] = datetime.now(timezone.utc).isoformat()
+    odd_card["data"]["roundup"]["machinery_card"] = {
+        "slug": "machinery-long-shots",
+        "stage": "public",
+        "form_id": "contender_spotlight",
+        "rows": odd_card["data"]["roundup"]["rows"],
+    }
     # Build a pool of rich groups + singles matching opening_mix expectations.
     pool = [
         _theme("story:ai", "AI", [8001, 8002], score=97.0),

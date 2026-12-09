@@ -264,30 +264,62 @@ async def test_feed_endpoint_machinery_caps_visual_forms_at_two_e2e(
         form_id: str,
         score: float,
     ) -> RoundupProducer:
+        base = member_id * 10
+        rows = [
+            {
+                "market_id": base,
+                "outcome_id": base * 10,
+                "label": f"{title} A",
+                "probability": 0.55,
+            },
+            {
+                "market_id": base + 1,
+                "outcome_id": (base + 1) * 10,
+                "label": f"{title} B",
+                "probability": 0.45,
+            },
+            {
+                "market_id": base + 2,
+                "outcome_id": (base + 2) * 10,
+                "label": f"{title} C",
+                "probability": 0.35,
+            },
+        ]
+
         async def _produce(_db, *, now=None):
+            obs_iso = datetime.now(timezone.utc).isoformat()
             return RoundupMembers(
                 members=[
                     {
                         "type": "market",
-                        "id": member_id,
-                        "destination": f"/futures/{member_id}",
-                        "card": {"id": member_id, "name": title},
+                        "id": m,
+                        "destination": f"/futures/{m}",
+                        "card": {
+                            "id": m,
+                            "name": f"{title} {suffix}",
+                            "probability": 0.55,
+                            "price_observed_at": obs_iso,
+                        },
                     }
+                    for m, suffix in ((base, "A"), (base + 1, "B"), (base + 2, "C"))
                 ],
-                rows=[
-                    {
-                        "market_id": member_id,
-                        "outcome_id": member_id * 10,
-                        "label": title,
-                        "probability": 0.55,
-                    }
-                ],
+                rows=rows,
                 title=title,
                 kicker=kicker,
                 footer="E2E test",
                 destination_href=f"/collections/{slug}",
-                machinery_card={"form_id": form_id},
-                covered_market_ids=(member_id,),
+                paired_metric_set={"rows": rows} if form_id == "paired_stage_bars" else None,
+                machinery_card={
+                    "slug": slug,
+                    "stage": "public",
+                    "form_id": form_id,
+                    "title": title,
+                    "kicker": kicker,
+                    "footer": "E2E test",
+                    "destination_href": f"/collections/{slug}",
+                    "rows": rows,
+                },
+                covered_market_ids=(base, base + 1, base + 2),
             )
 
         return RoundupProducer(
@@ -375,7 +407,7 @@ async def test_feed_endpoint_machinery_caps_visual_forms_at_two_e2e(
             return True
 
     async def _dummy_db():
-        yield SimpleNamespace(execute=AsyncMock(), scalars=AsyncMock())
+        yield SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])), scalars=AsyncMock())
 
     monkeypatch.setattr(feed_route, "_DISCOVER_OPENING_SEATING_SERVED", True)
     monkeypatch.setattr(feed_route, "feed_page_base_enabled", lambda: True)
