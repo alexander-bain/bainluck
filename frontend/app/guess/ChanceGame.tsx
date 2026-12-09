@@ -2310,9 +2310,7 @@ export default function ChanceGame({
       if (game.index === 0) {
         recordFunnelStep("G", "first_card_answered");
         if (!isLegacyPack) {
-          if (typeof recordReminderPlayed === "function") {
-            recordReminderPlayed(pack.id, { flushImmediately: true });
-          }
+          recordReminderPlayed(pack.id, { flushImmediately: true });
           if (auth?.isAuthenticated && authUserKey) {
             void recordSignedInDailyPlaySignal(pack.id, {
               userKey: authUserKey,

@@ -137,6 +137,7 @@ const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const REMINDER_LANDING_RE = /^\/(?:guess(?:\/.*)?|futures\/.+|events\/.+|sport\/.+|sports\/.+|collections\/.+|tournaments\/.+|hub\/.+|playoffs\/.+)$/;
 
 const pendingCounts = new Map<string, FunnelCountPayloadItem>();
+const pendingReminderCounts = new Map<string, FunnelCountPayloadItem>();
 const recordedStepsInMemory = new Set<string>();
 const reminderArrivedInMemory = new Set<string>();
 let pendingVisibilityCleanup: (() => void) | null = null;
@@ -267,26 +268,47 @@ export async function flushFunnelCounts(): Promise<void> {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
-  if (pendingCounts.size === 0 || typeof fetch !== "function") return;
+  if ((pendingCounts.size === 0 && pendingReminderCounts.size === 0) || typeof fetch !== "function") return;
 
-  const items = Array.from(pendingCounts.values());
-  pendingCounts.clear();
+  if (pendingCounts.size > 0) {
+    const items = Array.from(pendingCounts.values());
+    pendingCounts.clear();
 
-  const body =
-    items.length === 1
-      ? JSON.stringify(items[0])
-      : JSON.stringify({ items: items.slice(0, FUNNEL_STEPS.length) });
+    const body =
+      items.length === 1
+        ? JSON.stringify(items[0])
+        : JSON.stringify({ items: items.slice(0, FUNNEL_STEPS.length) });
 
-  try {
-    await fetch(`${API_URL}/api/funnel/count`, {
-      method: "POST",
-      credentials: "omit",
-      keepalive: true,
-      headers: { "Content-Type": "application/json" },
-      body,
-    });
-  } catch {
-    // Anonymous counter posts fail open and never disturb reader UX.
+    try {
+      await fetch(`${API_URL}/api/funnel/count`, {
+        method: "POST",
+        credentials: "omit",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+    } catch {
+      // Anonymous counter posts fail open and never disturb reader UX.
+    }
+  }
+
+  if (pendingReminderCounts.size > 0) {
+    const reminderItems = Array.from(pendingReminderCounts.values());
+    pendingReminderCounts.clear();
+
+    for (const item of reminderItems) {
+      try {
+        await fetch(`${API_URL}/api/funnel/count`, {
+          method: "POST",
+          credentials: "omit",
+          keepalive: true,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(item),
+        });
+      } catch {
+        // Isolated reminder posts fail open without affecting ordinary funnel counts.
+      }
+    }
   }
 }
 
@@ -512,8 +534,8 @@ function enqueueReminderCount(
 ): boolean {
   bindLifecycleFlush();
   const key = `G|${step}|${dayPt}|${slot}`;
-  if (!pendingCounts.has(key)) {
-    pendingCounts.set(key, {
+  if (!pendingReminderCounts.has(key)) {
+    pendingReminderCounts.set(key, {
       step,
       door: "G",
       day_pt: dayPt,
@@ -697,6 +719,7 @@ export function recordReminderPlayed(
 
 export function _resetFunnelQueueForTest(): void {
   pendingCounts.clear();
+  pendingReminderCounts.clear();
   recordedStepsInMemory.clear();
   reminderArrivedInMemory.clear();
   pendingVisibilityCleanup?.();

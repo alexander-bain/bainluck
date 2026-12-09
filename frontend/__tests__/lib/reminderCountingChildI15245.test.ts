@@ -216,4 +216,70 @@ describe("#15245 Child I — reminder link arrival and play counting", () => {
     });
     expect(funnelBodies()).toHaveLength(0);
   });
+
+  it("flushes reminder counts separately from ordinary funnel steps so a 422 on reminder never drops ordinary steps", async () => {
+    const nov15 = new Date("2025-11-15T18:00:00Z");
+    globalThis.fetch = jest.fn(async (url: string, init?: RequestInit) => {
+      const s = String(url);
+      fetchCalls.push({ url: s, init });
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { step?: string };
+      if (parsed.step === "reminder_arrived" || parsed.step === "reminder_played") {
+        return { ok: false, status: 422, json: async () => ({ detail: "rejected reminder" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }) as unknown as typeof fetch;
+
+    recordFunnelStep("G", "first_card_answered", { now: nov15 });
+    recordReminderArrival({
+      pathname: "/guess",
+      search: "?c=ofgame&day=2025-11-15",
+      now: nov15,
+      flushImmediately: true,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const posts = funnelBodies();
+    expect(posts).toHaveLength(2);
+    expect(posts[0].body.step).toBe("first_card_answered");
+    expect(posts[1].body.step).toBe("reminder_arrived");
+  });
+
+  it("retries signed-in daily play signal after 404/network error and writes localStorage only after res.ok", async () => {
+    const getToken = jest.fn(async () => "jwt-token-maya");
+    let attempt = 0;
+    globalThis.fetch = jest.fn(async (url: string, init?: RequestInit) => {
+      attempt += 1;
+      fetchCalls.push({ url: String(url), init });
+      if (attempt === 1) {
+        return { ok: false, status: 404, json: async () => ({ detail: "Not found" }) };
+      }
+      if (attempt === 2) {
+        throw new Error("Network unavailable");
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }) as unknown as typeof fetch;
+
+    expect(
+      await recordSignedInDailyPlaySignal("2025-11-15", { userKey: "u-maya", getToken }),
+    ).toBe(false);
+    expect(window.localStorage.getItem("bl_15245_signed_play_v1:2025-11-15")).toBeNull();
+
+    expect(
+      await recordSignedInDailyPlaySignal("2025-11-15", { userKey: "u-maya", getToken }),
+    ).toBe(false);
+    expect(window.localStorage.getItem("bl_15245_signed_play_v1:2025-11-15")).toBeNull();
+
+    expect(
+      await recordSignedInDailyPlaySignal("2025-11-15", { userKey: "u-maya", getToken }),
+    ).toBe(true);
+    expect(window.localStorage.getItem("bl_15245_signed_play_v1:2025-11-15")).toBe("u-maya:2025-11-15");
+
+    // Once acknowledged, a fourth call does not re-POST.
+    expect(
+      await recordSignedInDailyPlaySignal("2025-11-15", { userKey: "u-maya", getToken }),
+    ).toBe(false);
+    expect(fetchCalls.filter((c) => c.url.includes("/api/guess/me/play-day"))).toHaveLength(3);
+  });
 });

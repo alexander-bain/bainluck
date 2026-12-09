@@ -11,7 +11,6 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
-import { recordReminderArrival } from "@/lib/funnelCount";
 import { fetchTodayPack, formatDayLabel, GuessApiError, isValidGroupCode } from "@/lib/guess/api";
 import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 import { LATEST_PACK, packForHash } from "@/lib/guess/packs";
@@ -56,12 +55,6 @@ export default function GuessPage({
 
   const loadEdition = useCallback(async () => {
     activeRequest.current?.abort();
-    if (typeof recordReminderArrival === "function") {
-      recordReminderArrival({
-        pathname: window.location?.pathname || "/guess",
-        search: window.location?.search || "",
-      });
-    }
     if (
       !window.location.search &&
       !window.location.hash &&
