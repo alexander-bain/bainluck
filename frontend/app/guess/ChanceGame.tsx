@@ -3447,8 +3447,8 @@ export default function ChanceGame({
                     <p className="mt-2 text-sm text-text-primary" data-testid="name-board-notice">
                       {isLegacyPack
                         ? isDesktop
-                          ? "One name to play alone. Add more to take turns. Names stay on this device and in the link you send."
-                          : "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
+                          ? "One name to play alone. Add more to take turns."
+                          : "One name to play alone. Add more to pass one phone around."
                         : isDesktop
                           ? "A nickname is fine. Add more names to take turns."
                           : "A nickname is fine. Add more names to pass one phone around."}

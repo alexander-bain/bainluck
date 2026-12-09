@@ -402,8 +402,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
         <p className="text-sm text-text-secondary" data-testid="rodeo-footnote">
           {served
             ? `The numbers on these cards were read at ${readLabel}.`
-            : `A prototype. The numbers on these cards were read at ${readLabel} and do not update.`}{" "}
-          Your runs and your handicap are saved on this device. Plays are counted with no name on them.
+            : `A prototype. The numbers on these cards were read at ${readLabel} and do not update.`}
         </p>
     </>
   );
