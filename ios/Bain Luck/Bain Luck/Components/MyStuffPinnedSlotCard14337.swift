@@ -13,6 +13,7 @@ struct MyStuffPinnedSlotCard14337: View {
     let onOpenMarket: (Int) -> Void
     let onRetry: () -> Void
     let onRemove: () -> Void
+    var applyFixedSlotHeight: Bool = true
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
@@ -36,7 +37,7 @@ struct MyStuffPinnedSlotCard14337: View {
                     )
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -47,20 +48,16 @@ struct MyStuffPinnedSlotCard14337: View {
                 Button {
                     onOpenMarket(futures.id)
                 } label: {
-                    Group {
-                        if MyStuffPinnedSlotLayout14337.usesExpandedMarketPreview(for: pin),
-                           futures.previewOutcomeLimit != nil {
-                            FuturesCardView(futures: futures)
-                        } else {
-                            marketSlotBody(futures)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    unframedMarketContent(futures)
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: applyFixedSlotHeight ? slotHeight : nil,
+                            maxHeight: applyFixedSlotHeight ? slotHeight : nil,
+                            alignment: .topLeading
+                        )
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
 
@@ -68,7 +65,7 @@ struct MyStuffPinnedSlotCard14337: View {
                 loadingSlotBody
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -79,7 +76,7 @@ struct MyStuffPinnedSlotCard14337: View {
                 fallbackSlotBody(isFailed: false)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -89,7 +86,7 @@ struct MyStuffPinnedSlotCard14337: View {
                 fallbackSlotBody(isFailed: true)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: slotHeight, maxHeight: slotHeight, alignment: .topLeading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardSurface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -126,11 +123,100 @@ struct MyStuffPinnedSlotCard14337: View {
         .accessibilityHidden(true)
     }
 
+    private static let binarySideLabels: Set<String> = ["yes", "no"]
+
+    static func isBinarySideLabel(_ name: String) -> Bool {
+        binarySideLabels.contains(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    static func settledWinnerLabel(for futures: FeedFuturesData) -> String? {
+        guard SettledQuote.isSettled(futures.status),
+              let rawWinner = futures.winner?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawWinner.isEmpty else {
+            return nil
+        }
+        return rawWinner
+    }
+
+    /// Top 2 or 3 options to draw for a pinned market (#13771 / Decision 710: A & Decision 659):
+    /// a pinned card shows the whole market (both options for Yes/No, or top 2-3 for multi-option
+    /// and ladder markets) and never renders a single row labelled `"Yes"` or `"No"` by itself.
+    /// Settled markets with a known winner display the settled winner result instead of unpriced rows.
+    static func displayedOptions(for futures: FeedFuturesData) -> [FeedFuturesOutcome] {
+        if settledWinnerLabel(for: futures) != nil {
+            return []
+        }
+        var rows = Array(FuturesCardView(futures: futures).displayedOutcomes.rows.filter { $0.probability != nil }.prefix(3))
+        if rows.isEmpty, let fallback = futures.topOutcomes?.first, fallback.probability != nil {
+            rows = [fallback]
+        }
+        if rows.count == 1, isBinarySideLabel(rows[0].name) {
+            let only = rows[0]
+            let lower = only.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let partnerName = lower == "yes" ? "No" : "Yes"
+            if let prob = only.probability {
+                let partnerProb = max(0.0, min(1.0, 1.0 - prob))
+                let isYesOnly = (lower == "yes")
+                let orderedProbs = isYesOnly ? [prob, partnerProb] : [partnerProb, prob]
+                let fitted = renderedCardPercents(orderedProbs)
+                var adjustedOnly = only
+                if adjustedOnly.renderedPercent == nil {
+                    let onlyIdx = isYesOnly ? 0 : 1
+                    adjustedOnly.renderedPercent = fitted.indices.contains(onlyIdx) ? fitted[onlyIdx] : renderedPercent(prob)
+                }
+                var partner = FeedFuturesOutcome(
+                    id: -abs(only.id == 0 ? 1 : only.id),
+                    name: partnerName,
+                    probability: partnerProb,
+                    rank: 2,
+                    movement: nil
+                )
+                let partnerIdx = isYesOnly ? 1 : 0
+                partner.renderedPercent = fitted.indices.contains(partnerIdx) ? fitted[partnerIdx] : renderedPercent(partnerProb)
+                return isYesOnly ? [adjustedOnly, partner] : [partner, adjustedOnly]
+            }
+            // Priceless single Yes/No outcome: withhold bare solitary side row.
+            return []
+        }
+        if rows.count == 2 {
+            let n0 = rows[0].name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let n1 = rows[1].name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let l0 = n0.lowercased()
+            let l1 = n1.lowercased()
+            let p0 = rows[0].probability ?? 0
+            let p1 = rows[1].probability ?? 0
+            if (l0 == "yes" && l1 == "no") || (l0 == "no" && l1 == "yes") {
+                if l0 == "no" { rows = [rows[1], rows[0]] }
+            } else if isBinarySideLabel(n0) || isBinarySideLabel(n1) {
+                // Non-standard pair falls back to likelier first, preserving order on ties.
+                if p1 > p0 { rows = [rows[1], rows[0]] }
+            } else if isComplementPair([p0, p1]), p1 > p0 {
+                rows = [rows[1], rows[0]]
+            }
+        }
+        return rows
+    }
+
+    @ViewBuilder
+    private func unframedMarketContent(_ futures: FeedFuturesData) -> some View {
+        Group {
+            if MyStuffPinnedSlotLayout14337.usesExpandedMarketPreview(for: pin),
+               futures.previewOutcomeLimit != nil {
+                FuturesCardView(futures: futures)
+            } else {
+                marketSlotBody(futures)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
     @ViewBuilder
     private func marketSlotBody(_ futures: FeedFuturesData) -> some View {
-        let sorted = futures.topOutcomes ?? []
-        let leader = sorted.first(where: { $0.probability != nil }) ?? sorted.first
+        let winnerLabel = Self.settledWinnerLabel(for: futures)
+        let rows = Self.displayedOptions(for: futures)
         let badge = FuturesCardView.cardFaceSourceBadge(for: futures)
+        let namesWrap = dynamicTypeSize >= .xxxLarge
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(futures.sportName ?? "Market")
@@ -150,60 +236,99 @@ struct MyStuffPinnedSlotCard14337: View {
             Text(futures.name)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
-                .lineLimit(2)
+                .lineLimit(namesWrap ? nil : 2)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let leader {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(leader.name)
-                        .font(.subheadline)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    let leaderDisplay = FuturesRungDisplay.value(
-                        isWinner: leader.isWinner,
-                        resolutionSource: leader.resolutionSource,
-                        marketResolved: futures.status == "resolved",
-                        probability: leader.probability,
-                        renderedPercent: leader.renderedPercent
-                    )
-                    if let verdict = leaderDisplay?.verdict {
-                        Text(verdict.label)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(
-                                verdict == .won
-                                    ? (colorScheme == .dark ? DS.emerald : DS.greenReadable)
-                                    : DS.textSecondaryReadable
-                            )
-                            .lineLimit(1)
-                    } else if let prob = leader.probability {
-                        HStack(spacing: 4) {
-                            Text(leaderDisplay?.text ?? formatProbability(prob, renderedPercent: leader.renderedPercent))
-                                .font(.title3.weight(.bold).monospacedDigit())
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            if let mark = SourceMarkButton(
-                                leader.sourceMark ?? futures.sourceMark,
-                                number: prob,
-                                renderedPercent: leader.renderedPercent,
-                                subject: leader.name,
-                                subtitle: futures.name,
-                                numberSize: 16,
-                                compactRow: true
-                            ) {
-                                mark.buttonStyle(.borderless)
-                            }
-                        }
-                    } else if let winner = futures.winner, SettledQuote.isSettled(futures.status) {
-                        Text(winner)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
-                            .lineLimit(1)
+            if let winner = winnerLabel {
+                Text(winner)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                    .lineLimit(1)
+            } else if !rows.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(rows) { outcome in
+                        pinnedOutcomeRow(outcome, in: futures, namesWrap: namesWrap)
                     }
                 }
+            } else {
+                Text(ExternalSurfaceProbabilityFormat.missingProbabilityText)
+                    .font(.caption)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .lineLimit(1)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func pinnedOutcomeRow(
+        _ outcome: FeedFuturesOutcome,
+        in futures: FeedFuturesData,
+        namesWrap: Bool
+    ) -> some View {
+        let labelView = Text(outcome.name)
+            .font(.subheadline)
+            .foregroundStyle(.primary)
+            .lineLimit(namesWrap ? 2 : 1)
+            .fixedSize(horizontal: false, vertical: namesWrap)
+
+        if namesWrap {
+            VStack(alignment: .leading, spacing: 2) {
+                labelView
+                pinnedOutcomeValue(outcome, in: futures)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                labelView
+                Spacer(minLength: 8)
+                pinnedOutcomeValue(outcome, in: futures)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func pinnedOutcomeValue(_ outcome: FeedFuturesOutcome, in futures: FeedFuturesData) -> some View {
+        let outcomeDisplay = FuturesRungDisplay.value(
+            isWinner: outcome.isWinner,
+            resolutionSource: outcome.resolutionSource,
+            marketResolved: futures.status == "resolved",
+            probability: outcome.probability,
+            renderedPercent: outcome.renderedPercent
+        )
+        if let verdict = outcomeDisplay?.verdict {
+            Text(verdict.label)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(
+                    verdict == .won
+                        ? (colorScheme == .dark ? DS.emerald : DS.greenReadable)
+                        : DS.textSecondaryReadable
+                )
+                .lineLimit(1)
+        } else if let prob = outcome.probability {
+            HStack(spacing: 4) {
+                Text(outcomeDisplay?.text ?? formatProbability(prob, renderedPercent: outcome.renderedPercent))
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let mark = SourceMarkButton(
+                    outcome.sourceMark ?? futures.sourceMark,
+                    number: prob,
+                    renderedPercent: outcome.renderedPercent,
+                    subject: outcome.name,
+                    subtitle: futures.name,
+                    numberSize: 15,
+                    compactRow: true
+                ) {
+                    mark.buttonStyle(.borderless)
+                }
+            }
+        } else {
+            Text("—")
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(DS.textSecondaryReadable)
         }
     }
 
