@@ -453,7 +453,7 @@ async def test_live_feed_shapes_resplices_live_machinery_after_gather_when_warme
                 "cache": {"status": "miss", "built_at": 1_800_000_000.0},
             }
 
-        def _fake_splice(rc, *, mach_base, label):
+        def _fake_splice(rc, *, mach_base, label, **_kw):
             nonlocal splice_calls
             splice_calls += 1
             ttl = 60 if machinery_refreshed else 25

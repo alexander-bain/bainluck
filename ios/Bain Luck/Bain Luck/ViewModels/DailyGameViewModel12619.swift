@@ -148,7 +148,7 @@ final class DailyGameViewModel12619: ObservableObject {
 
     var maxPossiblePoints: Int {
         guard let pack else { return 0 }
-        return pack.cards.reduce(0) { $0 + DailyGameScoring12619.fullPoints($1) }
+        return DailyGameScoring12619.packMaxPoints(pack)
     }
 
     var pureLuckTotalPoints: Int {

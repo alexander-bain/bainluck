@@ -375,7 +375,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
   }
 }
 
-export function saveGame(game: SavedGame): void {
+export function saveGame(game: SavedGame): boolean {
   try {
     pruneExpiredSavedGames();
     window.localStorage.setItem(slotFor(game.packId), JSON.stringify(game));
@@ -383,8 +383,10 @@ export function saveGame(game: SavedGame): void {
       window.localStorage.setItem(FINISHED_ANY_SLOT, "1");
     }
     notifyGuessStorageChanged();
+    return true;
   } catch {
     // Storage is a convenience. A phone that refuses it still plays.
+    return false;
   }
 }
 

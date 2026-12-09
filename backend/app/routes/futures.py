@@ -12528,6 +12528,32 @@ def _parse_board_timestamp(value: object) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def _drop_stale_unpriced_threshold_rungs(
+    outcomes: list[dict],
+    *,
+    is_threshold_board: bool,
+    market_status: str | None,
+    now: datetime | None = None,
+) -> tuple[list[dict], int]:
+    """Drop >1d unpriced undecided rungs on open threshold boards, never emptying the board."""
+    if not is_threshold_board or market_status != "open":
+        return outcomes, 0
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=1)
+    fresh_or_priced = [
+        row
+        for row in outcomes
+        if not (
+            row.get("is_winner") is None
+            and row.get("probability") is None
+            and (stamp := _parse_board_timestamp(row.get("last_updated"))) is not None
+            and stamp < cutoff
+        )
+    ]
+    if fresh_or_priced and len(fresh_or_priced) < len(outcomes):
+        return fresh_or_priced, len(outcomes) - len(fresh_or_priced)
+    return outcomes, 0
+
+
 def _normalize_open_threshold_board_rungs(
     outcomes: list[dict],
     *,
@@ -12547,21 +12573,12 @@ def _normalize_open_threshold_board_rungs(
         if row.get("is_winner") is False and row.get("resolution_source") is None:
             row["is_winner"] = None
 
-    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=1)
-    fresh_or_priced = [
-        row
-        for row in outcomes
-        if not (
-            row.get("is_winner") is None
-            and row.get("probability") is None
-            and (stamp := _parse_board_timestamp(row.get("last_updated"))) is not None
-            and stamp < cutoff
-        )
-    ]
-    dropped = 0
-    if fresh_or_priced and len(fresh_or_priced) < len(outcomes):
-        dropped = len(outcomes) - len(fresh_or_priced)
-        outcomes = fresh_or_priced
+    outcomes, dropped = _drop_stale_unpriced_threshold_rungs(
+        outcomes,
+        is_threshold_board=True,
+        market_status=market_status,
+        now=now,
+    )
     return outcomes, dropped, True
 
 
@@ -13344,7 +13361,6 @@ def _format_market_detail(
             )
         ]
 
-    prices_withheld = 0
     for o in outcomes:
         oid = o["id"]
         trade = thin_midpoint_trades.get(oid)
@@ -13358,11 +13374,17 @@ def _format_market_detail(
         if oid in withheld or trade is not None:
             for field in WITHHELD_PRICE_FIELDS:
                 o[field] = None
-            if oid in withheld:
-                prices_withheld += 1
-            elif not o.get("is_out"):
+            if oid not in withheld and not o.get("is_out"):
                 probability = served_outcome_probability(oid, None, unsupported_price_outcome_ids)
                 o["probability"] = float(probability) if probability is not None else None
+    if withheld:
+        outcomes, post_withhold_stale_dropped = _drop_stale_unpriced_threshold_rungs(
+            outcomes,
+            is_threshold_board=is_threshold_board,
+            market_status=_board_status,
+        )
+        stale_unpriced_rungs_dropped += post_withhold_stale_dropped
+    prices_withheld = sum(1 for o in outcomes if o["id"] in withheld)
 
     # #5539: a one-winner field whose openings cannot be a distribution never
     # had an opening, and this page is where the reader meets it. `/futures/
@@ -14140,6 +14162,11 @@ async def get_group(
                     for field in WITHHELD_PRICE_FIELDS:
                         if field in od:
                             od[field] = None
+            outcomes, _ = _drop_stale_unpriced_threshold_rungs(
+                outcomes,
+                is_threshold_board=is_threshold_board,
+                market_status=getattr(m, "status", None),
+            )
         outcomes = _order_open_threshold_board_rungs(
             outcomes,
             is_threshold_board=is_threshold_board,

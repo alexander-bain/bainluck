@@ -232,6 +232,45 @@ async def test_current_reading_agrees_on_detail_and_card(monkeypatch, trade_age,
     assert native_quotes[2].probability is None
 
 
+def test_threshold_board_drops_stale_withheld_rung_and_keeps_dated_trade():
+    now = futures.datetime.now(timezone.utc)
+    executed = now - timedelta(hours=30)
+    stale = _outcome(
+        1,
+        "1.5+ rushing TDs",
+        0.60,
+        yes_bid=None,
+        yes_ask=None,
+        last_updated=now - timedelta(days=2),
+    )
+    traded = _outcome(
+        2, "3.5+ rushing TDs", 0.52, yes_bid=None, yes_ask=None, last_updated=now
+    )
+    recent = _outcome(
+        3, "5.5+ rushing TDs", 0.11, yes_bid=None, yes_ask=None, last_updated=now
+    )
+    market = _market(
+        [stale, traded, recent],
+        source="polymarket",
+        name="Pro Football: Test Rushing Touchdowns",
+    )
+    market.market_type = "field"
+    market.mutually_exclusive = False
+    screen = futures_price_screen.MarketPriceScreen(
+        {stale.id, recent.id},
+        trades={traded.id: VenuePoint(executed, 0.23, tier=TRADE_EXECUTION_TIER)},
+    )
+
+    detail = futures._format_market_detail(market, unsupported_price_outcome_ids=screen)
+
+    rows = {row["id"]: row for row in detail["outcomes"]}
+    assert rows[traded.id]["probability"] == 0.23
+    assert rows[traded.id]["last_updated"] == executed.isoformat()
+    assert rows[recent.id]["probability"] is None
+    assert list(rows) == [traded.id, recent.id]
+    assert detail["prices_withheld"] == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recent", [True, False])
 async def test_discover_refresh_search_and_rodeo_agree_on_the_same_marked_leg(

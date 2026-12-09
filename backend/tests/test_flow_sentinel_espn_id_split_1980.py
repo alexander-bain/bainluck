@@ -32,7 +32,7 @@ POPULATION. Sampling stays (a full sweep is ~11 minutes against a 30 s router
 wall, measured); the label is what was missing.
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -53,6 +53,7 @@ from scripts.repair_event_final_scores import (
     ESPN_ID_DRIFTED,
     ESPN_ID_UNRESOLVABLE,
     LINK_PROVEN,
+    NAME_NOT_PROVEN_SAME,
     SCORE_DRIFTED,
     classify_espn_link,
     measurement_coverage,
@@ -207,10 +208,8 @@ class TestClassifyEspnLink:
         assert target is None, "no strict candidate on the slate — nothing proposed"
         assert "DIFFERENT fixture" in reason
 
-    def test_a_loose_only_match_with_no_strict_alternative_still_repairs(self):
-        """The other direction (gotcha #43). The strict predicate ELECTS a
-        target; it must not narrow what may be written. With no strictly-matching
-        alternative on the slate, an unusually-named source still resolves."""
+    def test_a_short_team_name_still_repairs(self):
+        """A nickname can identify the team without token overlap."""
         board = [
             _game("A", "Boston Bruins", "Minnesota Wild", 6, 3,
                   datetime(2026, 7, 24, 23, 10, tzinfo=UTC)),
@@ -493,6 +492,39 @@ class TestTheSplitAtTheWriteBoundary:
         assert 1003 not in banked
         assert banked == {1001}
 
+    @pytest.mark.parametrize(
+        ("provider_home", "day_offset", "action", "defect_class"),
+        [
+            ("TBD Home", 0, "skip_identity_mismatch", ESPN_ID_DRIFTED),
+            ("New York Mets", 0, "skip_identity_mismatch", ESPN_ID_UNRESOLVABLE),
+            ("New York Yankees", -1, "skip_espn_id_wrong_date", ESPN_ID_DRIFTED),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_apply_refuses_unproved_teams_and_wrong_dates(
+        self, monkeypatch, caplog, provider_home, day_offset, action, defect_class
+    ):
+        event = _EVENTS[1]
+        game = _game(
+            event.espn_id, provider_home, event.away_team_name, 5, 4,
+            event.commence_time + timedelta(days=day_offset),
+        )
+        monkeypatch.setitem(_BOARDS, ("baseball_mlb", "20260809"), [game])
+
+        session, result = await _run(apply=True)
+
+        row = _by_event(result["ledger"])[event.event_id]
+        assert row["action"] == action
+        assert row["defect_class"] == defect_class
+        assert session.banked == []
+        assert session.score_writes == []
+        assert any(
+            f"Score repair refused event {event.event_id}" in record.message
+            and action in record.message
+            and row["reason"] in record.message
+            for record in caplog.records
+        )
+
     @pytest.mark.asyncio
     async def test_every_disposition_lands_in_the_ledger(self):
         """The silent skip is gone. ``espn_not_found`` used to be a bare counter
@@ -650,6 +682,74 @@ async def _flows(payload=_REPAIR_RESULT, token="tok"):
 
 class TestOneMeasurementTwoFlows:
     @pytest.mark.asyncio
+    async def test_nightly_report_separates_unproved_names_from_wrong_fixtures(
+        self, monkeypatch, caplog
+    ):
+        # Fable's six name shapes, then the South Carolina State replay.
+        # A second, strictly matching fixture in case 4 exercises a refusal
+        # the repair classified as drifted. Case 6 has no proven target.
+        names = [
+            ("Chicago Cubs", "Chicago Cubs", None),
+            ("Cubs", "Chicago Cubs", None),
+            ("Bay City Sharks", "North Bay City Sharks", None),
+            ("South Valley", "South Valley Owls", NAME_NOT_PROVEN_SAME),
+            ("West College Terriers", "West College City Terriers", NAME_NOT_PROVEN_SAME),
+            ("New York Yankees", "New York Mets", ESPN_ID_DRIFTED),
+            ("South Carolina", "South Carolina State", NAME_NOT_PROVEN_SAME),
+        ]
+        events, groups = [], []
+        for event_id, (ours, espn, _) in enumerate(names, start=1):
+            sport = "basketball_wncaab" if event_id == 5 else "basketball_ncaab"
+            event = SimpleNamespace(
+                **{
+                    **vars(_EVENTS[1]),
+                    "event_id": event_id,
+                    "espn_id": str(event_id),
+                    "sport_key": sport,
+                    "home_team_name": ours,
+                    "away_team_name": "Clemson",
+                    "commence_time": _EVENTS[1].commence_time + timedelta(days=event_id),
+                    "completed_at": _EVENTS[1].completed_at + timedelta(days=event_id),
+                    "game_date": _EVENTS[1].game_date + timedelta(days=event_id),
+                }
+            )
+            events.append(event)
+            groups.append(SimpleNamespace(sport_key=sport, game_date=event.game_date, n=1))
+            home, away = (("Clemson", espn) if event_id == 5 else (espn, "Clemson"))
+            games = [_game(event.espn_id, home, away, 1, 2, event.commence_time)]
+            if event_id == 4:
+                games.append(_game("other-id", ours, "Clemson", 4, 3, event.commence_time))
+            monkeypatch.setitem(_BOARDS, (sport, event.game_date.strftime("%Y%m%d")), games)
+
+        with patch.multiple(__name__, _GROUPS=groups, _EVENTS=events):
+            session, result = await _run(apply=True)
+
+        ledger = _by_event(result["ledger"])
+        assert result["events_scanned"] == len(names)
+        assert ledger.keys() == {4, 5, 6, 7}
+        for event_id, entry in ledger.items():
+            assert entry["action"] == "skip_identity_mismatch"
+            assert entry["report_class"] == names[event_id - 1][2]
+        assert ledger[4]["defect_class"] == ESPN_ID_DRIFTED
+        assert ledger[6]["defect_class"] == ESPN_ID_UNRESOLVABLE
+        assert session.banked == session.score_writes == []
+
+        caplog.set_level("INFO", logger="app.tasks.flow_sentinel")
+        _, flows = await _flows({"result": result})
+        assert flows["frozen_final_scores"]["failures"] == []
+        report = flows["espn_id_linkage_drift"]
+        assert [row["event_id"] for row in report["failures"]] == [6]
+        evidence = report["evidence"]
+        expected_counts = {"basketball_ncaab": 2, "basketball_wncaab": 1}
+        assert result["name_not_proven_same_by_sport"] == expected_counts
+        assert evidence["name_not_proven_same_by_sport"] == expected_counts
+        assert evidence["class_counts"]["espn_id_drifted"] == 1
+        assert evidence["class_counts"]["espn_id_drifted_with_target"] == 0
+        assert evidence["class_counts"]["espn_id_unresolvable"] == 0
+        assert evidence["espn_id_unresolvable_watch"] == []
+        assert f"name not proven the same (by sport): {expected_counts}" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_both_flows_come_from_a_single_http_call(self):
         """The ESPN scoreboard fetches are the expensive half (~0.66 s per
         (sport, date) group, measured). Measuring twice would double the nightly
@@ -677,7 +777,8 @@ class TestOneMeasurementTwoFlows:
         assert len(f["failures"]) == 1
         detail = f["failures"][0]["detail"]
         assert "event-espn-id" in detail
-        assert "DO NOT run event-final-scores" in detail
+        assert "Score repair refused this fixture" in detail
+        assert "writes another game's final" not in detail
         assert "event-final-scores?apply=true" not in detail
         assert f["failures"][0]["proposed_espn_id"] == "401816456"
 

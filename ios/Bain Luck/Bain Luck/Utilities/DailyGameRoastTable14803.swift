@@ -52,14 +52,11 @@ extension DailyGameRoast14803 {
         }
     }
 
-    /// Mirrors `coinEntry(pack).guesses` for slider & tap cards in `frontend/lib/guess/engine.ts`.
+    /// Mirrors `coinEntry(pack).guesses` (`DailyGameWinChanceA9.coinGuess`) for slider & tap cards
+    /// so table jokes evaluate the same stored/seeded Pure Luck guess used by scoring (`#15273` Block 10).
     static func coinGuesses(for pack: DailyGamePack12619) -> [Int?] {
-        pack.cards.enumerated().map { index, card in
-            if DailyGameScoring12619.isTap(card) {
-                guard let taps = pack.coinTaps, taps.indices.contains(index) else { return nil }
-                return taps[index]
-            }
-            return coinStartGuess(for: card)
+        pack.cards.indices.map { index in
+            DailyGameWinChanceA9.coinGuess(pack: pack, index: index)
         }
     }
 
@@ -138,7 +135,7 @@ extension DailyGameRoast14803 {
         // 1) Pure Luck (`coin`) beat everyone on the table by >= 5 points.
         if let coinGuesses {
             let rawCoinGuess = index < coinGuesses.count ? coinGuesses[index] : nil
-            let resolvedCoinGuess = rawCoinGuess ?? coinStartGuess(for: card)
+            let resolvedCoinGuess = rawCoinGuess ?? DailyGameWinChanceA9.coinGuess(pack: pack, index: index)
             let coinPoints = DailyGameScoring12619.pointsFor(card, guess: resolvedCoinGuess)
             let bestHumanPoints = slots.map(\.points).max() ?? 0
             if coinPoints - bestHumanPoints >= 5 {

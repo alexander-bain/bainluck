@@ -196,6 +196,7 @@ nonisolated struct WatchFeedFutures: Decodable, Identifiable, Sendable {
     let name: String
     let llmSportCategory: String?
     let topOutcomes: [WatchFeedOutcome]?
+    var outcomeCount: Int? = nil
     // L2-225 — terminal lifecycle authority. `WatchFeedEvent` has carried `status`
     // (and `isSettled`) since it was written; the futures model never did, so every
     // Watch futures consumer (glances, marquee, the Higher/Lower deck, the
@@ -255,11 +256,12 @@ nonisolated struct WatchFeedOutcome: Decodable, Identifiable, Sendable {
     let name: String
     let probability: Double?
     let movement: Double?
+    var renderedPercent: Int? = nil
 
     // Synthesize a stable id from name since the API may or may not include one
     var id: String { name }
 
     enum CodingKeys: String, CodingKey {
-        case name, probability, movement
+        case name, probability, movement, renderedPercent
     }
 }
