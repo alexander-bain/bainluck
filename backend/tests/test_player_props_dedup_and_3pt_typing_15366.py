@@ -8,7 +8,7 @@
 3. Under-only O/U markets (no Over sibling) still survive with ``_inverted=True``.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -34,7 +34,7 @@ def _make_event(*, event_id=15360441):
     event.sport_id = None
     event.sport = MagicMock()
     event.sport.key = "basketball_nba"
-    event.commence_time = datetime(2026, 12, 10, 0, 30, tzinfo=timezone.utc)
+    event.commence_time = datetime.now(timezone.utc) + timedelta(hours=3)
     event.home_score = None
     event.away_score = None
     event.period = None
@@ -55,7 +55,7 @@ def _make_market(*, market_id, name, event_id, source="polymarket"):
     market.source = source
     market.sport_id = None
     market.llm_sport_category = "basketball"
-    market.commence_time = datetime(2026, 12, 10, 0, 30, tzinfo=timezone.utc)
+    market.commence_time = datetime.now(timezone.utc) + timedelta(hours=3)
     market.group_id = None
     market.group_type = None
     return market
