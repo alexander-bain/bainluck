@@ -853,6 +853,7 @@ function BoardReportConfirmStrip({
 interface StepRow {
   entryId: number | null;
   isMine: boolean;
+  isHouse: boolean;
   name: string;
   dot: string;
   /** True for someone whose game came in the link. */
@@ -922,18 +923,18 @@ function StepTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => {
-            const isMineRow = !row.earlier && row.name !== COIN_NAME;
+          {rows.map((row, rowIdx) => {
+            const isMineRow = !row.earlier && !row.isHouse;
             return (
               <tr
-                key={row.name}
+                key={row.isHouse ? "house-row" : row.entryId !== null ? `entry-${row.entryId}` : `player-${row.name}-${rowIdx}`}
                 data-testid={isMineRow ? "step-table-row-me" : undefined}
                 data-sender={row.isSender ? "yes" : undefined}
                 className={`border-t border-surface-border align-top ${isMineRow ? "bg-surface-elevated" : ""}`}
               >
               <td className="py-1.5 pr-1">
                 <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                  {row.name === COIN_NAME ? (
+                  {row.isHouse ? (
                     <PureLuckFace pose="idle" size={22} />
                   ) : (
                     <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
@@ -948,7 +949,7 @@ function StepTable({
                   </span>
                 )}
                 {row.chance !== null && <span className="block pl-4 text-xs tabular-nums text-text-secondary">{percent(row.chance)} to win</span>}
-                {boardReport && row.entryId !== null && !row.isMine && (
+                {boardReport && !row.isHouse && row.entryId !== null && !row.isMine && (
                   boardReport.reportedEntryIds.has(row.entryId) ? (
                     <p
                       className="mt-1 pl-4 text-xs font-semibold text-text-secondary-strong"
@@ -1397,7 +1398,7 @@ function PublicBoardPanel({
                           </span>
                         )}
                       </span>
-                      {boardReport && !isMine && (
+                      {boardReport && row.kind === "human" && !isMine && (
                         boardReport.reportedEntryIds.has(entry.entry_id) ? (
                           <p
                             className="mt-1 text-xs font-semibold text-text-secondary-strong"
@@ -2191,6 +2192,7 @@ export default function ChanceGame({
       return {
         entryId: resolvedId,
         isMine,
+        isHouse: s.entry.from === "house",
         name: displayName,
         dot: s.entry.from === "house" ? HOUSE_DOT : dotOf(s.entry.name),
         earlier: isEarlier,
