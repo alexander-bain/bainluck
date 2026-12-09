@@ -1068,12 +1068,13 @@ class TestPolymarketLinePlacement:
         assert by_market["Adley Rutschman: Home Runs O/U 0.5"]["threshold"] == 0.5
         assert by_market["Bubba Chandler: Strikeouts O/U 4.5"]["threshold"] == 4.5
 
-        # And the DIRECTION has to survive: "Over" is the over probability,
-        # "Under" is its complement — not a second, contradictory over.
+        # #15366 row 2: when a binary O/U market already serves its Over leg on
+        # the Over axis, its inverted Under twin is omitted rather than served
+        # a second time.
         rutschman = [p for p in props if p["market_name"].startswith("Adley")]
-        assert {p["outcome_name"] for p in rutschman} == {"Over", "Under"}
-        for p in rutschman:
-            assert p["over_probability"] == pytest.approx(0.065, abs=1e-6)
+        assert [p["outcome_name"] for p in rutschman] == ["Over"]
+        assert rutschman[0]["_inverted"] is False
+        assert rutschman[0]["over_probability"] == pytest.approx(0.065, abs=1e-6)
 
         # BOUNDS THE CLAIM, so nobody reads this fix as "the whole prop set
         # renders now". The pre-existing "boring prop" band (step 9,

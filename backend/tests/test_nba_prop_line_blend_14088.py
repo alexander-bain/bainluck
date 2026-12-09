@@ -188,7 +188,8 @@ async def test_six_plus_and_over_six_and_a_half_are_distinct(page):
 )
 async def test_distinct_or_fractional_contracts_stay_separate(page, stat, series):
     payload, _ = await page(stat=stat, series=series)
-    assert len(payload["player_props"]) == 3
+    assert len(payload["player_props"]) == 2
+    assert {row["source"] for row in payload["player_props"]} == {"kalshi", "polymarket"}
     assert all(
         row["source_mark"]["state"] == "single" for row in payload["player_props"]
     )
