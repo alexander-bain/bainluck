@@ -7017,14 +7017,14 @@
               {
                 "market_id": 52755649,
                 "outcome_name": "Darius Acuff Jr.",
-                "label": "Darius Acuff Jr. wins the NBA’s rookie of the year award outright this season",
+                "label": "Darius Acuff Jr. wins the NBA’s 2026–27 rookie of the year award outright",
                 "short": "Darius Acuff Jr.",
                 "emoji": "🎓"
               },
               {
                 "market_id": 52755649,
                 "outcome_name": "AJ Dybantsa",
-                "label": "AJ Dybantsa wins the NBA’s rookie of the year award outright this season",
+                "label": "AJ Dybantsa wins the NBA’s 2026–27 rookie of the year award outright",
                 "short": "AJ Dybantsa",
                 "emoji": "🏀"
               }
@@ -7143,7 +7143,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏒",
-            "prompt": "Linus Ullmark wins the NHL’s best goalie award this season",
+            "prompt": "Linus Ullmark wins the NHL’s best goalie award for the 2026–27 season",
             "short": "Ullmark wins the Vezina Trophy",
             "context": "Ullmark won the Vezina Trophy in 2023. If goalies share it this season, each gets only part of the credit.",
             "extras": [
@@ -7358,14 +7358,14 @@
               {
                 "market_id": 2248392,
                 "outcome_name": "Denver Broncos",
-                "label": "The Denver Broncos win the AFC West division this season",
+                "label": "The Denver Broncos win the AFC West division for the 2026 season",
                 "short": "Denver Broncos",
                 "emoji": "🐴"
               },
               {
                 "market_id": 2248392,
                 "outcome_name": "Kansas City Chiefs",
-                "label": "The Kansas City Chiefs win the AFC West division this season",
+                "label": "The Kansas City Chiefs win the AFC West division for the 2026 season",
                 "short": "Kansas City Chiefs",
                 "emoji": "🏈"
               }
@@ -7378,7 +7378,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏈",
-            "prompt": "Buffalo earns the AFC’s top playoff spot this season",
+            "prompt": "Buffalo earns the AFC’s top playoff spot for the 2026 season",
             "short": "Buffalo gets a week off",
             "context": "The top team skips the first playoff round. Other teams in its conference play that week.",
             "extras": [
@@ -7395,7 +7395,7 @@
             "kind": "leader",
             "topic": "Sports",
             "emoji": "⛸️",
-            "prompt": "Which player is most likely to win the NHL’s rookie award this season?",
+            "prompt": "Which player is most likely to win the NHL’s rookie award for the 2026–27 season?",
             "short": "The NHL’s top rookie",
             "context": "Hockey writers vote for a first-year player. If two players share the trophy, each gets half the credit here.",
             "market_id": 65521800,
@@ -7573,7 +7573,7 @@
             "kind": "side",
             "topic": "Sports",
             "emoji": "🏒",
-            "prompt": "Leon Draisaitl scores at least 50 goals this NHL regular season",
+            "prompt": "Leon Draisaitl scores at least 50 goals in the 2026–27 NHL regular season",
             "short": "Fifty goals for Draisaitl",
             "context": "Draisaitl had 28 goals in 33 games as of December 9, 2026. Playoff goals stay out of this count.",
             "extras": [
@@ -7592,7 +7592,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏀",
-            "prompt": "Payton Pritchard wins the NBA’s Sixth Man of the Year award outright this season",
+            "prompt": "Payton Pritchard wins the NBA’s 2026–27 Sixth Man of the Year award outright",
             "short": "A bench award for Pritchard",
             "context": "Coming off the bench is part of the job. Pritchard won this award in 2025.",
             "extras": [
@@ -7612,7 +7612,7 @@
             "emoji": "🎤",
             "prompt": "Which of these acts is most likely to announce a new tour before 2027?",
             "short": "A tour announcement before New Year’s",
-            "context": "One tour has to link at least three shows in two or more cities. The artist can announce it before the first show.",
+            "context": "Announcing an album is different from announcing a tour. The first show can be months away.",
             "market_id": 109263,
             "independent": true,
             "options": [
@@ -7647,7 +7647,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏈",
-            "prompt": "Kyle Shanahan wins the NFL’s coach of the year award outright this season",
+            "prompt": "Kyle Shanahan wins the NFL’s coach of the year award outright for the 2026 season",
             "short": "A coaching award for Shanahan",
             "context": "Shanahan’s father, Mike, also coached in the NFL. The award is for the regular season.",
             "extras": [
@@ -7862,14 +7862,14 @@
               {
                 "market_id": 53662,
                 "outcome_name": "Jahmyr Gibbs",
-                "label": "Jahmyr Gibbs wins NFL Offensive Player of the Year outright this season",
+                "label": "Jahmyr Gibbs wins NFL Offensive Player of the Year outright for the 2026 season",
                 "short": "Jahmyr Gibbs",
                 "emoji": "🦁"
               },
               {
                 "market_id": 53662,
                 "outcome_name": "Jaxon Smith-Njigba",
-                "label": "Jaxon Smith-Njigba wins NFL Offensive Player of the Year outright this season",
+                "label": "Jaxon Smith-Njigba wins NFL Offensive Player of the Year outright for the 2026 season",
                 "short": "Jaxon Smith-Njigba",
                 "emoji": "👐"
               }
@@ -7957,7 +7957,7 @@
             "kind": "chance",
             "topic": "Sports",
             "emoji": "🏀",
-            "prompt": "The Boston Celtics finish this NBA regular season with the league’s best record",
+            "prompt": "The Boston Celtics finish the 2026–27 NBA regular season with the league’s best record",
             "short": "Boston tops the NBA standings",
             "context": "Only regular-season games count. If the NBA’s tiebreakers still leave two teams level, they share the credit.",
             "extras": [
@@ -8060,7 +8060,7 @@
             "kind": "side",
             "topic": "Sports",
             "emoji": "🏒",
-            "prompt": "Kirill Kaprizov wins the NHL’s most valuable player award this season",
+            "prompt": "Kirill Kaprizov wins the NHL’s most valuable player award for the 2026–27 season",
             "short": "Kaprizov wins the Hart Trophy",
             "context": "Hockey writers pick the regular season’s most valuable player. Playing in the Stanley Cup Final is optional.",
             "extras": [
@@ -8386,7 +8386,7 @@
             "kind": "four",
             "topic": "Sports",
             "emoji": "🏀",
-            "prompt": "Luka Dončić wins the NBA’s Most Valuable Player award outright this season",
+            "prompt": "Luka Dončić wins the NBA’s 2026–27 Most Valuable Player award outright",
             "short": "Dončić wins NBA MVP",
             "context": "A panel of writers and broadcasters votes on regular-season play. The award for the finals is a separate vote.",
             "extras": [
@@ -8442,9 +8442,9 @@
             "kind": "chance",
             "topic": "Odd stuff",
             "emoji": "🪨",
-            "prompt": "Coal supplies at least as much of the world’s energy as any other source in 2030",
+            "prompt": "Coal is the world’s biggest source of energy in 2030",
             "short": "Coal tops the 2030 energy list",
-            "context": "This counts energy before it becomes something else, like electricity. Sources can share first place.",
+            "context": "This counts energy before it becomes something else, like electricity.",
             "extras": [
               "⚡",
               "🌍"
