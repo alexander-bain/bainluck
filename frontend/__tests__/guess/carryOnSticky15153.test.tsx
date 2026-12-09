@@ -89,6 +89,24 @@ describe("#15153 saved-game Carry on pinned above fold", () => {
     }
   });
 
+  it("returns true from saveGame when the durable write succeeds even if the secondary marker write throws", () => {
+    const entry = emptyEntry(LATEST_PACK, "You", "here");
+    const finished = { packId: LATEST_PACK.id, phase: "results" as const, index: 14, turn: 0, here: [entry], link: [] };
+    const setItem = Storage.prototype.setItem;
+    const markerQuota = jest.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (this === window.localStorage && key === "bainluck_guess_finished_any_v1") {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    });
+    try {
+      expect(saveGame(finished)).toBe(true);
+      expect(loadGame(LATEST_PACK)?.phase).toBe("results");
+    } finally {
+      markerQuota.mockRestore();
+    }
+  });
+
   it("pins Carry on with waiting sentence in FIRST_SCREEN_STICKY_CTA_CLASS, keeps Start over lower, and resumes at card 3 on tap", async () => {
     const entry = emptyEntry(LATEST_PACK, "You", "here");
     entry.guesses[0] = fullGuess(LATEST_PACK.cards[0]);
