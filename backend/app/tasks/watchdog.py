@@ -1168,6 +1168,8 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
     on every run and fires ``_alert("sports_tab_games_missing", "sports_tab", ...)`` when
     ``missing_games != 0``.
     """
+    from collections import Counter
+
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import defer, selectinload
 
@@ -1185,6 +1187,7 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
         candidate_window_conditions,
         sports_tab_event_ids,
     )
+    from app.utils.feed_snapshot_fallback import read_snapshot_fallbacks
     from app.utils.hero_probability import resolve_hero
     from app.utils.personalization import PersonalizationContext
     from app.utils.proven_duplicates import folded_card_numbers_batch
@@ -1241,6 +1244,31 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
             canonical_events = raw_events
             unified_by_id = {}
 
+        def _ev_blend_view(ev):
+            uread = unified_by_id.get(int(ev.id)) if unified_by_id else None
+            return uread.blend_view if uread is not None else ev
+
+        # Match `_score_events` probability resolution so games carrying a valid
+        # snapshot fallback in `win_prob_snapshots` (e.g., scheduled/completed
+        # rows with no current aggregate or opening price) are expected by both.
+        snapshot_fallbacks: dict[int, float] = {}
+        events_needing_fallback = [
+            ev
+            for ev in canonical_events
+            if compute_aggregate_probability(_ev_blend_view(ev)) is None
+            and getattr(_ev_blend_view(ev), "opening_home_probability", None) is None
+            and not (
+                (settled_hero := resolve_hero(_ev_blend_view(ev))) is not None
+                and settled_hero.source == "settled"
+            )
+        ]
+        if events_needing_fallback:
+            fallback_answer = await read_snapshot_fallbacks(
+                session, [int(ev.id) for ev in events_needing_fallback], now=check_now
+            )
+            for event_id, home in fallback_answer.items():
+                snapshot_fallbacks[int(event_id)] = round(float(home), 6)
+
         db_expected_ids: set[int] = set()
         stale_live_cutoff = check_now - timedelta(hours=8)
         for ev in canonical_events:
@@ -1250,14 +1278,15 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
             if ev.status == "live" and commence is not None and commence < stale_live_cutoff:
                 continue
 
-            uread = unified_by_id.get(int(ev.id)) if unified_by_id else None
-            ev_view = uread.blend_view if uread is not None else ev
+            ev_view = _ev_blend_view(ev)
 
             prob = compute_aggregate_probability(ev_view)
             if prob is None:
                 final_hero = resolve_hero(ev_view)
                 if final_hero is not None and final_hero.source == "settled":
                     prob = final_hero.home_probability
+            if prob is None and int(ev.id) in snapshot_fallbacks:
+                prob = snapshot_fallbacks[int(ev.id)]
 
             if prob is None and ev.status == "scheduled":
                 continue
@@ -1296,19 +1325,27 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
         )
         ordered_items = order_sports_all_feed(chain_items, now=check_now)
 
-    served_ids = {
+    served_id_list = [
         int(it["data"]["id"])
         for it in ordered_items
         if it.get("type") == "event"
         and isinstance(it.get("data"), dict)
         and it["data"].get("id") is not None
-    }
+    ]
+    served_ids = set(served_id_list)
+    duplicate_ids = sorted(
+        eid for eid, count in Counter(served_id_list).items() if count > 1
+    )
     db_games = len(db_expected_ids)
-    served_games = len(served_ids)
+    served_games = len(served_id_list)
     missing_ids = sorted(db_expected_ids - served_ids)
     extra_ids = sorted(served_ids - db_expected_ids)
     missing_games = db_games - served_games
-    status = "ok" if missing_games == 0 and not missing_ids and not extra_ids else "red"
+    status = (
+        "ok"
+        if missing_games == 0 and not missing_ids and not extra_ids and not duplicate_ids
+        else "red"
+    )
     elapsed_ms = int(round((time.monotonic() - started_mono) * 1000))
 
     logger.info(
@@ -1320,13 +1357,14 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
         elapsed_ms,
     )
     if status == "red":
+        dup_part = f", sample_duplicate={duplicate_ids[:10]}" if duplicate_ids else ""
         _alert(
             "sports_tab_games_missing",
             "sports_tab",
             (
                 f"Sports tab completeness gap: db_games={db_games} "
                 f"served_games={served_games} missing_games={missing_games} "
-                f"(sample_missing={missing_ids[:10]}, sample_extra={extra_ids[:10]})"
+                f"(sample_missing={missing_ids[:10]}, sample_extra={extra_ids[:10]}{dup_part})"
             ),
         )
     else:

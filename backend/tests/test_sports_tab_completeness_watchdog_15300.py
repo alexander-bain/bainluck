@@ -143,6 +143,8 @@ def _mock_db_backed_by_sqlite(events: list[Event]):
     with Session(eng) as session:
         session.add(Sport(id=1, key="basketball_nba", name="NBA"))
         session.add(Sport(id=2, key="tennis_atp", name="ATP"))
+        session.add(Sport(id=3, key="basketball_other", name="Basketball Other"))
+        session.add(Sport(id=4, key="tennis_other", name="Tennis Other"))
         for ev in events:
             session.add(ev)
         session.commit()
@@ -480,3 +482,185 @@ async def test_score_events_logs_flood_warning_only_above_1000_games_in_sports_m
         flood_msgs = [rec.message for rec in caplog.records if "sports_tab_window_flood" in rec.message]
         assert len(flood_msgs) == 1
         assert "6 games" in flood_msgs[0]
+
+
+@pytest.mark.asyncio
+async def test_live_small_league_game_with_negative_base_score_is_served_on_sports_tab(
+    monkeypatch,
+):
+    """#15300 guard: a live game from a small league with thin_data penalty is in the served list."""
+    clear_shared_builds()
+    def _make_events():
+        return _sample_events() + [
+            Event(
+                id=15354140,
+                external_id="poly-15354140",
+                sport_id=3,  # basketball_other (Tier 4 / small league)
+                home_team_id=9101,
+                away_team_id=9102,
+                home_team_name="Dillard Blue Devils",
+                away_team_name="Tulane Green Wave",
+                commence_time=NOW - timedelta(minutes=25),
+                status="live",
+                home_score=None,
+                away_score=None,
+                opening_home_probability=None,
+                opening_away_probability=None,
+                # Single non-sportsbook market source + blowout price -> hl.score=0 and
+                # thin_data=-5 => base_score=-5, which previously failed `admission_score < 0`.
+                win_probability_sources={
+                    "polymarket": {"value": 0.0095, "updated_at": NOW.isoformat()}
+                },
+                raw_ei=None,
+                llm_importance="regular",
+                event_tags=["tier:4", "class:other"],
+            )
+        ]
+
+    db = _mock_db_backed_by_sqlite(_make_events())
+
+    @asynccontextmanager
+    async def _fake_session(**_kw):
+        yield db
+
+    alert = Mock()
+    clear_cd = Mock()
+    monkeypatch.setattr("app.tasks.base.get_task_session", _fake_session)
+    monkeypatch.setattr(watchdog, "_alert", alert)
+    monkeypatch.setattr(watchdog, "_clear_alert_cooldown", clear_cd)
+
+    from app.utils.sports_all_order import order_sports_all_feed
+
+    with patch.object(
+        feed_mod, "_get_championship_probabilities", new=AsyncMock(return_value={})
+    ):
+        scored = await feed_mod._score_events(
+            _mock_db_backed_by_sqlite(_make_events()),
+            NOW,
+            None,
+            PersonalizationContext(),
+            sports_mode=True,
+            share_inputs=False,
+            share_scored_events=False,
+        )
+        chain_items, _ = feed_mod.apply_discover_display_chain(
+            list(scored),
+            limit=max(len(scored), 50),
+            ctx=PersonalizationContext(),
+            event_pct=None,
+            include_events=True,
+            include_futures=True,
+            my_teams_only=False,
+            sports_mode=True,
+            now=NOW,
+        )
+        ordered = order_sports_all_feed(chain_items, now=NOW)
+        result = await watchdog._run_sports_tab_completeness_watchdog(NOW)
+
+    served_ids = [
+        int(it["data"]["id"]) for it in ordered if it.get("type") == "event"
+    ]
+    assert 15354140 in served_ids
+    assert result["status"] == "ok"
+    assert result["db_games"] == 4
+    assert result["served_games"] == 4
+    assert result["missing_games"] == 0
+    assert result["missing_event_ids"] == []
+    alert.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_completeness_watchdog_agrees_with_snapshot_fallback_games(
+    monkeypatch,
+):
+    """#15300 guard: scheduled/scoreless games priced via win_prob_snapshots match on both sides."""
+    clear_shared_builds()
+    fallback_scheduled = Event(
+        id=15300_805,
+        external_id="ext-805",
+        sport_id=4,  # tennis_other
+        home_team_id=8051,
+        away_team_id=8052,
+        home_team_name="Player Alpha",
+        away_team_name="Player Beta",
+        commence_time=NOW + timedelta(hours=3),
+        status="scheduled",
+        opening_home_probability=None,
+        opening_away_probability=None,
+        win_probability_sources=None,
+        raw_ei=None,
+        llm_importance="regular",
+        event_tags=["tier:4"],
+    )
+    events = _sample_events() + [fallback_scheduled]
+    db = _mock_db_backed_by_sqlite(events)
+
+    @asynccontextmanager
+    async def _fake_session(**_kw):
+        yield db
+
+    async def _fake_fallbacks(_db, ids, *, now):
+        return {int(eid): 0.61 for eid in ids if int(eid) == 15300_805}
+
+    alert = Mock()
+    clear_cd = Mock()
+    monkeypatch.setattr("app.tasks.base.get_task_session", _fake_session)
+    monkeypatch.setattr(watchdog, "_alert", alert)
+    monkeypatch.setattr(watchdog, "_clear_alert_cooldown", clear_cd)
+    monkeypatch.setattr(
+        "app.utils.feed_snapshot_fallback.read_snapshot_fallbacks",
+        _fake_fallbacks,
+    )
+
+    with patch.object(
+        feed_mod, "_get_championship_probabilities", new=AsyncMock(return_value={})
+    ):
+        result = await watchdog._run_sports_tab_completeness_watchdog(NOW)
+
+    assert result["status"] == "ok"
+    assert result["db_games"] == 4
+    assert result["served_games"] == 4
+    assert result["missing_games"] == 0
+    assert result["missing_event_ids"] == []
+    alert.assert_not_called()
+    clear_cd.assert_called_once_with("sports_tab_games_missing", "sports_tab")
+
+
+@pytest.mark.asyncio
+async def test_completeness_watchdog_alerts_red_on_duplicate_served_game(
+    monkeypatch,
+):
+    """#15300 guard: a game served twice makes missing_games != 0 and triggers red alert."""
+    clear_shared_builds()
+    db = _mock_db_backed_by_sqlite(_sample_events())
+
+    @asynccontextmanager
+    async def _fake_session(**_kw):
+        yield db
+
+    orig_score = feed_mod._score_events
+
+    async def _score_with_duplicate(*args, **kwargs):
+        items = await orig_score(*args, **kwargs)
+        dup_source = next(it for it in items if int(it["data"]["id"]) == 15300_801)
+        return items + [dict(dup_source, data=dict(dup_source["data"]))]
+
+    alert = Mock()
+    clear_cd = Mock()
+    monkeypatch.setattr("app.tasks.base.get_task_session", _fake_session)
+    monkeypatch.setattr(feed_mod, "_score_events", _score_with_duplicate)
+    monkeypatch.setattr(watchdog, "_alert", alert)
+    monkeypatch.setattr(watchdog, "_clear_alert_cooldown", clear_cd)
+
+    with patch.object(
+        feed_mod, "_get_championship_probabilities", new=AsyncMock(return_value={})
+    ):
+        result = await watchdog._run_sports_tab_completeness_watchdog(NOW)
+
+    assert result["status"] == "red"
+    assert result["db_games"] == 3
+    assert result["served_games"] == 4
+    assert result["missing_games"] == -1
+    alert.assert_called_once()
+    assert alert.call_args.args[:2] == ("sports_tab_games_missing", "sports_tab")
+    assert "sample_duplicate=[15300801]" in alert.call_args.args[2]
