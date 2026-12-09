@@ -14,7 +14,7 @@ from app.utils.container_machinery import (
 from app.utils.machinery_auto_promote import evaluate_machinery_promotion_gate
 from app.utils.roundup_containers import RoundupRefusal, compose_roundup_feed_item
 
-NOW = datetime(2026, 11, 22, 18, 0, tzinfo=timezone.utc)
+NOW = datetime(2025, 11, 15, 18, 0, tzinfo=timezone.utc)
 
 
 def _event(
