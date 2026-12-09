@@ -211,7 +211,7 @@ final class DailyGameViewModel12619: ObservableObject {
     /// Validated per-step elapsed seconds (`1...3` entries) ready for `POST /api/guess/groups/{code}/entries`.
     var submissionStepTimes: [Int] {
         let stepCount = min(3, max(1, pack?.steps.count ?? 3))
-        let maxPerStep = perStepCount * DailyGameScoring12619.cardTimeLimitSeconds
+        let maxPerStep = perStepCount * DailyGameScoring12619.maxReportedSecondsPerCard
         return Self.normalizedStepTimes(stepTimes, stepCount: stepCount, maxPerStep: maxPerStep)
     }
 
@@ -417,7 +417,7 @@ final class DailyGameViewModel12619: ObservableObject {
                 stepTimes = Self.normalizedStepTimes(
                     saved.stepTimes,
                     stepCount: count,
-                    maxPerStep: max(1, loaded.pack.perRound) * DailyGameScoring12619.cardTimeLimitSeconds
+                    maxPerStep: max(1, loaded.pack.perRound) * DailyGameScoring12619.maxReportedSecondsPerCard
                 )
                 timedOutIndices = Set(saved.timedOutIndices)
                 currentIndex = max(0, loaded.pack.cards.count - 1)
@@ -451,7 +451,22 @@ final class DailyGameViewModel12619: ObservableObject {
             stepTimes = Array(repeating: 0, count: max(1, loaded.pack.steps.count))
             timedOutIndices = []
             currentIndex = 0
-            if !betCheckCompletedOnDevice {
+            if restoreSavedCompletion, let partial = tracker.loadInProgress(for: loaded.pack) {
+                answers = partial.answers
+                timedOutIndices = Set(partial.timedOutIndices)
+                stepTimes = Self.normalizedStepTimes(
+                    partial.stepTimes,
+                    stepCount: stepTimes.count,
+                    maxPerStep: perStepCount * DailyGameScoring12619.maxReportedSecondsPerCard
+                )
+                if answers.count.isMultiple(of: perStepCount) {
+                    currentIndex = answers.count - 1
+                    phase = .stepComplete(currentStepIndex)
+                } else {
+                    currentIndex = answers.count
+                    prepareCurrentCard()
+                }
+            } else if !betCheckCompletedOnDevice {
                 phase = .betCheckGate
             } else {
                 prepareCurrentCard()
@@ -546,15 +561,6 @@ final class DailyGameViewModel12619: ObservableObject {
         let justFinishedIndex = currentIndex
         let isLastCardOverall = justFinishedIndex + 1 >= pack.cards.count
         if isLastCardOverall {
-            let finalStepTimes = submissionStepTimes
-            tracker.saveLocalCompletion(
-                DailyGameReturnPing12619.CompletionSnapshot(
-                    dayPT: pack.id,
-                    answers: answers,
-                    timedOutIndices: Array(timedOutIndices).sorted(),
-                    stepTimes: finalStepTimes
-                )
-            )
             backTomorrowChoice = nil
             backTomorrowSyncState = .idle
             postResultAsk = .challenge
@@ -763,9 +769,8 @@ final class DailyGameViewModel12619: ObservableObject {
             stepTimes = Array(repeating: 0, count: stepCount)
         }
         let stepIdx = min(stepCount - 1, currentIndex / perStepCount)
-        let elapsed = max(0, cardElapsedSeconds)
-        let stepCap = perStepCount * DailyGameScoring12619.cardTimeLimitSeconds
-        stepTimes[stepIdx] = min(stepCap, stepTimes[stepIdx] + elapsed)
+        let elapsed = min(DailyGameScoring12619.maxReportedSecondsPerCard, max(0, cardElapsedSeconds))
+        stepTimes[stepIdx] += elapsed
 
         let completedCount = answers.count
         let wasPlayedTodayBeforeCommit = isPlayedToday
@@ -779,6 +784,19 @@ final class DailyGameViewModel12619: ObservableObject {
             _ = tracker.recordPlayedToday(dayPT: pack.id)
             if isFirstDayPlaythrough && !wasPlayedTodayBeforeCommit {
                 funnel.recordEasyFinished()
+            }
+        }
+        if !isPracticeReplay {
+            let snapshot = DailyGameReturnPing12619.CompletionSnapshot(
+                dayPT: pack.id,
+                answers: answers,
+                timedOutIndices: Array(timedOutIndices).sorted(),
+                stepTimes: submissionStepTimes
+            )
+            if completedCount == pack.cards.count {
+                tracker.saveLocalCompletion(snapshot)
+            } else {
+                tracker.saveInProgress(snapshot, cardIDs: pack.cards.map(\.id))
             }
         }
         if completedCount == pack.cards.count && isFirstDayPlaythrough {
