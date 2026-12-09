@@ -182,9 +182,20 @@ private struct FuturesCardOutcomeRow12312: View {
     @ScaledMetric(relativeTo: .caption2) private var movementSize: CGFloat = 9
     @ScaledMetric(relativeTo: .caption) private var markNumberSize: CGFloat = 12
 
+    private var rungDisplay: FuturesRungDisplay.Value? {
+        FuturesRungDisplay.value(
+            isWinner: outcome.isWinner,
+            resolutionSource: outcome.resolutionSource,
+            marketResolved: futures.status == "resolved",
+            probability: outcome.probability,
+            renderedPercent: outcome.renderedPercent
+        )
+    }
+
     var body: some View {
+        let isGraded = rungDisplay?.verdict != nil
         HStack(alignment: namesWrap ? .firstTextBaseline : .center, spacing: 8) {
-            if showsRank, let rank = outcome.rank {
+            if showsRank, let rank = outcome.rank, !isGraded {
                 Text("#\(rank)")
                     .font(.system(size: rankSize, weight: .medium, design: .rounded))
                     .foregroundStyle(.tertiary)
@@ -198,7 +209,9 @@ private struct FuturesCardOutcomeRow12312: View {
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
                         probabilityGroup
-                        movementIndicator(outcome.movement)
+                        if !isGraded {
+                            movementIndicator(outcome.movement)
+                        }
                     }
                 }
                 Spacer(minLength: 0)
@@ -207,14 +220,16 @@ private struct FuturesCardOutcomeRow12312: View {
                     .font(.caption)
                     .lineLimit(1)
                 Spacer()
-                movementIndicator(outcome.movement)
+                if !isGraded {
+                    movementIndicator(outcome.movement)
+                }
                 probabilityGroup
             }
         }
         .padding(.vertical, 2)
         .background(
             GeometryReader { geo in
-                if let prob = outcome.probability {
+                if !isGraded, let prob = outcome.probability {
                     Rectangle()
                         .fill(categoryColor.opacity(0.06))
                         .frame(width: geo.size.width * min(1, prob))
@@ -225,16 +240,17 @@ private struct FuturesCardOutcomeRow12312: View {
 
     @ViewBuilder
     private var probabilityGroup: some View {
-        if let prob = outcome.probability {
+        if let display = rungDisplay {
+            let verdict = display.verdict
             HStack(spacing: 2) {
-                Text(formatProbability(prob, renderedPercent: outcome.renderedPercent))
+                Text(display.text)
                     .font(.caption)
-                    .fontWeight(.semibold)
+                    .fontWeight(verdict == .won ? .bold : (verdict == .lost ? .regular : .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(verdict == .won ? DS.emerald : (verdict == .lost ? Color.secondary : .primary))
                     .fixedSize(horizontal: true, vertical: false)
                 let resolvedMark = outcome.sourceMark ?? futures.sourceMark
-                if let mark = SourceMarkButton(
+                if verdict == nil, let prob = outcome.probability, let mark = SourceMarkButton(
                     resolvedMark,
                     number: resolvedMark?.state == .settled ? nil : prob,
                     renderedPercent: resolvedMark?.state == .settled ? nil : outcome.renderedPercent,

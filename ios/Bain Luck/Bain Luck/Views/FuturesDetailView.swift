@@ -454,6 +454,16 @@ struct FuturesDetailView: View {
                     .font(.system(size: 28, weight: .bold))
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+            } else if let leader,
+                      let heroVerdict = FuturesRungDisplay.verdict(
+                          isWinner: leader.isWinner,
+                          resolutionSource: leader.resolutionSource,
+                          marketResolved: isResolved
+                      ) {
+                Text(heroVerdict.label)
+                    .font(.system(size: 40, weight: .black))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
             } else if let leader, let prob = leader.probability {
                 let resolvedNumber = percentNumber(prob * 100, renderedPercent: heroPercent)
                 let heroNumber = MarketChanceLabel14518.heroPercentNumber(

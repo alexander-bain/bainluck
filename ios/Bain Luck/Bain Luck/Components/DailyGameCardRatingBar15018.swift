@@ -22,6 +22,10 @@ struct DailyGameCardRatingBar15018: View {
         controller.reason(forDay: day, cardId: cardId)
     }
 
+    var errorMessage: String? {
+        controller.errorMessage(forDay: day, cardId: cardId)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Group {
@@ -41,6 +45,14 @@ struct DailyGameCardRatingBar15018: View {
 
             if selectedVote == .down {
                 downvoteReasonsSection
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame.cardRating.error")
             }
         }
         .padding(.horizontal, 12)
@@ -144,7 +156,7 @@ struct DailyGameCardRatingBar15018: View {
 
     private func reasonButton(_ reason: DailyGameCardDownvoteReason15020) -> some View {
         let title = DailyGameCopy12619.cardRatingReasonTitle(reason)
-        let isSending = controller.isSendingReason(day: day, cardId: cardId)
+        let isSending = controller.isSendingReason(day: day, cardId: cardId) || controller.isSending(day: day, cardId: cardId)
 
         return Button {
             Task {
