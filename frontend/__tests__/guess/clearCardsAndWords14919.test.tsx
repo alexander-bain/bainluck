@@ -208,11 +208,9 @@ describe("the starter bank, after every card was read", () => {
   });
 });
 
-describe("a page that counts plays says so", () => {
-  // The fault: Showdown printed "Nothing here leaves this device" and the Rodeo
-  // "Your runs and your handicap stay on this device" after counting went in.
-  // Names and guesses do stay; a count of plays, a run's length and a handicap
-  // are sent with no name on them.
+describe("a page of the game omits data-location footnotes (Call 268)", () => {
+  // Call 268 replaces Call 267: Rodeo and Showdown remove the storage and
+  // anonymous-counting footnote sentences rather than claiming where data stays.
   const pagesThatCount = ["app/guess/rodeo/page.tsx", "app/guess/showdown/page.tsx", "app/guess/start/StartPageClient.tsx"].filter((file) =>
     /from "@\/lib\/guess\/analytics"/.test(read(file)),
   );
@@ -231,19 +229,19 @@ describe("a page that counts plays says so", () => {
     }
   });
 
-  it("the Rodeo says what is saved on the device and that plays are counted", async () => {
+  it("the Rodeo omits the storage and counting sentences", async () => {
     await mount(<RodeoPage />);
-    // 674: A: the Rodeo asks for sign-in, so the line no longer says "with no account".
-    expect(host.textContent).toContain("Your runs and your handicap are saved on this device.");
     expect(host.textContent).not.toContain("with no account");
-    expect(host.textContent).toContain("Plays are counted with no name on them.");
+    expect(host.textContent).not.toContain("saved on this device");
     expect(host.textContent).not.toContain("stay on this device");
+    expect(host.textContent).not.toContain("Plays are counted with no name on them.");
   });
 
-  it("Showdown says the names and guesses stay and that games are counted", async () => {
+  it("Showdown omits the storage and counting sentences", async () => {
     await mount(<ShowdownPage />);
-    expect(host.textContent).toContain("The names and the guesses stay on this device.");
-    expect(host.textContent).toContain("Games are counted with no name on them.");
+    expect(host.textContent).not.toContain("stay on this device");
+    expect(host.textContent).not.toContain("saved on this device");
+    expect(host.textContent).not.toContain("Games are counted with no name on them.");
   });
 });
 

@@ -672,6 +672,10 @@ async def _run_fill(monkeypatch, *, log, commit_raises=False, durable_status=Non
     async def _built(*_a, **_k):
         return payload
 
+    async def _no_volatile_outcomes(*_a, **_k):
+        return set()
+
+    monkeypatch.setattr(fill, "_select_trade_outcomes", _no_volatile_outcomes)
     monkeypatch.setattr(fill, "build_generic_history", _built)
     if durable_status is not None:
         async def _durable(*_a, **_k):

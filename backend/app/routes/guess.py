@@ -62,6 +62,7 @@ from app.routes.admin_utils import (
     admin_account_identity,
 )
 from app.services.database import get_db, get_db_rw
+from app.utils.guess_bet_check import get_cached_bet_check_yes_pct
 from app.utils.guess_daily import (
     GROUP_LOCK_NS,
     MAX_DAILY_ENTRIES,
@@ -895,6 +896,7 @@ async def get_today_guess_pack(
         "is_today": edition.day_pt == current_pt,
         "edition_code": edition.edition_code,
         "frozen_at": edition.frozen_at.isoformat(),
+        "bet_check_yes_pct": await get_cached_bet_check_yes_pct(redis_cli=_get_async_rl_redis()),
         "pack": attach_follow_targets_to_pack(edition.pack_json, edition.source_snapshot),
     }
 
@@ -2195,3 +2197,60 @@ async def get_guess_first_screen_examples(
     await _store_cached_first_screen_examples(day_key, payload)
     response.headers["Cache-Control"] = f"public, max-age={_EXAMPLES_CACHE_TTL_S}"
     return payload
+
+
+@router.get("/reminder-edition/{day_pt}")
+async def get_guess_reminder_edition(
+    day_pt: str,
+    response: Response,
+    slot: Optional[str] = Query(default=None),
+    path: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve the saved read-only public reminder edition for one Pacific day (#15245 Child D)."""
+    from app.services.oddly_fun_public_edition_store import (
+        PublicEditionUnavailableError,
+        normalize_edition_day,
+        read_public_reminder_edition,
+        resolve_public_reminder_slot,
+    )
+
+    day_str = normalize_edition_day(day_pt)
+    if day_str is None:
+        raise HTTPException(status_code=404, detail="Reminder edition not found")
+
+    try:
+        edition = await read_public_reminder_edition(
+            db, day_str, raise_on_unavailable=True
+        )
+    except (OperationalError, ProgrammingError, PublicEditionUnavailableError) as exc:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        logger.warning("GET /api/guess/reminder-edition database failure: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Reminder edition temporarily unavailable",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    if edition is None:
+        raise HTTPException(status_code=404, detail="Reminder edition not found")
+
+    if slot is not None:
+        matched_slot = resolve_public_reminder_slot(edition, slot=slot, path=path)
+        if matched_slot is None:
+            raise HTTPException(status_code=404, detail="Reminder slot not found")
+        response.headers["Cache-Control"] = "public, max-age=300"
+        return {
+            "day": edition.get("day", day_str),
+            "day_pt": edition.get("day_pt", day_str),
+            "edition_code": edition.get("edition_code"),
+            "feed_as_of_utc": edition.get("feed_as_of_utc"),
+            "dateline": edition.get("dateline"),
+            "schema_version": edition.get("schema_version"),
+            "slot": matched_slot,
+        }
+
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return edition

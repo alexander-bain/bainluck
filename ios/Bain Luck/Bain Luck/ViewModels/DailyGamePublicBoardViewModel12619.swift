@@ -22,6 +22,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     @Published private(set) var lastPointsByPage: [Int: Int] = [:]
 
     private var trackedDay: String?
+    private var lastLoadedRequestKey: String?
     private let loader: @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619
 
     init(
@@ -42,8 +43,22 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         return lastPointsByPage[page - 1]
     }
 
+    /// Loads initial board state only if this exact `(day, page, entryId)` tuple is not
+    /// already `.loaded`, preventing `.task` from flashing `ProgressView()` over an
+    /// already-rendered board on view mounts or re-entries. Explicit pull-to-refresh, retry,
+    /// and page-change actions continue to call `load(...)`.
+    func loadIfNeeded(day: String? = nil, page: Int = 1, entryId: Int? = nil) async {
+        let targetPage = max(1, page)
+        let requestKey = "\(day ?? "")|\(targetPage)|\(entryId ?? -1)"
+        if case .loaded = state, lastLoadedRequestKey == requestKey {
+            return
+        }
+        await load(day: day, page: targetPage, entryId: entryId)
+    }
+
     func load(day: String? = nil, page: Int = 1, entryId: Int? = nil) async {
         let targetPage = max(1, page)
+        let requestKey = "\(day ?? "")|\(targetPage)|\(entryId ?? -1)"
         let hasExistingBoard: Bool = {
             if case .loaded = state { return true }
             return false
@@ -70,6 +85,7 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             }
             currentPage = max(1, response.page)
             state = .loaded(response)
+            lastLoadedRequestKey = requestKey
             refreshError = nil
         } catch {
             if hasExistingBoard {

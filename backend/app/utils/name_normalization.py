@@ -694,14 +694,14 @@ def token_overlap_score(name_a: str, name_b: str) -> float:
     return min(len(overlap) / len(words_a), len(overlap) / len(words_b))
 
 
-def names_match(name_a: str, name_b: str) -> bool:
+def names_match(name_a: str, name_b: str, *, allow_token_overlap: bool = True) -> bool:
     """Check if two team names refer to the same team.
 
     Three-stage matching:
     1. Exact match after normalization
     2. Suffix containment at word boundaries (handles "Celtics" matching
        "Boston Celtics", "Red Sox" matching "Boston Red Sox")
-    3. Token overlap scoring (threshold >=0.5)
+    3. Optional token overlap scoring (threshold >=0.5)
 
     Does NOT match:
     - "Air Force Falcons" vs "Atlanta Falcons" (token overlap ~0.33)
@@ -742,7 +742,7 @@ def names_match(name_a: str, name_b: str) -> bool:
                 return True
 
     # 3. Token overlap scoring (>=0.5 to catch single-token names like UCLA/VCU)
-    return token_overlap_score(name_a, name_b) >= 0.5
+    return allow_token_overlap and token_overlap_score(name_a, name_b) >= 0.5
 
 
 #: Words that name an INSTITUTION TYPE rather than an institution. A token from

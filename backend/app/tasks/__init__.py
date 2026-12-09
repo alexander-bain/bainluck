@@ -940,6 +940,8 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     "app.tasks.refresh_guess_rodeo_cards",
     # #15015 / 684: A item 6: weekly Anthropic model list watch (lightweight REST + DB dedup).
     "app.tasks.check_strongest_model_updates",
+    # #15228 / 725: D: 15-minute aggregate bet_check_yes share warmer into Redis.
+    "app.tasks.refresh_guess_bet_check_yes_pct",
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
@@ -1986,16 +1988,11 @@ def fill_generic_market_history(self, market_ids=None, dry_run: bool = False):
     no beat entry: the only dispatcher is `routes/futures.py`, behind a
     per-market claim and an hourly site-wide budget.
 
-    THE SERIES GOES TO REDIS; ONE BOOKKEEPING KEY GOES TO POSTGRES (#7736). This
-    said "Writes Redis only" until the bank marker landed, and that sentence is
-    the one a reader consults to decide whether this task touches production data
-    — so it is corrected here rather than left to mislead. The write is
-    `futures_markets.market_metadata->'venue_history_bank'`, merged by
-    `_stamp_bank_marker`, at most ONCE per market and never under `dry_run`; it
-    exists because the series cache is Redis-only under `allkeys-lru`, so an
-    eviction would otherwise take the only evidence the bank ever existed. It
-    pins `updated_at` to itself, so no market's data-freshness clock moves
-    (CERT-949); no other column and no other metadata key is touched.
+    The series and dated executions are kept in `durable_state_snapshots`
+    before the Redis publish. Market metadata records that a bank exists
+    (`venue_history_bank`) and which exact contracts use dated executions
+    (`dated_trade_outcomes`). Neither stamp moves the market's `updated_at`.
+    A dry run writes neither store.
     """
     from app.tasks.generic_market_history_fill import run_generic_market_history_fill
     return _tracked_run(
@@ -3565,8 +3562,15 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
 
             issue_number, issue_node_id = create_github_issue(title, body, labels)
 
+            update_vals: dict = {"backlog_ref": f"#{issue_number}"}
+            cleaned_summary = (screenshot_summary or "").strip() if isinstance(screenshot_summary, str) else ""
+            if cleaned_summary:
+                update_vals["app_state"] = {
+                    **(report.app_state if isinstance(report.app_state, dict) else {}),
+                    "screenshot_summary": cleaned_summary,
+                }
             await db.execute(
-                sa_update(BugReport).where(BugReport.id == report_id).values(backlog_ref=f"#{issue_number}")
+                sa_update(BugReport).where(BugReport.id == report_id).values(**update_vals)
             )
             logger.info("Created GitHub issue #%d for bug report #%d", issue_number, report_id)
 
@@ -8680,6 +8684,13 @@ def check_strongest_model_updates(self):
     return _tracked_run("check_strongest_model_updates", run_check_strongest_model_updates())
 
 
+@celery_app.task(bind=True, soft_time_limit=60, time_limit=90, name="app.tasks.refresh_guess_bet_check_yes_pct")
+def refresh_guess_bet_check_yes_pct(self):
+    """Refresh 30-day bet_check_yes share in Redis off the /api/guess/today request path (#15228, 725: D)."""
+    from app.utils.guess_bet_check import run_refresh_bet_check_yes_pct
+    return _tracked_run("refresh_guess_bet_check_yes_pct", run_refresh_bet_check_yes_pct())
+
+
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precompute_admin_matured_linkage")
 def precompute_admin_matured_linkage(self):
     """Precompute the matured-linkage metric into Redis (Queue #220/221 Item 2)."""
@@ -11543,6 +11554,12 @@ celery_app.conf.beat_schedule = {
     "check-strongest-model-updates-weekly": {
         "task": "app.tasks.check_strongest_model_updates",
         "schedule": crontab(minute=15, hour=15, day_of_week=1),
+        "options": {"queue": "background"},
+    },
+    # #15228 / 725: D — refresh 30-day bet_check_yes percentage in Redis every 15 minutes.
+    "refresh-guess-bet-check-yes-pct": {
+        "task": "app.tasks.refresh_guess_bet_check_yes_pct",
+        "schedule": crontab(minute="4,19,34,49"),
         "options": {"queue": "background"},
     },
 }

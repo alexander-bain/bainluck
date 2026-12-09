@@ -110,6 +110,7 @@ const PlayerPropsDashboard = dynamic(() => import("@/components/PlayerPropsDashb
 // one would paint a skeleton in the one slot the page is supposed to answer first.
 import PropDivergenceRail from "@/components/PropDivergenceRail";
 import OriginBackControl from "@/components/OriginBackControl";
+import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import { gameOrigin } from "@/lib/futuresReturnOrigin";
 const SpecialEventMarkets = dynamic(() => import("@/components/SpecialEventMarkets"), { ssr: false });
 const MarketBrowser = dynamic(() => import("@/components/event/MarketBrowser"), { ssr: false });
@@ -3193,6 +3194,8 @@ export default function EventPage({ params }: EventPageProps) {
           </div>
         )}
       </div>
+
+      <ReminderStoryAnswerCard pathname={`/events/${eventId}`} />
 
       <div
         data-testid="event-desktop-two-col-shell"

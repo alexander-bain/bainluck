@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 enum PlayDoorRoute14973: Hashable {
     case daily
@@ -107,6 +112,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.showdownDestination = showdownDestination
     }
 
+    @ScaledMetric(relativeTo: .subheadline) private var introMarkCircleSize: CGFloat = 18
     @ScaledMetric(relativeTo: .title3) private var exampleEmojiColumnWidth: CGFloat = 28
     @ScaledMetric(relativeTo: .title3) private var examplePercentColumnWidth: CGFloat = 58
 
@@ -155,9 +161,6 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         .coordinateSpace(name: "playDoorScroll14973")
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
             viewportHeight = newHeight
-        }
-        .onPreferenceChange(PlayDoorInlineButtonMaxYKey14973.self) { val in
-            inlinePlayButtonMaxY = val
         }
         .overlay(alignment: .bottom) {
             if isPinned {
@@ -274,24 +277,51 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         .padding(.top, isPlayedToday ? 2 : 12)
     }
 
+    /// Call 247 (#15230, amended): drawn danger strikethrough thickness (~1/10 of text height, 3 pt at ordinary size).
+    nonisolated static func crossedOutLineThickness15230(lineHeight: CGFloat) -> CGFloat {
+        max(3.0, lineHeight * 0.1)
+    }
+
     private func crossedOutIntroRow(
         visibleText: String,
         accessibilityText: String,
         identifier: String
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "xmark")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(DS.danger)
-                .frame(width: 18, alignment: .center)
-                .accessibilityHidden(true)
+        return HStack(alignment: .center, spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(DS.danger)
+                Image(systemName: "xmark")
+                    .font(.system(size: introMarkCircleSize * 0.52, weight: .heavy))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: introMarkCircleSize, height: introMarkCircleSize)
+            .accessibilityHidden(true)
 
             Text(visibleText)
                 .font(.subheadline)
                 .foregroundStyle(DS.textPrimary)
-                .strikethrough(true, color: DS.danger)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
+                .overlay(alignment: .topLeading) {
+                    GeometryReader { geo in
+                        let segments = CrossedOutLineMetrics15230.segments(
+                            for: visibleText,
+                            availableWidth: geo.size.width,
+                            dynamicTypeSize: dynamicTypeSize
+                        )
+                        ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                            Rectangle()
+                                .fill(DS.danger)
+                                .frame(width: seg.width, height: seg.thickness)
+                                .position(
+                                    x: seg.x + (seg.width * 0.5),
+                                    y: seg.midY
+                                )
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
@@ -299,12 +329,16 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     }
 
     private func checkedIntroRow(text: String, identifier: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "checkmark")
-                .font(.headline.weight(.bold))
-                .foregroundStyle(DS.greenReadable)
-                .frame(width: 18, alignment: .center)
-                .accessibilityHidden(true)
+        HStack(alignment: .center, spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(DS.greenReadable)
+                Image(systemName: "checkmark")
+                    .font(.system(size: introMarkCircleSize * 0.52, weight: .heavy))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: introMarkCircleSize, height: introMarkCircleSize)
+            .accessibilityHidden(true)
 
             Text(text)
                 .font(.headline.weight(.bold))
@@ -424,14 +458,11 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                     .opacity(isButtonPinned ? 0 : 1)
                     .allowsHitTesting(!isButtonPinned)
                     .accessibilityHidden(isButtonPinned)
-                    .background(
-                        GeometryReader { buttonGeo in
-                            Color.clear.preference(
-                                key: PlayDoorInlineButtonMaxYKey14973.self,
-                                value: buttonGeo.frame(in: .named("playDoorScroll14973")).maxY
-                            )
-                        }
-                    )
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.frame(in: .named("playDoorScroll14973")).maxY
+                    } action: { newMaxY in
+                        inlinePlayButtonMaxY = newMaxY
+                    }
 
                 Text(PlayDoorCopy14973.freeNoAccountNote)
                     .font(.subheadline)
@@ -680,12 +711,56 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     }
 }
 
-private struct PlayDoorInlineButtonMaxYKey14973: PreferenceKey {
-    static let defaultValue: CGFloat? = nil
+nonisolated struct CrossedOutStrikeSegment15230: Equatable, Sendable {
+    let x: CGFloat
+    let width: CGFloat
+    let midY: CGFloat
+    let thickness: CGFloat
+}
 
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-        if let next = nextValue() {
-            value = next
+enum CrossedOutLineMetrics15230 {
+    nonisolated static func segments(
+        for text: String,
+        availableWidth: CGFloat,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> [CrossedOutStrikeSegment15230] {
+        guard !text.isEmpty, availableWidth > 0 else { return [] }
+        #if canImport(UIKit)
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        let font = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits)
+        let ascender = font.ascender
+        let xHeight = font.xHeight
+        let lineHeight = font.lineHeight
+        #elseif canImport(AppKit)
+        let font = NSFont.preferredFont(forTextStyle: .subheadline)
+        let ascender = font.ascender
+        let xHeight = font.xHeight
+        let lineHeight = font.ascender - font.descender + font.leading
+        #endif
+        let storage = NSTextStorage(string: text, attributes: [.font: font])
+        let container = NSTextContainer(size: CGSize(width: max(1, availableWidth), height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.lineBreakMode = .byWordWrapping
+        container.maximumNumberOfLines = 0
+        let layoutManager = NSLayoutManager()
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+
+        let thickness = PlayDoorView14973<Text, Text, Text>.crossedOutLineThickness15230(lineHeight: lineHeight)
+        let glyphRange = layoutManager.glyphRange(for: container)
+        var result: [CrossedOutStrikeSegment15230] = []
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { lineRect, usedRect, _, _, _ in
+            let segWidth = min(availableWidth, max(0, usedRect.width))
+            guard segWidth > 0 else { return }
+            let midY = lineRect.minY + ascender - (xHeight * 0.5)
+            result.append(CrossedOutStrikeSegment15230(
+                x: usedRect.minX,
+                width: segWidth,
+                midY: midY,
+                thickness: thickness
+            ))
         }
+        return result
     }
 }

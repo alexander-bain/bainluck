@@ -595,11 +595,8 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
       if (roundBtn) {
         const stepEndNote = host.querySelector('[data-testid="in-progress-browser-save-note"]');
         if (roundBtn.textContent?.includes("On to")) {
-          expect(stepEndNote?.textContent).toBe(
-            "Your answers are saved in this browser. Come back here to finish.",
-          );
-          expect(stepEndNote?.className).toContain("text-sm");
-          expect(stepEndNote?.className).toContain("text-text-primary");
+          // #15273 Block 4: browser-resume confirmation is shown only once (card 1 reveal).
+          expect(stepEndNote).toBeNull();
           sawStepEndNote = true;
         }
         await act(async () => {

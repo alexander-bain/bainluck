@@ -2271,8 +2271,12 @@ def free_background_slots(
 #: 161 -> 162, explicit 124 -> 125, fall-through UNMOVED at 37
 #: (`check-strongest-model-updates-weekly` weekly Monday 15:15 UTC on `background`,
 #: `soft_time_limit=120` / `time_limit=180`, 1 paginated `models.list()` + Postgres/GitHub dedup).
-#: Census over assembled `beat_schedule`: `explicit 125 implicit 37 total 162`.
-BACKGROUND_BEAT_COUNT = 162
+#: RE-DERIVED at speed/15228-bet-check-yes-pct (#15228, Decision 725: D):
+#: 162 -> 163, explicit 125 -> 126, fall-through UNMOVED at 37
+#: (`refresh-guess-bet-check-yes-pct` `crontab(minute="4,19,34,49")` on `background`,
+#: single SUM/GROUP BY aggregate on `funnel_step_counters` + Redis write/delete).
+#: Census over assembled `beat_schedule`: `explicit 126 implicit 37 total 163`.
+BACKGROUND_BEAT_COUNT = 163
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

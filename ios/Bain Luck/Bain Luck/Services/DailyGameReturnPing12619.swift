@@ -26,6 +26,9 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         static let playedDaysHistoryPT = "bl_12619_played_days_pt"
         static let backTomorrowDayPT = "bl_12619_back_tomorrow_day_pt"
         static let backTomorrowChoice = "bl_12619_back_tomorrow_choice"
+        static let pendingBackTomorrowDayPT = "bl_12619_pending_back_tomorrow_day_pt"
+        static let pendingBackTomorrowChoice = "bl_12619_pending_back_tomorrow_choice"
+        static let challengeSentDayPT = "bl_12619_challenge_sent_day_pt"
     }
 
     typealias PayloadSender = @Sendable (
@@ -245,6 +248,52 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         return DailyGameBackTomorrowChoice12619(rawValue: raw)
     }
 
+    func savePendingBackTomorrowChoice(_ choice: DailyGameBackTomorrowChoice12619, for dayPT: String) {
+        lock.lock()
+        defaults.set(dayPT, forKey: StorageKey.pendingBackTomorrowDayPT)
+        defaults.set(choice.rawValue, forKey: StorageKey.pendingBackTomorrowChoice)
+        lock.unlock()
+    }
+
+    func loadPendingBackTomorrowChoice(for dayPT: String) -> DailyGameBackTomorrowChoice12619? {
+        lock.lock()
+        let storedDay = defaults.string(forKey: StorageKey.pendingBackTomorrowDayPT)
+        let raw = defaults.string(forKey: StorageKey.pendingBackTomorrowChoice)
+        lock.unlock()
+        guard storedDay == dayPT, let raw else { return nil }
+        return DailyGameBackTomorrowChoice12619(rawValue: raw)
+    }
+
+    func clearPendingBackTomorrowChoice(for dayPT: String? = nil) {
+        lock.lock()
+        let shouldClear: Bool
+        if let dayPT {
+            shouldClear = defaults.string(forKey: StorageKey.pendingBackTomorrowDayPT) == dayPT
+        } else {
+            shouldClear = true
+        }
+        if shouldClear {
+            defaults.removeObject(forKey: StorageKey.pendingBackTomorrowDayPT)
+            defaults.removeObject(forKey: StorageKey.pendingBackTomorrowChoice)
+        }
+        lock.unlock()
+    }
+
+    func saveChallengeInviteSent(for dayPT: String) {
+        let trimmed = dayPT.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        defaults.set(trimmed, forKey: StorageKey.challengeSentDayPT)
+        lock.unlock()
+    }
+
+    func hasSentChallengeInvite(for dayPT: String) -> Bool {
+        lock.lock()
+        let storedDay = defaults.string(forKey: StorageKey.challengeSentDayPT)
+        lock.unlock()
+        return storedDay == dayPT
+    }
+
     /// Current consecutive Pacific-day streak ending today (`referenceDayPT`) or still active from yesterday.
     func currentStreak(on referenceDayPT: String = DailyGameBadge625A.pacificDayString()) -> Int {
         lock.lock()
@@ -313,6 +362,9 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         defaults.removeObject(forKey: StorageKey.playedDaysHistoryPT)
         defaults.removeObject(forKey: StorageKey.backTomorrowDayPT)
         defaults.removeObject(forKey: StorageKey.backTomorrowChoice)
+        defaults.removeObject(forKey: StorageKey.pendingBackTomorrowDayPT)
+        defaults.removeObject(forKey: StorageKey.pendingBackTomorrowChoice)
+        defaults.removeObject(forKey: StorageKey.challengeSentDayPT)
         lock.unlock()
     }
 }

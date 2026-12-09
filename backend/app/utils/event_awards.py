@@ -34,10 +34,12 @@ Honest v1 limitations (design §6 said "fast-follow", so this is deliberately th
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -513,6 +515,8 @@ class AwardsEventAdapter:
         from app.utils.futures_price_screen import (
             _board_has_a_verdict,
             _fleet_newest_observation,
+            dated_trade_points,
+            project_dated_trade_market,
             withheld_price_outcome_ids_for_markets,
         )
         from app.utils.market_staleness import (
@@ -614,6 +618,7 @@ class AwardsEventAdapter:
         settled_by_id = {m.id: market_assigned_settled(m) for m in edition_markets}
         open_markets = [m for m in edition_markets if not settled_by_id[m.id]]
         priced_by_market = {}
+        trade_backed_markets = set()
         if open_markets:
             withheld_by_market = await withheld_price_outcome_ids_for_markets(
                 db, open_markets
@@ -623,9 +628,12 @@ class AwardsEventAdapter:
                 withheld = withheld_by_market.get(m.id)
                 if withheld is None:
                     continue
-                observations = [(o.id, o.last_updated) for o in m.outcomes]
-                withheld = withheld | stale_observation_keys(observations)
-                withheld = withheld | unobserved_board_keys(
+                trades = dated_trade_points(withheld)
+                if trades:
+                    trade_backed_markets.add(m.id)
+                observations = [(o.id, o.last_updated) for o in m.outcomes if o.id not in trades]
+                withheld |= stale_observation_keys(observations)
+                withheld |= unobserved_board_keys(
                     observations,
                     board_touched_at=board_touched_at(m),
                     fleet_newest_observation=fleet_stamp,
@@ -633,7 +641,7 @@ class AwardsEventAdapter:
                 )
                 priced_by_market[m.id] = [
                     o
-                    for o in _real_outcomes(m)
+                    for o in _real_outcomes(project_dated_trade_market(m, withheld))
                     if o.id not in withheld and o.current_probability is not None
                 ]
 
@@ -668,7 +676,7 @@ class AwardsEventAdapter:
                 for o in (m.outcomes or [])
                 if o.name
                 and bool(getattr(o, "is_winner", False))
-                and not any(o is shown for shown in displayed)
+                and not any(o.id == shown.id for shown in displayed)
             )
             return displayed
 
@@ -700,7 +708,10 @@ class AwardsEventAdapter:
         marquee_res = getattr(marquee, "resolution_date", None)
 
         normalize_display_probs(
-            competitors, field_complete=len(competitors) == _real_count(marquee)
+            competitors, field_complete=(
+                marquee.id not in trade_backed_markets
+                and len(competitors) == _real_count(marquee)
+            )
         )
         competitors.sort(key=lambda c: (c["probability"] or -1), reverse=True)
 
@@ -816,3 +827,446 @@ class AwardsEventAdapter:
             "children": children,
             "movers": [],
         }
+
+
+# ---------------------------------------------------------------------------
+# Award + edition listing identity and cross-venue field blending (#15301)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AwardsEditionListingSpec:
+    """Explicit award + edition + provider-id spec (Ruling 048: never name/year)."""
+
+    ceremony: str
+    edition: int
+    award_key: str
+    role: str
+    label: str
+    providers: tuple[tuple[str, str], ...]
+
+
+AWARDS_EDITION_LISTINGS: tuple[AwardsEditionListingSpec, ...] = (
+    AwardsEditionListingSpec(
+        ceremony="game-awards",
+        edition=2026,
+        award_key="game-of-the-year",
+        role="lead",
+        label="Game of the Year",
+        providers=(("kalshi", "KXGAMEAWARDS-2026"), ("polymarket", "797729")),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="game-awards",
+        edition=2026,
+        award_key="best-game-direction",
+        role="category",
+        label="Best Game Direction",
+        providers=(("polymarket", "800697"), ("kalshi", "KXGAMEAWARDSBGD-2026")),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="game-awards",
+        edition=2026,
+        award_key="best-narrative",
+        role="category",
+        label="Best Narrative",
+        providers=(("polymarket", "800698"), ("kalshi", "KXGAMEAWARDS-BNAR")),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="game-awards",
+        edition=2026,
+        award_key="best-audio-design",
+        role="category",
+        label="Best Audio Design",
+        providers=(("polymarket", "800688"), ("kalshi", "KXGAMEAWARDS-BAD")),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="game-awards",
+        edition=2026,
+        award_key="best-multiplayer",
+        role="category",
+        label="Best Multiplayer",
+        providers=(("polymarket", "800696"), ("kalshi", "KXGAMEAWARDS-BMUL")),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="game-awards",
+        edition=2026,
+        award_key="best-mobile-game",
+        role="category",
+        label="Best Mobile Game",
+        providers=(("polymarket", "800699"), ("kalshi", "KXGAMEAWARDS-BMOB")),
+    ),
+    AwardsEditionListingSpec(
+        ceremony="game-awards",
+        edition=2026,
+        award_key="best-independent-game",
+        role="category",
+        label="Best Independent Game",
+        providers=(("polymarket", "800700"), ("kalshi", "KXGAMEAWARDS-BIG")),
+    ),
+)
+
+
+def _normalize_award_provider_key(source: str, raw_event_id: Any) -> tuple[str, str] | None:
+    src = (source or "").strip().lower()
+    raw = str(raw_event_id or "").strip()
+    if not src or not raw:
+        return None
+    if src == "kalshi":
+        return src, raw.upper()
+    if src == "polymarket":
+        return src, raw
+    return None
+
+
+_AWARDS_EDITION_BY_PROVIDER_KEY: dict[tuple[str, str], AwardsEditionListingSpec] = {}
+for _award_spec in AWARDS_EDITION_LISTINGS:
+    for _prov_src, _prov_eid in _award_spec.providers:
+        _norm = _normalize_award_provider_key(_prov_src, _prov_eid)
+        if _norm is not None:
+            _AWARDS_EDITION_BY_PROVIDER_KEY[_norm] = _award_spec
+
+
+def _market_field(market: Any, key: str) -> Any:
+    if isinstance(market, Mapping):
+        return market.get(key)
+    return getattr(market, key, None)
+
+
+def awards_listing_provider_key(market: Any) -> tuple[str, str] | None:
+    """Extract ``(source, provider_event_id)`` from provider identifiers only.
+
+    Never reads ``name``, ``title``, ``description``, or ``resolution_date`` so
+    id-less listings cannot join via a year or ceremony name (Ruling 048).
+    """
+    source = str(_market_field(market, "source") or "").strip().lower()
+    if source not in {"kalshi", "polymarket"}:
+        return None
+    md = _market_field(market, "market_metadata")
+    md_map = md if isinstance(md, Mapping) else {}
+    ext_id = str(_market_field(market, "external_id") or "").strip()
+    group_id = str(_market_field(market, "group_id") or "").strip()
+
+    raw_eid = ""
+    if source == "kalshi":
+        raw_eid = str(md_map.get("kalshi_event_ticker") or "").strip() or ext_id
+        if not raw_eid and group_id.lower().startswith("kalshi:"):
+            raw_eid = group_id.split(":", 1)[1].strip()
+    else:
+        raw_eid = str(md_map.get("polymarket_event_id") or "").strip() or ext_id
+        if not raw_eid and group_id.lower().startswith("polymarket:"):
+            raw_eid = group_id.split(":", 1)[1].strip()
+
+    return _normalize_award_provider_key(source, raw_eid)
+
+
+def resolve_awards_edition_listing(
+    market: Any,
+    *,
+    ceremony: str | None = None,
+    edition: int | None = None,
+    role: str | None = None,
+) -> AwardsEditionListingSpec | None:
+    """Resolve a market's award + edition spec strictly via its provider key."""
+    pkey = awards_listing_provider_key(market)
+    if pkey is None:
+        return None
+    spec = _AWARDS_EDITION_BY_PROVIDER_KEY.get(pkey)
+    if spec is None:
+        return None
+    if ceremony is not None and spec.ceremony != ceremony.strip().lower():
+        return None
+    if edition is not None and spec.edition != int(edition):
+        return None
+    if role is not None and spec.role != role.strip().lower():
+        return None
+    return spec
+
+
+def awards_edition_provider_keys(
+    ceremony: str,
+    edition: int,
+    *,
+    role: str | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """Return registered ``(source, provider_event_id)`` keys for one edition."""
+    cer_clean = ceremony.strip().lower()
+    ed_val = int(edition)
+    role_clean = role.strip().lower() if role is not None else None
+    keys: list[tuple[str, str]] = []
+    for spec in AWARDS_EDITION_LISTINGS:
+        if spec.ceremony != cer_clean or spec.edition != ed_val:
+            continue
+        if role_clean is not None and spec.role != role_clean:
+            continue
+        for src, eid in spec.providers:
+            norm = _normalize_award_provider_key(src, eid)
+            if norm is not None and norm not in keys:
+                keys.append(norm)
+    return tuple(keys)
+
+
+def _valid_award_outcome_prob(outcome: Mapping[str, Any]) -> float | None:
+    if outcome.get("price_withheld") or outcome.get("withheld_reason"):
+        return None
+    raw = outcome.get("probability")
+    if raw is None:
+        raw = outcome.get("current_probability")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, Decimal)):
+        return None
+    p = float(raw)
+    if not math.isfinite(p) or p <= 0.0 or p >= 1.0:
+        return None
+    return p
+
+
+def _fold_award_outcome_key(text: str | None) -> str:
+    """Fold outcome labels across venues without importing ``paired_metric_register``."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", str(text))
+    ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    lowered = ascii_only.lower().replace("&", " and ")
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", lowered)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _priced_award_outcomes(
+    market: Mapping[str, Any],
+) -> list[tuple[str, str, Mapping[str, Any], float]]:
+    from app.utils.outcome_display import is_field_outcome, is_placeholder_outcome_name
+
+    if "top_outcomes" in market and isinstance(market["top_outcomes"], (list, tuple)):
+        raw_outs = market["top_outcomes"]
+    else:
+        raw_outs = market.get("outcomes") or ()
+    seen: set[str] = set()
+    rows: list[tuple[str, str, Mapping[str, Any], float]] = []
+    for o in raw_outs:
+        if not isinstance(o, Mapping):
+            continue
+        name = str(o.get("name") or o.get("outcome_name") or "").strip()
+        if not name or is_field_outcome(name) or is_placeholder_outcome_name(name):
+            continue
+        p = _valid_award_outcome_prob(o)
+        if p is None:
+            continue
+        fk = _fold_award_outcome_key(name)
+        if not fk or fk in seen:
+            continue
+        seen.add(fk)
+        rows.append((fk, name, o, p))
+    return rows
+
+
+def _award_market_volume(market: Mapping[str, Any]) -> float:
+    for key in ("volume", "volume_24h"):
+        raw = market.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+            return float(raw)
+    return 0.0
+
+
+def _parse_award_dt(raw: Any) -> datetime | None:
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=timezone.utc)
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def blend_awards_edition_markets(
+    markets: Sequence[Mapping[str, Any]],
+    spec: AwardsEditionListingSpec,
+    *,
+    preferred_ids: Collection[int] = (),
+) -> dict[str, Any] | None:
+    """Blend cross-venue listings for one award category into one field per nominee."""
+    if not markets:
+        return None
+
+    from app.utils.futures_source_mark import verified_futures_source_mark
+    from app.utils.futures_source_merge import blend_with_verdict
+
+    # Keep at most one listing per venue (most priced outcomes, preferred id, volume, lower id).
+    by_venue: dict[str, tuple[Mapping[str, Any], list[tuple[str, str, Mapping[str, Any], float]]]] = {}
+    all_ids: list[int] = []
+    for m in markets:
+        mid = m.get("id")
+        if isinstance(mid, int) and not isinstance(mid, bool) and mid not in all_ids:
+            all_ids.append(mid)
+        src = str(m.get("source") or "").strip().lower()
+        if not src:
+            continue
+        priced = _priced_award_outcomes(m)
+        cand_rank = (
+            len(priced),
+            1 if (isinstance(mid, int) and mid in preferred_ids) else 0,
+            _award_market_volume(m),
+            -(int(mid) if isinstance(mid, int) else 0),
+        )
+        prev = by_venue.get(src)
+        if prev is None:
+            by_venue[src] = (m, priced)
+        else:
+            prev_m, prev_priced = prev
+            prev_mid = prev_m.get("id")
+            prev_rank = (
+                len(prev_priced),
+                1 if (isinstance(prev_mid, int) and prev_mid in preferred_ids) else 0,
+                _award_market_volume(prev_m),
+                -(int(prev_mid) if isinstance(prev_mid, int) else 0),
+            )
+            if cand_rank > prev_rank:
+                by_venue[src] = (m, priced)
+
+    priced_venues = [(m, priced) for m, priced in by_venue.values() if priced]
+    if not priced_venues:
+        return None
+
+    priced_venues.sort(
+        key=lambda item: (
+            1 if item[0].get("id") in preferred_ids else 0,
+            len(item[1]),
+            _award_market_volume(item[0]),
+            -(int(item[0]["id"]) if isinstance(item[0].get("id"), int) else 0),
+        ),
+        reverse=True,
+    )
+    primary, primary_priced = priced_venues[0]
+    primary_id = primary.get("id")
+
+    twin_ids: list[int] = []
+    for existing_tid in primary.get("_twin_market_ids") or ():
+        if (
+            isinstance(existing_tid, int)
+            and not isinstance(existing_tid, bool)
+            and existing_tid != primary_id
+            and existing_tid not in twin_ids
+        ):
+            twin_ids.append(existing_tid)
+    for mid in all_ids:
+        if mid != primary_id and mid not in twin_ids:
+            twin_ids.append(mid)
+
+    if len(priced_venues) == 1:
+        single_out = dict(primary)
+        if twin_ids:
+            single_out["_twin_market_ids"] = twin_ids
+        single_out["_awards_spec_label"] = spec.label
+        return single_out
+
+    # Multiple venues with live prices: blend each nominee via blend_with_verdict.
+    venue_maps: list[tuple[str, dict[str, tuple[str, Mapping[str, Any], float]]]] = []
+    ordered_keys: list[str] = []
+    contributing_sources: list[str] = []
+    for m, priced in priced_venues:
+        src = str(m.get("source") or "").strip().lower()
+        if src and src not in contributing_sources:
+            contributing_sources.append(src)
+        kmap: dict[str, tuple[str, Mapping[str, Any], float]] = {}
+        for fk, name, o_row, prob in priced:
+            kmap[fk] = (name, o_row, prob)
+            if fk not in ordered_keys:
+                ordered_keys.append(fk)
+        venue_maps.append((src, kmap))
+
+    blended_outcomes: list[dict[str, Any]] = []
+    newest_dt: datetime | None = None
+    for m, _ in priced_venues:
+        m_dt = _parse_award_dt(m.get("newest_outcome_updated_at"))
+        if m_dt is not None and (newest_dt is None or m_dt > newest_dt):
+            newest_dt = m_dt
+
+    for fk in ordered_keys:
+        venue_rows: list[dict[str, Any]] = []
+        matched_outcomes: list[tuple[str, str, Mapping[str, Any]]] = []
+        for src, kmap in venue_maps:
+            hit = kmap.get(fk)
+            if hit is None:
+                continue
+            oname, o_row, prob = hit
+            venue_rows.append({"source": src, "probability": prob})
+            matched_outcomes.append((src, oname, o_row))
+        if not venue_rows:
+            continue
+        used_rows: list[dict[str, Any]] = []
+        blended_p, _div, rule_name = blend_with_verdict(venue_rows, source_rows=used_rows)
+        if blended_p is None:
+            continue
+        primary_hit = next(
+            (item for item in matched_outcomes if item[0] == str(primary.get("source") or "").strip().lower()),
+            matched_outcomes[0],
+        )
+        rep_name = primary_hit[1]
+        rep_row = primary_hit[2]
+        rep_id = rep_row.get("id") or matched_outcomes[0][2].get("id")
+        rep_img = next((r.get("image_url") for _, _, r in matched_outcomes if r.get("image_url")), None)
+        rep_open = next(
+            (r.get("opening_probability") for _, _, r in matched_outcomes if r.get("opening_probability") is not None),
+            None,
+        )
+        latest_o_dt: datetime | None = None
+        for _, _, r in matched_outcomes:
+            odt = _parse_award_dt(r.get("last_updated") or r.get("observed_at"))
+            if odt is not None and (latest_o_dt is None or odt > latest_o_dt):
+                latest_o_dt = odt
+        if latest_o_dt is not None and (newest_dt is None or latest_o_dt > newest_dt):
+            newest_dt = latest_o_dt
+
+        src_mark = verified_futures_source_mark(
+            ((r["source"], r["probability"]) for r in used_rows),
+            blended_p,
+            rule_name or "",
+        )
+        out_entry: dict[str, Any] = {
+            **({} if not isinstance(rep_row, Mapping) else {
+                k: v for k, v in rep_row.items()
+                if k not in {"rendered_percent", "unfloored_percent", "kalshi_no_bid", "probability", "source_mark"}
+            }),
+            "name": rep_name,
+            "probability": float(blended_p),
+            "source_mark": src_mark,
+        }
+        if rep_id is not None:
+            out_entry["id"] = rep_id
+        if rep_img is not None:
+            out_entry["image_url"] = rep_img
+        if rep_open is not None:
+            out_entry["opening_probability"] = rep_open
+        if latest_o_dt is not None:
+            out_entry["last_updated"] = latest_o_dt.isoformat()
+        blended_outcomes.append(out_entry)
+
+    if not blended_outcomes:
+        return None
+
+    blended_outcomes.sort(
+        key=lambda o: (-float(o["probability"]), _fold_award_outcome_key(str(o.get("name") or "")))
+    )
+
+    vols = [
+        float(m["volume"])
+        for m, _ in priced_venues
+        if isinstance(m.get("volume"), (int, float))
+        and not isinstance(m.get("volume"), bool)
+        and math.isfinite(float(m["volume"]))
+    ]
+    blended_market = dict(primary)
+    blended_market.pop("member_page_numbers", None)
+    blended_market["source"] = "blend"
+    blended_market["blended_sources"] = sorted(contributing_sources)
+    blended_market["top_outcomes"] = blended_outcomes
+    blended_market["outcomes"] = blended_outcomes
+    if twin_ids:
+        blended_market["_twin_market_ids"] = twin_ids
+    blended_market["_awards_spec_label"] = spec.label
+    if newest_dt is not None:
+        blended_market["newest_outcome_updated_at"] = newest_dt.isoformat()
+    if vols:
+        blended_market["volume"] = sum(vols)
+    return blended_market

@@ -55,6 +55,8 @@ change the dropper.
 import inspect
 from types import SimpleNamespace
 
+from decimal import Decimal
+
 import pytest
 
 from app.routes import futures as futures_routes
@@ -274,6 +276,10 @@ class TestTheIdiomDoesNotComeBack:
         before touching this number is whether the payload the deleted site
         served still comes from a strict site, or from nowhere.
         """
+        # #14516 now delegates that ninth site to the shared price screen.
+        from app.utils.futures_price_screen import served_outcome_probability
+
+        assert served_outcome_probability(1, Decimal("0.000000"), set()) == 0
         strict = [ln for kind, ln in _conditional_probability_reads(futures_routes) if kind == "strict"]
         assert len(strict) == 8, (
             f"expected 8 served sites on the strict form, found {len(strict)} "

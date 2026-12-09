@@ -232,6 +232,7 @@ def _build_pg_session(
                             o.volume_24h,
                             o.volume_24h_at,
                             o.last_updated,
+                            o.external_id,
                         )
                     )
             return _result(out_rows)

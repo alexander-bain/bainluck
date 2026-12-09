@@ -605,6 +605,8 @@ class TestBeatScheduleCompleteness:
         "prewarm-calibration-examples",
         # #15080 — sync closed bug-report GitHub issues and email signed-in reporters.
         "sync-resolved-bug-reports-and-notify",
+        # #15228 (725: D) — refresh 30-day bet_check_yes share into Redis off request path.
+        "refresh-guess-bet-check-yes-pct",
     }
 
     def test_no_missing_entries(self):

@@ -87,7 +87,15 @@ def leader_prompt_is_valid(prompt: str) -> bool:
 def versus_prompt_is_valid(prompt: str) -> bool:
     """Return True iff a ``versus`` prompt uses the pinned 'Which is more likely?' phrasing (ruling 714)."""
     return str(prompt or "").strip() == VERSUS_REQUIRED_PROMPT
-_RESERVED_NICKNAMES = frozenset({"the coin", "together"})
+_RESERVED_NICKNAMES = frozenset({"the coin", "together", "pure luck"})
+_RESERVED_NICKNAME_KEYS = frozenset(
+    re.sub(r"\s+", "", name.casefold()) for name in _RESERVED_NICKNAMES
+)
+
+
+def _is_reserved_nickname(clipped: str) -> bool:
+    """Return True when `clipped` matches a reserved house name after folding case and spaces."""
+    return re.sub(r"\s+", "", clipped.casefold()) in _RESERVED_NICKNAME_KEYS
 _EXTRA_LATIN_FOLDS = str.maketrans(
     {
         "ø": "o",
@@ -294,7 +302,7 @@ def _normalize_nickname_input(raw: Any) -> str:
 def clean_nickname(raw: Any) -> str:
     """Mirror daily nickname cleanup while preserving accented Latin letters and periods."""
     clipped = _normalize_nickname_input(raw)
-    if not clipped or clipped.lower() in _RESERVED_NICKNAMES:
+    if not clipped or _is_reserved_nickname(clipped):
         return ""
     return clipped
 
@@ -376,7 +384,7 @@ def validate_nickname(raw: Any) -> tuple[str, Optional[str]]:
     clipped = _normalize_nickname_input(raw)
     if not clipped:
         return "", "Please type a valid nickname."
-    if clipped.lower() in _RESERVED_NICKNAMES:
+    if _is_reserved_nickname(clipped):
         return "", "That name is taken by the house. Please pick another nickname."
     if not is_allowed_nickname_chars(clipped):
         return (
@@ -1340,40 +1348,18 @@ def _draw_coin_taps(cards: Sequence[Mapping[str, Any]], seed_str: str) -> list[O
 
 
 def _draw_coin_sliders(cards: Sequence[Mapping[str, Any]], seed_str: str) -> list[Optional[int]]:
-    """Draw deterministic ordinary 0..100 guesses for slider cards (None on tap cards)."""
+    """Draw one deterministic slider guess per slider card (None on tap cards).
+
+    Decision 742: plain draw — draw once from the day's seeded generator and
+    keep it as it falls, with no redraw loop and no read of any card's answer.
+    """
     rng = _seeded_rng(f"coin_sliders:{seed_str}")
-    slider_cards = [(idx, card) for idx, card in enumerate(cards) if not is_tap(card)]
-    if not slider_cards:
-        return [None] * len(cards)
-
-    expected_pts = 0.0
-    for _, card in slider_cards:
-        upper = max_guess(card)
-        expected_pts += sum(points_for(card, g) for g in range(upper + 1)) / (upper + 1)
-    target = round(expected_pts)
-
-    best_vals: Optional[list[int]] = None
-    best_dist: Optional[float] = None
-    min_distinct = min(3, len(slider_cards))
-    for _ in range(256):
-        vals = [min(max_guess(card), int(rng() * (max_guess(card) + 1))) for _, card in slider_cards]
-        if len(set(vals)) < min_distinct or all(v == 50 for v in vals):
-            continue
-        pts = sum(points_for(card, val) for (_, card), val in zip(slider_cards, vals, strict=True))
-        dist = abs(pts - expected_pts)
-        if best_dist is None or dist < best_dist:
-            best_vals = vals
-            best_dist = dist
-        if abs(pts - target) <= 12:
-            best_vals = vals
-            break
-
-    if best_vals is None:
-        best_vals = [min(max_guess(card), int(rng() * (max_guess(card) + 1))) for _, card in slider_cards]
-
     out: list[Optional[int]] = [None] * len(cards)
-    for (idx, _), val in zip(slider_cards, best_vals, strict=True):
-        out[idx] = val
+    for idx, card in enumerate(cards):
+        if is_tap(card):
+            continue
+        upper = max_guess(card)
+        out[idx] = min(upper, int(rng() * (upper + 1)))
     return out
 
 

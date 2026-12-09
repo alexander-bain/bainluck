@@ -147,9 +147,18 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         XCTAssertEqual(DailyGameCopy12619.stepRunningTotalsLine(yourTotal: 35, pureLuckTotal: 20), "You lead Pure Luck, 35 to 20.")
         XCTAssertEqual(DailyGameCopy12619.stepRunningTotalsLine(yourTotal: 20, pureLuckTotal: 35), "Pure Luck leads you, 35 to 20.")
         XCTAssertEqual(DailyGameCopy12619.stepRunningTotalsLine(yourTotal: 20, pureLuckTotal: 20), "You and Pure Luck are level at 20.")
-        XCTAssertEqual(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: 102, pureLuckTotal: 46), "You beat Pure Luck, 102 to 46.")
-        XCTAssertEqual(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: 46, pureLuckTotal: 102), "Pure Luck beat you, 102 to 46.")
-        XCTAssertEqual(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: 60, pureLuckTotal: 60), "You and Pure Luck tied at 60.")
+        XCTAssertEqual(
+            DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: 102, pureLuckTotal: 46, maxPoints: 225),
+            "You 102 of 225, Pure Luck 46. You beat Pure Luck by 56."
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: 46, pureLuckTotal: 102, maxPoints: 225),
+            "You 46 of 225, Pure Luck 102. Pure Luck beat you by 56."
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: 60, pureLuckTotal: 60, maxPoints: 225),
+            "You 60 of 225, Pure Luck 60. You tied Pure Luck."
+        )
         XCTAssertEqual(
             DailyGameCopy12619.editionSubtitle(asOf: "Mon Dec 7, 6:00 AM PT"),
             "Numbers as of Mon Dec 7, 6:00 AM PT"
@@ -473,7 +482,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Easy · 1 of 15",
                     "Card 1: in play",
                     "Card 15: not played yet",
-                    "Right. Nothing to bet, nothing to buy.",
+                    "Right: nothing to bet, nothing to buy. You just guess.",
                     "You're up against Pure Luck, which picks at random. Beat it.",
                     "Home side wins opening match"
                 ],
@@ -489,7 +498,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 expected: [
                     "Easy",
                     "1 of 15",
-                    "Right. Nothing to bet, nothing to buy.",
+                    "Right: nothing to bet, nothing to buy. You just guess.",
                     "You're up against Pure Luck"
                 ],
                 forbidden: ["Start card 1"]
@@ -609,7 +618,8 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             }
             let expectedFinishedLine = DailyGameCopy12619.finishedTotalsSummaryLine(
                 yourTotal: devonPoints,
-                pureLuckTotal: pureLuckPoints
+                pureLuckTotal: pureLuckPoints,
+                maxPoints: vm.maxPossiblePoints
             )
             try Self.renderAndVerifyOCR(
                 view,
@@ -689,7 +699,8 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             }
             let expectedFinishedLineIn = DailyGameCopy12619.finishedTotalsSummaryLine(
                 yourTotal: devonPoints,
-                pureLuckTotal: pureLuckPoints
+                pureLuckTotal: pureLuckPoints,
+                maxPoints: vm.maxPossiblePoints
             )
             try Self.renderAndVerifyOCR(
                 view,
@@ -1241,7 +1252,6 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(
             in: image,
             ignoring: [
-                "Loading group standings...",
                 "The world thinks there's...",
                 "The world thinks there's…",
             ]

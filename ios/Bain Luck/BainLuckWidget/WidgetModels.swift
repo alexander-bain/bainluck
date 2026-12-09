@@ -189,9 +189,20 @@ struct WidgetDiscoverItem: Identifiable {
     let hookDescription: String?
     let headline: String?
     var rawProbability: Double? = nil
+    var secondaryLeader: String? = nil
+    var secondaryProbability: Int? = nil
+    var secondaryRawProbability: Double? = nil
 
     var probabilityText: String {
         ExternalSurfaceProbabilityFormat.openWholePercent(probability, probability: rawProbability)
             ?? ExternalSurfaceProbabilityFormat.missingProbabilityText
+    }
+
+    var secondaryProbabilityText: String? {
+        guard let secondaryProbability else { return nil }
+        return ExternalSurfaceProbabilityFormat.openWholePercent(
+            secondaryProbability,
+            probability: secondaryRawProbability
+        )
     }
 }
