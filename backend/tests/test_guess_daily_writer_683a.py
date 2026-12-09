@@ -1967,3 +1967,18 @@ def test_writer_brief_allows_gov_money_with_daily_cap_693b():
         "foreign politicians and central banks",
     ):
         assert kept in text
+
+
+def test_writer_brief_awards_cap_and_call271_rules_15352():
+    from app.utils.guess_daily_writer import WRITER_BRIEF_PATH
+
+    text = WRITER_BRIEF_PATH.read_text(encoding="utf-8")
+    assert '"this season"' not in text
+    assert '"the 2026-27 season"' in text
+    assert "At most three awards-show cards in a day's fifteen," in text
+    assert "The same person, team or title does not appear on two days running." in text
+    assert "An awards show is limited by the cap, not by this rule." in text
+    assert "## Do not over-correct" in text
+    for item_num in range(11, 19):
+        assert f"\n{item_num}. **" in text
+    assert not re.search(r"\b\d+(?:\.\d+)?\s*(?:%|percent\b)", text, re.IGNORECASE)
