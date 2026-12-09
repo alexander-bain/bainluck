@@ -589,10 +589,10 @@ def test_bug_report_triage_roster_target_guard_and_line_format(tmp_path):
     gh_dir = tmp_path / ".github"
     gh_dir.mkdir(parents=True)
     (gh_dir / "now-lines-issue.txt").write_text("14725\n", encoding="utf-8")
-    sample_dir = tmp_path / "ios" / "Views"
+    sample_dir = tmp_path / "backend" / "app" / "services"
     sample_dir.mkdir(parents=True)
-    (sample_dir / "PreferencesView.swift").write_text(
-        "\n".join(f"line {idx}" for idx in range(1, 25)) + "\n",
+    (sample_dir / "notifications_helper.py").write_text(
+        "\n".join(f"line = {idx}" for idx in range(1, 25)) + "\n",
         encoding="utf-8",
     )
 
@@ -646,7 +646,7 @@ const core = {{
         {
             "owner": "builder-f",
             "reason_code": "apple-platform",
-            "references": ["ios/Views/PreferencesView.swift:10-20"],
+            "references": ["backend/app/services/notifications_helper.py:10-20"],
         }
     )
 
@@ -676,7 +676,7 @@ const core = {{
                 "**Triage (automatic, read-only).**\n"
                 "- Owner: `builder-f` (Builder F)\n"
                 "- Reason: `apple-platform` — Apple platform surface (widget, Live Activity, Watch, Siri, Mac, or notifications)\n"
-                "- References: `ios/Views/PreferencesView.swift:10-20`"
+                "- References: `backend/app/services/notifications_helper.py:10-20`"
             ),
         },
         {
@@ -696,7 +696,7 @@ const core = {{
         {
             "owner": "builder-b",
             "reason_code": "app-screen",
-            "references": ["ios/Views/PreferencesView.swift:10"],
+            "references": ["backend/app/services/notifications_helper.py:10"],
         }
     )
     retired_res = _run_triage_script(target_state="open", target_comments=100, triage_output=retired_triage)
