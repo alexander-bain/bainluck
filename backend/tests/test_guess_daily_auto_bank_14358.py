@@ -109,68 +109,152 @@ def _detail_for(
 
 
 def _build_full_bank_details(sched: dict, *, stamp: str) -> dict[int, dict]:
-    """Populate playable market details for every card in the checked-in bank."""
-    outcomes_by_market: dict[int, list[tuple[str, float]]] = {}
-    side_idx = 0
-    versus_idx = 0
-    leader_idx = 0
-    chance_idx = 0
+    """Populate playable market details for every card in the checked-in bank.
 
+    Each ``(market_id, outcome_name)`` gets at most one outcome row whose
+    probability satisfies every card across ``sched`` that references it.
+    """
+    probs_by_market: dict[int, dict[str, float]] = {}
+
+    def _iter_templates():
+        for day_key in sorted(sched["days"].keys()):
+            day_obj = sched["days"][day_key]
+            for grp in ("step_cards", "spares"):
+                for step in ("easy", "medium", "hard"):
+                    for tmpl in (day_obj.get(grp) or {}).get(step) or ():
+                        yield day_key, grp, step, tmpl
+
+    # Record which (market_id, outcome_name) pairs are used by `four` cards so
+    # any shared `leader` option gets a slot-flexible probability in [31..69]%.
+    four_keys: set[tuple[int, str]] = {
+        (int(tmpl["source"]["market_id"]), str(tmpl["source"]["outcome_name"]))
+        for _, _, _, tmpl in _iter_templates()
+        if tmpl["kind"] == "four"
+    }
+
+    # Pass 1: leader cards (bounded <=1.0 sum when dependent, >=5pp top-2 lead gap;
+    # all values <=0.38 so any shared `side` or `chance` card also clears mid-gap).
+    leader_idx = 0
+    for _, _, _, tmpl in _iter_templates():
+        if tmpl["kind"] != "leader":
+            continue
+        mid = int(tmpl["market_id"])
+        bucket = probs_by_market.setdefault(mid, {})
+        opts = tmpl["options"]
+        preferred_slots = [
+            i for i, opt in enumerate(opts) if (mid, str(opt["outcome_name"])) in four_keys
+        ]
+        if preferred_slots:
+            winner_slot = preferred_slots[0]
+        else:
+            existing_winners = [
+                i for i, opt in enumerate(opts) if bucket.get(str(opt["outcome_name"])) == 0.38
+            ]
+            winner_slot = existing_winners[0] if existing_winners else (leader_idx % 4)
+        leader_idx += 1
+
+        secondary_probs = [0.24, 0.18, 0.12]
+        sec_pos = 0
+        for i, opt in enumerate(opts):
+            oname = str(opt["outcome_name"])
+            if i == winner_slot:
+                bucket.setdefault(oname, 0.38)
+            else:
+                if (mid, oname) in four_keys and bucket.get(oname) is None:
+                    bucket[oname] = 0.31
+                else:
+                    bucket.setdefault(oname, secondary_probs[sec_pos % len(secondary_probs)])
+                sec_pos += 1
+
+    # Pass 2: versus pairs (must keep >=8pp gap between the two named outcomes).
+    versus_idx = 0
+    for _, _, _, tmpl in _iter_templates():
+        if tmpl["kind"] != "versus":
+            continue
+        opts = tmpl["options"]
+        m0, n0 = int(opts[0]["market_id"]), str(opts[0]["outcome_name"])
+        m1, n1 = int(opts[1]["market_id"]), str(opts[1]["outcome_name"])
+        b0 = probs_by_market.setdefault(m0, {})
+        b1 = probs_by_market.setdefault(m1, {})
+        p0, p1 = b0.get(n0), b1.get(n1)
+        if p0 is None and p1 is None:
+            p0, p1 = (0.72, 0.24) if versus_idx % 2 == 0 else (0.24, 0.72)
+        elif p0 is not None and p1 is None:
+            p1 = 0.74 if p0 < 0.50 else 0.24
+        elif p1 is not None and p0 is None:
+            p0 = 0.74 if p1 < 0.50 else 0.24
+        elif abs(p0 - p1) < 0.10:
+            if (m1, n1) not in four_keys:
+                p1 = 0.74 if p0 < 0.50 else 0.24
+            else:
+                p0 = 0.74 if p1 < 0.50 else 0.24
+        b0[n0] = p0
+        b1[n1] = p1
+        versus_idx += 1
+
+    # Pass 3: remaining side, four, and chance cards (ensure each Easy step keeps
+    # at least one side <50 and one >50 even when an earlier card set one side).
+    side_idx = 0
+    chance_idx = 0
     for day_key in sorted(sched["days"].keys()):
         day_obj = sched["days"][day_key]
         for grp in ("step_cards", "spares"):
             for step in ("easy", "medium", "hard"):
-                for tmpl in (day_obj.get(grp) or {}).get(step) or ():
+                cards = list((day_obj.get(grp) or {}).get(step) or ())
+                seen_low = False
+                seen_high = False
+                if grp == "step_cards" and step == "easy":
+                    for tmpl in cards:
+                        if tmpl["kind"] != "side":
+                            continue
+                        src = tmpl["source"]
+                        existing = probs_by_market.get(int(src["market_id"]), {}).get(
+                            str(src["outcome_name"])
+                        )
+                        if existing is not None:
+                            if existing < 0.50:
+                                seen_low = True
+                            elif existing > 0.50:
+                                seen_high = True
+                for tmpl in cards:
                     kind = tmpl["kind"]
                     if kind == "side":
                         src = tmpl["source"]
-                        prob = 0.28 if side_idx % 2 == 0 else 0.74
-                        side_idx += 1
-                        outcomes_by_market.setdefault(int(src["market_id"]), []).append(
-                            (str(src["outcome_name"]), prob)
-                        )
-                    elif kind == "versus":
-                        opts = tmpl["options"]
-                        first_p, second_p = (
-                            (0.72, 0.24) if versus_idx % 2 == 0 else (0.24, 0.72)
-                        )
-                        versus_idx += 1
-                        outcomes_by_market.setdefault(int(opts[0]["market_id"]), []).append(
-                            (str(opts[0]["outcome_name"]), first_p)
-                        )
-                        outcomes_by_market.setdefault(int(opts[1]["market_id"]), []).append(
-                            (str(opts[1]["outcome_name"]), second_p)
-                        )
+                        mid, oname = int(src["market_id"]), str(src["outcome_name"])
+                        bucket = probs_by_market.setdefault(mid, {})
+                        if oname not in bucket:
+                            if grp == "step_cards" and step == "easy":
+                                if seen_low and not seen_high:
+                                    prob = 0.74
+                                elif seen_high and not seen_low:
+                                    prob = 0.28
+                                else:
+                                    prob = 0.28 if side_idx % 2 == 0 else 0.74
+                                if prob < 0.50:
+                                    seen_low = True
+                                else:
+                                    seen_high = True
+                            else:
+                                prob = 0.28 if side_idx % 2 == 0 else 0.74
+                            bucket[oname] = prob
+                            side_idx += 1
                     elif kind == "four":
                         src = tmpl["source"]
-                        outcomes_by_market.setdefault(int(src["market_id"]), []).append(
-                            (str(src["outcome_name"]), 0.37)
+                        probs_by_market.setdefault(int(src["market_id"]), {}).setdefault(
+                            str(src["outcome_name"]), 0.37
                         )
-                    elif kind == "leader":
-                        mid = int(tmpl["market_id"])
-                        base_probs = [0.24, 0.18, 0.14, 0.12]
-                        winner_slot = leader_idx % 4
-                        leader_idx += 1
-                        probs = list(base_probs)
-                        probs[winner_slot] = 0.44
-                        bucket = outcomes_by_market.setdefault(mid, [])
-                        existing_names = {n for n, _ in bucket}
-                        for opt, prob in zip(tmpl["options"], probs):
-                            oname = str(opt["outcome_name"])
-                            if oname not in existing_names:
-                                bucket.append((oname, prob))
-                                existing_names.add(oname)
                     elif kind == "chance":
                         src = tmpl["source"]
-                        prob = 0.34 if chance_idx % 2 == 0 else 0.71
-                        chance_idx += 1
-                        outcomes_by_market.setdefault(int(src["market_id"]), []).append(
-                            (str(src["outcome_name"]), prob)
-                        )
+                        bucket = probs_by_market.setdefault(int(src["market_id"]), {})
+                        if str(src["outcome_name"]) not in bucket:
+                            bucket[str(src["outcome_name"])] = (
+                                0.34 if chance_idx % 2 == 0 else 0.71
+                            )
+                            chance_idx += 1
 
     return {
-        mid: _detail_for(mid, outs, stamp=stamp)
-        for mid, outs in outcomes_by_market.items()
+        mid: _detail_for(mid, list(outcomes_map.items()), stamp=stamp)
+        for mid, outcomes_map in probs_by_market.items()
     }
 
 
