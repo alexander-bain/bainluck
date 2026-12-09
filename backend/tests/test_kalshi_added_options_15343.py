@@ -299,6 +299,76 @@ class TestKnownEventOptionSyncAndLoudWarnings:
         for leaked in ("redis://", "10.2.3.4", "6379", "secret", "refused"):
             assert leaked not in msg
 
+    @pytest.mark.asyncio
+    async def test_known_option_sync_pass_completes_when_mark_fails(
+        self, monkeypatch, caplog
+    ):
+        from dataclasses import make_dataclass
+        import app.tasks.redis_state as redis_state
+
+        Row = make_dataclass("MarketRow", ["id", "external_id", "name"])
+        fake_rows = [Row(7, "KXHEISMAN-27", "Heisman Trophy Winner")]
+
+        class _MockSession:
+            async def execute(self, stmt, params=None):
+                return _CompileOnlyResult(rows=fake_rows)
+
+            async def commit(self):
+                pass
+
+            async def rollback(self):
+                pass
+
+        @asynccontextmanager
+        async def _cm(**_kw):
+            yield _MockSession()
+
+        service = MagicMock()
+        service.get_event = AsyncMock(
+            return_value={"event": {"event_ticker": "KXHEISMAN-27", "title": "Heisman"}}
+        )
+        service._parse_event = MagicMock(
+            return_value=KalshiEvent(
+                event_ticker="KXHEISMAN-27",
+                title="Heisman Trophy Winner",
+                category="Sports",
+                mutually_exclusive=True,
+                markets=[_mk_leg("KXHEISMAN-27", "GLOP", "Gio Lopez")],
+            )
+        )
+
+        async def _fake_sync(session, market_id, title, markets, **_kw):
+            return {
+                "created": 1,
+                "created_priced": 1,
+                "created_unpriced": 0,
+                "withdrawn_skipped": 0,
+                "existing_unchanged": 5,
+            }
+
+        monkeypatch.setattr(kt, "get_task_session", _cm)
+        monkeypatch.setattr(kt, "_sync_added_options_for_event", _fake_sync)
+        monkeypatch.setattr(
+            redis_state,
+            "get_redis_client",
+            lambda **_kw: (_ for _ in ()).throw(
+                ConnectionError("redis://:secret@10.2.3.4:6379/0 refused")
+            ),
+        )
+
+        with caplog.at_level(logging.WARNING, logger=kt.logger.name):
+            stats = await kt._sync_known_kalshi_event_options(
+                service, max_events=5, deadline_s=30.0, sleep_s=0.0
+            )
+
+        assert stats["events_checked"] == 1
+        assert stats["options_created"] == 1
+        assert stats["events_skipped"] == 0
+        warn_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warn_msgs) == 1
+        assert "1 event(s)" in warn_msgs[0]
+        assert "10.2.3.4" not in warn_msgs[0] and "redis://" not in warn_msgs[0]
+
 
 class TestWeekendSeriesRescueCoverage:
     def test_heisman_and_nba_cup_all_tournament_series_on_rescue_and_floor(self):
