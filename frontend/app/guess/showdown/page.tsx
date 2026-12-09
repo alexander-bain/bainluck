@@ -343,17 +343,45 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                             {guesses[i]}%
                           </span>
                         </div>
-                        <input
-                          id={`showdown-slider-${i}`}
-                          type="range"
-                          min={1}
-                          max={99}
-                          step={1}
-                          value={guesses[i]}
-                          onChange={(e) => setGuesses(guesses.map((g, k) => (k === i ? Number(e.target.value) : g)))}
-                          aria-label={`${seat.name}, guess in percent`}
-                          className="h-10 w-full touch-none accent-accent-brand"
-                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGuesses((prev) =>
+                                prev.map((g, k) => (k === i ? Math.max(1, Math.min(99, g - 1)) : g)),
+                              )
+                            }
+                            aria-label={`Down 1 for ${seat.name}`}
+                            data-testid={`showdown-step-down-${i}`}
+                            className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
+                          >
+                            −1
+                          </button>
+                          <input
+                            id={`showdown-slider-${i}`}
+                            type="range"
+                            min={1}
+                            max={99}
+                            step={1}
+                            value={guesses[i]}
+                            onChange={(e) => setGuesses(guesses.map((g, k) => (k === i ? Number(e.target.value) : g)))}
+                            aria-label={`${seat.name}, guess in percent`}
+                            className="h-10 min-w-0 flex-1 touch-none accent-accent-brand"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGuesses((prev) =>
+                                prev.map((g, k) => (k === i ? Math.max(1, Math.min(99, g + 1)) : g)),
+                              )
+                            }
+                            aria-label={`Up 1 for ${seat.name}`}
+                            data-testid={`showdown-step-up-${i}`}
+                            className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
+                          >
+                            +1
+                          </button>
+                        </div>
                       </div>
                     ),
                   )}
