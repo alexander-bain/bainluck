@@ -50,6 +50,7 @@ jest.mock("@/components/AuthProvider", () => ({
 }));
 
 import ChanceGame from "@/app/guess/ChanceGame";
+import { SHOW_WEBSITE_DAILY_EMAIL_REMINDER } from "@/app/guess/BackTomorrowChecklist";
 import PrivacyPage from "@/app/privacy/page";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
@@ -96,12 +97,13 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
   const origScrollTo = window.scrollTo;
 
   let patchCalls: Array<{ oddly_fun?: boolean }>;
+  let preferencesRequests: Array<{ method: string; url: string }>;
   let serverOddlyFun: boolean;
   let failNextPatch: boolean;
   let nextPatchBodyOverride: Record<string, unknown> | null;
   let deferredPatchResolve: ((val: unknown) => void) | null;
 
-  function makeAuth(signedIn: boolean): MockAuthState {
+  function makeAuth(signedIn: boolean, showDailyEmailReminder = true): MockAuthState {
     const authObj: MockAuthState = {
       user: signedIn ? { uid: "u-maya" } : null,
       isAuthenticated: signedIn,
@@ -111,13 +113,27 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
       signInWithGoogle: jest.fn(async () => {
         mockAuth = { ...mockAuth, user: { uid: "u-maya" }, isAuthenticated: true };
         await act(async () => {
-          root!.render(<ChanceGame pack={SAMPLE_PACK} isLegacyPack={false} isToday={true} />);
+          root!.render(
+            <ChanceGame
+              pack={SAMPLE_PACK}
+              isLegacyPack={false}
+              isToday={true}
+              showDailyEmailReminder={showDailyEmailReminder}
+            />,
+          );
         });
       }),
       signInWithApple: jest.fn(async () => {
         mockAuth = { ...mockAuth, user: { uid: "u-maya" }, isAuthenticated: true };
         await act(async () => {
-          root!.render(<ChanceGame pack={SAMPLE_PACK} isLegacyPack={false} isToday={true} />);
+          root!.render(
+            <ChanceGame
+              pack={SAMPLE_PACK}
+              isLegacyPack={false}
+              isToday={true}
+              showDailyEmailReminder={showDailyEmailReminder}
+            />,
+          );
         });
       }),
       signOut: jest.fn(),
@@ -129,6 +145,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
   beforeEach(() => {
     window.localStorage.clear();
     patchCalls = [];
+    preferencesRequests = [];
     serverOddlyFun = false;
     failNextPatch = false;
     nextPatchBodyOverride = null;
@@ -143,6 +160,9 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
 
     globalThis.fetch = jest.fn(async (url: string, init?: RequestInit) => {
       const s = String(url);
+      if (s.includes("/api/me/preferences")) {
+        preferencesRequests.push({ method: (init?.method ?? "GET").toUpperCase(), url: s });
+      }
       if (s.includes("/api/me/preferences/email") && (init?.method ?? "").toUpperCase() === "PATCH") {
         const parsed = JSON.parse(String(init?.body ?? "{}")) as { oddly_fun?: boolean };
         patchCalls.push(parsed);
@@ -275,7 +295,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     window.scrollTo = origScrollTo;
   });
 
-  async function renderResultsAndOpenChecklist() {
+  async function renderResultsAndOpenChecklist(showDailyEmailReminder?: boolean) {
     saveBetCheckAnswer("no");
     const me = {
       ...emptyEntry(SAMPLE_PACK, "Maya", "here"),
@@ -293,7 +313,14 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
       groupCode: null,
     });
     await act(async () => {
-      root!.render(<ChanceGame pack={SAMPLE_PACK} isLegacyPack={false} isToday={true} />);
+      root!.render(
+        <ChanceGame
+          pack={SAMPLE_PACK}
+          isLegacyPack={false}
+          isToday={true}
+          showDailyEmailReminder={showDailyEmailReminder}
+        />,
+      );
     });
     await flushUi();
 
@@ -303,8 +330,53 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     await flushUi();
   }
 
-  it("regular Sign in leaves oddly_fun off and hides duplicate account prompt in ResultsMoreWaysPanel", async () => {
+  it("Call 265 — ships switched OFF by default: no reminder UI, no preference requests, no privacy row, ordinary Sign in intact", async () => {
+    expect(SHOW_WEBSITE_DAILY_EMAIL_REMINDER).toBe(false);
+
+    // 1. Signed-out default render (without override)
+    mockAuth = makeAuth(false, false);
     await renderResultsAndOpenChecklist();
+
+    expect(container!.querySelector('[data-testid="checklist-reminder-section"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-reminder-label"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-remind-apple"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-remind-google"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-remind-on"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-btn-sign-in"]')).not.toBeNull();
+    expect(container!.querySelector('[data-testid="results-sign-in-ask"]')).not.toBeNull();
+    expect(preferencesRequests).toHaveLength(0);
+
+    // 2. Signed-in default render (without override) still sends zero preference reads or writes
+    mockAuth = makeAuth(true, false);
+    await act(async () => {
+      root!.unmount();
+    });
+    container!.remove();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await renderResultsAndOpenChecklist();
+
+    expect(container!.querySelector('[data-testid="checklist-reminder-section"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-remind-on"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="checklist-remind-off"]')).toBeNull();
+    expect(preferencesRequests).toHaveLength(0);
+
+    // 3. /privacy hides the daily-email row while the switch is off
+    await act(async () => {
+      root!.render(<PrivacyPage />);
+    });
+    const signInHeading = Array.from(container!.querySelectorAll("h2")).find(
+      (el) => el.textContent === "If you sign in",
+    );
+    expect(signInHeading).toBeDefined();
+    expect(signInHeading!.parentElement!.textContent).not.toContain(
+      "The daily email, if you ask for it,",
+    );
+  });
+
+  it("regular Sign in leaves oddly_fun off and hides duplicate account prompt in ResultsMoreWaysPanel", async () => {
+    await renderResultsAndOpenChecklist(true);
 
     expect(container!.querySelector('[data-testid="results-sign-in-ask"]')).toBeNull();
     expect(container!.querySelector('[data-testid="checklist-reminder-label"]')?.textContent).toBe(
@@ -324,7 +396,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
   });
 
   it("signed-out Apple reminder action signs in, sends one opt-in PATCH, and confirms pureluck@bainluck.com only after server response", async () => {
-    await renderResultsAndOpenChecklist();
+    await renderResultsAndOpenChecklist(true);
 
     await act(async () => {
       container!.querySelector<HTMLButtonElement>('[data-testid="checklist-remind-apple"]')!.click();
@@ -343,7 +415,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     mockAuth.signInWithGoogle.mockImplementationOnce(async () => {
       throw new DOMException("Popup closed", "AbortError");
     });
-    await renderResultsAndOpenChecklist();
+    await renderResultsAndOpenChecklist(true);
 
     await act(async () => {
       container!.querySelector<HTMLButtonElement>('[data-testid="checklist-remind-google"]')!.click();
@@ -361,7 +433,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
   it("failed PATCH shows error and keeps Remind me tomorrow active for retry, never showing confirmed", async () => {
     mockAuth = makeAuth(true);
     failNextPatch = true;
-    await renderResultsAndOpenChecklist();
+    await renderResultsAndOpenChecklist(true);
 
     await act(async () => {
       container!.querySelector<HTMLButtonElement>('[data-testid="checklist-remind-on"]')!.click();
@@ -378,7 +450,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
 
   it("double-tap sends only one opt-in PATCH, reload keeps confirmed state, and Turn off persists off across reload", async () => {
     mockAuth = makeAuth(true);
-    await renderResultsAndOpenChecklist();
+    await renderResultsAndOpenChecklist(true);
 
     const btn = container!.querySelector<HTMLButtonElement>('[data-testid="checklist-remind-on"]')!;
     await act(async () => {
@@ -399,7 +471,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     document.body.appendChild(container);
     root = createRoot(container);
     await act(async () => {
-      root!.render(<ChanceGame pack={SAMPLE_PACK} isLegacyPack={false} isToday={true} />);
+      root!.render(<ChanceGame pack={SAMPLE_PACK} isLegacyPack={false} isToday={true} showDailyEmailReminder={true} />);
     });
     await flushUi();
 
@@ -425,7 +497,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     document.body.appendChild(container);
     root = createRoot(container);
     await act(async () => {
-      root!.render(<ChanceGame pack={SAMPLE_PACK} isLegacyPack={false} isToday={true} />);
+      root!.render(<ChanceGame pack={SAMPLE_PACK} isLegacyPack={false} isToday={true} showDailyEmailReminder={true} />);
     });
     await flushUi();
 
@@ -435,7 +507,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
 
   it("refuses to confirm opt-in when PATCH returns no_changes or updated without oddly_fun: true", async () => {
     mockAuth = makeAuth(true);
-    await renderResultsAndOpenChecklist();
+    await renderResultsAndOpenChecklist(true);
 
     nextPatchBodyOverride = { status: "no_changes" };
     await act(async () => {
@@ -465,7 +537,7 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
   it("keeps confirmed state on turn-off unless PATCH returns oddly_fun: false, then turns off", async () => {
     mockAuth = makeAuth(true);
     serverOddlyFun = true;
-    await renderResultsAndOpenChecklist();
+    await renderResultsAndOpenChecklist(true);
 
     expect(container!.querySelector('[data-testid="checklist-reminder-confirmed"]')).not.toBeNull();
 
@@ -490,9 +562,24 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     expect(container!.querySelector('[data-testid="checklist-remind-on"]')).not.toBeNull();
   });
 
-  it("Ruling 738: B — adds exact daily-email row in /privacy 'If you sign in' list alongside the first ask", async () => {
+  it("Ruling 738: B — adds exact daily-email row in /privacy 'If you sign in' list when release switch is on", async () => {
+    let SwitchedOnPrivacyPage: typeof PrivacyPage = PrivacyPage;
+    jest.isolateModules(() => {
+      jest.doMock("@/hooks", () => ({
+        __esModule: true,
+        usePageTracking: () => undefined,
+        useScrollDepth: () => undefined,
+        useEngagementTime: () => undefined,
+      }));
+      jest.doMock("@/app/guess/BackTomorrowChecklist", () => ({
+        __esModule: true,
+        SHOW_WEBSITE_DAILY_EMAIL_REMINDER: true,
+      }));
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      SwitchedOnPrivacyPage = require("@/app/privacy/page").default as typeof PrivacyPage;
+    });
     await act(async () => {
-      root!.render(<PrivacyPage />);
+      root!.render(<SwitchedOnPrivacyPage />);
     });
     const signInHeading = Array.from(container!.querySelectorAll("h2")).find(
       (el) => el.textContent === "If you sign in",

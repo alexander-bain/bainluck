@@ -8,6 +8,13 @@ import { VerdictCircleMark } from "./CardReveal";
  */
 export const SHOW_WEBSITE_GET_APP_ROW = false;
 
+/**
+ * Call 265 (#15261): kept off until the morning daily email can actually send (#15245).
+ * Gates the checklist's daily-email reminder section, email-preference reads/writes,
+ * and the /privacy daily-email row (Ruling 738: B).
+ */
+export const SHOW_WEBSITE_DAILY_EMAIL_REMINDER = false;
+
 /** Decision 728 / Call 252 copy kept in one place so any line can be edited safely. */
 export const BACK_TOMORROW_CHECKLIST_COPY = {
   heading: "Get set for tomorrow",
@@ -84,6 +91,7 @@ export function BackTomorrowChecklist({
   challengeCopied = false,
   getAppDone = false,
   showGetAppRow = SHOW_WEBSITE_GET_APP_ROW,
+  showDailyEmailReminder = SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
   reminderStatus = "unknown",
   reminderError = null,
   onSignIn,
@@ -99,6 +107,7 @@ export function BackTomorrowChecklist({
   challengeCopied?: boolean;
   getAppDone?: boolean;
   showGetAppRow?: boolean;
+  showDailyEmailReminder?: boolean;
   reminderStatus?: ReminderEmailStatus;
   reminderError?: string | null;
   onSignIn: () => void;
@@ -197,7 +206,7 @@ export function BackTomorrowChecklist({
                 </span>
               ) : null}
             </div>
-            {row.id === "sign-in" && (
+            {row.id === "sign-in" && showDailyEmailReminder && (
               <div
                 className="border-t border-surface-border pt-2.5 space-y-2"
                 data-testid="checklist-reminder-section"

@@ -117,6 +117,7 @@ export const GAME_STICKY_CTA_CLASS =
 import {
   BACK_TOMORROW_CHECKLIST_COPY,
   BackTomorrowChecklist,
+  SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
   SoloBoardInviteCard,
   loadChecklistDone,
   saveChecklistDone,
@@ -1654,6 +1655,7 @@ export default function ChanceGame({
   expiredDayNotice = null,
   betCheckYesPct = null,
   examples,
+  showDailyEmailReminder = SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
 }: {
   pack: GamePack;
   initialGroupCode?: string | null;
@@ -1665,6 +1667,7 @@ export default function ChanceGame({
   expiredDayNotice?: string | null;
   betCheckYesPct?: number | null;
   examples?: readonly GuessFirstScreenExample[] | null;
+  showDailyEmailReminder?: boolean;
 }) {
   const isDesktop = useIsDesktopGuess();
   const [hydrated, setHydrated] = useState(!autoStartFromDoor);
@@ -3008,7 +3011,7 @@ export default function ChanceGame({
   ]);
 
   const persistOddlyFunReminder = useCallback(async (enabled: boolean) => {
-    if (reminderBusyRef.current) return;
+    if (!showDailyEmailReminder || reminderBusyRef.current) return;
     reminderBusyRef.current = true;
     setReminderError(null);
     setReminderStatus("saving");
@@ -3034,11 +3037,11 @@ export default function ChanceGame({
     } finally {
       reminderBusyRef.current = false;
     }
-  }, []);
+  }, [showDailyEmailReminder]);
 
   const startReminderSignIn = useCallback(async (provider: "apple" | "google") => {
     const activeAuth = latestAuthRef.current;
-    if (!activeAuth || reminderBusyRef.current || pendingRemindOptInRef.current) return;
+    if (!showDailyEmailReminder || !activeAuth || reminderBusyRef.current || pendingRemindOptInRef.current) return;
     setReminderError(null);
     setReminderStatus("saving");
     pendingRemindOptInRef.current = true;
@@ -3056,10 +3059,10 @@ export default function ChanceGame({
       setReminderStatus("off");
       setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.cancelledError);
     }
-  }, []);
+  }, [showDailyEmailReminder]);
 
   useEffect(() => {
-    if (isLegacyPack || game.phase !== "results") return;
+    if (!showDailyEmailReminder || isLegacyPack || game.phase !== "results") return;
     if (!auth?.isAuthenticated) {
       if (!pendingRemindOptInRef.current) {
         setReminderStatus("off");
@@ -3085,7 +3088,7 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [isLegacyPack, game.phase, auth?.isAuthenticated, persistOddlyFunReminder]);
+  }, [showDailyEmailReminder, isLegacyPack, game.phase, auth?.isAuthenticated, persistOddlyFunReminder]);
 
   // Wait for any initial group board read to settle before picking a default
   // `Player NNNN` nickname, so we avoid collisions with names already on that board.
@@ -4443,6 +4446,7 @@ export default function ChanceGame({
                   isAuthenticated={Boolean(auth?.isAuthenticated)}
                   challengeDone={Boolean(checklistDoneState.challenge) || returnAsksAccepted.includes("challenge")}
                   challengeCopied={checklistLinkCopied}
+                  showDailyEmailReminder={showDailyEmailReminder}
                   reminderStatus={reminderStatus}
                   reminderError={reminderError}
                   onSignIn={() => {
@@ -4483,6 +4487,7 @@ export default function ChanceGame({
         <ResultsMoreWaysPanel
           onBeforeSignIn={() => acceptReturnAsk("account")}
           hideSignInAsk={
+            showDailyEmailReminder &&
             !isLegacyPack &&
             effectiveReturnStage === "first_session" &&
             returnSelfForecast === "yes"
