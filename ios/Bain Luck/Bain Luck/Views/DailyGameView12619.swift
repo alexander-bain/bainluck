@@ -2625,11 +2625,36 @@ struct DailyGameView12619: View {
         playedToday: Bool,
         onRequestReminder: (() async -> Bool)?,
         morningReminder: DailyGameMorningReminder14725 = .shared,
+        authorizationStatusProvider: (() async -> UNAuthorizationStatus)? = nil,
+        openSettingsHandler: (() -> Void)? = nil,
+        advancePostResultAsk: Bool = true,
         fallbackPermissionRequester: () async -> Bool = {
             let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
             return GameAlertsPreference13083.isNotificationAuthorized(status)
         }
     ) async -> Bool {
+        if let authorizationStatusProvider {
+            let currentStatus = await authorizationStatusProvider()
+            if currentStatus == .denied {
+                if let openSettingsHandler {
+                    openSettingsHandler()
+                } else {
+                    #if os(iOS) || os(macOS)
+                    GameAlertsPreference13083.openAppNotificationSettings()
+                    #endif
+                }
+                return false
+            }
+        } else if onRequestReminder == nil {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            if settings.authorizationStatus == .denied {
+                #if os(iOS) || os(macOS)
+                GameAlertsPreference13083.openAppNotificationSettings()
+                #endif
+                return false
+            }
+        }
+
         let accepted: Bool
         if let onRequestReminder {
             accepted = await onRequestReminder()
@@ -2640,8 +2665,12 @@ struct DailyGameView12619: View {
             morningReminder.setEnabled(true)
             await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak)
         }
-        vm.recordReminderOutcome(accepted: accepted)
-        vm.advancePostResultAsk(isSignedIn: isSignedIn)
+        if advancePostResultAsk || accepted {
+            vm.recordReminderOutcome(accepted: accepted)
+        }
+        if advancePostResultAsk {
+            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+        }
         return accepted
     }
 
@@ -2738,6 +2767,7 @@ struct DailyGameTabHost12619: View {
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @Environment(\.scenePhase) private var scenePhase
+    @State private var notificationAuthStatus15236: UNAuthorizationStatus = .authorized
 
     var body: some View {
         NavigationStack {
@@ -2757,6 +2787,22 @@ struct DailyGameTabHost12619: View {
                     onClearAuthError: { authManager.error = nil },
                     onAppleSignIn: { authManager.signInWithApple() },
                     onGoogleSignIn: { authManager.signInWithGoogle() },
+                    notificationAuthorizationStatus: notificationAuthStatus15236,
+                    onRemindMeTomorrow: {
+                        await DailyGameView12619.performReminderOptIn14725(
+                            vm: vm,
+                            isSignedIn: authManager.isAuthenticated,
+                            playedToday: vm.hasCompletedTodayOnDevice(),
+                            onRequestReminder: {
+                                await requestDailyReminderPermission()
+                            },
+                            authorizationStatusProvider: {
+                                await currentNotificationAuthorizationStatus()
+                            },
+                            advancePostResultAsk: false
+                        )
+                        await refreshNotificationAuthStatus15236()
+                    },
                     dailyDestination: {
                         dailyGameContent(groupCode: nil)
                             .navigationTitle(PlayDoorCopy14973.navigationTitle)
@@ -2775,20 +2821,28 @@ struct DailyGameTabHost12619: View {
         }
         .onAppear {
             vm.refreshPlayedTodayFromTracker()
+            Task { await refreshNotificationAuthStatus15236() }
         }
         .task {
             vm.refreshPlayedTodayFromTracker()
+            await refreshNotificationAuthStatus15236()
             await PlayDoorExamplesStore14966.shared.prefetch()
             await reloadIfPacificDayChanged()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                Task { await reloadIfPacificDayChanged() }
+                Task {
+                    await refreshNotificationAuthStatus15236()
+                    await reloadIfPacificDayChanged()
+                }
             }
         }
         .onChange(of: navCoordinator.selectedTab) { _, tab in
             if tab == .play {
-                Task { await reloadIfPacificDayChanged() }
+                Task {
+                    await refreshNotificationAuthStatus15236()
+                    await reloadIfPacificDayChanged()
+                }
             }
         }
         .onChange(of: vm.isPlayedToday) { _, played in
@@ -2808,17 +2862,33 @@ struct DailyGameTabHost12619: View {
             onAppleSignIn: { authManager.signInWithApple() },
             onGoogleSignIn: { authManager.signInWithGoogle() },
             onRequestReminder: {
-                let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
-                    options: [.alert, .sound, .badge]
-                )) ?? false
-                DailyGameBadge625A.setDailyReminderEnabled(granted)
-                await DailyGameBadge625A.syncAppIconBadge(
-                    isPlayedToday: vm.isPlayedToday,
-                    dailyReminderEnabled: granted
-                )
-                return granted
+                await requestDailyReminderPermission()
             }
         )
+    }
+
+    @MainActor
+    private func currentNotificationAuthorizationStatus() async -> UNAuthorizationStatus {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return settings.authorizationStatus
+    }
+
+    @MainActor
+    private func refreshNotificationAuthStatus15236() async {
+        notificationAuthStatus15236 = await currentNotificationAuthorizationStatus()
+    }
+
+    @MainActor
+    private func requestDailyReminderPermission() async -> Bool {
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
+            options: [.alert, .sound, .badge]
+        )) ?? false
+        DailyGameBadge625A.setDailyReminderEnabled(granted)
+        await DailyGameBadge625A.syncAppIconBadge(
+            isPlayedToday: vm.isPlayedToday,
+            dailyReminderEnabled: granted
+        )
+        return granted
     }
 
     @MainActor
