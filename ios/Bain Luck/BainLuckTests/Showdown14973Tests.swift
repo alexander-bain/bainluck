@@ -326,9 +326,64 @@ final class Showdown14973Tests: XCTestCase {
             view: ShowdownView14973(viewModel: guessVM),
             fileName: "showdown-final-default-390.png",
             dynamicType: .large,
-            height: 900,
-            expectedWords: ["FINAL STANDINGS", "Same players", "Change players"]
+            height: 1180,
+            expectedWords: [
+                "FINAL STANDINGS",
+                "Same players",
+                "Change players",
+                "Chance of winning, card by card",
+                "Maya",
+                "Devon",
+                "Pure Luck",
+                "card 1",
+                "card 5",
+                "card 10",
+            ]
         )
+    }
+
+    func testStep5EndChartBuildsTenPointsPerSeatAndHidesBeforeFinal() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let vm = ShowdownViewModel14973(
+            randomSource: fixedRNG(0.31),
+            winChanceRounds: 150,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeBank(count: 14)
+        )
+        vm.updateTypedName(at: 0, value: "Maya")
+        vm.updateTypedName(at: 1, value: "Devon")
+        vm.startRound()
+
+        XCTAssertNil(vm.endChartModel)
+
+        for cardIdx in 0..<ShowdownRules14919.cardsPerRound {
+            XCTAssertNil(vm.endChartModel)
+            let answer = vm.cards[cardIdx].answer
+            vm.setGuess(max(1, min(99, answer + 2)), forSeat: 0)
+            vm.setGuess(answer > 50 ? 10 : 90, forSeat: 1)
+            vm.revealCurrentCard()
+            XCTAssertNil(vm.endChartModel)
+            vm.advanceAfterReveal()
+        }
+
+        XCTAssertEqual(vm.phase, .final)
+        let chart = try XCTUnwrap(vm.endChartModel)
+        XCTAssertEqual(chart.cardCount, ShowdownRules14919.cardsPerRound)
+        XCTAssertEqual(chart.series.count, 3)
+        XCTAssertEqual(chart.series.first?.name, "Maya")
+
+        let expectedSnapshots = Array(vm.history.dropFirst())
+        XCTAssertEqual(expectedSnapshots.count, ShowdownRules14919.cardsPerRound)
+
+        for series in chart.series {
+            XCTAssertEqual(series.points.count, ShowdownRules14919.cardsPerRound)
+            XCTAssertEqual(series.points.map(\.cardNumber), Array(1...ShowdownRules14919.cardsPerRound))
+            for (idx, point) in series.points.enumerated() {
+                XCTAssertEqual(point.value, expectedSnapshots[idx][series.seatIndex], accuracy: 1e-9)
+            }
+        }
     }
 
     private func renderOutDir() -> URL? {
