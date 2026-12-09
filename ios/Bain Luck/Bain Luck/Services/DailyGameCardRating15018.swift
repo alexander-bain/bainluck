@@ -130,6 +130,22 @@ final class DailyGameCardRatingStore15018: @unchecked Sendable {
         defaults.set(dict, forKey: key)
         lock.unlock()
     }
+
+    func clearReason(day: String, cardId: String) {
+        let cleanCardId = cardId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCardId.isEmpty,
+              let key = Self.storageKey(prefix: Self.reasonKeyPrefix, day: day) else { return }
+        lock.lock()
+        if var dict = defaults.dictionary(forKey: key) as? [String: String] {
+            dict.removeValue(forKey: cleanCardId)
+            if dict.isEmpty {
+                defaults.removeObject(forKey: key)
+            } else {
+                defaults.set(dict, forKey: key)
+            }
+        }
+        lock.unlock()
+    }
 }
 
 /// Coordinates `"Was this a good card?"` voting and follow-up thumb-down reasons (`#15018`, `#15020`).
@@ -226,6 +242,9 @@ final class DailyGameCardRatingController15018: ObservableObject {
             store.saveVote(vote, day: day, cardId: cardId)
         } catch {
             votesByKey[k] = previousVote
+            reasonsByKey[k] = nil
+            reasonErrorsByKey[k] = nil
+            store.clearReason(day: day, cardId: cardId)
             voteErrorsByKey[k] = DailyGameCopy12619.cardRatingNotSaved
         }
     }
@@ -238,6 +257,7 @@ final class DailyGameCardRatingController15018: ObservableObject {
         guard let k = Self.key(day: day, cardId: cardId) else { return }
         guard vote(forDay: day, cardId: cardId) == .down,
               self.reason(forDay: day, cardId: cardId) == nil,
+              !sendingKeys.contains(k),
               !sendingReasonKeys.contains(k) else {
             return
         }

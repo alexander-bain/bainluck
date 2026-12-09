@@ -415,6 +415,7 @@ actor APIClient {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
     }
 
+    #if DEBUG
     /// Decodes a server payload with the exact `.convertFromSnakeCase` decoder used by
     /// `postEncodable`/`fetch`/`delete` so model tests match production (#15231).
     internal func decodeWithSharedDecoderForTesting<T: Decodable & Sendable>(
@@ -423,6 +424,7 @@ actor APIClient {
     ) throws -> T {
         try decoder.decode(type, from: data)
     }
+    #endif
 
     // MARK: - Generic Fetch
 

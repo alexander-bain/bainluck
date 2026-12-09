@@ -293,6 +293,48 @@ final class DailyGameCardRating15018Tests: XCTestCase {
         XCTAssertEqual(controller.errorMessage(forDay: "2026-12-08", cardId: "c09"), "Not saved. Tap again.")
     }
 
+    func testReasonCannotBeSubmittedWhileVoteIsInFlightAndVoteFailureClearsReason() async {
+        struct NetworkFailure: Error {}
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DailyGameCardRatingStore15018(defaults: defaults)
+        // Seed a stale stored reason to verify a failing vote clears both memory and stored reason.
+        store.saveReason(.tooHard, day: "2026-12-08", cardId: "c10")
+
+        var submitterCallCount = 0
+        var pendingContinuation: CheckedContinuation<DailyGameCardRatingResponse15018, Error>?
+        let controller = DailyGameCardRatingController15018(store: store) { _ in
+            submitterCallCount += 1
+            return try await withCheckedThrowingContinuation { continuation in
+                pendingContinuation = continuation
+            }
+        }
+
+        let voteTask = Task {
+            await controller.submitVote(day: "2026-12-08", cardId: "c10", vote: .down)
+        }
+        await Task.yield()
+
+        XCTAssertEqual(controller.vote(forDay: "2026-12-08", cardId: "c10"), .down)
+        XCTAssertTrue(controller.isSending(day: "2026-12-08", cardId: "c10"))
+        XCTAssertEqual(submitterCallCount, 1)
+
+        // Attempting to send a reason while thumb-down vote POST is still in flight must be ignored.
+        await controller.submitReason(day: "2026-12-08", cardId: "c10", reason: .confusing)
+        XCTAssertEqual(submitterCallCount, 1, "No reason request may be sent while vote is still in flight")
+        XCTAssertFalse(controller.isSendingReason(day: "2026-12-08", cardId: "c10"))
+
+        pendingContinuation?.resume(throwing: NetworkFailure())
+        pendingContinuation = nil
+        await voteTask.value
+
+        XCTAssertNil(controller.vote(forDay: "2026-12-08", cardId: "c10"))
+        XCTAssertNil(controller.reason(forDay: "2026-12-08", cardId: "c10"))
+        XCTAssertNil(store.reason(forDay: "2026-12-08", cardId: "c10"))
+        XCTAssertEqual(controller.errorMessage(forDay: "2026-12-08", cardId: "c10"), "Not saved. Tap again.")
+    }
+
     func testNoAPIClientSharedDecoderResponseDeclaresUnpairedSnakeCaseCodingKeys() throws {
         let testsFile = URL(fileURLWithPath: #filePath)
         let appRoot = testsFile

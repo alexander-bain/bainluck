@@ -156,7 +156,7 @@ struct DailyGameCardRatingBar15018: View {
 
     private func reasonButton(_ reason: DailyGameCardDownvoteReason15020) -> some View {
         let title = DailyGameCopy12619.cardRatingReasonTitle(reason)
-        let isSending = controller.isSendingReason(day: day, cardId: cardId)
+        let isSending = controller.isSendingReason(day: day, cardId: cardId) || controller.isSending(day: day, cardId: cardId)
 
         return Button {
             Task {
