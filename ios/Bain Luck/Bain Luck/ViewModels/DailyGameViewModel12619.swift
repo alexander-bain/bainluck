@@ -280,25 +280,31 @@ final class DailyGameViewModel12619: ObservableObject {
         }
     }
 
-    var coinComparison: (playerCorrect: Int, coinCorrect: Int, totalTaps: Int)? {
-        guard let pack, let coinTaps = pack.coinTaps, !coinTaps.isEmpty else { return nil }
-        var playerHits = 0
-        var coinHits = 0
-        var tapTotal = 0
-        for (idx, card) in pack.cards.enumerated() where DailyGameScoring12619.isTap(card) && idx < coinTaps.count {
-            tapTotal += 1
-            let full = DailyGameScoring12619.fullPoints(card)
-            let guess = idx < answers.count ? answers[idx] : nil
-            if DailyGameScoring12619.pointsFor(card, guess: guess) == full {
-                playerHits += 1
-            }
-            if let coinTap = coinTaps[idx],
-               DailyGameScoring12619.pointsFor(card, guess: coinTap) == full {
-                coinHits += 1
+    var coinComparison: (playerBetter: Int, coinBetter: Int, level: Int, totalCards: Int)? {
+        cardByCardComparison(upTo: pack?.cards.count ?? 0)
+    }
+
+    func cardByCardComparison(upTo limit: Int) -> (playerBetter: Int, coinBetter: Int, level: Int, totalCards: Int)? {
+        guard let pack, !pack.cards.isEmpty else { return nil }
+        let playedCount = min(limit, min(pack.cards.count, answers.count))
+        guard playedCount > 0 else { return nil }
+        var playerBetter = 0
+        var coinBetter = 0
+        var level = 0
+        for idx in 0..<playedCount {
+            let card = pack.cards[idx]
+            let playerPts = DailyGameScoring12619.pointsFor(card, guess: answers[idx])
+            let coinPick = DailyGameWinChanceA9.coinGuess(pack: pack, index: idx)
+            let coinPts = DailyGameScoring12619.pointsFor(card, guess: coinPick)
+            if playerPts > coinPts {
+                playerBetter += 1
+            } else if coinPts > playerPts {
+                coinBetter += 1
+            } else {
+                level += 1
             }
         }
-        guard tapTotal > 0 else { return nil }
-        return (playerHits, coinHits, tapTotal)
+        return (playerBetter, coinBetter, level, playedCount)
     }
 
     var canLockInDraft: Bool {

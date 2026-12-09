@@ -1549,6 +1549,20 @@ struct DailyGameView12619: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dailyGame12619.stepComplete.runningTotals")
 
+            if let stepComparison = vm.cardByCardComparison(upTo: completedCards) {
+                Text(
+                    DailyGameCopy12619.cardByCardSummaryLine(
+                        playerBetter: stepComparison.playerBetter,
+                        pureLuckBetter: stepComparison.coinBetter,
+                        level: stepComparison.level
+                    )
+                )
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dailyGame12619.stepComplete.cardByCard")
+            }
+
             DailyGameResultGraphsViewCall213(
                 pack: pack,
                 playerAnswers: vm.answers,
@@ -1814,23 +1828,23 @@ struct DailyGameView12619: View {
                 }
             }
 
-            if let coin = vm.coinComparison {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 4) {
-                            coinComparisonLabels(coin: coin)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        HStack {
-                            coinComparisonLabels(coin: coin)
-                        }
-                    }
-                }
+            if let comparison = vm.coinComparison {
+                Text(
+                    DailyGameCopy12619.cardByCardSummaryLine(
+                        playerBetter: comparison.playerBetter,
+                        pureLuckBetter: comparison.coinBetter,
+                        level: comparison.level
+                    )
+                )
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(DS.cardBg)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+                .accessibilityIdentifier("dailyGame12619.cardByCardSummary")
             }
 
             DailyGameResultGraphsViewCall213(
@@ -1960,25 +1974,6 @@ struct DailyGameView12619: View {
         .background(DS.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
-    }
-
-    @ViewBuilder
-    private func coinComparisonLabels(coin: (playerCorrect: Int, coinCorrect: Int, totalTaps: Int)) -> some View {
-        Text(DailyGameCopy12619.coinComparisonHeading)
-            .font(.caption.weight(.bold))
-            .foregroundStyle(DS.textSecondaryReadable)
-            .fixedSize(horizontal: false, vertical: true)
-        if !dynamicTypeSize.isAccessibilitySize {
-            Spacer()
-        }
-        Text(DailyGameCopy12619.coinComparisonValue(
-            playerTapsCorrect: coin.playerCorrect,
-            coinTapsCorrect: coin.coinCorrect,
-            tapCardCount: coin.totalTaps
-        ))
-        .font(.subheadline.weight(.bold).monospacedDigit())
-        .foregroundStyle(coin.playerCorrect >= coin.coinCorrect ? DS.greenReadable : DS.textPrimary)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Group Board & Winner Crown (`#12619` Slice 2 + `640: A`)
