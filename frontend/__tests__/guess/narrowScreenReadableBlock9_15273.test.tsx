@@ -106,18 +106,21 @@ describe("#15273 Block 9 — narrow-screen readable names, legends, actions, and
     window.scrollTo = origScrollTo;
   });
 
-  it("renders full long player name in the sticky board without truncation and removes active:scale-95 on primary/board actions", async () => {
+  it("renders full long player name in the sticky board without truncation, keeps ordinary 3+ chips as pills, and removes active:scale-95 on primary/board actions", async () => {
     const pack = makeFixturePack();
     const longName = "Alexandria-Jones";
     const entry = emptyEntry(pack, longName, "here");
     entry.guesses[0] = 65;
     entry.times[0] = 4;
+    const shortEntry = emptyEntry(pack, "Devon", "here");
+    shortEntry.guesses[0] = 75;
+    shortEntry.times[0] = 3;
     saveGame({
       packId: pack.id,
       phase: "play",
       index: 1,
       turn: 0,
-      here: [entry],
+      here: [entry, shortEntry],
       link: [],
     });
 
@@ -139,6 +142,7 @@ describe("#15273 Block 9 — narrow-screen readable names, legends, actions, and
     expect(board).not.toBeNull();
     expect(board!.className).toContain("flex-wrap");
     expect(board!.textContent).toContain(longName);
+    expect(board!.textContent).toContain("Devon");
 
     const nameSpan = Array.from(board!.querySelectorAll("span")).find(
       (el) => el.children.length === 0 && el.textContent?.trim() === longName,
@@ -146,8 +150,12 @@ describe("#15273 Block 9 — narrow-screen readable names, legends, actions, and
     expect(nameSpan).toBeDefined();
     expect(nameSpan!.className).not.toContain("max-w-[84px]");
     expect(nameSpan!.className).not.toContain("truncate");
-    expect(nameSpan!.className).toContain("break-words");
+    expect(nameSpan!.className).toContain("[overflow-wrap:anywhere]");
     expect(board!.querySelectorAll(".truncate").length).toBe(0);
+
+    const devonBtn = Array.from(board!.querySelectorAll("button")).find((el) => el.textContent?.includes("Devon"));
+    expect(devonBtn).toBeDefined();
+    expect(devonBtn!.className).toContain("rounded-full");
 
     const lockBtn = host!.querySelector('[data-testid="lock-button"]') as HTMLElement | null;
     expect(lockBtn).not.toBeNull();
@@ -158,7 +166,31 @@ describe("#15273 Block 9 — narrow-screen readable names, legends, actions, and
     expect(boardChip!.className).not.toContain("active:scale-95");
   });
 
-  it("renders full chart series names and final values in LineChart chart-legend without 11-char SVG truncation", async () => {
+  it("keeps inline SVG end labels for ordinary short names and switches to chart-legend without truncation when any name exceeds 11 chars", async () => {
+    const shortRoot = createRoot(host!);
+    await act(async () => {
+      shortRoot.render(
+        <LineChart
+          title="Points"
+          series={[
+            { name: "Maya", values: [0, 82], color: "text-accent-brand", dashed: false },
+            { name: "Pure Luck", values: [0, 54], color: "text-text-secondary", dashed: true },
+          ]}
+          yMax={100}
+          yLabel={(v) => String(v)}
+          roundAt={5}
+        />,
+      );
+    });
+
+    expect(host!.querySelector('[data-testid="chart-legend"]')).toBeNull();
+    const shortSvgTexts = Array.from(host!.querySelectorAll("svg text")).map((el) => el.textContent ?? "");
+    expect(shortSvgTexts).toContain("Maya 82");
+    expect(shortSvgTexts).toContain("Pure Luck 54");
+    await act(async () => {
+      shortRoot.unmount();
+    });
+
     const longName = "Alexandria-Montgomery";
     root = createRoot(host!);
     await act(async () => {

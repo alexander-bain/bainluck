@@ -453,16 +453,25 @@ function Board({
       aria-label="The board"
     >
       {rows.map((row, idx) => {
+        const isLong = row.name.length > 14;
         const chipContent = twoUp ? (
           <>
-            <span className="flex w-full items-center justify-between gap-1.5">
-              <span className="flex min-w-0 items-center gap-1.5">
+            <span className="flex w-full flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5">
+              <span className={isLong ? "flex min-w-0 items-center gap-1.5" : "flex items-center gap-1.5"}>
                 {row.pureLuckPose ? (
                   <PureLuckFace pose={row.pureLuckPose} size={22} />
                 ) : (
                   <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
                 )}
-                <span className="min-w-0 break-words text-sm font-bold text-text-primary">{row.name}</span>
+                <span
+                  className={
+                    isLong
+                      ? "min-w-0 [overflow-wrap:anywhere] text-sm font-bold text-text-primary"
+                      : "text-sm font-bold text-text-primary"
+                  }
+                >
+                  {row.name}
+                </span>
               </span>
               <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
             </span>
@@ -479,10 +488,24 @@ function Board({
             ) : (
               <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
             )}
-            <span className="min-w-0 break-words text-sm font-bold text-text-primary">{row.name}</span>
+            <span
+              className={
+                isLong
+                  ? "min-w-0 [overflow-wrap:anywhere] text-sm font-bold text-text-primary"
+                  : "text-sm font-bold text-text-primary"
+              }
+            >
+              {row.name}
+            </span>
             <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
             {row.chance !== null && (
-              <span className="text-xs font-bold tabular-nums text-text-secondary">
+              <span
+                className={
+                  isLong
+                    ? "text-xs font-bold tabular-nums text-text-secondary"
+                    : "whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary"
+                }
+              >
                 {percent(row.chance)} to win
               </span>
             )}
@@ -490,13 +513,16 @@ function Board({
         );
         const chipBase = twoUp
           ? "flex min-h-[44px] flex-col items-start justify-center gap-0.5 rounded-2xl border-2 bg-surface-card px-2.5 py-1.5 text-left"
-          : "flex min-h-[44px] min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border-2 bg-surface-card py-1.5 pl-2.5 pr-3";
+          : isLong
+            ? "flex min-h-[44px] min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border-2 bg-surface-card py-1.5 pl-2.5 pr-3"
+            : "flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3";
         const borderTone = row.turn ? "border-text-primary" : "border-surface-border";
+        const itemLayout = twoUp ? "flex-1 basis-0 min-w-0" : isLong ? "min-w-0 max-w-full" : "shrink-0";
         if (onToggleGraphs) {
           return (
             <li
               key={row.name}
-              className={twoUp ? "flex-1 basis-0 min-w-0" : "min-w-0 max-w-full"}
+              className={itemLayout}
               data-turn={row.turn ? "yes" : undefined}
             >
               <button
