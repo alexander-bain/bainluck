@@ -566,6 +566,7 @@ def test_the_line_format_is_pinned():
         "moved_measured", "moved_p50_ms", "moved_p90_ms", "moved_p99_ms", "moved_max_ms",
         "live_moved_measured", "live_moved_p50_ms", "live_moved_p90_ms",
         "live_moved_p99_ms", "live_moved_max_ms", "live_moved_worst", "live_moved_late",
+        "error_at",
     ]
     assert pr.PREVIEW_RECEIPT_FORMAT.startswith("blend_preview[%s]: preview-receipt run=%s ")
 
