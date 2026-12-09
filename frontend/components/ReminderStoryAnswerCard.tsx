@@ -125,12 +125,12 @@ export default function ReminderStoryAnswerCard({
       data-reminder-kind={resolvedSlot.kind}
       className="min-w-0 break-words rounded-card border-2 border-accent-primary/40 bg-surface-card p-4 space-y-2 text-text-primary shadow-card"
     >
-      <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary break-words">
+      <p className="text-xs font-semibold uppercase tracking-wide text-text-primary break-words">
         From Pure Luck · {resolvedSlot.observed_label}
       </p>
 
       {promptLine && (
-        <p className="text-sm text-text-secondary break-words">{promptLine}</p>
+        <p className="text-sm text-text-primary break-words">{promptLine}</p>
       )}
 
       <p
@@ -188,7 +188,7 @@ export default function ReminderStoryAnswerCard({
             ) : null}
           </span>
           {drawPercent && (
-            <span className="basis-full text-xs font-medium tabular-nums text-text-secondary">
+            <span className="basis-full text-xs font-medium tabular-nums text-text-primary">
               Draw {drawPercent}
             </span>
           )}
@@ -205,16 +205,14 @@ export default function ReminderStoryAnswerCard({
             {resolvedSlot.move_to.date_label}: {moveToPercent ?? resolvedSlot.move_to.percent}
           </span>
           {moveDeltaSummary && (
-            <span className="text-xs font-normal text-text-secondary">
+            <span className="text-xs font-normal text-text-primary">
               ({moveDeltaSummary})
             </span>
           )}
         </div>
       )}
 
-      <p className="text-xs text-text-muted break-words">
-        Saved reading from {resolvedSlot.observed_label}. Current card below.
-      </p>
+      <p className="text-xs text-text-primary break-words">Current card below.</p>
     </section>
   );
 }

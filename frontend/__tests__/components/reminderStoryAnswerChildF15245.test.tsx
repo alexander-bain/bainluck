@@ -173,6 +173,14 @@ describe("#15245 Child F: Reminder story landing dated answers & /guess expiry n
     expect(card?.textContent).toContain("From Pure Luck · Nov 15, 2024 at 6:10 p.m. PT");
     expect(card?.textContent).toContain("Jordan Vale, 64%");
     expect(card?.textContent).toContain("Current card below.");
+    expect(card?.textContent).not.toContain("Saved reading from");
+    const observedMatches = card?.textContent?.split("Nov 15, 2024 at 6:10 p.m. PT").length ?? 0;
+    expect(observedMatches - 1).toBe(1);
+    const cardEls = card ? [card, ...Array.from(card.querySelectorAll("*"))] : [];
+    for (const el of cardEls) {
+      expect(el.className).not.toContain("text-text-secondary");
+      expect(el.className).not.toContain("text-text-muted");
+    }
     expect(card && changing ? card.compareDocumentPosition(changing) & Node.DOCUMENT_POSITION_FOLLOWING : 0).toBeTruthy();
 
     // Fabricated slot (?c=of9) displays nothing at all.
@@ -199,6 +207,7 @@ describe("#15245 Child F: Reminder story landing dated answers & /guess expiry n
           observed_label: "Nov 15, 2024 at 6:10 p.m. PT",
           away: { name: "Northport Wolves", score: 112, percent: "58%" },
           home: { name: "Harbor City Owls", score: 104, percent: "42%" },
+          draw_percent: "12%",
         },
       ],
     };
@@ -215,6 +224,11 @@ describe("#15245 Child F: Reminder story landing dated answers & /guess expiry n
     expect(host.querySelector('[data-testid="reminder-move-readings"]')?.textContent).toContain(
       "Nov 8, 2024: 31% → Nov 15, 2024: 49%",
     );
+    const moveCard = host.querySelector('[data-testid="reminder-story-answer"]')!;
+    for (const el of [moveCard, ...Array.from(moveCard.querySelectorAll("*"))]) {
+      expect(el.className).not.toContain("text-text-secondary");
+      expect(el.className).not.toContain("text-text-muted");
+    }
 
     await act(async () => {
       root?.render(
@@ -232,6 +246,12 @@ describe("#15245 Child F: Reminder story landing dated answers & /guess expiry n
     expect(sides).toContain("Harbor City Owls");
     expect(sides).toContain("104");
     expect(sides).toContain("42%");
+    const gameCard = host.querySelector('[data-testid="reminder-story-answer"]')!;
+    expect(gameCard.textContent?.split("Nov 15, 2024 at 6:10 p.m. PT").length ?? 0).toBe(2);
+    for (const el of [gameCard, ...Array.from(gameCard.querySelectorAll("*"))]) {
+      expect(el.className).not.toContain("text-text-secondary");
+      expect(el.className).not.toContain("text-text-muted");
+    }
 
     await act(async () => {
       root?.render(
