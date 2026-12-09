@@ -329,14 +329,6 @@ final class APinnedItemShowsInMyStuffOutsideTheTeamFeed10011Tests: XCTestCase {
            {"id": 3, "name": "December 31, 2026", "probability": 0.26}
          ]}
         """#)
-        let otherBoard = try decode(FuturesMarketDetail.self, #"""
-        {"id": 900102, "name": "Silver Owls win the 2027 cup?", "market_type": "field",
-         "group_id": "venue:silver-owls-2027", "status": "open", "outcome_count": 2,
-         "outcomes": [
-           {"id": 4, "name": "Yes", "probability": 0.42},
-           {"id": 5, "name": "No", "probability": 0.58}
-         ]}
-        """#)
         let memberA = try decode(FuturesMarketDetail.self, #"""
         {"id": 900201, "name": "Harbor Gulls win before 2028?", "market_type": "container_member",
          "group_id": "venue:harbor-gulls-2027",
@@ -368,14 +360,12 @@ final class APinnedItemShowsInMyStuffOutsideTheTeamFeed10011Tests: XCTestCase {
         XCTAssertEqual(memberA.parentLadder?.id, 900101)
 
         let boardPin = SavedPin(type: "future", value: 900101)
-        let otherBoardPin = SavedPin(type: "future", value: 900102)
         let memberAPin = SavedPin(type: "future", value: 900201)
         let memberBPin = SavedPin(type: "future", value: 900202)
         let groupOnlyPin = SavedPin(type: "future", value: 900203)
         let otherGroupPin = SavedPin(type: "future", value: 900204)
         let content: [SavedPin: SavedPinContent] = [
             boardPin: .market(FeedFuturesData(savedPinDetail: board)),
-            otherBoardPin: .market(FeedFuturesData(savedPinDetail: otherBoard)),
             memberAPin: .market(FeedFuturesData(savedPinDetail: memberA)),
             memberBPin: .market(FeedFuturesData(savedPinDetail: memberB)),
             groupOnlyPin: .market(FeedFuturesData(savedPinDetail: memberGroupOnly)),
@@ -394,13 +384,14 @@ final class APinnedItemShowsInMyStuffOutsideTheTeamFeed10011Tests: XCTestCase {
         let twoMembersSection = SavedPinContent.section(pins: [memberAPin, memberBPin], feed: [], content: content)
         XCTAssertEqual(twoMembersSection.items.map(\.id), ["futures-900201", "futures-900202"])
 
-        // 4. group_id-only branch (no parent_ladder): matching board collapses; non-matching stays
+        // 4. Member with no parent_ladder stays, even when group_id matches a pinned board
         let groupOnlyMatch = SavedPinContent.section(pins: [groupOnlyPin, boardPin], feed: [], content: content)
-        XCTAssertEqual(groupOnlyMatch.items.map(\.id), ["futures-900101"])
+        XCTAssertEqual(groupOnlyMatch.items.map(\.id), ["futures-900203", "futures-900101"])
         let groupOnlyKeep = SavedPinContent.section(pins: [otherGroupPin, boardPin], feed: [], content: content)
         XCTAssertEqual(groupOnlyKeep.items.map(\.id), ["futures-900204", "futures-900101"])
 
-        // 5. Lesson 553: loaded member never draws then vanishes while other pinned futures are unloaded
+        // 5. Lesson 553: loaded member collapses immediately while its parentLadderId board pin is unloaded;
+        //    groupId-only member stays whether boardPin is unloaded or loaded
         let partialParentLoaded: [SavedPin: SavedPinContent] = [
             memberAPin: .market(FeedFuturesData(savedPinDetail: memberA)),
         ]
@@ -410,15 +401,15 @@ final class APinnedItemShowsInMyStuffOutsideTheTeamFeed10011Tests: XCTestCase {
         )
 
         let partialGroupLoaded: [SavedPin: SavedPinContent] = [
-            otherGroupPin: .market(FeedFuturesData(savedPinDetail: memberOtherGroup)),
+            groupOnlyPin: .market(FeedFuturesData(savedPinDetail: memberGroupOnly)),
         ]
         XCTAssertEqual(
-            SavedPinContent.dedupePins([otherGroupPin, otherBoardPin], content: partialGroupLoaded),
-            [otherBoardPin]
+            SavedPinContent.dedupePins([groupOnlyPin, boardPin], content: partialGroupLoaded),
+            [groupOnlyPin, boardPin]
         )
         XCTAssertEqual(
-            SavedPinContent.dedupePins([otherGroupPin, otherBoardPin], content: content),
-            [otherGroupPin, otherBoardPin]
+            SavedPinContent.dedupePins([groupOnlyPin, boardPin], content: content),
+            [groupOnlyPin, boardPin]
         )
     }
 

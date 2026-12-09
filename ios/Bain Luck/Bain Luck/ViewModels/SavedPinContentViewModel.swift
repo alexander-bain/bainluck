@@ -43,31 +43,26 @@ nonisolated enum SavedPinContent: Sendable {
     /// (404/410) outranks a feed card for the same item: the feed can still
     /// carry a deleted row, and that card would read as a live game. A failed
     /// read says nothing about the item, so it never displaces the feed card.
-    /// Collapse `container_member` future pins when their parent board (`parentLadderId` or matching `groupId`)
+    /// Collapse `container_member` future pins when their parent board (`parentLadderId`)
     /// is also present in `pins` (`#15187`), so My Stuff renders one row instead of two.
-    /// Holds a `container_member` back while a matching `parentLadderId` pin is still unloaded, and holds
-    /// a `groupId`-only member back until all other pinned futures' content is known (lesson 553).
+    /// Holds a `container_member` back while its matching `parentLadderId` board pin is still unloaded
+    /// (lesson 553).
     static func dedupePins(
         _ pins: [SavedPin],
         content: [SavedPin: SavedPinContent]
     ) -> [SavedPin] {
         var boardIDs = Set<Int>()
-        var boardGroupIDs = Set<String>()
-        var unloadedFuturePins = Set<SavedPin>()
         var pendingBoardIDs = Set<Int>()
         for pin in pins where pin.type == "future" {
             guard let entry = content[pin] else {
-                unloadedFuturePins.insert(pin)
                 pendingBoardIDs.insert(pin.value)
                 continue
             }
             guard case .market(let f) = entry,
                   f.marketType != "container_member" else { continue }
             boardIDs.insert(f.id)
-            if let gid = f.groupId, !gid.isEmpty {
-                boardGroupIDs.insert(gid)
-            }
         }
+        guard !boardIDs.isEmpty || !pendingBoardIDs.isEmpty else { return pins }
         return pins.filter { pin in
             guard pin.type == "future",
                   case .market(let f) = content[pin],
@@ -77,14 +72,6 @@ nonisolated enum SavedPinContent: Sendable {
             if let parentID = f.parentLadderId,
                boardIDs.contains(parentID) || pendingBoardIDs.contains(parentID) {
                 return false
-            }
-            if let gid = f.groupId, !gid.isEmpty {
-                if boardGroupIDs.contains(gid) {
-                    return false
-                }
-                if unloadedFuturePins.contains(where: { $0 != pin }) {
-                    return false
-                }
             }
             return true
         }
