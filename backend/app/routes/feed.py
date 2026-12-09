@@ -147,6 +147,7 @@ from app.utils.feed_event_candidates import (
     candidate_window_conditions,
     deduplicated_event_ids,
     event_candidate_ids,
+    sports_tab_event_ids,
 )
 from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 from app.utils.discover_card_archetypes import classify_discover_card_archetype
@@ -2510,6 +2511,7 @@ def apply_discover_display_chain(
     ctx: "PersonalizationContext",
     event_pct: float | None,
     include_events: bool = True,
+    include_futures: bool = True,
     my_teams_only: bool = False,
     sports_mode: bool = False,
     cold_start: bool | None = None,
@@ -2627,7 +2629,7 @@ def apply_discover_display_chain(
     # ranking, while followed/local/alma-mater teams and pinned cards remain
     # visible. Legacy "Nah" (0.0) stays rank-only (#1927).
     hidden_sport_filtered_count = 0
-    if surface_profile.surface == "discover" and ctx is not None:
+    if surface_profile.surface == "discover" and include_futures and ctx is not None:
         items, hidden_sport_filtered_count = filter_hidden_sport_items(
             items,
             ctx=ctx,
@@ -7437,6 +7439,7 @@ async def get_feed(
             ctx=ctx,
             event_pct=event_pct,
             include_events=include_events,
+            include_futures=include_futures,
             my_teams_only=my_teams_only,
             sports_mode=_is_sports_mode,
             reviewed_keys=reviewed_keys,
@@ -13974,7 +13977,8 @@ async def _score_events(
         and _pic.shared_build_ttl_s("events_scored") > 0
     ):
         _events_cache_key = (
-            "v1",
+            "v2",
+            bool(sports_mode),
             sport_filter or "all",
             tuple(sorted(static_tag_filter)) if static_tag_filter else (),
             tuple(sorted(tag_filter)) if tag_filter else (),
@@ -13992,7 +13996,7 @@ async def _score_events(
                     my_teams_only=False,
                     tag_filter=tag_filter,
                     static_tag_filter=static_tag_filter,
-                    sports_mode=True,
+                    sports_mode=sports_mode,
                     projection_budget_s=projection_budget_s,
                     defer_personalization=True,
                     timing_records=timing_records,
@@ -14191,41 +14195,25 @@ async def _score_events(
             )
             query = query.limit(200)  # Safety cap (user's teams only)
         else:
-            # #2065: one ORDER BY + one LIMIT 500 across all three status tiers let a
-            # single tier — and a single SPORT — starve every other one. On
-            # 2026-08-21 it did: 2,911 live `esports` rows resolving to TEN distinct
-            # matchups (mean 291 copies each, zero singletons) took 488 of the 500
-            # slots, so ZERO scheduled and ZERO finished events were admitted and the
-            # feed served one real game, twice.
-            #
-            # Admit ids through an exact-duplicate collapse followed by per-tier
-            # quotas instead. Same total budget (500), same within-tier ordering; the
-            # fix is how the budget is DIVIDED. Still one round trip — the pass is an
-            # inlined subquery, not a second execute.
-            query = query.where(
-                Event.id.in_(
-                    event_candidate_ids(
-                        candidate_conditions, MARQUEE_UPCOMING_SPORT_KEYS
+            # #15300 (Call 266): the Sports tab's games come from the window
+            # without per-tier quotas or a candidate budget cut (duplicates +
+            # proven twins still collapse); Discover keeps its fixed 500-row
+            # tiered candidate budget.
+            if sports_mode:
+                query = query.where(
+                    Event.id.in_(sports_tab_event_ids(candidate_conditions))
+                )
+            else:
+                query = query.where(
+                    Event.id.in_(
+                        event_candidate_ids(
+                            candidate_conditions, MARQUEE_UPCOMING_SPORT_KEYS
+                        )
                     )
                 )
-            )
-            # Retained so ordering downstream of this function is unchanged, and as a
-            # belt-and-braces bound if the quotas are ever edited to sum higher.
             query = query.order_by(
                 case(
-                    # Q438/CERT-1924: live AND started. This tiering is the feed's
-                    # own (finished ranks ABOVE upcoming here, unlike the rails), so
-                    # only the first branch is shared — but it is the branch that
-                    # decides whether a game nobody has kicked off yet enters the
-                    # candidate pool as though it were in progress.
                     (started_live(now), 0),
-                    # live/048 — `suspended` rides with the finished tier, not with
-                    # the `else_` that holds `scheduled`. Tier 2 is sorted by
-                    # commence_time DESC over rows whose times are in the FUTURE, so
-                    # a suspended row (commence_time in the past, by construction)
-                    # would have sorted to the very bottom of it and been the first
-                    # thing the candidate budget cut. Same tier as the Final it
-                    # replaced, so the budget treats it the same way.
                     (
                         Event.status.in_(["completed", "closed", EVENT_SUSPENDED]),
                         1,
@@ -14234,7 +14222,8 @@ async def _score_events(
                 ),
                 Event.commence_time.desc(),
             )
-            query = query.limit(EVENT_CANDIDATE_BUDGET)  # Safety cap (all events)
+            if not sports_mode:
+                query = query.limit(EVENT_CANDIDATE_BUDGET)  # Safety cap (Discover only)
 
         if price_refresh_events is not None:
             # Already-painted exact identities, freshly loaded/folded by price-cards.
@@ -15379,10 +15368,10 @@ async def _score_events(
                 personalized_score = max(personalized_score, 35)
 
             is_low_affinity = any("sport_suppress" in r for r in p_result.reasons)
-            if is_low_affinity and not my_teams_only and day_events is None:
-                min_score = 55
-            elif my_teams_only or day_events is not None:
+            if my_teams_only or day_events is not None or sports_mode:
                 min_score = 0
+            elif is_low_affinity:
+                min_score = 55
             elif p_result.is_personalized and p_result.multiplier >= 1.0:
                 min_score = 10
             else:
