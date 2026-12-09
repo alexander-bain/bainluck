@@ -1,6 +1,6 @@
 """Next-team boards with different rules need their own dates and prices."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -74,6 +74,38 @@ def test_search_keeps_two_cutoffs_for_the_same_player(second_title, monkeypatch)
     assert first_card["top_outcomes"][0]["probability"] == 0.5
     assert second_card["top_outcomes"][0]["probability"] == 0.4
     assert events._format_futures_for_search(first)["name"] == first.name
+
+
+@pytest.mark.parametrize(
+    ("second_title", "second_tier"),
+    [
+        ("Taylor Reed's Next Team", 5),
+        ("Taylor Reed's Next Team", 4),
+        ("Taylor Reed Next Team", 5),
+    ],
+)
+def test_search_lists_same_close_date_once(second_title, second_tier):
+    first = _market(1, "kalshi", "Taylor Reed's Next Team", FIRST_CLOSE, (0.5, 0.3, 0.2))
+    # These are different UTC days and the same Eastern calendar day.
+    second = _market(
+        2,
+        "polymarket",
+        second_title,
+        FIRST_CLOSE - timedelta(hours=5),
+        (0.4, 0.35, 0.25),
+    )
+    second.market_tier = second_tier
+    other = _market(
+        3, "polymarket", "Drew Morgan's Next Team", FIRST_CLOSE, (0.4, 0.35, 0.25)
+    )
+    seen, sources, boards = set(), {}, []
+
+    assert events._admit_search_future(first, seen, sources, boards)
+    assert not events._admit_search_future(second, seen, sources, boards)
+    assert events._admit_search_future(other, seen, sources, boards)
+    assert events._search_same_question_folded_ids([first, second, other], {}) == {
+        second.id
+    }
 
 
 @pytest.mark.parametrize(

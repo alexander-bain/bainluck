@@ -824,6 +824,9 @@ def _search_question_identity(market) -> tuple[str, bool]:
     Search only. The shared key is untouched — `league_futures` reads it.
     """
     key = _futures_dedup_question_key(market)
+    close = _search_next_team_close_date(market)
+    if close is not None:
+        return f"{key}:next-team:{close}", False
     if not key.startswith("name:"):
         return key, False
     person = bool(_PERSON_SERIES_SUFFIX.search(market.name or ""))
@@ -914,7 +917,8 @@ def _is_paraphrase_of_a_kept_board(market, kept_boards: list) -> bool:
     matcher alone also pairs Kalshi's `2028 Presidential Election winner?
     (Party)` with the person board, whose two outcomes share no name with it.
     At least `_SEARCH_SAME_FIELD_MIN_SHARED` names in common, or, when both
-    boards list two or fewer (Yes/No), the same names.
+    boards list two or fewer (Yes/No), the same names. A dated next-team
+    field is compared only with fields that close on the same Eastern date.
 
     Cross-venue only, like #8378. The first row kept is the ranking's choice and
     its numbers are shown as they are.
@@ -927,8 +931,9 @@ def _is_paraphrase_of_a_kept_board(market, kept_boards: list) -> bool:
         return False
     from app.utils.cross_source_matching import is_same_question
 
-    for kept_source, kept_name, kept_names, *_ in kept_boards:
-        if kept_source == source:
+    close = _search_next_team_close_date(market)
+    for kept_source, kept_name, kept_names, _, _, kept_close in kept_boards:
+        if kept_source == source or kept_close != close:
             continue
         if not _search_boards_list_the_same_field(names, kept_names):
             continue
@@ -1021,8 +1026,16 @@ def _is_same_award_race_as_a_kept_board(market, kept_boards: list) -> bool:
     if race is None:
         return False
     names = _search_listed_names(market)
-    for kept_source, kept_name, kept_names, kept_race, kept_resolution in kept_boards:
-        if kept_source == source or kept_race != race:
+    close = _search_next_team_close_date(market)
+    for (
+        kept_source,
+        kept_name,
+        kept_names,
+        kept_race,
+        kept_resolution,
+        kept_close,
+    ) in kept_boards:
+        if kept_source == source or kept_race != race or kept_close != close:
             continue
         if not _search_boards_list_the_same_field(names, kept_names):
             continue
@@ -1081,7 +1094,7 @@ def _search_same_question_folded_ids(
     left out of the comparison and kept.
     """
     folded: set[int] = set()
-    kept: list[tuple] = []  # (listed names, card item), rank order
+    kept: list[tuple] = []  # (next-team close date, listed names, card item)
     for m in markets:
         if _search_same_question_as_a_kept_card(
             m, withheld_by_market.get(m.id), kept
@@ -1161,12 +1174,10 @@ def _search_same_question_as_a_kept_card(market, withheld, kept: list) -> bool:
     A row whose facts cannot be built is left out of the comparison and kept
     (gotcha 42) — it is not appended, so it cannot fold a later row either.
     """
-    if _search_next_team_close_date(market) is not None:
-        return False
-
     from app.utils.discover_bundles import fold_same_question_cards
 
     try:
+        close = _search_next_team_close_date(market)
         item = {
             "type": "futures",
             "data": {
@@ -1184,12 +1195,13 @@ def _search_same_question_as_a_kept_card(market, withheld, kept: list) -> bool:
         )
         return False
     if any(
-        _search_boards_list_the_same_field(names, kept_names)
+        close == kept_close
+        and _search_boards_list_the_same_field(names, kept_names)
         and len(fold_same_question_cards([kept_item, item])) == 1
-        for kept_names, kept_item in kept
+        for kept_close, kept_names, kept_item in kept
     ):
         return True
-    kept.append((names, item))
+    kept.append((close, names, item))
     return False
 
 
@@ -1253,9 +1265,9 @@ def _admit_search_future(
 ) -> bool:
     """The search page's per-row dedup decision, and its bookkeeping.
 
-    A dated next-team field repeats only within its venue and close date.
-    For other markets, False = drop the row: its tiered key is already on the
-    page (the rule since #993/#1769), or it is another venue's copy of a question already kept
+    Dated next-team fields go through the usual checks within their close date.
+    False = drop the row: its tiered key is already on the page (the rule since
+    #993/#1769), or it is another venue's copy of a question already kept
     (#8378), or another series of one race (#8410), or another rung of an O/U
     ladder already kept (#8628), or another venue's paraphrase of a kept board
     with the same field (#8843), or another venue's board for the same award race
@@ -1267,13 +1279,8 @@ def _admit_search_future(
     dkey = _normalize_futures_dedup_key(market)
     close = _search_next_team_close_date(market)
     if close is not None:
-        # #14658: the same player and team field can have different cutoffs and
-        # rules about staying with the current team. Only the verified pair
-        # resolver can prove that two venues' boards belong together.
-        key = f"{dkey}:next-team:{market.source}:{close.isoformat()}"
-        first = key not in seen_keys
-        seen_keys.add(key)
-        return first
+        # #14658: the same player and team field can have different cutoffs.
+        dkey = f"{dkey}:next-team:{close}"
 
     lkey = _search_ladder_key(market)
     if (
@@ -1298,6 +1305,7 @@ def _admit_search_future(
             _search_listed_names(market),
             _search_award_race(market),
             getattr(market, "resolution_date", None),
+            close,
         )
     )
     return True
