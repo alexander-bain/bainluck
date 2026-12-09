@@ -27,11 +27,14 @@ _PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 class OddlyFunListAdapter(Protocol):
     """Contract connecting `oddly_fun` consent with an email service list/suppression."""
 
-    def sync_opt_in(self, *, user_id: int, email: Optional[str], opt_in_day_pt: str) -> None: ...
+    def sync_opt_in(self, *, user_id: int, email: Optional[str], opt_in_day_pt: str) -> None:
+        raise NotImplementedError
 
-    def sync_stop(self, *, user_id: int, email: Optional[str]) -> None: ...
+    def sync_stop(self, *, user_id: int, email: Optional[str]) -> None:
+        raise NotImplementedError
 
-    def is_suppressed(self, *, user_id: Optional[int], email: Optional[str]) -> bool: ...
+    def is_suppressed(self, *, user_id: Optional[int], email: Optional[str]) -> bool:
+        raise NotImplementedError
 
 
 class NullOddlyFunListAdapter:

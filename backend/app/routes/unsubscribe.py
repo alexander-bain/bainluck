@@ -127,7 +127,7 @@ async def _handle_unsubscribe(
 ) -> HTMLResponse:
     """Shared unsubscribe logic for GET and POST handlers."""
     if pref is not None and pref not in EMAIL_PREF_KEYS:
-        logger.warning("Invalid unsubscribe scope pref=%r", pref)
+        logger.warning("Invalid unsubscribe scope rejected")
         return HTMLResponse(
             content=_unsubscribe_html(
                 False,
@@ -212,9 +212,18 @@ async def _handle_unsubscribe(
             email=getattr(user, "email", None),
         )
 
+    log_pref = "all"
+    if pref == ODDLY_FUN_PREF_KEY:
+        log_pref = ODDLY_FUN_PREF_KEY
+    elif pref in EMAIL_PREF_KEYS:
+        for _allowed_key in EMAIL_PREF_KEYS:
+            if pref == _allowed_key:
+                log_pref = _allowed_key
+                break
+
     logger.info(
         "User %d unsubscribed (pref=%s, changed=%s)",
-        user_id, pref or "all", should_persist,
+        user_id, log_pref, should_persist,
     )
 
     return HTMLResponse(
