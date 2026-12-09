@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
+import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
@@ -90,6 +91,121 @@ final class TwoOutcomeBothPercents15205Tests: XCTestCase {
         }
         """#)
         XCTAssertNil(TwoOutcomePairDisplay15205.pair(for: multiSliced))
+
+        // 4. Non-complementary / two-rung ladder prices (0.63 & 0.94) return nil in BOTH directions.
+        let rungForward = try decodeSearchMarket(#"""
+        {
+          "id": 995004,
+          "name": "Will Harbor Rain exceed seasonal thresholds?",
+          "category": "Weather",
+          "status": "open",
+          "outcome_count": 2,
+          "top_outcomes": [
+            {"id": 9950041, "name": "Above 12 inches", "probability": 0.63, "rendered_percent": 63},
+            {"id": 9950042, "name": "Above 8 inches", "probability": 0.94, "rendered_percent": 94}
+          ]
+        }
+        """#)
+        let rungReversed = try decodeSearchMarket(#"""
+        {
+          "id": 995005,
+          "name": "Will Harbor Rain exceed seasonal thresholds?",
+          "category": "Weather",
+          "status": "open",
+          "outcome_count": 2,
+          "top_outcomes": [
+            {"id": 9950051, "name": "Above 8 inches", "probability": 0.94, "rendered_percent": 94},
+            {"id": 9950052, "name": "Above 12 inches", "probability": 0.63, "rendered_percent": 63}
+          ]
+        }
+        """#)
+        XCTAssertNil(TwoOutcomePairDisplay15205.pair(for: rungForward))
+        XCTAssertNil(TwoOutcomePairDisplay15205.pair(for: rungReversed))
+
+        // Direct pair() helper also rejects 0.63 & 0.94 regardless of order or labels.
+        XCTAssertNil(TwoOutcomePairDisplay15205.pair(
+            outcomes: [
+                (id: "a", name: "Rung A", probability: 0.63, renderedPercent: nil, sourceMark: nil),
+                (id: "b", name: "Rung B", probability: 0.94, renderedPercent: nil, sourceMark: nil)
+            ],
+            declaredCount: 2
+        ))
+        XCTAssertNil(TwoOutcomePairDisplay15205.pair(
+            outcomes: [
+                (id: "b", name: "Rung B", probability: 0.94, renderedPercent: nil, sourceMark: nil),
+                (id: "a", name: "Rung A", probability: 0.63, renderedPercent: nil, sourceMark: nil)
+            ],
+            declaredCount: 2
+        ))
+
+        // 5. Canonical order invariance:
+        // Yes/No always puts Yes first and No second regardless of served order or probability.
+        let noFirst = TwoOutcomePairDisplay15205.pair(
+            outcomes: [
+                (id: "n", name: "No", probability: 0.73, renderedPercent: nil, sourceMark: nil),
+                (id: "y", name: "Yes", probability: 0.27, renderedPercent: nil, sourceMark: nil)
+            ],
+            declaredCount: 2
+        )
+        let yesFirst = TwoOutcomePairDisplay15205.pair(
+            outcomes: [
+                (id: "y", name: "Yes", probability: 0.27, renderedPercent: nil, sourceMark: nil),
+                (id: "n", name: "No", probability: 0.73, renderedPercent: nil, sourceMark: nil)
+            ],
+            declaredCount: 2
+        )
+        XCTAssertEqual(noFirst, yesFirst)
+        XCTAssertEqual(noFirst?.first.name, "Yes")
+        XCTAssertEqual(noFirst?.first.renderedPercent, 27)
+        XCTAssertEqual(noFirst?.second.name, "No")
+        XCTAssertEqual(noFirst?.second.renderedPercent, 73)
+
+        // Half-cent Yes/No produces identical fitted percents in either input order.
+        let halfNoFirst = TwoOutcomePairDisplay15205.pair(
+            outcomes: [
+                (id: "n", name: "No", probability: 0.555, renderedPercent: nil, sourceMark: nil),
+                (id: "y", name: "Yes", probability: 0.445, renderedPercent: nil, sourceMark: nil)
+            ],
+            declaredCount: 2
+        )
+        let halfYesFirst = TwoOutcomePairDisplay15205.pair(
+            outcomes: [
+                (id: "y", name: "Yes", probability: 0.445, renderedPercent: nil, sourceMark: nil),
+                (id: "n", name: "No", probability: 0.555, renderedPercent: nil, sourceMark: nil)
+            ],
+            declaredCount: 2
+        )
+        XCTAssertEqual(halfNoFirst, halfYesFirst)
+        XCTAssertEqual(halfNoFirst?.first.name, "Yes")
+
+        // Non-Yes/No market puts the likelier side first regardless of input order; exact tie keeps served order.
+        let underdogFirst = TwoOutcomePairDisplay15205.pair(
+            outcomes: [
+                (id: "a", name: "Falcon Harbor", probability: 0.38, renderedPercent: nil, sourceMark: nil),
+                (id: "b", name: "Cedar Crest", probability: 0.62, renderedPercent: nil, sourceMark: nil)
+            ],
+            declaredCount: 2
+        )
+        let favoriteFirst = TwoOutcomePairDisplay15205.pair(
+            outcomes: [
+                (id: "b", name: "Cedar Crest", probability: 0.62, renderedPercent: nil, sourceMark: nil),
+                (id: "a", name: "Falcon Harbor", probability: 0.38, renderedPercent: nil, sourceMark: nil)
+            ],
+            declaredCount: 2
+        )
+        XCTAssertEqual(underdogFirst, favoriteFirst)
+        XCTAssertEqual(underdogFirst?.first.name, "Cedar Crest")
+        XCTAssertEqual(underdogFirst?.second.name, "Falcon Harbor")
+
+        let exactTie = TwoOutcomePairDisplay15205.pair(
+            outcomes: [
+                (id: "1", name: "Side One", probability: 0.50, renderedPercent: nil, sourceMark: nil),
+                (id: "2", name: "Side Two", probability: 0.50, renderedPercent: nil, sourceMark: nil)
+            ],
+            declaredCount: 2
+        )
+        XCTAssertEqual(exactTie?.first.name, "Side One")
+        XCTAssertEqual(exactTie?.second.name, "Side Two")
     }
 
     func testWatchTargetsCarryBothOutcomesForOpenBinaryMarket() throws {
@@ -155,7 +271,7 @@ final class TwoOutcomeBothPercents15205Tests: XCTestCase {
     #if canImport(UIKit)
     private func exportDir() -> URL? {
         let env = ProcessInfo.processInfo.environment
-        guard let raw = env["BUILDER_C_EXPORT_15205_DIR"] ?? env["SIMCTL_CHILD_BUILDER_C_EXPORT_15205_DIR"],
+        guard let raw = env["TEST_RUNNER_BUILDER_C_EXPORT_15205_DIR"] ?? env["BUILDER_C_EXPORT_15205_DIR"] ?? env["SIMCTL_CHILD_BUILDER_C_EXPORT_15205_DIR"],
               !raw.isEmpty else { return nil }
         let url = URL(fileURLWithPath: raw)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -241,6 +357,28 @@ final class TwoOutcomeBothPercents15205Tests: XCTestCase {
         XCTAssertNotEqual(renderedPercentCount(in: searchRowStrings), 1, "Search futures row rendered only 1%: \(searchRowStrings)")
         XCTAssertTrue(searchRowStrings.joined(separator: " ").contains("73%") && searchRowStrings.joined(separator: " ").contains("27%"))
         XCTAssertTrue(searchRowStrings.joined(separator: " ").contains("No") && searchRowStrings.joined(separator: " ").contains("Yes"))
+
+        // Verify non-complementary 0.63 & 0.94 rungs keep prior single-row display on Search.
+        let nonCompSearch = try decodeSearchMarket(#"""
+        {
+          "id": 995209,
+          "name": "Will Harbor Reservoir pass seasonal milestones?",
+          "category": "Weather",
+          "llm_sport_category": "weather",
+          "status": "open",
+          "outcome_count": 2,
+          "top_outcomes": [
+            {"id": 9952091, "name": "Stage Two", "probability": 0.63, "rendered_percent": 63, "rank": 1},
+            {"id": 9952092, "name": "Stage One", "probability": 0.94, "rendered_percent": 94, "rank": 2}
+          ]
+        }
+        """#)
+        let nonCompStrings = try renderStrings(
+            SearchView.SearchFuturesRowView15205(market: nonCompSearch),
+            height: 160,
+            dynamicType: .large
+        )
+        XCTAssertEqual(renderedPercentCount(in: nonCompStrings), 1, "Non-complementary pair must keep single-row display: \(nonCompStrings)")
 
         let searchAXStrings = try renderStrings(
             SearchView.SearchFuturesRowView15205(market: searchMarket),
@@ -348,6 +486,217 @@ final class TwoOutcomeBothPercents15205Tests: XCTestCase {
         )
         XCTAssertNotEqual(renderedPercentCount(in: widgetStrings), 1, "Widget Discover rendered only 1%: \(widgetStrings)")
         XCTAssertTrue(widgetStrings.joined(separator: " ").contains("61%") && widgetStrings.joined(separator: " ").contains("39%"))
+
+        // 5. Long outcome names wrap cleanly at 390pt light in both Search & My Stuff (zero ellipsis).
+        let longName1 = "Northern Harbor Ferry Terminal Winter Night Route"
+        let longName2 = "Southern Pier Express Daytime Shuttle Extension"
+        let longSearch = try decodeSearchMarket("""
+        {
+          "id": 995204,
+          "name": "Which transit corridor opens first in 2027?",
+          "category": "Civic",
+          "llm_sport_category": "politics",
+          "status": "open",
+          "outcome_count": 2,
+          "top_outcomes": [
+            {"id": 9952041, "name": "\(longName1)", "probability": 0.62, "rendered_percent": 62, "rank": 1},
+            {"id": 9952042, "name": "\(longName2)", "probability": 0.38, "rendered_percent": 38, "rank": 2}
+          ]
+        }
+        """)
+        let longSearchStrings = try renderAndOCR(
+            SearchView.SearchFuturesRowView15205(market: longSearch),
+            width: 390,
+            height: 210,
+            colorScheme: .light,
+            dynamicType: .large,
+            fileName: "15205-search-long-names-390.png"
+        )
+        XCTAssertFalse(longSearchStrings.ocr.contains { $0.contains("…") || $0.contains("...") }, "Long names truncated in Search OCR: \(longSearchStrings.ocr)")
+        XCTAssertTrue(longSearchStrings.ocr.joined(separator: " ").contains("62%") && longSearchStrings.ocr.joined(separator: " ").contains("38%"))
+
+        let longFeed = try decodeFeedMarket("""
+        {
+          "id": 995205,
+          "name": "Which transit corridor opens first in 2027?",
+          "sport": "politics",
+          "sport_name": "Civic",
+          "status": "open",
+          "outcome_count": 2,
+          "top_outcomes": [
+            {"id": 9952051, "name": "\(longName2)", "probability": 0.38, "rendered_percent": 38, "rank": 2},
+            {"id": 9952052, "name": "\(longName1)", "probability": 0.62, "rendered_percent": 62, "rank": 1}
+          ]
+        }
+        """)
+        let longPairRows = try XCTUnwrap(TwoOutcomePairDisplay15205.pair(for: longFeed)?.rows)
+        XCTAssertEqual(longPairRows.first?.name, longName1)
+        let longMyStuffItem = MyStuffMarketItem295A(
+            id: "995205:route",
+            marketId: 995205,
+            marketTitle: longFeed.name,
+            outcomeLabel: longName1,
+            subjectName: "Civic Watch",
+            logoUrl: nil,
+            primaryColor: nil,
+            probability: 0.62,
+            changePoints: nil,
+            movementNote: nil,
+            sourceMark: nil,
+            twoOutcomeRows: longPairRows
+        )
+        let longMyStuffStrings = try renderAndOCR(
+            MyStuffMarketRowCardContent15205(market: longMyStuffItem)
+                .environmentObject(pinManager),
+            width: 390,
+            height: 220,
+            colorScheme: .light,
+            dynamicType: .large,
+            fileName: "15205-mystuff-long-names-390.png"
+        )
+        XCTAssertFalse(longMyStuffStrings.ocr.contains { $0.contains("…") || $0.contains("...") }, "Long names truncated in My Stuff OCR: \(longMyStuffStrings.ocr)")
+        XCTAssertTrue(longMyStuffStrings.ocr.joined(separator: " ").contains("62%") && longMyStuffStrings.ocr.joined(separator: " ").contains("38%"))
+
+        // 6. Two 40mm Watch pictures (162x197 pt, dark scheme): Glance card & Discover story card.
+        let watchFeedJSON = #"""
+        {
+          "items": [
+            {
+              "id": "futures-995301",
+              "type": "futures",
+              "data": {
+                "id": 995301,
+                "name": "Will Harbor Ferry keep late night runs?",
+                "llm_sport_category": "politics",
+                "status": "open",
+                "outcome_count": 2,
+                "top_outcomes": [
+                  {"name": "No", "probability": 0.68, "rendered_percent": 68},
+                  {"name": "Yes", "probability": 0.32, "rendered_percent": 32}
+                ]
+              }
+            }
+          ]
+        }
+        """#
+        let watchDecoder = JSONDecoder()
+        watchDecoder.keyDecodingStrategy = .convertFromSnakeCase
+        let watchFeed = try watchDecoder.decode(WatchFeedResponse.self, from: Data(watchFeedJSON.utf8))
+        let watchFutures = try XCTUnwrap(watchFeed.items.first?.futures)
+        let glanceMarket = try XCTUnwrap(WatchMarquee.glanceMarket(from: watchFutures))
+        XCTAssertEqual(glanceMarket.leader, "Yes")
+        XCTAssertEqual(glanceMarket.secondaryLeader, "No")
+        let glanceOCR = try renderAndOCR(
+            WatchGlanceRowView15205(market: glanceMarket),
+            width: 162,
+            height: 197,
+            colorScheme: .dark,
+            padding: 6,
+            dynamicType: .large,
+            fileName: "15205-watch-glance-40mm.png"
+        )
+        let glanceJoined = glanceOCR.ax.joined(separator: " ") + " " + glanceOCR.ocr.joined(separator: " ")
+        XCTAssertTrue(glanceJoined.contains("Yes") && glanceJoined.contains("32%"), "Watch Glance missing Yes 32%: \(glanceOCR)")
+        XCTAssertTrue(glanceJoined.contains("No") && glanceJoined.contains("68%"), "Watch Glance missing No 68%: \(glanceOCR)")
+        XCTAssertFalse(glanceOCR.ocr.contains { $0.contains("…") || $0.contains("...") }, "Watch Glance truncated at 40mm: \(glanceOCR.ocr)")
+
+        let watchDiscoverJSON = #"""
+        {
+          "items": [
+            {
+              "type": "futures",
+              "data": {
+                "id": 995302,
+                "name": "Will Northline Rail add weekend service?",
+                "status": "open",
+                "outcome_count": 2,
+                "top_outcomes": [
+                  {"name": "No", "probability": 0.41, "rendered_percent": 41, "price_observed_at": "2026-10-05T12:00:00Z"},
+                  {"name": "Yes", "probability": 0.59, "rendered_percent": 59, "price_observed_at": "2026-10-05T12:00:00Z"}
+                ]
+              }
+            }
+          ]
+        }
+        """#
+        let watchReadings = try WatchDiscoveryDecoder.decode(Data(watchDiscoverJSON.utf8))
+        let reading = try XCTUnwrap(watchReadings.first)
+        XCTAssertEqual(reading.outcomeName, "Yes")
+        XCTAssertEqual(reading.renderedPercent, 59)
+        XCTAssertEqual(reading.secondaryOutcomeName, "No")
+        XCTAssertEqual(reading.secondaryRenderedPercent, 41)
+        let discoverNow = Date(timeIntervalSince1970: 1_791_115_260)
+        let discoverOCR = try renderAndOCR(
+            WatchDiscoveryStoryContentView15205(reading: reading, now: discoverNow),
+            width: 162,
+            height: 197,
+            colorScheme: .dark,
+            padding: 6,
+            dynamicType: .large,
+            fileName: "15205-watch-discover-40mm.png"
+        )
+        let discoverJoined = discoverOCR.ax.joined(separator: " ") + " " + discoverOCR.ocr.joined(separator: " ")
+        XCTAssertTrue(discoverJoined.contains("59%") && discoverJoined.contains("41%"), "Watch Discover missing both %: \(discoverOCR)")
+        XCTAssertFalse(discoverOCR.ocr.contains { $0.contains("…") || $0.contains("...") }, "Watch Discover truncated at 40mm: \(discoverOCR.ocr)")
+    }
+
+    private func renderAndOCR<V: View>(
+        _ content: V,
+        width: CGFloat,
+        height: CGFloat,
+        colorScheme: ColorScheme,
+        padding: CGFloat = 16,
+        dynamicType: DynamicTypeSize = .large,
+        fileName: String? = nil
+    ) throws -> (ax: [String], ocr: [String]) {
+        let wrapped = content
+            .padding(padding)
+            .frame(width: width, height: height, alignment: .topLeading)
+            .background(colorScheme == .dark ? Color.black : Color.white)
+            .environment(\.colorScheme, colorScheme)
+            .environment(\.horizontalSizeClass, .compact)
+
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let host = hostForMeasurement(wrapped, at: dynamicType)
+        host.safeAreaRegions = []
+        host.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        host.traitOverrides.horizontalSizeClass = .compact
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = host.overrideUserInterfaceStyle
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.frame = bounds
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 2.0
+        fmt.opaque = true
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: fmt).image { _ in
+            _ = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+        if let fileName, let dir = exportDir() {
+            if let data = image.pngData() {
+                try data.write(to: dir.appendingPathComponent(fileName))
+            }
+        }
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage), options: [:]).perform([req])
+        let ocr = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        return (DailyGameAXTreeCall227.strings(in: host), ocr)
     }
     #endif
 }

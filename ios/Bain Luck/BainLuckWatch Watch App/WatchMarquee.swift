@@ -119,22 +119,18 @@ enum WatchMarquee {
         // way it already steps over concept/tournament hubs (L2-200).
         if let f = item.futures, !f.isSettled(now: now),
            let leader = f.topOutcomes?.first, let p = leader.probability {
-            let twoOutcomes: (o0: WatchFeedOutcome, o1: WatchFeedOutcome, p0: Int, p1: Int, raw0: Double, raw1: Double)? = {
+            let twoOutcomes: (o0: WatchFeedOutcome, o1: WatchFeedOutcome, ordered: (CanonicalTwoOutcomeEntry15205, CanonicalTwoOutcomeEntry15205))? = {
                 guard (f.outcomeCount ?? f.topOutcomes?.count) == 2,
                       let outcomes = f.topOutcomes,
                       outcomes.count == 2,
-                      let p0 = outcomes[0].probability,
-                      let p1 = outcomes[1].probability,
-                      p0.isFinite, p1.isFinite else {
+                      let ordered = canonicalTwoOutcomeOrder15205(
+                        names: outcomes.map(\.name),
+                        probabilities: outcomes.map(\.probability),
+                        renderedPercents: outcomes.map(\.renderedPercent)
+                      ) else {
                     return nil
                 }
-                if let r0 = outcomes[0].renderedPercent, let r1 = outcomes[1].renderedPercent {
-                    return (outcomes[0], outcomes[1], r0, r1, p0, p1)
-                }
-                let fitted = renderedCardPercents([p0, p1])
-                let i0 = fitted.indices.contains(0) ? (fitted[0] ?? pct(p0)) : pct(p0)
-                let i1 = fitted.indices.contains(1) ? (fitted[1] ?? pct(p1)) : pct(p1)
-                return (outcomes[0], outcomes[1], i0, i1, p0, p1)
+                return (outcomes[ordered.0.originalIndex], outcomes[ordered.1.originalIndex], ordered)
             }()
 
             if let pair = twoOutcomes {
@@ -144,21 +140,21 @@ enum WatchMarquee {
                     clock: nil,
                     categoryLabel: f.llmSportCategory,
                     title: f.name,
-                    bigLabel: shortName(pair.o0.name),
-                    bigNumber: pair.p0,
+                    bigLabel: shortName(pair.ordered.0.name),
+                    bigNumber: pair.ordered.0.renderedPercent,
                     headline: item.headline,
                     split: WatchProbSplit(
-                        leftAbbr: shortName(pair.o0.name),
-                        leftPct: pair.p0,
+                        leftAbbr: pair.ordered.0.name,
+                        leftPct: pair.ordered.0.renderedPercent,
                         leftColor: "#2563eb",
-                        rightAbbr: shortName(pair.o1.name),
-                        rightPct: pair.p1,
+                        rightAbbr: pair.ordered.1.name,
+                        rightPct: pair.ordered.1.renderedPercent,
                         rightColor: "#94a3b8",
-                        leftRawProbability: pair.raw0,
-                        rightRawProbability: pair.raw1,
+                        leftRawProbability: pair.ordered.0.probability,
+                        rightRawProbability: pair.ordered.1.probability,
                         showsMarketPercents: true
                     ),
-                    rawProbability: pair.raw0
+                    rawProbability: pair.ordered.0.probability
                 )
             }
 
@@ -259,6 +255,43 @@ enum WatchMarquee {
         name.count <= 16 ? name : String(name.prefix(15)) + "…"
     }
 
+    static func glanceMarket(from f: WatchFeedFutures, now: Date = Date()) -> WatchMarket? {
+        guard !f.isSettled(now: now),
+              let leader = f.topOutcomes?.first,
+              let prob = leader.probability else { return nil }
+        if (f.outcomeCount ?? f.topOutcomes?.count) == 2,
+           let outcomes = f.topOutcomes,
+           outcomes.count == 2,
+           let ordered = canonicalTwoOutcomeOrder15205(
+            names: outcomes.map(\.name),
+            probabilities: outcomes.map(\.probability),
+            renderedPercents: outcomes.map(\.renderedPercent)
+           ) {
+            let firstOutcome = outcomes[ordered.0.originalIndex]
+            return WatchMarket(
+                id: f.id,
+                name: f.name,
+                leader: ordered.0.name,
+                probability: ordered.0.renderedPercent,
+                movement: firstOutcome.movement,
+                category: f.llmSportCategory,
+                rawProbability: ordered.0.probability,
+                secondaryLeader: ordered.1.name,
+                secondaryProbability: ordered.1.renderedPercent,
+                secondaryRawProbability: ordered.1.probability
+            )
+        }
+        return WatchMarket(
+            id: f.id,
+            name: f.name,
+            leader: leader.name,
+            probability: leader.renderedPercent ?? pct(prob),
+            movement: leader.movement,
+            category: f.llmSportCategory,
+            rawProbability: prob
+        )
+    }
+
     /// Short "today 7:30 PM" / weekday time from an ISO8601 commence time.
     static func startText(_ iso: String?) -> String? {
         guard let iso, let date = isoFormatter.date(from: iso) ?? isoFormatterNoFraction.date(from: iso) else {
@@ -326,6 +359,127 @@ struct WatchMarket: Identifiable {
         case "weather": return .cyan
         case "entertainment": return .orange
         default: return .gray
+        }
+    }
+}
+
+/// Shared SwiftUI row for Watch Glance two-outcome & single-outcome markets (#15205/#15212).
+/// Kept in `WatchMarquee.swift` (WatchKit-free) so both Watch UI and `BainLuckTests` render it directly.
+struct WatchGlanceRowView15205: View {
+    let market: WatchMarket
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Circle()
+                .fill(market.dotColor)
+                .frame(width: 8, height: 8)
+                .padding(.top, 5)
+
+            if let secondLeader = market.secondaryLeader,
+               let secondPctText = market.secondaryProbabilityText {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(market.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(market.leader)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Text(market.probabilityText)
+                            .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(secondLeader)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Text(secondPctText)
+                            .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(market.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(market.leader)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 2)
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(market.probabilityText)
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .accessibilityLabel(spokenProbabilityText(market.probabilityText))
+
+                    if let movement = market.movement, movement != 0 {
+                        let delta = movement * 100.0
+                        let points = abs(Int(delta.rounded()))
+                        HStack(spacing: 1) {
+                            Image(systemName: movement > 0 ? "arrow.up" : "arrow.down")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("\(points)")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(movement > 0 ? .green : .red)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// Shared Watch Discover story card content (#15205/#15212), WatchKit-free for direct test rendering.
+struct WatchDiscoveryStoryContentView15205: View {
+    let reading: WatchDiscoveryReading
+    let now: Date
+
+    var body: some View {
+        let display = WatchDiscoveryCardDisplay15205(reading: reading, now: now)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(reading.question)
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("watch.discovery.question.\(reading.id)")
+            if let result = display.result {
+                Text(result).font(.body.bold()).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("watch.discovery.result.\(reading.id)")
+            } else if let outcome = display.outcome,
+                      let probability = display.probability,
+                      let secondOutcome = display.secondaryOutcome,
+                      let secondProbability = display.secondaryProbability {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(outcome) · \(probability)").font(.headline.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("\(secondOutcome) · \(secondProbability)").font(.headline.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityLabel("\(outcome), \(spokenProbabilityText(probability)); \(secondOutcome), \(spokenProbabilityText(secondProbability))")
+                .accessibilityIdentifier("watch.discovery.probability.\(reading.id)")
+            } else if let outcome = display.outcome, let probability = display.probability {
+                Text("\(outcome) · \(probability)").font(.title3.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("\(outcome), reported probability \(spokenProbabilityText(probability))")
+                    .accessibilityIdentifier("watch.discovery.probability.\(reading.id)")
+            } else {
+                Text(ExternalSurfaceProbabilityFormat.missingProbabilityText).font(.footnote).foregroundStyle(.secondary)
+            }
+            Text(display.observation).font(.footnote).foregroundStyle(.secondary)
+                .accessibilityLabel(display.spokenObservation)
+                .accessibilityValue(display.observationValue)
+                .accessibilityIdentifier("watch.discovery.age.\(reading.id)")
         }
     }
 }

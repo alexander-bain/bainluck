@@ -195,32 +195,25 @@ actor WidgetAPIClient {
             if (futures.outcomeCount ?? futures.topOutcomes?.count) == 2,
                let outcomes = futures.topOutcomes,
                outcomes.count == 2,
-               let secondProb = outcomes[1].probability,
-               probability.isFinite, secondProb.isFinite,
-               (0...1).contains(probability), (0...1).contains(secondProb) {
-                let firstPct: Int
-                let secondPct: Int
-                if let p0 = outcomes[0].renderedPercent, let p1 = outcomes[1].renderedPercent {
-                    firstPct = p0
-                    secondPct = p1
-                } else {
-                    let cardPcts = renderedCardPercents([probability, secondProb])
-                    firstPct = cardPcts[0] ?? Int((probability * 100.0).rounded())
-                    secondPct = cardPcts[1] ?? Int((secondProb * 100.0).rounded())
-                }
+               let ordered = canonicalTwoOutcomeOrder15205(
+                names: outcomes.map(\.name),
+                probabilities: outcomes.map(\.probability),
+                renderedPercents: outcomes.map(\.renderedPercent)
+               ) {
+                let firstOutcome = outcomes[ordered.0.originalIndex]
                 return WidgetDiscoverItem(
                     id: futures.id,
                     name: futures.name,
                     category: futures.llmSportCategory ?? futures.sport ?? "Prediction",
-                    leader: leader.name,
-                    probability: firstPct,
-                    movement: leader.movement.map { Int(($0 * 100.0).rounded()) },
+                    leader: ordered.0.name,
+                    probability: ordered.0.renderedPercent,
+                    movement: firstOutcome.movement.map { Int(($0 * 100.0).rounded()) },
                     hookDescription: futures.hookDescription,
                     headline: item.headline,
-                    rawProbability: probability,
-                    secondaryLeader: outcomes[1].name,
-                    secondaryProbability: secondPct,
-                    secondaryRawProbability: secondProb
+                    rawProbability: ordered.0.probability,
+                    secondaryLeader: ordered.1.name,
+                    secondaryProbability: ordered.1.renderedPercent,
+                    secondaryRawProbability: ordered.1.probability
                 )
             }
 

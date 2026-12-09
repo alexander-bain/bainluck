@@ -31,41 +31,30 @@ enum TwoOutcomePairDisplay15205 {
         if let declaredCount, declaredCount != 2 { return nil }
         guard outcomes.count == 2 else { return nil }
 
-        let firstName = outcomes[0].name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let secondName = outcomes[1].name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !firstName.isEmpty, !secondName.isEmpty else { return nil }
-
-        guard let firstProb = outcomes[0].probability, firstProb.isFinite, (0...1).contains(firstProb),
-              let secondProb = outcomes[1].probability, secondProb.isFinite, (0...1).contains(secondProb) else {
+        guard let ordered = canonicalTwoOutcomeOrder15205(
+            names: outcomes.map(\.name),
+            probabilities: outcomes.map(\.probability),
+            renderedPercents: outcomes.map(\.renderedPercent)
+        ) else {
             return nil
         }
 
-        let resolvedPercents: (Int, Int)
-        if let firstServed = outcomes[0].renderedPercent,
-           let secondServed = outcomes[1].renderedPercent {
-            resolvedPercents = (firstServed, secondServed)
-        } else {
-            let fitted = renderedCardPercents([firstProb, secondProb])
-            guard fitted.count == 2, let p0 = fitted[0], let p1 = fitted[1] else {
-                return nil
-            }
-            resolvedPercents = (p0, p1)
-        }
-
+        let first = outcomes[ordered.0.originalIndex]
+        let second = outcomes[ordered.1.originalIndex]
         return Pair(
             first: Row(
-                id: outcomes[0].id,
-                name: firstName,
-                probability: firstProb,
-                renderedPercent: resolvedPercents.0,
-                sourceMark: outcomes[0].sourceMark
+                id: first.id,
+                name: ordered.0.name,
+                probability: ordered.0.probability,
+                renderedPercent: ordered.0.renderedPercent,
+                sourceMark: first.sourceMark
             ),
             second: Row(
-                id: outcomes[1].id,
-                name: secondName,
-                probability: secondProb,
-                renderedPercent: resolvedPercents.1,
-                sourceMark: outcomes[1].sourceMark
+                id: second.id,
+                name: ordered.1.name,
+                probability: ordered.1.probability,
+                renderedPercent: ordered.1.renderedPercent,
+                sourceMark: second.sourceMark
             )
         )
     }
@@ -77,6 +66,10 @@ enum TwoOutcomePairDisplay15205 {
               market.numericalLadderAnswer == nil,
               let outcomes = market.topOutcomes,
               outcomes.count == 2,
+              !NumericalMarketScaleOrder228.isNumericalScale(
+                labels: outcomes.map(\.name),
+                totalOutcomeCount: market.outcomeCount ?? outcomes.count
+              ),
               outcomes[0].verdict(in: market) == nil,
               outcomes[1].verdict(in: market) == nil else {
             return nil
@@ -91,8 +84,15 @@ enum TwoOutcomePairDisplay15205 {
 
     nonisolated static func pair(for futures: FeedFuturesData) -> Pair? {
         guard !SettledQuote.isSettled(futures.status),
+              futures.mutuallyExclusive != false,
+              !(futures.discoverCard?.thresholdPoints ?? []).contains(where: { $0.source == "date_bucket" }),
               let outcomes = futures.topOutcomes,
-              outcomes.count == 2 else {
+              outcomes.count == 2,
+              !NumericalMarketScaleOrder228.isNumericalScale(
+                labels: outcomes.map(\.name),
+                marketType: futures.marketType,
+                totalOutcomeCount: futures.outcomeCount ?? outcomes.count
+              ) else {
             return nil
         }
         return pair(
@@ -105,7 +105,14 @@ enum TwoOutcomePairDisplay15205 {
 
     nonisolated static func pair(for detail: FuturesMarketDetail) -> Pair? {
         guard !SettledQuote.isSettled(detail.status),
-              detail.outcomes.count == 2 else {
+              detail.mutuallyExclusive != false,
+              detail.outcomePricesAreIndependent != true,
+              detail.outcomes.count == 2,
+              !NumericalMarketScaleOrder228.isNumericalScale(
+                labels: detail.outcomes.map(\.name),
+                marketType: detail.marketType,
+                totalOutcomeCount: detail.outcomeCount ?? detail.outcomes.count
+              ) else {
             return nil
         }
         let outcomes = detail.outcomes
@@ -174,7 +181,6 @@ struct TwoOutcomeRowsView15205: View {
                         Text(row.name)
                             .font(nameFont)
                             .foregroundStyle(.primary)
-                            .lineLimit(1)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
