@@ -12,6 +12,36 @@ nonisolated enum ShowdownRules14919 {
     static let startingWeight = 18.0
     static let cardRuleLine = "Closest guess wins each card. Most cards of ten wins (smaller total miss breaks ties)."
 
+    /// Seed string for Showdown win-chance simulations, shared across platforms (Call 284).
+    static func chanceSeed(roundKey: String, card: Int) -> String {
+        "showdown:\(roundKey):\(card)"
+    }
+
+    /// Deterministic round identifier built from the round's dealt card IDs with token fallback.
+    static func roundKey(cardIds: [String], fallbackId: String = "round") -> String {
+        cardIds.isEmpty ? fallbackId : cardIds.joined(separator: ",")
+    }
+
+    /// Deterministic PRNG for a given Showdown round and card count (Call 284).
+    static func seededChanceRandom(roundKey: String, card: Int) -> () -> Double {
+        DailyGameWinChanceA9.seeded(chanceSeed(roundKey: roundKey, card: card))
+    }
+
+    private static func defaultStateSeed(
+        kind: String,
+        seats: [ShowdownSeat14919],
+        remaining: Int,
+        extra: [Int]
+    ) -> String {
+        let seatPart = seats.map { seat in
+            let prefix = seat.isLuck ? "L" : "H"
+            let misses = seat.misses.map(String.init).joined(separator: ",")
+            return "\(prefix):\(misses)"
+        }.joined(separator: "|")
+        let extraPart = extra.map(String.init).joined(separator: ",")
+        return "showdown:\(kind):\(remaining):\(extraPart):\(seatPart)"
+    }
+
     nonisolated struct CardStanding: Equatable, Sendable {
         let seat: Int
         let name: String
@@ -170,17 +200,20 @@ nonisolated enum ShowdownRules14919 {
         seats: [ShowdownSeat14919],
         remaining: Int,
         pool: [Int],
-        random: () -> Double = { Double.random(in: 0..<1) },
+        random: (() -> Double)? = nil,
         rounds: Int = 4000
     ) -> [Double] {
         guard !seats.isEmpty else { return [] }
+        let rng = random ?? DailyGameWinChanceA9.seeded(
+            defaultStateSeed(kind: "win", seats: seats, remaining: remaining, extra: pool)
+        )
         var wins = Array(repeating: 0.0, count: seats.count)
         let totals = seats.map { $0.misses.reduce(0, +) }
         let plays = remaining == 0 ? 1 : rounds
 
         @inline(__always)
         func pick(from list: [Int]) -> Int {
-            let idx = min(list.count - 1, Int(floor(random() * Double(list.count))))
+            let idx = min(list.count - 1, Int(floor(rng() * Double(list.count))))
             return list[idx]
         }
 
@@ -194,7 +227,7 @@ nonisolated enum ShowdownRules14919 {
                 for _ in 0..<remaining {
                     if seat.isLuck {
                         total += pool.isEmpty ? 25.0 : Double(pick(from: pool))
-                    } else if own.isEmpty || random() < startingWeight / (startingWeight + Double(own.count)) {
+                    } else if own.isEmpty || rng() < startingWeight / (startingWeight + Double(own.count)) {
                         total += Double(pick(from: startingMisses))
                     } else {
                         total += Double(pick(from: own))
@@ -232,12 +265,15 @@ nonisolated enum ShowdownRules14919 {
         seats: [ShowdownSeat14919],
         remaining: Int,
         answers: [Int],
-        random: () -> Double = { Double.random(in: 0..<1) },
+        random: (() -> Double)? = nil,
         rounds: Int = 4000
     ) -> PlaceChances {
         guard !seats.isEmpty else {
             return PlaceChances(first: [], second: [])
         }
+        let rng = random ?? DailyGameWinChanceA9.seeded(
+            defaultStateSeed(kind: "cards", seats: seats, remaining: remaining, extra: answers)
+        )
         var first = Array(repeating: 0.0, count: seats.count)
         var second = Array(repeating: 0.0, count: seats.count)
         let baseCards = cardsWonBySeat(seats)
@@ -246,7 +282,7 @@ nonisolated enum ShowdownRules14919 {
 
         @inline(__always)
         func pick(from list: [Int]) -> Int {
-            let idx = min(list.count - 1, Int(floor(random() * Double(list.count))))
+            let idx = min(list.count - 1, Int(floor(rng() * Double(list.count))))
             return list[idx]
         }
 
@@ -262,8 +298,8 @@ nonisolated enum ShowdownRules14919 {
                     let own = seat.misses
                     let miss: Int
                     if seat.isLuck {
-                        miss = abs(drawPureLuckGuess(random: random) - answer)
-                    } else if own.isEmpty || random() < startingWeight / (startingWeight + Double(own.count)) {
+                        miss = abs(drawPureLuckGuess(random: rng) - answer)
+                    } else if own.isEmpty || rng() < startingWeight / (startingWeight + Double(own.count)) {
                         miss = pick(from: startingMisses)
                     } else {
                         miss = pick(from: own)
