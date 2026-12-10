@@ -3950,6 +3950,276 @@
       "author": "CoreWeave, Inc.",
       "license": "Public domain",
       "source_page": "https://commons.wikimedia.org/wiki/File:CoreWeave_logo.svg"
+    },
+    {
+      "entity_key": "jd-vance",
+      "aliases": [
+        "JD Vance",
+        "J.D. Vance",
+        "J. D. Vance"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "JD Vance, Vice President",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/46/March_2026_Official_Vice_Presidential_Portrait_of_JD_Vance_%28medium_crop%29_%282%29.jpg/500px-March_2026_Official_Vice_Presidential_Portrait_of_JD_Vance_%28medium_crop%29_%282%29.jpg",
+      "credit": "Emily J. Higgins (Public domain, Wikimedia Commons)",
+      "author": "Emily J. Higgins",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:March_2026_Official_Vice_Presidential_Portrait_of_JD_Vance_(medium_crop)_(2).jpg"
+    },
+    {
+      "entity_key": "alexandria-ocasio-cortez",
+      "aliases": [
+        "Alexandria Ocasio-Cortez",
+        "AOC"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Alexandria Ocasio-Cortez, U.S. Representative · NY",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/Alexandria_Ocasio-Cortez_Official_Portrait.jpg/500px-Alexandria_Ocasio-Cortez_Official_Portrait.jpg",
+      "credit": "Franmarie Metzler; U.S. House Office of Photography (Public domain, Wikimedia Commons)",
+      "author": "Franmarie Metzler; U.S. House Office of Photography",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Alexandria_Ocasio-Cortez_Official_Portrait.jpg"
+    },
+    {
+      "entity_key": "gavin-newsom",
+      "aliases": [
+        "Gavin Newsom"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Gavin Newsom, Governor · California",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/90/Governor_of_California_Gavin_Newsom_%28cropped_3x4%29.jpg/500px-Governor_of_California_Gavin_Newsom_%28cropped_3x4%29.jpg",
+      "credit": "Charles Ommanney – Office of the Governor of California (Public domain, Wikimedia Commons)",
+      "author": "Charles Ommanney – Office of the Governor of California",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Governor_of_California_Gavin_Newsom_(cropped_3x4).jpg"
+    },
+    {
+      "entity_key": "pete-buttigieg",
+      "aliases": [
+        "Pete Buttigieg"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Pete Buttigieg, Former Transportation Sec.",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2e/Pete_Buttigieg%2C_Secretary_of_Transportation.jpg/500px-Pete_Buttigieg%2C_Secretary_of_Transportation.jpg",
+      "credit": "United States Department of Transportation (Public domain, Wikimedia Commons)",
+      "author": "United States Department of Transportation",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Pete_Buttigieg,_Secretary_of_Transportation.jpg"
+    },
+    {
+      "entity_key": "marco-rubio",
+      "aliases": [
+        "Marco Rubio"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Marco Rubio, Secretary of State",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f7/Official_portrait_of_Secretary_Marco_Rubio_%28cropped%29%282%29.jpg/500px-Official_portrait_of_Secretary_Marco_Rubio_%28cropped%29%282%29.jpg",
+      "credit": "U.S. Department of State (Public domain, Wikimedia Commons)",
+      "author": "U.S. Department of State",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Official_portrait_of_Secretary_Marco_Rubio_(cropped)(2).jpg"
+    },
+    {
+      "entity_key": "ron-desantis",
+      "aliases": [
+        "Ron DeSantis"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Ron DeSantis, Governor · Florida",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4f/Ron_DeSantis_official_photo.jpg/500px-Ron_DeSantis_official_photo.jpg",
+      "credit": "Government of Florida (Public domain, Wikimedia Commons)",
+      "author": "Government of Florida",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Ron_DeSantis_official_photo.jpg"
+    },
+    {
+      "entity_key": "josh-shapiro",
+      "aliases": [
+        "Josh Shapiro"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Josh Shapiro, Governor · Pennsylvania",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/02/Gov._Shapiro.jpg/500px-Gov._Shapiro.jpg",
+      "credit": "Maryland GovPics (CC BY 2.0, Wikimedia Commons)",
+      "author": "Maryland GovPics",
+      "license": "CC BY 2.0",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Gov._Shapiro.jpg"
+    },
+    {
+      "entity_key": "james-talarico",
+      "aliases": [
+        "James Talarico"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "James Talarico, State Rep. · Texas",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/70/James_Talarico_Press_Conference_%28cropped%29.jpg/500px-James_Talarico_Press_Conference_%28cropped%29.jpg",
+      "credit": "Antonioaesparza (CC BY-SA 4.0, Wikimedia Commons)",
+      "author": "Antonioaesparza",
+      "license": "CC BY-SA 4.0",
+      "source_page": "https://commons.wikimedia.org/wiki/File:James_Talarico_Press_Conference_(cropped).jpg"
+    },
+    {
+      "entity_key": "tucker-carlson",
+      "aliases": [
+        "Tucker Carlson"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Tucker Carlson, Commentator",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/8b/Tucker_Carlson_%2854670577849%29_%28cropped_2%29.jpg/500px-Tucker_Carlson_%2854670577849%29_%28cropped_2%29.jpg",
+      "credit": "Gage Skidmore (CC BY-SA 4.0, Wikimedia Commons)",
+      "author": "Gage Skidmore",
+      "license": "CC BY-SA 4.0",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Tucker_Carlson_(54670577849)_(cropped_2).jpg"
+    },
+    {
+      "entity_key": "paul-giamatti",
+      "aliases": [
+        "Paul Giamatti"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Paul Giamatti, Actor",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3e/Paul_Giamatti_at_the_2026_New_York_Film_Festival-032.jpg/500px-Paul_Giamatti_at_the_2026_New_York_Film_Festival-032.jpg",
+      "credit": "Bryan Berlin (CC BY-SA 4.0, Wikimedia Commons)",
+      "author": "Bryan Berlin",
+      "license": "CC BY-SA 4.0",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Paul_Giamatti_at_the_2026_New_York_Film_Festival-032.jpg"
+    },
+    {
+      "entity_key": "andrew-garfield",
+      "aliases": [
+        "Andrew Garfield"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Andrew Garfield, Actor",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c6/Andrew_Garfield_at_the_2026_New_York_Film_Festival-18.jpg/500px-Andrew_Garfield_at_the_2026_New_York_Film_Festival-18.jpg",
+      "credit": "Bryan Berlin (CC BY-SA 4.0, Wikimedia Commons)",
+      "author": "Bryan Berlin",
+      "license": "CC BY-SA 4.0",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Andrew_Garfield_at_the_2026_New_York_Film_Festival-18.jpg"
+    },
+    {
+      "entity_key": "anne-hathaway",
+      "aliases": [
+        "Anne Hathaway",
+        "Anne hathaway"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Anne Hathaway, Actress",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a5/AnneHathaway-byPhilipRomano-Crop.jpg/500px-AnneHathaway-byPhilipRomano-Crop.jpg",
+      "credit": "PhilipRomano (CC BY-SA 4.0, Wikimedia Commons)",
+      "author": "PhilipRomano",
+      "license": "CC BY-SA 4.0",
+      "source_page": "https://commons.wikimedia.org/wiki/File:AnneHathaway-byPhilipRomano-Crop.jpg"
+    },
+    {
+      "entity_key": "renate-reinsve",
+      "aliases": [
+        "Renate Reinsve"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Renate Reinsve, Actress",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4f/Renate_Reinsve-9937.jpg/500px-Renate_Reinsve-9937.jpg",
+      "credit": "Harald Krichel (CC BY-SA 4.0, Wikimedia Commons)",
+      "author": "Harald Krichel",
+      "license": "CC BY-SA 4.0",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Renate_Reinsve-9937.jpg"
+    },
+    {
+      "entity_key": "guitarricadelafuente",
+      "aliases": [
+        "Guitarricadelafuente"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Guitarricadelafuente, Actor & Musician",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/76/GUITARRICADELAFUENTE_at_2026_Montreux_Jazz_Festival-1.jpg/500px-GUITARRICADELAFUENTE_at_2026_Montreux_Jazz_Festival-1.jpg",
+      "credit": "CamilaAlves.raf (CC BY-SA 4.0, Wikimedia Commons)",
+      "author": "CamilaAlves.raf",
+      "license": "CC BY-SA 4.0",
+      "source_page": "https://commons.wikimedia.org/wiki/File:GUITARRICADELAFUENTE_at_2026_Montreux_Jazz_Festival-1.jpg"
+    },
+    {
+      "entity_key": "mark-kelly",
+      "aliases": [
+        "Mark Kelly"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Mark Kelly, U.S. Senator · Arizona",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/86/Mark_Kelly_Official_Portrait_119th.jpg/500px-Mark_Kelly_Official_Portrait_119th.jpg",
+      "credit": "John Shinkle, U.S. Senate Photographic Services (Public domain, Wikimedia Commons)",
+      "author": "John Shinkle, U.S. Senate Photographic Services",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Mark_Kelly_Official_Portrait_119th.jpg"
+    },
+    {
+      "entity_key": "andy-beshear",
+      "aliases": [
+        "Andy Beshear"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Andy Beshear, Governor · Kentucky",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d9/Andy_Beshear_in_April_2026_%28cropped_3%29.jpg/500px-Andy_Beshear_in_April_2026_%28cropped_3%29.jpg",
+      "credit": "Governor Andy Beshear (Public domain, Wikimedia Commons)",
+      "author": "Governor Andy Beshear",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Andy_Beshear_in_April_2026_(cropped_3).jpg"
+    },
+    {
+      "entity_key": "jerome-powell",
+      "aliases": [
+        "Jerome Powell",
+        "Jerome H. Powell"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Jerome Powell, Federal Reserve Chair",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f0/Jerome_H._Powell%2C_Federal_Reserve_Chair_%28cropped%29.jpg/500px-Jerome_H._Powell%2C_Federal_Reserve_Chair_%28cropped%29.jpg",
+      "credit": "Federal Reserve (Public domain, Wikimedia Commons)",
+      "author": "Federal Reserve",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Jerome_H._Powell,_Federal_Reserve_Chair_(cropped).jpg"
+    },
+    {
+      "entity_key": "kevin-warsh",
+      "aliases": [
+        "Kevin Warsh",
+        "Kevin M. Warsh"
+      ],
+      "kind": "person",
+      "presentation": "portrait",
+      "verified_subject": "Kevin Warsh, Former Fed Governor",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/77/Official_portrait_of_Kevin_M._Warsh_%28cropped%29.jpg/500px-Official_portrait_of_Kevin_M._Warsh_%28cropped%29.jpg",
+      "credit": "Federal Reserve (Public domain, Wikimedia Commons)",
+      "author": "Federal Reserve",
+      "license": "Public domain",
+      "source_page": "https://commons.wikimedia.org/wiki/File:Official_portrait_of_Kevin_M._Warsh_(cropped).jpg"
+    },
+    {
+      "entity_key": "public-white-christmas-map",
+      "aliases": [],
+      "kind": "topic",
+      "presentation": "photo",
+      "verified_subject": "White Christmas in U.S. Cities — U.S. snow probability map (Natural Earth outline)",
+      "url": "https://api.bainluck.com/api/containers/white-christmas/map.png",
+      "credit": "Bain Luck / Natural Earth (Public domain)",
+      "author": "Bain Luck (map outline: Natural Earth)",
+      "license": "Public domain",
+      "source_page": "https://www.naturalearthdata.com/about/terms-of-use/"
     }
   ]
 }
