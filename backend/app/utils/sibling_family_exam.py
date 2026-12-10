@@ -39,6 +39,7 @@ from app.utils.sibling_family import (
     _tokenize_title,
     select_sibling_family,
 )
+from app.utils.grouping_exam import members_reproduce
 from app.utils.sibling_family_proposer import (
     DEFAULT_PROPOSER_MODEL,
     HARD_RUN_COST_CAP_USD as PER_RUN_CAP_USD,
@@ -630,11 +631,11 @@ def score_sibling_family_exam(
     all_n = len(all_cards)
     agreed_all = 0
     for c in all_cards:
-        sets = {
+        runs = [
             _evaluate_card_pass(c, pass_id)["member_set"]
             for pass_id in EXAM_PASSES
-        }
-        if len(sets) == 1 and next(iter(sets)):
+        ]
+        if runs[0] and members_reproduce(runs):
             agreed_all += 1
     stability_ok = (
         all_n > 0

@@ -6560,6 +6560,25 @@ def propose_uncovered_containers(self, max_proposals: int = 5):
 
 @celery_app.task(
     bind=True,
+    soft_time_limit=105,
+    time_limit=120,
+    name="app.tasks.prepare_grouping_exams",
+)
+def prepare_grouping_exams(self):
+    """Freeze private held-kind exam decks off the page path (#15410)."""
+    from app.tasks.grouping_exam_prepare import TASK_NAME, run_grouping_exam_preparation
+    from app.tasks.redis_state import get_redis_client
+    from app.utils.task_verdict import raise_if_failed_verdict
+
+    result = _tracked_run(
+        TASK_NAME, run_grouping_exam_preparation(redis_client=get_redis_client())
+    )
+    raise_if_failed_verdict(TASK_NAME, result)
+    return result
+
+
+@celery_app.task(
+    bind=True,
     soft_time_limit=180,
     time_limit=240,
     name="app.tasks.refresh_kit_v1_real_sets_preview",
@@ -10385,6 +10404,12 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.propose_uncovered_containers",
         "schedule": crontab(minute=35, hour=9),  # Daily 09:35 UTC (1:35 AM PT)
         "options": {"queue": "background"},
+    },
+    "prepare-grouping-exams-nightly": {
+        # #15410: same bounded background lane as the private Kit proposer.
+        "task": "app.tasks.prepare_grouping_exams",
+        "schedule": crontab(minute=46, hour=9),
+        "options": {"queue": "background", "expires": 3600},
     },
     "grid-register-sentinel-daily": {
         # Queue #295: diff every committed grid register against live source

@@ -588,6 +588,7 @@ class TestBeatScheduleCompleteness:
         # #12221 / Decision 386: A — nightly uncovered-family Kit container
         # page preview builder (Redis preview only, never auto-published).
         "propose-uncovered-containers-nightly",
+        "prepare-grouping-exams-nightly",
         # #13102 — 09:25 UTC (1:25 AM PST) loud missing-scout watchdog on `heavy`.
         "discover-fun-scout-watchdog-daily",
         # #14002 Order #3 (517: A) — 30-min stored-chart cache coordinator & prune.

@@ -277,6 +277,7 @@ def _phase_ledger_verdict(ledger: dict) -> TaskVerdict:
 #: score was retired for. Tasks join this set when their summary has been read
 #: and shown to carry real terminal truth.
 ENFORCED_TASKS = frozenset({
+    "prepare_grouping_exams",           # terminal + per-kind counts + deck_id
     "calibration_prices",              # terminal + stopped_at + errors
     "compute_time_horizon_calibration",  # status + horizons_done/total
     "precompute_calibration_main",     # phase_ledger.terminal + .health
