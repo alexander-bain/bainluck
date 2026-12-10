@@ -1743,6 +1743,11 @@ struct DailyGameView12619: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
                 }
+                Text(DailyGameCopy12619.newCardsMidnightPacificLine)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame12619.newCardsMidnightPacific")
                 if isSignedIn && accountSyncController.state == .failed {
                     Button {
                         accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)

@@ -207,6 +207,8 @@ enum DailyGameCopy12619 {
     // MARK: - Finished Recap
     static let finishedTitle = "Today's Result"
     static let finishedSubtitle = "All 15 cards finished"
+    // Draft D4: say on the finished Daily when new cards arrive.
+    static let newCardsMidnightPacificLine = "New cards at midnight Pacific."
     static let pointsSuffix = "pts"
     static let stepBreakdownHeading = "Step by step"
     static let topicBreakdownHeading = "Your numbers by topic"
