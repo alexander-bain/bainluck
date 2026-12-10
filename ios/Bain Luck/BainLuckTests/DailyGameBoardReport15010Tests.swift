@@ -5,6 +5,7 @@ import XCTest
 
 #if os(iOS)
 import UIKit
+import Vision
 #endif
 
 @MainActor
@@ -17,11 +18,15 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         return (defaults, suiteName)
     }
 
-    func testReportableRowSkipsOwnRowPureLuckAndInvalidIds() {
-        XCTAssertTrue(DailyGameBoardReportPayload15010.isReportableRow(isCurrentPlayer: false, entryId: 202, nickname: "Rowdy"))
-        XCTAssertFalse(DailyGameBoardReportPayload15010.isReportableRow(isCurrentPlayer: true, entryId: 101, nickname: "Alex"))
-        XCTAssertFalse(DailyGameBoardReportPayload15010.isReportableRow(isCurrentPlayer: false, entryId: 99, nickname: "Pure Luck"))
-        XCTAssertFalse(DailyGameBoardReportPayload15010.isReportableRow(isCurrentPlayer: false, entryId: 0, nickname: "Rowdy"))
+    func testReportableRowDecidedByRowKindNeverByNameAndKeeps666A() {
+        XCTAssertTrue(DailyGameBoardReportPayload15010.isReportableRow(isCurrentPlayer: false, entryId: 202))
+        // #14822 Row 09: another human player carrying the house name still gets Report.
+        XCTAssertTrue(DailyGameBoardReportPayload15010.isReportableRow(isCurrentPlayer: false, isHouseRow: false, entryId: 99))
+        // Ruling 666: A stays: never Report on the viewer's own row.
+        XCTAssertFalse(DailyGameBoardReportPayload15010.isReportableRow(isCurrentPlayer: true, isHouseRow: false, entryId: 101))
+        // The house's own row never gets Report.
+        XCTAssertFalse(DailyGameBoardReportPayload15010.isReportableRow(isCurrentPlayer: false, isHouseRow: true, entryId: 99))
+        XCTAssertFalse(DailyGameBoardReportPayload15010.isReportableRow(isCurrentPlayer: false, entryId: 0))
     }
 
     func testSubmissionPayloadsForPublicAndGroupBoardsOmitReporterAnswers() throws {
@@ -242,6 +247,258 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         }
     }
 
+    func testRow09ReportByRowKindOnBoardsAndOnePlayerGroupAt390pt() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = DailyGameBoardReportController15010(
+            store: DailyGameBoardReportedStore15010(defaults: defaults)
+        ) { _ in
+            BugReportResponse(status: "ok", id: 909)
+        }
+
+        let mayaGroup = DailyGameGroupBoardEntry12619(entryId: 201, nickname: "Maya", points: 150, totalTimeSeconds: 70)
+        let humanPureLuckGroup = DailyGameGroupBoardEntry12619(entryId: 202, nickname: "Pure Luck", points: 140, totalTimeSeconds: 82)
+        let twoGroupBoard = DailyGameGroupBoardResponse12619(
+            day: "2026-12-09",
+            editionCode: "ED-TEST",
+            groupCode: "grp14822r9",
+            entries: [mayaGroup, humanPureLuckGroup]
+        )
+        let twoGroupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in twoGroupBoard }, submitter: { _, _ in twoGroupBoard })
+        await twoGroupVM.load(groupCode: "grp14822r9", day: "2026-12-09")
+
+        let mayaPublic = DailyGamePublicBoardEntry12619(entryId: 201, rank: 1, nickname: "Maya", points: 150)
+        let humanPureLuckPublic = DailyGamePublicBoardEntry12619(entryId: 202, rank: 2, nickname: "Pure Luck", points: 140)
+        let pubBoardWithHumanPureLuck = DailyGamePublicBoardResponse12619(
+            day: "2026-12-09",
+            editionCode: "ED-TEST",
+            totalCount: 12,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [mayaPublic, humanPureLuckPublic],
+            me: mayaPublic,
+            pureLuck: DailyGamePublicBoardPureLuck12619(nickname: "Pure Luck", isPureLuck: true, rank: 3, points: 95)
+        )
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoardWithHumanPureLuck })
+        await pubVM.load(day: "2026-12-09", page: 1, entryId: 201)
+
+        let pubBoardHouseOnly = DailyGamePublicBoardResponse12619(
+            day: "2026-12-09",
+            editionCode: "ED-TEST",
+            totalCount: 11,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [mayaPublic],
+            me: mayaPublic,
+            pureLuck: DailyGamePublicBoardPureLuck12619(nickname: "Pure Luck", isPureLuck: true, rank: 2, points: 95)
+        )
+        let pubHouseOnlyVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubBoardHouseOnly })
+        await pubHouseOnlyVM.load(day: "2026-12-09", page: 1, entryId: 201)
+
+        let soloOtherEntry = DailyGameGroupBoardEntry12619(entryId: 301, nickname: "Pure Luck", points: 130, totalTimeSeconds: 90)
+        let soloOtherBoard = DailyGameGroupBoardResponse12619(
+            day: "2026-12-09",
+            editionCode: "ED-TEST",
+            groupCode: "solo14822a",
+            entries: [soloOtherEntry]
+        )
+        let soloOtherVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in soloOtherBoard }, submitter: { _, _ in soloOtherBoard })
+        await soloOtherVM.load(groupCode: "solo14822a", day: "2026-12-09")
+
+        let soloSelfBoard = DailyGameGroupBoardResponse12619(
+            day: "2026-12-09",
+            editionCode: "ED-TEST",
+            groupCode: "solo14822b",
+            entries: [mayaGroup]
+        )
+        let soloSelfVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in soloSelfBoard }, submitter: { _, _ in soloSelfBoard })
+        await soloSelfVM.load(groupCode: "solo14822b", day: "2026-12-09")
+
+        let twoGroupCard = DailyGameGroupBoardCard12619(
+            vm: twoGroupVM,
+            groupCode: "grp14822r9",
+            day: "2026-12-09",
+            currentPlayerNickname: "Maya",
+            reportController: controller
+        )
+        let renderedTwoGroup = Self.renderPhoneFittingView(
+            twoGroupCard
+                .padding(16)
+                .background(DS.surface)
+                .environment(\.horizontalSizeClass, .compact)
+                .environment(\.colorScheme, .light)
+                .environment(\.dynamicTypeSize, .large),
+            width: 390,
+            fallbackHeight: 260,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        let twoGroupFlat = renderedTwoGroup.strings.joined(separator: " ")
+        XCTAssertTrue(twoGroupFlat.contains("Pure Luck"), twoGroupFlat)
+        XCTAssertTrue(twoGroupFlat.contains("140 points"), twoGroupFlat)
+        XCTAssertEqual(
+            renderedTwoGroup.strings.filter { $0 == "Report name" }.count,
+            1,
+            "Human row named Pure Luck gets Report; Maya's own row keeps 666: A: \(renderedTwoGroup.strings)"
+        )
+        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedTwoGroup.image).isEmpty)
+
+        let pubBoardCard = DailyGamePublicBoardCard12619(
+            vm: pubVM,
+            currentPlayerEntryId: 201,
+            onPageChange: { _ in },
+            onRetry: {},
+            reportController: controller
+        )
+        let renderedPub = Self.renderPhoneFittingView(
+            pubBoardCard
+                .padding(16)
+                .background(DS.surface)
+                .environment(\.horizontalSizeClass, .compact)
+                .environment(\.colorScheme, .light)
+                .environment(\.dynamicTypeSize, .large),
+            width: 390,
+            fallbackHeight: 340,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        let pubFlat = renderedPub.strings.joined(separator: " ")
+        XCTAssertTrue(pubFlat.contains("Random"), pubFlat)
+        XCTAssertTrue(pubFlat.contains("95 points"), pubFlat)
+        XCTAssertEqual(
+            renderedPub.strings.filter { $0 == "Report name" }.count,
+            1,
+            "Public board shows Report once (for human row named Pure Luck, never house or own): \(renderedPub.strings)"
+        )
+        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedPub.image).isEmpty)
+
+        let pubBoardHouseOnlyCard = DailyGamePublicBoardCard12619(
+            vm: pubHouseOnlyVM,
+            currentPlayerEntryId: 201,
+            onPageChange: { _ in },
+            onRetry: {},
+            reportController: controller
+        )
+        let renderedPubHouseOnly = Self.renderPhoneFittingView(
+            pubBoardHouseOnlyCard
+                .padding(16)
+                .background(DS.surface)
+                .environment(\.horizontalSizeClass, .compact)
+                .environment(\.colorScheme, .light)
+                .environment(\.dynamicTypeSize, .large),
+            width: 390,
+            fallbackHeight: 300,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        let pubHouseOnlyFlat = renderedPubHouseOnly.strings.joined(separator: " ")
+        XCTAssertTrue(pubHouseOnlyFlat.contains("Random"), pubHouseOnlyFlat)
+        XCTAssertEqual(
+            renderedPubHouseOnly.strings.filter { $0 == "Report name" }.count,
+            0,
+            "Own row + house Pure Luck row must show 0 Report buttons: \(renderedPubHouseOnly.strings)"
+        )
+        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedPubHouseOnly.image).isEmpty)
+
+        // 1-player group with another player's row carrying house name -> row + Report visible.
+        let soloOtherCard = DailyGameGroupBoardCard12619(
+            vm: soloOtherVM,
+            groupCode: "solo14822a",
+            day: "2026-12-09",
+            currentPlayerNickname: "Maya",
+            reportController: controller,
+            onChallengeFriend: {}
+        )
+        .padding(16)
+        .background(DS.surface)
+        .environment(\.horizontalSizeClass, .compact)
+        .environment(\.colorScheme, .light)
+        .environment(\.dynamicTypeSize, .large)
+
+        let renderedSoloOther = Self.renderPhoneFittingView(
+            soloOtherCard,
+            width: 390,
+            fallbackHeight: 340,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        let soloOtherFlat = renderedSoloOther.strings.joined(separator: " ")
+        XCTAssertTrue(soloOtherFlat.contains("Pure Luck"), soloOtherFlat)
+        XCTAssertTrue(soloOtherFlat.contains("130 points"), soloOtherFlat)
+        XCTAssertEqual(
+            renderedSoloOther.strings.filter { $0 == "Report name" }.count,
+            1,
+            "1-player group row of another human named Pure Luck must show Report: \(renderedSoloOther.strings)"
+        )
+        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedSoloOther.image).isEmpty)
+
+        // 1-player group with viewer's own row -> row visible, NO Report button (666: A).
+        let soloSelfCard = DailyGameGroupBoardCard12619(
+            vm: soloSelfVM,
+            groupCode: "solo14822b",
+            day: "2026-12-09",
+            currentPlayerNickname: "Maya",
+            reportController: controller,
+            onChallengeFriend: {}
+        )
+        .padding(16)
+        .background(DS.surface)
+        .environment(\.horizontalSizeClass, .compact)
+        .environment(\.colorScheme, .light)
+        .environment(\.dynamicTypeSize, .large)
+
+        let renderedSoloSelf = Self.renderPhoneFittingView(
+            soloSelfCard,
+            width: 390,
+            fallbackHeight: 340,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        let soloSelfFlat = renderedSoloSelf.strings.joined(separator: " ")
+        XCTAssertTrue(soloSelfFlat.contains("Maya (You)"), soloSelfFlat)
+        XCTAssertTrue(soloSelfFlat.contains("150 points"), soloSelfFlat)
+        XCTAssertEqual(
+            renderedSoloSelf.strings.filter { $0 == "Report name" }.count,
+            0,
+            "1-player own row must never show Report: \(renderedSoloSelf.strings)"
+        )
+        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedSoloSelf.image).isEmpty)
+
+        let combinedView = VStack(alignment: .leading, spacing: 14) {
+            twoGroupCard
+            pubBoardCard
+        }
+        .padding(16)
+        .background(DS.surface)
+        .environment(\.horizontalSizeClass, .compact)
+        .environment(\.colorScheme, .light)
+        .environment(\.dynamicTypeSize, .large)
+
+        let renderedCombined = Self.renderPhoneFittingView(
+            combinedView,
+            width: 390,
+            fallbackHeight: 540,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedCombined.image).isEmpty)
+
+        if let outDir = ProcessInfo.processInfo.environment["EXPORT_14822_ROW09_DIR"] {
+            try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+            let url = URL(fileURLWithPath: outDir).appendingPathComponent("14822-row09-boards-390.png")
+            try XCTUnwrap(renderedCombined.image.pngData()).write(to: url)
+        }
+    }
+
     private static func renderPhoneFittingView<V: View>(
         _ view: V,
         width: CGFloat,
@@ -292,7 +549,14 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
             _ = ctx
         }
-        let strings = DailyGameAXTreeCall227.strings(in: host)
+        var strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+        if strings.isEmpty, let cg = image.cgImage {
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .accurate
+            req.usesLanguageCorrection = false
+            try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
+            strings = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        }
         return (image, strings)
     }
     #endif
