@@ -320,3 +320,35 @@ def test_resolved_recently_closed_events_after_settled_last_do_not_trigger_starv
     assert verdict["status"] == "fresh"
     assert verdict["unreached_open_future"] == 0
     assert alerts == []
+
+
+def test_record_scan_coverage_stats_carries_three_summary_keys_15432():
+    """Guard for #15432: poll_kalshi returned stats carry the three open-future keys."""
+    import app.tasks as tasks_pkg
+    import inspect
+
+    ev_open = _mk_event("KXGUARD-OPEN", [24.0])
+    ev_done = _mk_event("KXGUARD-DONE", [-72.0], status="settled")
+    stats = {
+        "events_processed": 1,
+        "existing_events_processed": 1,
+        "total_api_events": 2,
+    }
+    kt._record_scan_coverage_stats(
+        stats,
+        existing_events=[ev_done, ev_open],
+        processed_tickers={"KXGUARD-DONE"},
+        last_polled={
+            "KXGUARD-DONE": ANCHOR_NOW - timedelta(days=2),
+            "KXGUARD-OPEN": ANCHOR_NOW - timedelta(hours=36),
+        },
+        resolved_tickers={"KXGUARD-DONE"},
+        now=ANCHOR_NOW,
+    )
+    assert stats["unreached_open_future"] == 1
+    assert stats["unreached_open_future_oldest_age_h"] == 36.0
+    assert stats["estimated_full_pass_hours"] == 4.0
+    assert stats["existing_events_processed"] == 1
+    assert stats["total_api_events"] == 2
+    src = inspect.getsource(tasks_pkg.poll_kalshi_markets)
+    assert '_tracked_run("poll_kalshi"' in src
