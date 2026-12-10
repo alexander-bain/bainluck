@@ -30,8 +30,8 @@ export const MAX_NAME_LENGTH = 12;
 
 /** What a person with no record yet is assumed to miss by, card to card. */
 const STARTING_MISSES = [4, 7, 9, 11, 13, 16, 19, 23, 28, 34];
-/** How many cards of a player's own it takes to outweigh the starting guess. */
-const STARTING_WEIGHT = 3;
+/** How many cards of a player's own it takes to outweigh the starting guess (Call 275). */
+export const STARTING_WEIGHT = 18;
 
 export interface Seat {
   name: string;
