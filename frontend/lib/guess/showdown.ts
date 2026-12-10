@@ -336,16 +336,26 @@ export function placeChancesByCards(
   const baseTotals = seats.map((s) => totalMiss(s.misses));
   const plays = remaining === 0 ? 1 : rounds;
 
+  const n = seats.length;
+  const simCards = new Array<number>(n);
+  const simTotals = new Array<number>(n);
+  const cardMisses = new Array<number>(n);
+  const firstGroup: number[] = [];
+  const secondGroup: number[] = [];
+  const seatOwn = seats.map((s) => s.misses);
+  const seatIsLuck = seats.map((s) => s.isLuck);
+
   for (let round = 0; round < plays; round += 1) {
-    const simCards = [...baseCards];
-    const simTotals = [...baseTotals];
+    for (let s = 0; s < n; s += 1) {
+      simCards[s] = baseCards[s];
+      simTotals[s] = baseTotals[s];
+    }
     for (let card = 0; card < remaining; card += 1) {
       const answer = answers.length > 0 ? pick(answers) : PURE_LUCK_GUESS;
-      const cardMisses = new Array<number>(seats.length);
       let bestCardMiss = Infinity;
-      for (let seat = 0; seat < seats.length; seat += 1) {
-        const own = seats[seat].misses;
-        const miss = seats[seat].isLuck
+      for (let seat = 0; seat < n; seat += 1) {
+        const own = seatOwn[seat];
+        const miss = seatIsLuck[seat]
           ? Math.abs(drawPureLuckGuess(rng) - answer)
           : own.length === 0 || rng() < STARTING_WEIGHT / (STARTING_WEIGHT + own.length)
             ? pick(STARTING_MISSES)
@@ -354,28 +364,51 @@ export function placeChancesByCards(
         simTotals[seat] += miss;
         if (miss < bestCardMiss) bestCardMiss = miss;
       }
-      for (let seat = 0; seat < seats.length; seat += 1) {
+      for (let seat = 0; seat < n; seat += 1) {
         if (Math.abs(cardMisses[seat] - bestCardMiss) < 1e-9) simCards[seat] += 1;
       }
     }
 
-    const maxCards = Math.max(...simCards);
-    const topCardSeats = seats.map((_, i) => i).filter((i) => simCards[i] === maxCards);
-    const bestTopMiss = Math.min(...topCardSeats.map((i) => simTotals[i]));
-    const firstGroup = topCardSeats.filter((i) => Math.abs(simTotals[i] - bestTopMiss) < 1e-9);
-    for (const s of firstGroup) first[s] += 1 / firstGroup.length;
+    let maxCards = -Infinity;
+    for (let i = 0; i < n; i += 1) {
+      if (simCards[i] > maxCards) maxCards = simCards[i];
+    }
+    let bestTopMiss = Infinity;
+    for (let i = 0; i < n; i += 1) {
+      if (simCards[i] === maxCards && simTotals[i] < bestTopMiss) bestTopMiss = simTotals[i];
+    }
+    firstGroup.length = 0;
+    for (let i = 0; i < n; i += 1) {
+      if (simCards[i] === maxCards && Math.abs(simTotals[i] - bestTopMiss) < 1e-9) {
+        firstGroup.push(i);
+      }
+    }
+    const firstAdd = 1 / firstGroup.length;
+    for (let k = 0; k < firstGroup.length; k += 1) first[firstGroup[k]] += firstAdd;
 
-    if (seats.length >= 2) {
+    if (n >= 2) {
       if (firstGroup.length >= 2) {
-        for (const s of firstGroup) second[s] += 1 / firstGroup.length;
+        for (let k = 0; k < firstGroup.length; k += 1) second[firstGroup[k]] += firstAdd;
       } else {
-        const firstSet = new Set(firstGroup);
-        const rest = seats.map((_, i) => i).filter((i) => !firstSet.has(i));
-        const maxRestCards = Math.max(...rest.map((i) => simCards[i]));
-        const bestRestCards = rest.filter((i) => simCards[i] === maxRestCards);
-        const minRestMiss = Math.min(...bestRestCards.map((i) => simTotals[i]));
-        const secondGroup = bestRestCards.filter((i) => Math.abs(simTotals[i] - minRestMiss) < 1e-9);
-        for (const s of secondGroup) second[s] += 1 / secondGroup.length;
+        const winner = firstGroup[0];
+        let maxRestCards = -Infinity;
+        for (let i = 0; i < n; i += 1) {
+          if (i !== winner && simCards[i] > maxRestCards) maxRestCards = simCards[i];
+        }
+        let minRestMiss = Infinity;
+        for (let i = 0; i < n; i += 1) {
+          if (i !== winner && simCards[i] === maxRestCards && simTotals[i] < minRestMiss) {
+            minRestMiss = simTotals[i];
+          }
+        }
+        secondGroup.length = 0;
+        for (let i = 0; i < n; i += 1) {
+          if (i !== winner && simCards[i] === maxRestCards && Math.abs(simTotals[i] - minRestMiss) < 1e-9) {
+            secondGroup.push(i);
+          }
+        }
+        const secondAdd = 1 / secondGroup.length;
+        for (let k = 0; k < secondGroup.length; k += 1) second[secondGroup[k]] += secondAdd;
       }
     }
   }

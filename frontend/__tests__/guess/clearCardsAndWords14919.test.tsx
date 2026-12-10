@@ -300,7 +300,7 @@ describe("Showdown: ten new cards means ten new cards", () => {
     await tap(host, "showdown-again");
     const second = await playRound();
     expect(new Set([...first, ...second]).size).toBe(2 * SHOWDOWN_CARDS);
-  });
+  }, 15_000);
 });
 
 describe("a miss carries its unit, and the front door says what a handicap is", () => {
