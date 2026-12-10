@@ -390,7 +390,7 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
     dek: null, family: null };
   if (state !== "published") {
     const notes = { unpublished: "This collection isn't available yet.", withdrawn: "This collection is no longer available.",
-      empty: isRoundup ? "There are no markets in this collection right now." : "There are no games or markets in this collection right now.", unavailable: "This collection isn't available right now." };
+      empty: isRoundup ? "There are no markets in this collection right now." : "There are no games or markets in this collection right now.", unavailable: "Nothing on this list right now." };
     return { ...base, note: notes[state] };
   }
   if (!base.revision || (!base.edition && !isRoundup) || !title || !Array.isArray(row.sections)) throw new Error("This collection isn't available right now.");
