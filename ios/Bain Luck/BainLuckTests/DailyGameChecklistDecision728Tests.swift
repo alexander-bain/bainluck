@@ -546,9 +546,9 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         let openFlat = "\(openLabels.joined(separator: " ")) \(openOcr)"
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.backTomorrowChecklistHeading))
         XCTAssertTrue(openFlat.contains("0 of 3"))
-        XCTAssertEqual(DailyGameCopy12619.checklistSignInLine, "Unlocks the Rodeo and Showdown.")
+        XCTAssertEqual(DailyGameCopy12619.checklistSignInLine, "Keeps your scores day to day.")
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistSignInLine))
-        XCTAssertFalse(openFlat.contains("keeps your scores day to day"))
+        XCTAssertFalse(openFlat.contains("Unlocks the Rodeo and Showdown."))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistNotificationsTitle))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistChallengeTitle))
         XCTAssertTrue(openFlat.contains(DailyGameCopy12619.checklistNotificationsCTA))
