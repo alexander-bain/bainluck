@@ -628,13 +628,14 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // Both price columns get it: the current pair and the OPENING pair are each two
   // sides of one question, exactly as `EventCard` treats its `opened` pair.
   const renderedById = useMemo(() => {
-    const current = renderedOutcomeRowPercents(normalizedOutcomes.map((o) => o.probability));
+    const outs = market?.outcomes ?? [];
+    const current = renderedOutcomeRowPercents(outs.map((o) => o.probability));
     // #8313: a side-swapped opening is withheld from the pair, not paired with its sibling.
-    const opening = renderedOutcomeRowPercents(normalizedOutcomes.map((o) => readableOpeningProbability(o)));
+    const opening = renderedOutcomeRowPercents(outs.map((o) => readableOpeningProbability(o)));
     return new Map(
-      normalizedOutcomes.map((o, i) => [o.id, { current: o.rendered_percent ?? current[i] ?? null, opening: opening[i] ?? null }]),
+      outs.map((o, i) => [o.id, { current: o.rendered_percent ?? current[i] ?? null, opening: opening[i] ?? null }]),
     );
-  }, [normalizedOutcomes]);
+  }, [market?.outcomes]);
 
   // #8892 — on a live game container the server names the match-winner leg,
   // and that leg leads: the hero, its movement and the row badge follow it.
@@ -1167,7 +1168,7 @@ export default function FuturesDetailPage({ params }: FuturesDetailPageProps) {
   // `mutually_exclusive: false`, so without this the hero kept its O/U leg.
   const heroOutcome =
     leadOutcome ??
-    pickHeroOutcome(normalizedOutcomes, leader, isResolved, market.mutually_exclusive);
+    pickHeroOutcome(market.outcomes, leader, isResolved, market.mutually_exclusive);
   // #6301 — the GRADE, asked for BY NAME through the one helper that owns the test.
   // `gradedWinner` returns the featured row only when `is_winner === true`, and null
   // on every settled field that never graded one. `layout.tsx` adopted it under #6079
