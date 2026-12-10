@@ -409,10 +409,10 @@ nonisolated enum ShowdownRules14919 {
                 }
             }
             guard !bestIndices.isEmpty else { break }
-            let allShareSameChance = bestIndices.allSatisfy { abs(chances[$0] - chances[bestIndices[0]]) <= 1e-9 }
-            if bestIndices.count > 1, allShareSameChance {
-                guard bestIndices.count <= abs(difference) else { break }
-                for index in bestIndices {
+            let sameChance = bestIndices.filter { abs(chances[$0] - chances[bestIndices[0]]) <= 1e-9 }
+            if sameChance.count > 1 {
+                guard sameChance.count <= abs(difference) else { break }
+                for index in sameChance {
                     shown[index] += step
                     difference -= step
                 }
