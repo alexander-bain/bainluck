@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from scripts.draw_cu_eval_sets import (
     DEV_PATH,
     DRAW_SEED,
@@ -12,7 +14,7 @@ from scripts.draw_cu_eval_sets import (
     SEALED_PATH,
     _resolve_db_url,
     enrich_frozen_payload,
-    sha256_bytes,
+    read_frozen_set_files,
     verify_committed_sets,
 )
 
@@ -89,8 +91,6 @@ def test_frozen_entries_have_required_inputs_and_no_reader_or_profile_leakage():
 
 
 def test_draw_requires_explicit_database_url_and_enrich_sorts_by_rank(monkeypatch):
-    import pytest
-
     monkeypatch.delenv("DATABASE_URL", raising=False)
     with pytest.raises(RuntimeError, match="Alex's explicit yes"):
         _resolve_db_url()
@@ -132,10 +132,10 @@ def test_draw_requires_explicit_database_url_and_enrich_sorts_by_rank(monkeypatc
     assert m["away_team_league"] == "soccer_england_efl_champ"
 
 
-def test_negative_control_hash_mismatch_is_caught(tmp_path):
-    raw = SEALED_PATH.read_bytes()
-    tampered = tmp_path / "tampered.json"
-    tampered.write_bytes(raw + b" ")
-    manifest = _load(MANIFEST_PATH)
-    expected = manifest["files"]["cu_sealed_300_v1.json"]["sha256"]
-    assert sha256_bytes(tampered.read_bytes()) != expected
+@pytest.mark.parametrize("name", [SEALED_PATH.name, DEV_PATH.name])
+def test_negative_control_hash_mismatch_is_caught(name):
+    files = read_frozen_set_files()
+    files[name] += b" "
+
+    [message] = verify_committed_sets(files)
+    assert f"Hash mismatch for {name}" in message
