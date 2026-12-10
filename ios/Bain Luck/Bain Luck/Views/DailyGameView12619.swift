@@ -333,7 +333,7 @@ struct DailyGameView12619: View {
                 showInPlayGraphsCall218 = false
             case .finished:
                 showInPlayGraphsCall218 = false
-                if !vm.isPracticeReplay, let pack = vm.pack, isSignedIn {
+                if !vm.isPracticeReplay, vm.restoredAccountGame == nil, let pack = vm.pack, isSignedIn {
                     let uid = resolvedAccountUserId
                     accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
                     let payload = buildFinishedSyncPayload(pack: pack, source: oldPhase == .loading ? "device" : "live")
@@ -362,7 +362,7 @@ struct DailyGameView12619: View {
         .onChange(of: isSignedIn) { _, signedIn in
             guard signedIn else { return }
             vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
-            guard vm.phase == .finished, !vm.isPracticeReplay, let pack = vm.pack else { return }
+            guard vm.phase == .finished, !vm.isPracticeReplay, vm.restoredAccountGame == nil, let pack = vm.pack else { return }
             let uid = resolvedAccountUserId
             accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
             let payload = buildFinishedSyncPayload(pack: pack, source: "device")
@@ -1693,7 +1693,7 @@ struct DailyGameView12619: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("dailyGame15290.result.notSavedRetry")
                 } else if postResultBoardContextLine == nil,
-                          !(isSignedIn && accountSyncController.state == .saved) {
+                          !(isSignedIn && (accountSyncController.state == .saved || vm.restoredAccountGame != nil)) {
                     Text(DailyGameCopy12619.keptOnPhoneNote)
                         .font(.caption)
                         .foregroundStyle(DS.textSecondaryReadable)
@@ -2059,6 +2059,10 @@ struct DailyGameView12619: View {
         if let groupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) {
             return groupCode
         }
+        if let group = vm.restoredAccountGame?.metaJson?.groupCode,
+           DailyGameGroupBoardLogic12619.isValidGroupCode(group) {
+            return group
+        }
         return keptGroupCodeState ?? groupStore.keptGroupCode
     }
 
@@ -2100,6 +2104,9 @@ struct DailyGameView12619: View {
     }
 
     private var currentPlayerPublicBoardEntryId: Int? {
+        if let restored = vm.restoredAccountGame {
+            return restored.boardEntryId
+        }
         if let stored = currentPlayerGroupEntryId() {
             return stored
         }
@@ -2227,6 +2234,7 @@ struct DailyGameView12619: View {
 
     private func boardAddScoreTitle(for groupCode: String) -> String? {
         guard let dayPT = currentBoardDayPT,
+              vm.restoredAccountGame?.metaJson?.groupCode != groupCode,
               !groupStore.hasSubmitted(groupCode: groupCode, dayPT: dayPT) else {
             return nil
         }
@@ -2942,6 +2950,7 @@ struct DailyGameView12619: View {
 
     @MainActor
     func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
+        guard vm.restoredAccountGame == nil else { return }
         guard !vm.isPracticeReplay, !isPostingFinishedScore else { return }
         isPostingFinishedScore = true
         defer { isPostingFinishedScore = false }
@@ -3564,10 +3573,8 @@ struct DailyGameTabHost12619: View {
                 Task { await reloadIfPacificDayChanged() }
             }
         }
-        .onChange(of: authManager.isAuthenticated) { _, signedIn in
-            if signedIn {
-                syncFinishedDailyAccountState15290(source: "device")
-            }
+        .onChange(of: authManager.user?.id) { _, _ in
+            Task { await reloadIfPacificDayChanged() }
         }
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }
@@ -3603,7 +3610,7 @@ struct DailyGameTabHost12619: View {
 
     @MainActor
     private func reloadIfPacificDayChanged() async {
-        await vm.reloadIfPacificDayChanged()
+        await vm.refreshForPlayDoor(accountUserID: authManager.user.map { String($0.id) })
         vm.flushPendingBackTomorrowIfNeeded(isSignedIn: authManager.isAuthenticated)
         syncFinishedDailyAccountState15290(source: "device")
         await syncBadgeState(playedToday: vm.isPlayedToday)
@@ -3613,6 +3620,7 @@ struct DailyGameTabHost12619: View {
     private func syncFinishedDailyAccountState15290(source: String) {
         guard authManager.isAuthenticated,
               vm.phase == .finished,
+              vm.restoredAccountGame == nil,
               !vm.isPracticeReplay,
               let pack = vm.pack,
               let userId = authManager.user.map({ String($0.id) }) else {
