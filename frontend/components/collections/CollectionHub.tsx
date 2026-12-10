@@ -540,23 +540,36 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
         <p data-section-note={section.cls} className="text-sm text-text-secondary">{section.note}</p>
       )}
       {(allowMachineryBlocks || isLeaderBars) && section.visualBlock ? (
-        visibleSectionMembers.length > 0 ? (
-          <PricedSectionShell
-            owner={`section-${section.key}`}
-            members={visibleSectionMembers}
-            report={reportPriceVisibility}
-          >
+        <div className="space-y-2">
+          {visibleSectionMembers.length > 0 ? (
+            <PricedSectionShell
+              owner={`section-${section.key}`}
+              members={visibleSectionMembers}
+              report={reportPriceVisibility}
+            >
+              <MachinerySectionRenderer
+                visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
+                members={visibleSectionMembers.map(priced)}
+              />
+            </PricedSectionShell>
+          ) : (
             <MachinerySectionRenderer
-              visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
-              members={visibleSectionMembers.map(priced)}
+              visualBlock={section.visualBlock}
+              members={[]}
             />
-          </PricedSectionShell>
-        ) : (
-          <MachinerySectionRenderer
-            visualBlock={section.visualBlock}
-            members={[]}
-          />
-        )
+          )}
+          {isLeaderBars &&
+            shown?.weekLeaders &&
+            shown.weekLeaders.evaluated_game_count !== null &&
+            shown.weekLeaders.evaluated_game_count < shown.weekLeaders.game_count && (
+              <p
+                data-testid="week-leaders-partial-note"
+                className="text-sm text-text-secondary"
+              >
+                From {shown.weekLeaders.evaluated_game_count} of {shown.weekLeaders.game_count} games
+              </p>
+            )}
+        </div>
       ) : section.layout === "party" && control(108620) && control(108621) ? (
         midterms && atlasEnabled ? (
           <MidtermsAtlasChamberControl senate={control(108620)} house={control(108621)} />

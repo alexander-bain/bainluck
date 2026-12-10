@@ -443,4 +443,75 @@ describe("#15398 Slice 1 — NFL week leader_bars container & Discover card", ()
     expect(combined.sections[0].visualBlock?.form_id).toBe("leader_bars");
     expect(combined.sections[0].visualBlock?.items).toHaveLength(3);
   });
+
+  it("draws a partial coverage line under leader_bars only when evaluated_game_count < game_count and the section is licensed", () => {
+    delete process.env.NEXT_PUBLIC_CONTAINER_MACHINERY_SLICE1;
+
+    const partialHub = parseCollection(
+      makeWeekPayload({
+        weekLeaders: {
+          status: "partial",
+          game_count: 14,
+          evaluated_game_count: 9,
+          unavailable_game_ids: [106],
+          omitted: [],
+        },
+      }),
+      "nfl-2025-week-14",
+    );
+    const partialHtml = renderToStaticMarkup(<CollectionHub slug="nfl-2025-week-14" initialHub={partialHub} />);
+    expect(partialHtml).toContain('data-testid="week-leaders-partial-note"');
+    expect(partialHtml).toContain("From 9 of 14 games");
+    expect(partialHtml.indexOf('data-machinery-form="leader_bars"')).toBeLessThan(
+      partialHtml.indexOf('data-testid="week-leaders-partial-note"'),
+    );
+
+    const completeHub = parseCollection(
+      makeWeekPayload({
+        weekLeaders: {
+          status: "ready",
+          game_count: 14,
+          evaluated_game_count: 14,
+          unavailable_game_ids: [],
+          omitted: [],
+        },
+      }),
+      "nfl-2025-week-14",
+    );
+    const completeHtml = renderToStaticMarkup(<CollectionHub slug="nfl-2025-week-14" initialHub={completeHub} />);
+    expect(completeHtml).not.toContain('data-testid="week-leaders-partial-note"');
+    expect(completeHtml).not.toContain("From 14 of 14 games");
+
+    const nullCountHub = parseCollection(
+      makeWeekPayload({
+        weekLeaders: {
+          status: "partial",
+          game_count: 14,
+          evaluated_game_count: null,
+          unavailable_game_ids: [106],
+          omitted: [],
+        },
+      }),
+      "nfl-2025-week-14",
+    );
+    const nullCountHtml = renderToStaticMarkup(<CollectionHub slug="nfl-2025-week-14" initialHub={nullCountHub} />);
+    expect(nullCountHtml).not.toContain('data-testid="week-leaders-partial-note"');
+
+    const unlicensedHub = parseCollection(
+      makeWeekPayload({
+        includeLeaderSection: false,
+        weekLeaders: {
+          status: "partial",
+          game_count: 14,
+          evaluated_game_count: 9,
+          unavailable_game_ids: [106],
+          omitted: [],
+        },
+      }),
+      "nfl-2025-week-14",
+    );
+    const unlicensedHtml = renderToStaticMarkup(<CollectionHub slug="nfl-2025-week-14" initialHub={unlicensedHub} />);
+    expect(unlicensedHtml).not.toContain('data-testid="week-leaders-partial-note"');
+    expect(unlicensedHtml).not.toContain("From 9 of 14 games");
+  });
 });
