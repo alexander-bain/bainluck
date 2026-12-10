@@ -236,17 +236,18 @@ class TestNoTwoStateGradeSurvivesInTheTask:
         )
 
     def test_every_grade_site_routes_through_the_shared_judgment(self):
-        """Five UPDATE statements graded independently; four decisions now defer.
+        """Five UPDATE statements graded independently; decisions now defer.
 
-        Two upsert sites take the column mapping (`graded_columns`). Two raw-SQL
-        decisions take the three-state judgment directly (`gradeable_winner`) —
-        one of them fans out into the pair of batch UPDATEs that write the yes
-        and no lists, which is why four decisions cover five statements. The
+        Three upsert/insert sites take the column mapping (`graded_columns`):
+        `_create_settled_market`, `_poll_kalshi_markets`, and (#15343)
+        `_sync_added_options_for_event`. Two raw-SQL decisions take the
+        three-state judgment directly (`gradeable_winner`) — one of them fans
+        out into the pair of batch UPDATEs that write the yes and no lists. The
         counts are pinned so a new site cannot be added without this test being
         read.
         """
         code = "\n".join(self._code_lines())
-        assert code.count("graded_columns(") == 2, code.count("graded_columns(")
+        assert code.count("graded_columns(") == 3, code.count("graded_columns(")
         assert code.count("gradeable_winner(") == 2, code.count("gradeable_winner(")
 
     def test_all_four_backfill_graders_defer_too(self):
