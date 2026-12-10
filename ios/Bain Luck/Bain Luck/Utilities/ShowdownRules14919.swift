@@ -212,6 +212,16 @@ nonisolated enum ShowdownRules14919 {
                 wins[seatIndex] += share
             }
         }
+        // Human seats with the same miss record share identical simulated win odds.
+        let peers = Dictionary(grouping: seats.indices.filter { !seats[$0].isLuck }) {
+            seats[$0].misses.sorted()
+        }
+        for group in peers.values where group.count > 1 {
+            let share = group.reduce(0.0) { $0 + wins[$1] } / Double(group.count)
+            for index in group {
+                wins[index] = share
+            }
+        }
         return wins.map { ($0 / Double(plays)) * 100.0 }
     }
 
@@ -298,6 +308,20 @@ nonisolated enum ShowdownRules14919 {
             }
         }
 
+        // Human seats with identical cards won and miss history share identical odds.
+        let peers = Dictionary(grouping: seats.indices.filter { !seats[$0].isLuck }) {
+            let misses = seats[$0].misses.sorted().map(String.init).joined(separator: ",")
+            return "\(baseCards[$0]):\(misses)"
+        }
+        for group in peers.values where group.count > 1 {
+            let firstShare = group.reduce(0.0) { $0 + first[$1] } / Double(group.count)
+            let secondShare = group.reduce(0.0) { $0 + second[$1] } / Double(group.count)
+            for index in group {
+                first[index] = firstShare
+                second[index] = secondShare
+            }
+        }
+
         return PlaceChances(
             first: first.map { ($0 / Double(plays)) * 100.0 },
             second: second.map { ($0 / Double(plays)) * 100.0 }
@@ -322,6 +346,36 @@ nonisolated enum ShowdownRules14919 {
             }
             return label
         }
+    }
+
+    /// Round all seats onto one 100-point board, preserving `1...99` bounds while cards remain.
+    static func displayedChances(_ chances: [Double], cardsRemain: Bool) -> [Int] {
+        guard !chances.isEmpty else { return [] }
+        let minimum = cardsRemain ? 1 : 0
+        let maximum = cardsRemain ? 99 : 100
+        var shown = chances.map { shownChance(percent: $0, cardsRemain: cardsRemain) }
+        var difference = 100 - shown.reduce(0, +)
+        while difference != 0 && shown.count > 1 {
+            let step = difference > 0 ? 1 : -1
+            var best: Int?
+            for index in 0..<shown.count {
+                let candidate = shown[index] + step
+                if candidate < minimum || candidate > maximum { continue }
+                if let currentBest = best {
+                    let score = Double(step) * (chances[index] - Double(shown[index]))
+                    let bestScore = Double(step) * (chances[currentBest] - Double(shown[currentBest]))
+                    if score > bestScore {
+                        best = index
+                    }
+                } else {
+                    best = index
+                }
+            }
+            guard let best else { break }
+            shown[best] += step
+            difference -= step
+        }
+        return shown
     }
 
     static func seatName(_ typed: String, seat: Int) -> String {

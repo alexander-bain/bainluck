@@ -9,10 +9,23 @@ nonisolated struct ShowdownSeenStore14973 {
 
     private let defaults: UserDefaults
     private let key: String
+    private let roundKey: String
 
     init(defaults: UserDefaults = .standard, key: String = ShowdownSeenStore14973.defaultKey) {
         self.defaults = defaults
         self.key = key
+        let owner = GroupingMachineryGate12288.activeUser.map { String($0.id) } ?? "guest"
+        self.roundKey = key + ".showdown." + owner
+    }
+
+    fileprivate var savedDeck: SavedShowdownDeck14973? {
+        get { defaults.data(forKey: roundKey + ".deck").flatMap { try? JSONDecoder().decode(SavedShowdownDeck14973.self, from: $0) } }
+        nonmutating set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: roundKey + ".deck") }
+    }
+
+    fileprivate var savedRound: SavedShowdownRound14973? {
+        get { defaults.data(forKey: roundKey + ".round").flatMap { try? JSONDecoder().decode(SavedShowdownRound14973.self, from: $0) } }
+        nonmutating set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: roundKey + ".round") }
     }
 
     func loadSeenIds() -> [String] {
@@ -33,6 +46,26 @@ nonisolated struct ShowdownSeenStore14973 {
         defaults.set(existing, forKey: key)
         return existing
     }
+}
+
+/// Saves the dealt deck once; slider and reveal updates only rewrite the small round record.
+private nonisolated struct SavedShowdownDeck14973: Codable {
+    let id: UUID
+    let bank: [RodeoCard14919]
+    let positions: [Int]
+    let readAt: String?
+}
+
+private nonisolated struct SavedShowdownRound14973: Codable {
+    let deckID: UUID
+    let names: [String]
+    let seats: [ShowdownSeat14919]
+    let luckGuesses: [Int]
+    let index: Int
+    let guesses: [Int]
+    let history: [[Double]]
+    let secondHistory: [[Double]]
+    let revealed: Bool
 }
 
 /// View model for native Oddly Fun Showdown (`#14973`, `#14919`).
@@ -71,6 +104,7 @@ final class ShowdownViewModel14973: ObservableObject {
     private let winChanceRounds: Int
     private let seenStore: ShowdownSeenStore14973
     private var isLoading = false
+    private var roundID: UUID?
 
     init(
         cardsFetcher: @escaping CardsFetcher = { try await APIClient.shared.fetchRodeoCards14919() },
@@ -102,7 +136,62 @@ final class ShowdownViewModel14973: ObservableObject {
             self.phase = .setup
         } else {
             self.phase = .loading
+            if initialBank == nil {
+                restoreRound()
+            }
         }
+    }
+
+    private func restoreRound() {
+        guard let state = seenStore.savedRound,
+              let deck = seenStore.savedDeck,
+              state.deckID == deck.id,
+              (1...ShowdownRules14919.maxPlayers).contains(state.names.count),
+              state.seats.count == state.names.count + 1,
+              state.guesses.count == state.names.count,
+              state.luckGuesses.count == ShowdownRules14919.cardsPerRound,
+              deck.positions.count == ShowdownRules14919.cardsPerRound,
+              deck.positions.indices.contains(state.index),
+              deck.positions.allSatisfy(deck.bank.indices.contains),
+              state.history.count == state.index + (state.revealed ? 2 : 1),
+              state.secondHistory.count == state.history.count,
+              state.history.allSatisfy({ $0.count == state.seats.count }),
+              state.secondHistory.allSatisfy({ $0.count == state.seats.count }) else {
+            return
+        }
+        roundID = deck.id
+        bank = deck.bank
+        readAt = deck.readAt
+        cards = deck.positions.map { deck.bank[$0] }
+        typedNames = state.names
+        seats = state.seats
+        luckGuesses = state.luckGuesses
+        currentIndex = state.index
+        guesses = state.guesses
+        history = state.history
+        secondHistory = state.secondHistory
+        phase = state.revealed ? .reveal : .guess
+    }
+
+    private func saveRound() {
+        guard let roundID, phase == .guess || phase == .reveal else { return }
+        seenStore.savedRound = SavedShowdownRound14973(
+            deckID: roundID,
+            names: typedNames,
+            seats: seats,
+            luckGuesses: luckGuesses,
+            index: currentIndex,
+            guesses: guesses,
+            history: history,
+            secondHistory: secondHistory,
+            revealed: phase == .reveal
+        )
+    }
+
+    private func clearRound() {
+        roundID = nil
+        seenStore.savedRound = nil
+        seenStore.savedDeck = nil
     }
 
     // MARK: - Derived State
@@ -229,37 +318,33 @@ final class ShowdownViewModel14973: ObservableObject {
 
     func displayedChance(forSeat seatIndex: Int) -> Int? {
         guard seatIndex >= 0 && seatIndex < latestChances.count else { return nil }
-        return ShowdownRules14919.shownChance(
-            percent: latestChances[seatIndex],
-            cardsRemain: cardsRemainForBoard
-        )
+        return ShowdownRules14919.displayedChances(latestChances, cardsRemain: cardsRemainForBoard)[seatIndex]
     }
 
     func displayedSecondChance(forSeat seatIndex: Int) -> Int? {
         guard seatIndex >= 0 && seatIndex < latestSecondChances.count else { return nil }
-        return ShowdownRules14919.shownChance(
-            percent: latestSecondChances[seatIndex],
-            cardsRemain: cardsRemainForBoard
-        )
+        return ShowdownRules14919.displayedChances(latestSecondChances, cardsRemain: cardsRemainForBoard)[seatIndex]
     }
 
     /// Returns rounded point delta (`>= 3` up or `<= -3` down), or `nil` when smaller than `minChanceChangeShown`.
     func chanceDelta(forSeat seatIndex: Int) -> Int? {
-        Self.delta(latest: latestChances, previous: previousChances, seatIndex: seatIndex)
+        Self.delta(latest: latestChances, previous: previousChances, cardsRemain: cardsRemainForBoard, seatIndex: seatIndex)
     }
 
     func secondChanceDelta(forSeat seatIndex: Int) -> Int? {
-        Self.delta(latest: latestSecondChances, previous: previousSecondChances, seatIndex: seatIndex)
+        Self.delta(latest: latestSecondChances, previous: previousSecondChances, cardsRemain: cardsRemainForBoard, seatIndex: seatIndex)
     }
 
-    private static func delta(latest: [Double], previous: [Double]?, seatIndex: Int) -> Int? {
+    private static func delta(latest: [Double], previous: [Double]?, cardsRemain: Bool, seatIndex: Int) -> Int? {
         guard let before = previous,
               seatIndex >= 0,
               seatIndex < latest.count,
               seatIndex < before.count else {
             return nil
         }
-        let value = Int(RodeoRules14919.jsRound(latest[seatIndex] - before[seatIndex]))
+        let current = ShowdownRules14919.displayedChances(latest, cardsRemain: cardsRemain)[seatIndex]
+        let prior = ShowdownRules14919.displayedChances(before, cardsRemain: true)[seatIndex]
+        let value = current - prior
         guard abs(value) >= Self.minChanceChangeShown else { return nil }
         return value
     }
@@ -357,11 +442,21 @@ final class ShowdownViewModel14973: ObservableObject {
         history = [initial.first]
         secondHistory = [initial.second]
         phase = .guess
+        let newRoundID = UUID()
+        roundID = newRoundID
+        seenStore.savedDeck = SavedShowdownDeck14973(
+            id: newRoundID,
+            bank: bank,
+            positions: dealtIndices,
+            readAt: readAt
+        )
+        saveRound()
     }
 
     func setGuess(_ value: Int, forSeat seatIndex: Int) {
         guard phase == .guess, seatIndex >= 0 && seatIndex < guesses.count else { return }
         guesses[seatIndex] = min(99, max(1, value))
+        saveRound()
     }
 
     func revealCurrentCard() {
@@ -390,6 +485,7 @@ final class ShowdownViewModel14973: ObservableObject {
         history.append(nextChances.first)
         secondHistory.append(nextChances.second)
         phase = .reveal
+        saveRound()
     }
 
     func advanceAfterReveal() {
@@ -399,12 +495,15 @@ final class ShowdownViewModel14973: ObservableObject {
             seenIds = seenStore.appendSeenIds([cards[currentIndex].id])
             guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: humanPlayerCount)
             phase = .guess
+            saveRound()
         } else {
             phase = .final
+            clearRound()
         }
     }
 
     func returnToSetup() {
+        clearRound()
         phase = .setup
     }
 }

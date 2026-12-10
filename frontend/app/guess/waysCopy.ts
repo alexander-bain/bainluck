@@ -16,5 +16,5 @@ export const SHOWDOWN_WAY: GuessWayCopy = {
   door: "showdown",
   href: "/guess/showdown",
   title: "Play it with someone: Showdown",
-  line: "Ten sliders, one phone, no clock. The lowest average miss wins.",
+  line: "Ten cards, one phone: closest guess takes each, most cards wins.",
 };

@@ -436,7 +436,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     expect(panel!.textContent).not.toContain("Your handicap is your average miss: lower is better.");
     expect(panel!.textContent).toContain("Play it with someone: Showdown");
     expect(panel!.textContent).toContain(
-      "Ten sliders, one phone, no clock. The lowest average miss wins.",
+      "Ten cards, one phone: closest guess takes each, most cards wins.",
     );
     const rodeoDesc = panel!.querySelector('[data-testid="results-way-rodeo"]')?.children[1];
     const showdownDesc = panel!.querySelector('[data-testid="results-way-showdown"]')?.children[1];

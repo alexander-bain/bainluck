@@ -318,7 +318,7 @@ export function RoundupCard({
           positionIndex={positionIndex}
           sharePath={destination?.href ?? null}
           shareContentType="collection"
-          shareItemId={collectionRef?.slug || canonicalSetId}
+          shareItemId={publicContainerSlug(collectionRef?.slug || canonicalSetId)}
           isSingleComparison={Boolean(destination?.shortName)}
           onDismiss={onDismiss}
         />
