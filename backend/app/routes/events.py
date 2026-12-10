@@ -296,6 +296,7 @@ from app.utils.search_intent import (
     parse_intent,
     promote_answering_rows,
 )
+from app.utils.city_entity_ties import cincinnati_market_connections
 from app.utils.explicit_search import explicit_search
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
 from app.utils.search_cache import (
@@ -11870,6 +11871,7 @@ async def search_events(
     #
     # The read is guarded on `debug_timing` alone, and the write below adds
     # `degraded` — see each site for why the two conditions are not the same.
+    _cincinnati_query = q.strip().casefold() == "cincinnati"
     _explicit_search = explicit_search(q)
     _next_games = _explicit_search.next_games if _explicit_search else None
     _search_cache_key = search_response_cache_key(
@@ -11883,6 +11885,8 @@ async def search_events(
     )
     if _explicit_search:
         _search_cache_key += ":explicit-v1"
+    if _cincinnati_query:
+        _search_cache_key += ":city-ties-v1"
     # #3526: `_force_search_cache_rebuild` joins the READ condition and ONLY the
     # read. The warmer sets it so this call skips the cached body and rebuilds,
     # while the write below still fires — which is what lets the warmer refresh
@@ -12715,6 +12719,36 @@ async def search_events(
             return FuturesMarket.id.in_(select(union(*_selects).subquery().c.id))
         return FuturesMarket.id.in_(_selects[0])
 
+    _city_ranks: dict[int, int] = {}
+    _city_connections: dict[int, list[dict]] = {}
+    _city_arm = None
+    _city_order = []
+    if _cincinnati_query:
+        try:
+            async with db.begin_nested():
+                await _apply_search_statement_timeout(
+                    db, _deadline, bound_ms=min(500, _stage_timeout_ms(_deadline))
+                )
+                _city_ranks, _city_connections = await cincinnati_market_connections(
+                    db, _futures_open_now, per_identity=_SEARCH_FUTURES_WINDOW
+                )
+        except Exception:
+            logger.warning("Search could not read Cincinnati connections", exc_info=True)
+            degraded.append("cincinnati_ties")
+        finally:
+            await _apply_search_statement_timeout(db, _deadline)
+
+        if _city_ranks:
+            _city_arm = FuturesMarket.id.in_(tuple(_city_ranks))
+            _futures_where_or.append(_city_arm)
+            # Reserve room for one open result per reviewed identity in the window.
+            _city_leaders = [mid for mid, seat in _city_ranks.items() if seat == 1]
+            _city_order = [
+                case(
+                    (FuturesMarket.id.in_(_city_leaders), 0), (_city_arm, 1), else_=2
+                ).asc()
+            ]
+
     _futures_candidate_filter = _futures_candidates_in(_futures_where_or)
 
     # LAT-P111/#2261: the arms, split by the TIER they can reach. Used only to
@@ -12727,6 +12761,8 @@ async def search_events(
         + list(_futures_reader_override_arms)
         + list(_futures_topic_arms)
     )
+    if _city_arm is not None:
+        _futures_tier1_arms.append(_city_arm)
 
     # #993 Slice-Speed: rank by the NAME vector only. The old vector appended a
     # correlated string_agg(outcome names) computed for every candidate row
@@ -12935,6 +12971,7 @@ async def search_events(
                 *open_now,
             )
             .order_by(
+                *_city_order,
                 _futures_untraded_rank.asc(),
                 _futures_name_tier.asc(),
                 *_futures_season_order,
@@ -14588,6 +14625,10 @@ async def search_events(
         futures_markets_raw, expanded, _resolved_sport_category,
         _team_sport_categories, raw_query=q,
     )
+    if _city_ranks:
+        reranked_futures.sort(
+            key=lambda market: _city_ranks.get(market.id, _SEARCH_FUTURES_WINDOW + 1)
+        )
     seen_search_keys: set[str] = set()
     # #8378/#8410: question key -> (venue, person-series) kept, so a second venue's copy of a question
     # already on the page is dropped even when the two classified to different
@@ -15024,6 +15065,10 @@ async def search_events(
     _surviving_futures = [
         m for m in futures_markets if m.id not in _same_question_folded_ids
     ]
+    if _city_ranks:
+        _surviving_futures.sort(
+            key=lambda market: _city_ranks.get(market.id, _SEARCH_FUTURES_WINDOW + 1)
+        )
     # #14658: fold container_member single-date markets when their same-group
     # `field` ladder is listed in the same results (filter-then-slice).
     _ladder_page, _ladder_member_folded_ids = (
@@ -15438,6 +15483,9 @@ async def search_events(
             _card["related_game_listing"] = _related_game_listing(
                 _listing_game, _card["outcome_count"]
             )
+    for _mid, _connections in _city_connections.items():
+        if _mid in _formatted_by_id:
+            _formatted_by_id[_mid]["city_connections"] = _connections
     formatted_futures = [_formatted_by_id[m.id] for m in futures_markets]
 
     # #6447 RESIDUAL — THE RESULTS STOP NAMING A CLUB THAT DOES NOT EXIST.
