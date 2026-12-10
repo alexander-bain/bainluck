@@ -8,6 +8,7 @@ struct DailyGameBoardReportControl15010: View {
     let board: DailyGameBoardReportKind15010
     let groupCode: String?
     let entryId: Int
+    var displayName: String? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -64,7 +65,8 @@ struct DailyGameBoardReportControl15010: View {
                             day: day,
                             board: board,
                             groupCode: groupCode,
-                            entryId: entryId
+                            entryId: entryId,
+                            displayName: displayName
                         )
                     }
                 }

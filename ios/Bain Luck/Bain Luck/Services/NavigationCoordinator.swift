@@ -87,6 +87,7 @@ final class NavigationCoordinator: ObservableObject {
     )
     @Published var activeDailyGameGroupCode: String?
     @Published var linkedEarlierBoard: DailyGameGroupBoardLogic12619.EarlierBoard?
+    @Published var playDoorPath: [PlayDoorRoute14973] = []
     @Published var showBugReport = false
     @Published var liveGameTitle: String = "Bain Luck"
 
@@ -495,6 +496,7 @@ final class NavigationCoordinator: ObservableObject {
             )
             activeDailyGameGroupCode = linkedEarlierBoard == nil &&
                 DailyGameGroupBoardLogic12619.isValidGroupCode(rawGroup) ? rawGroup : nil
+            playDoorPath = rawGroup == nil && pathComponents.count == 1 ? [.daily] : []
             pendingRoute = nil
             selectedTab = .play
             return true

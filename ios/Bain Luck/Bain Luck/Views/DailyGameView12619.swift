@@ -41,6 +41,19 @@ struct DailyGameView12619: View {
     @State private var reminderSchedulingFailed: Bool
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
+    @State private var firstForecastAccountKey: String?
+
+    private var forecastAccountKey: String? {
+        guard isSignedIn, let user = accountUserId, let day = vm.edition?.day else { return nil }
+        return "\(user)|\(day)"
+    }
+
+    private var offersFirstForecast: Bool {
+        guard vm.isFirstForecastDayOnDevice else { return false }
+        if vm.backTomorrowChoice != nil { return true }
+        return !isSignedIn || (forecastAccountKey != nil && firstForecastAccountKey == forecastAccountKey)
+    }
+
     @State private var reminderPermissionNote: String?
     @State private var notificationsAuthorizedState = false
     @State private var morningReminderEnabledState = false
@@ -64,6 +77,7 @@ struct DailyGameView12619: View {
     @State private var crownOfferError: String?
     @State private var showPrePlayPublicBoard = false
     @State private var pastedEarlierBoard: DailyGameGroupBoardLogic12619.EarlierBoard?
+    @State private var gameOnScreen = false
     @State private var showPrePlayBoardSheet = false
     @State private var showInPlayGraphsCall218 = false
 
@@ -177,6 +191,7 @@ struct DailyGameView12619: View {
 
             case .betCheckGate:
                 dailyGameScrollPage {
+                    firstReturnReceipt
                     betCheckCard(choice: vm.betCheckChoice)
                 }
 
@@ -184,6 +199,7 @@ struct DailyGameView12619: View {
                 if let pack = vm.pack, let card = vm.currentCard {
                     dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
+                            if vm.currentIndex == 0 { firstReturnReceipt }
                             headerSection(pack: pack)
                             cardProgressMarksRow(pack: pack, currentPlayed: false)
                             if let scoreboard = vm.inPlayScoreboard {
@@ -239,6 +255,7 @@ struct DailyGameView12619: View {
                 if let pack = vm.pack {
                     dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
+                            firstReturnReceipt
                             headerSection(pack: pack)
                             finishedSection(pack: pack)
                         }
@@ -269,16 +286,23 @@ struct DailyGameView12619: View {
             prePlayPublicBoardSheet
         }
         .onAppear {
+            gameOnScreen = true
+            vm.setGameVisible(scenePhase == .active)
             AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
             if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : nil {
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
             }
         }
+        .onDisappear {
+            gameOnScreen = false
+            vm.setGameVisible(false)
+        }
         .task {
             await refreshNotificationAuthorizationState()
         }
         .onChange(of: scenePhase) { _, phase in
+            vm.setGameVisible(gameOnScreen && phase == .active)
             if phase == .active {
                 Task { await refreshNotificationAuthorizationState() }
             }
@@ -287,6 +311,12 @@ struct DailyGameView12619: View {
             if signedIn {
                 showChecklistSignInChoices = false
             }
+        }
+        .task(id: forecastAccountKey) {
+            firstForecastAccountKey = nil
+            guard vm.isFirstForecastDayOnDevice, let key = forecastAccountKey, let day = vm.edition?.day else { return }
+            let eligible = try? await APIClient.shared.canOfferFirstSessionForecast(day: day)
+            if !Task.isCancelled, eligible == true { firstForecastAccountKey = key }
         }
         .onChange(of: groupCode) { _, newCode in
             if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(newCode) ? newCode : nil {
@@ -1703,13 +1733,15 @@ struct DailyGameView12619: View {
                 Text("The challenge couldn’t be sent. Try sending it again.")
                     .font(.footnote)
             }
-            backTomorrowCard
+            if offersFirstForecast {
+                backTomorrowCard
 
-            if let forecastPercent = vm.returnForecastPercent {
-                returnForecastBanner(percent: forecastPercent)
+                if let forecastPercent = vm.returnForecastPercent {
+                    returnForecastBanner(percent: forecastPercent)
+                }
             }
 
-            if vm.backTomorrowChoice != .yes {
+            if !offersFirstForecast || vm.backTomorrowChoice != .yes {
                 postResultAskCard(pack: pack)
             }
 
@@ -1746,7 +1778,7 @@ struct DailyGameView12619: View {
                         triggerChecklistChallengeSend()
                     },
                     isChallengeBusy: isPreparingChallenge || groupBoardVM.isSubmitting,
-                    isChecklistOpen: vm.backTomorrowChoice == .yes
+                    isChecklistOpen: offersFirstForecast && vm.backTomorrowChoice == .yes
                 )
                 .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
                     await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
@@ -2737,6 +2769,14 @@ struct DailyGameView12619: View {
         vm.recordChallengeInviteSent()
     }
 
+    @ViewBuilder
+    private var firstReturnReceipt: some View {
+        if isSignedIn, !vm.isPracticeReplay, let user = accountUserId, let day = vm.edition?.day {
+            FirstReturnReceipt15395(day: day)
+                .id("\(user)|\(day)")
+        }
+    }
+
     private func returnForecastBanner(percent: Int) -> some View {
         Text(DailyGameCopy12619.returnForecastText(percent: percent))
             .font(.footnote.weight(.semibold).monospacedDigit())
@@ -3432,6 +3472,32 @@ struct DailyGameView12619: View {
     }
 }
 
+private struct FirstReturnReceipt15395: View {
+    @Environment(\.scenePhase) private var scenePhase
+    let day: String
+    @State private var line: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let line {
+                Text(line)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                    .accessibilityIdentifier("dailyGame.returnSettlement")
+                    .task(id: scenePhase) {
+                        guard scenePhase == .active else { return }
+                        // Consume the server's one-time receipt only after the grade renders in the foreground.
+                        try? await APIClient.shared.markFirstReturnGradeShown(day: day)
+                    }
+            }
+        }
+        .task {
+            let fetched = try? await APIClient.shared.firstReturnLine(day: day)
+            if !Task.isCancelled { line = fetched }
+        }
+    }
+}
+
 /// Host view for the `#12619` Play tab (`624: A` & `625: A`).
 /// Kept inside `DailyGameView12619.swift` (which emits `daily_game` screen tracking)
 /// and mounted only when `ReleaseSurfaces.dailyGameEnabled` is true.
@@ -3443,7 +3509,7 @@ struct DailyGameTabHost12619: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navCoordinator.playDoorPath) {
             if let groupCode = navCoordinator.activeDailyGameGroupCode, !groupCode.isEmpty {
                 dailyGameContent(groupCode: groupCode)
                     .navigationTitle("Play")
@@ -3479,6 +3545,13 @@ struct DailyGameTabHost12619: View {
                         ShowdownView14973()
                     }
                 )
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if navCoordinator.selectedTab == .play, let user = authManager.user, let day = vm.edition?.day {
+                        FirstReturnReceipt15395(day: day)
+                            .id("\(user.id)|\(day)")
+                            .padding(.horizontal)
+                    }
+                }
             }
         }
         .onAppear {
@@ -3486,8 +3559,10 @@ struct DailyGameTabHost12619: View {
         }
         .task {
             vm.refreshPlayedTodayFromTracker()
-            await PlayDoorExamplesStore14966.shared.prefetch()
             await reloadIfPacificDayChanged()
+        }
+        .task {
+            await PlayDoorExamplesStore14966.shared.prefetch()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {

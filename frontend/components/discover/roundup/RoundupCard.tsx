@@ -163,9 +163,9 @@ export function RoundupCard({
     );
   }
 
-  // #12288 Direction 223 / Decision 224: topic-free container machinery visual Discover card.
+  // #12288 Direction 223 / Decision 224 & #15398 leader_bars: topic-free container machinery visual Discover card.
   // Checked before legacy `buildRoundupCardModel` so empty legacy `footer` never drops the card.
-  if (isMachinerySlice1Enabled() && contract?.machinery_card) {
+  if ((isMachinerySlice1Enabled() || contract?.machinery_card?.form_id === "leader_bars") && contract?.machinery_card) {
     return (
       <div data-testid="roundup-card-slot">
         {renderProposalBadge()}
@@ -318,7 +318,7 @@ export function RoundupCard({
           positionIndex={positionIndex}
           sharePath={destination?.href ?? null}
           shareContentType="collection"
-          shareItemId={collectionRef?.slug || canonicalSetId}
+          shareItemId={publicContainerSlug(collectionRef?.slug || canonicalSetId)}
           isSingleComparison={Boolean(destination?.shortName)}
           onDismiss={onDismiss}
         />
