@@ -191,7 +191,7 @@ def test_selects_four_lowest_blended_leaders_and_orders_closest_first():
         _game_card(105, home="Thunder", away="Pistons", home_prob=0.63, away_prob=0.37, commence_time="2026-11-04T01:00:00+00:00"),
         _game_card(106, home="Bruins", away="Maple Leafs", sport="icehockey_nhl", home_prob=0.64, away_prob=0.36, commence_time="2026-11-04T00:00:00+00:00"),
         _game_card(107, home="Warriors", away="Kings", home_prob=0.65, away_prob=0.35, commence_time="2026-11-04T03:30:00+00:00"),
-        # 8) Lopsided game (> 65%) excluded from selection and '{n}' under Call 282:
+        # 8) Lopsided game (> 65%) excluded from selection, but still counts toward tonight's '{n}':
         _game_card(108, home="Nuggets", away="Jazz", home_prob=0.78, away_prob=0.22, commence_time="2026-11-04T02:00:00+00:00"),
         # Ineligible games that must be excluded from both selection and '{n}':
         # 1) Tomorrow's sports day (after 6 AM ET Nov 4)
@@ -226,7 +226,7 @@ def test_selects_four_lowest_blended_leaders_and_orders_closest_first():
     assert [r["probability"] for r in result.rows] == [0.51, 0.54, 0.58, 0.61]
     assert result.rows[3]["label"] == "Bucks at Celtics: Celtics"
     assert result.rows[1]["label"] == "Devils at Rangers: Devils"
-    assert result.footer == "The 4 closest of 7 games tonight"
+    assert result.footer == "The 4 closest of 8 games tonight"
 
 
 @pytest.mark.asyncio
