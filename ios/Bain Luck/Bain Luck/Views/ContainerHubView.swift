@@ -226,7 +226,7 @@ struct ContainerHubView: View {
                 if let note = presentation.note {
                     Text(note)
                         .font(.subheadline)
-                        .foregroundStyle(hubTextSecondary)
+                        .foregroundStyle(isEmptyHub(presentation) ? hubTextPrimary : hubTextSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if presentation.response.edition?.isTheme == true, presentation.isPartial {
@@ -344,11 +344,11 @@ struct ContainerHubView: View {
                         }
                     }
                 }
-                if presentation.displaySections.isEmpty && presentation.children.isEmpty && vm.pairedMetricSets.isEmpty {
+                if isEmptyHub(presentation) {
                     if presentation.note == nil {
                         Text(Self.unavailableMessage)
                             .font(.subheadline)
-                            .foregroundStyle(hubTextSecondary)
+                            .foregroundStyle(hubTextPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Button("Back to Discover") { dismiss() }
@@ -521,9 +521,15 @@ struct ContainerHubView: View {
         })
     }
 
+    private func isEmptyHub(_ presentation: ContainerHubPresentation) -> Bool {
+        presentation.displaySections.isEmpty
+            && presentation.children.isEmpty
+            && vm.pairedMetricSets.isEmpty
+    }
+
     private func status(_ message: String, retry: Bool) -> some View {
         VStack(spacing: 16) {
-            Text(message).font(.subheadline).foregroundStyle(hubTextSecondary)
+            Text(message).font(.subheadline).foregroundStyle(hubTextPrimary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             if retry {
