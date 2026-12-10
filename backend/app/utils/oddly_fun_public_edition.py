@@ -29,6 +29,7 @@ from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
+from app.utils.container_presentation import normalize_container_web_href
 from app.utils.draw_priced_winner import rendered_three_way_percents
 from app.utils.graded_card import duel_percents_by_side, rendered_card_percents, rendered_percent
 from app.utils.guess_daily_writer import is_disallowed_daily_subject
@@ -1000,6 +1001,7 @@ def _build_group_candidate(
     route = normalize_story_route(raw_href)
     if not _ADMITTED_COLLECTION_ROUTE_RE.match(route):
         return None, "missing_admitted_collection_route"
+    route = normalize_container_web_href(route, route.rsplit("/", 1)[-1])
     if not isinstance(revision, int) or isinstance(revision, bool) or revision <= 0:
         return None, "missing_collection_revision"
 

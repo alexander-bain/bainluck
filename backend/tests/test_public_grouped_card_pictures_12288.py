@@ -96,9 +96,13 @@ def test_nba_night_and_nfl_week_keep_crest_rows_without_banner_picture() -> None
 
 def test_2028_presidential_first_party_card_art_route_serves_jpeg_under_250kb() -> None:
     client = TestClient(app)
-    resp = client.get("/api/containers/machinery-2028-presidential/card-art.jpg")
-    assert resp.status_code == 200
-    assert resp.headers["content-type"] == "image/jpeg"
-    assert resp.content.startswith(b"\xff\xd8\xff")
-    assert len(resp.content) <= 250_000
-    assert "max-age=" in resp.headers.get("cache-control", "")
+    for path in (
+        "/api/containers/2028-presidential/card-art.jpg",
+        "/api/containers/machinery-2028-presidential/card-art.jpg",
+    ):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "image/jpeg"
+        assert resp.content.startswith(b"\xff\xd8\xff")
+        assert len(resp.content) <= 250_000
+        assert "max-age=" in resp.headers.get("cache-control", "")

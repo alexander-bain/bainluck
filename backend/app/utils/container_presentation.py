@@ -171,6 +171,17 @@ def normalize_container_web_href(href: str | None, slug: str) -> str:
     return container_public_href(slug)
 
 
+_CONTAINER_ASSET_MACHINERY_RE = re.compile(r"(/api/containers/)machinery-([^/?#]+)")
+
+
+def normalize_container_asset_url(url: str | None) -> str | None:
+    """Strip internal ``machinery-`` prefix from first-party container asset URLs (#15382)."""
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    return _CONTAINER_ASSET_MACHINERY_RE.sub(r"\1\2", raw)
+
+
 def container_destination(slug: str) -> dict:
     """A container hub. The web route is ``frontend/app/containers/[slug]``
     (#9886, #15382). Search's container card and a hub's nested children both read

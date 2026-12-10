@@ -215,7 +215,7 @@ def _normalize_team_destination_href(
         slug_part = cleaned.removeprefix("/team/").strip("/") or team_slug
         return canonical_team_page_href(slug_part, sport=sport, league=league)
     if cleaned:
-        return cleaned
+        return normalize_container_web_href(cleaned, team_slug)
     return canonical_team_page_href(team_slug, sport=sport, league=league)
 
 

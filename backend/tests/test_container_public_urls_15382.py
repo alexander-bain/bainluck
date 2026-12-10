@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import ast
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
+import pytest
+
+from app.routes.containers import _MAP_PNG_CACHE, get_container_card_art_jpg, get_container_map_png
 from app.utils.container_presentation import (
     container_destination,
     container_public_href,
     container_public_slug,
+    normalize_container_asset_url,
     normalize_container_web_href,
 )
+from app.utils.oddly_fun_public_edition import build_public_reminder_edition
 from app.utils.roundup_containers import ROUNDUP_PRODUCERS, _register_builtin_producers
+from app.utils.subject_sequence import _normalize_team_destination_href
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -118,3 +126,145 @@ def test_no_collections_url_builder_remains_in_backend_routes_or_utils():
                 if "/collections/" in value and not value.startswith("data/collections/"):
                     offenders.append(f"{rel}:{lineno}: {value!r}")
     assert not offenders, "Remaining /collections/ literals in backend code:\n" + "\n".join(offenders)
+
+
+def test_row_e_candidate_asset_urls_have_no_machinery_prefix_and_helper_normalizes():
+    assert (
+        normalize_container_asset_url(
+            "https://api.bainluck.com/api/containers/machinery-who-gets-engaged/card-art.jpg"
+        )
+        == "https://api.bainluck.com/api/containers/who-gets-engaged/card-art.jpg"
+    )
+    assert (
+        normalize_container_asset_url(
+            "https://api.bainluck.com/api/containers/machinery-white-christmas/map.png"
+        )
+        == "https://api.bainluck.com/api/containers/white-christmas/map.png"
+    )
+    assert (
+        normalize_container_asset_url("https://thumb.wikimedia.org/example.jpg")
+        == "https://thumb.wikimedia.org/example.jpg"
+    )
+    assert normalize_container_asset_url(None) is None
+
+    offenders: list[str] = []
+    for path in sorted((BACKEND_ROOT / "data/groupings/candidates").glob("*.json")):
+        data = json.loads(path.read_text())
+        rule = data.get("rule") or {}
+        url = str(rule.get("card_image_url") or "")
+        if "machinery-" in url:
+            offenders.append(f"{path.name}: {url!r}")
+    assert not offenders, f"Candidate asset URLs still contain machinery-: {offenders}"
+
+
+@pytest.mark.asyncio
+async def test_row_e_card_art_and_map_routes_serve_clean_and_legacy_slugs(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    for slug in (
+        "who-gets-engaged",
+        "2028-presidential",
+        "machinery-who-gets-engaged",
+        "machinery-2028-presidential",
+    ):
+        resp = await get_container_card_art_jpg(slug=slug)
+        assert resp.media_type == "image/jpeg"
+        assert resp.body.startswith(b"\xff\xd8\xff")
+
+    monkeypatch.setenv("CONTAINER_MACHINERY_SLICE1_ENABLED", "1")
+    _MAP_PNG_CACHE.clear()
+    with (
+        patch.dict(ROUNDUP_PRODUCERS, dict(ROUNDUP_PRODUCERS), clear=True),
+        patch(
+            "app.utils.roundup_containers._load_last_good_roundup_copy",
+            new=AsyncMock(return_value=None),
+        ),
+    ):
+        for slug in ("white-christmas", "machinery-white-christmas"):
+            resp = await get_container_map_png(slug=slug, db=AsyncMock())
+            assert resp.media_type == "image/png"
+            assert resp.body.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_row_f_stored_container_defs_and_configured_hrefs_use_containers():
+    offenders: list[str] = []
+    for path in sorted((BACKEND_ROOT / "data/containers").glob("*.json")):
+        data = json.loads(path.read_text())
+        href = str(data.get("destination_href") or "")
+        if "/collections/" in href:
+            offenders.append(f"{path.name}: {href!r}")
+    assert not offenders, f"Stored containers still use /collections/: {offenders}"
+
+    assert (
+        _normalize_team_destination_href("/collections/foo", team_slug="bar")
+        == "/containers/foo"
+    )
+    assert normalize_container_web_href("/collections/foo", "foo") == "/containers/foo"
+
+
+def test_row_g_public_reminder_edition_normalizes_and_admits_container_routes():
+    now_utc = datetime(2026, 10, 15, 16, 0, tzinfo=timezone.utc)
+    obs_iso = (now_utc - timedelta(minutes=10)).isoformat()
+
+    def _group_feed(href: str, slug_id: str) -> dict:
+        group = {
+            "type": "roundup",
+            "data": {
+                "id": f"roundup:{slug_id}",
+                "title": "the Oakwood League playoff list",
+                "status": "open",
+                "all_candidates_covered": True,
+                "collection_ref": {"href": href, "revision": 42},
+                "email_slots": {"template": "group_top", "goal": "to reach the Oakwood League playoffs"},
+                "roundup": {
+                    "rows": [
+                        {
+                            "label": "Northport Wolves",
+                            "percent": 88,
+                            "market_id": 710,
+                            "outcome_id": 7101,
+                            "unit": "playoff_berth",
+                            "season": "2026",
+                            "condition": "reach_playoffs",
+                            "observed_at": obs_iso,
+                        },
+                        {
+                            "label": "Harbor City Owls",
+                            "percent": 74,
+                            "market_id": 711,
+                            "outcome_id": 7111,
+                            "unit": "playoff_berth",
+                            "season": "2026",
+                            "condition": "reach_playoffs",
+                            "observed_at": obs_iso,
+                        },
+                    ]
+                },
+            },
+        }
+        fallback = {
+            "type": "futures",
+            "data": {
+                "id": 9001,
+                "name": "Will Maple City win the 2026 Oakwood Cup?",
+                "status": "open",
+                "outcomes": [
+                    {"id": 90011, "name": "Yes", "probability": 0.64, "observed_at": obs_iso},
+                    {"id": 90012, "name": "No", "probability": 0.36, "observed_at": obs_iso},
+                ],
+                "price_observed_at": obs_iso,
+            },
+        }
+        return {"items": [group, fallback], "as_of": obs_iso}
+
+    for href in (
+        "/containers/oakwood-playoffs",
+        "/collections/oakwood-playoffs",
+        "/containers/machinery-oakwood-playoffs",
+    ):
+        res = build_public_reminder_edition(
+            _group_feed(href, "oakwood-playoffs"),
+            now=now_utc,
+        )
+        assert res["slots"][0]["card_id"] == "roundup:oakwood-playoffs"
+        assert res["slots"][0]["route"] == "/containers/oakwood-playoffs"
