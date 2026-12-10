@@ -142,6 +142,14 @@ enum DailyGameCopy12619 {
         "+\(points) pts"
     }
 
+    // Draft D3: show how far off a non-exact numeric guess was beside the points earned.
+    static func revealScoreLine(points: Int, miss: Int?, isTap: Bool, isExact: Bool) -> String {
+        let earned = pointsEarnedBadge(points)
+        guard !isTap, let miss, !isExact, miss > 0 else { return earned }
+        let unit = miss == 1 ? "point" : "points"
+        return "\(miss) \(unit) away. \(earned)"
+    }
+
     static func yourPickSummary(_ pickText: String) -> String {
         "Your pick: \(pickText)"
     }
@@ -207,6 +215,8 @@ enum DailyGameCopy12619 {
     // MARK: - Finished Recap
     static let finishedTitle = "Today's Result"
     static let finishedSubtitle = "All 15 cards finished"
+    // Draft D4: say on the finished Daily when new cards arrive.
+    static let newCardsMidnightPacificLine = "New cards at midnight Pacific."
     static let pointsSuffix = "pts"
     static let stepBreakdownHeading = "Step by step"
     static let topicBreakdownHeading = "Your numbers by topic"

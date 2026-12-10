@@ -1272,7 +1272,13 @@ struct DailyGameView12619: View {
             return DailyGameCopy12619.nextCardButton
         }()
         let verdictHeading: String? = isExact ? DailyGameCopy12619.correctHeading : nil
-        let pointsString = DailyGameCopy12619.pointsEarnedBadge(reveal.points)
+        let missDistance = reveal.guess.map { DailyGameScoring12619.missFor(card, guess: $0) }
+        let pointsString = DailyGameCopy12619.revealScoreLine(
+            points: reveal.points,
+            miss: missDistance,
+            isTap: DailyGameScoring12619.isTap(card),
+            isExact: isExact
+        )
 
         return VStack(alignment: .leading, spacing: 12) {
             if reveal.timedOut {
@@ -1743,6 +1749,11 @@ struct DailyGameView12619: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
                 }
+                Text(DailyGameCopy12619.newCardsMidnightPacificLine)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame12619.newCardsMidnightPacific")
                 if isSignedIn && accountSyncController.state == .failed {
                     Button {
                         accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)

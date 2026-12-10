@@ -599,6 +599,13 @@ final class DailyGame12619Tests: XCTestCase {
             let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             XCTAssertTrue(ocr.contains { $0.contains("Today's Result") }, "Missing finished headline: \(ocr)")
             XCTAssertTrue(ocr.contains { $0.contains("Played today") }, "Missing Played today pill: \(ocr)")
+            XCTAssertEqual(DailyGameCopy12619.newCardsMidnightPacificLine, "New cards at midnight Pacific.")
+            XCTAssertTrue(
+                ocr.contains { $0.contains(DailyGameCopy12619.newCardsMidnightPacificLine) },
+                "Missing D4 midnight Pacific line: \(ocr)"
+            )
+            let finishedEllipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(finishedEllipses.isEmpty, "Unexpected truncation on finished summary: \(finishedEllipses)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-pr1-finished-light-390.png")) }
             h.tearDown()
         }
