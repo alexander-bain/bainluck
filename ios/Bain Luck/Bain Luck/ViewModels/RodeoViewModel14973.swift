@@ -272,6 +272,11 @@ final class RodeoViewModel14973: ObservableObject {
 
     // MARK: - Gameplay Actions
 
+    func recordShownCard(_ id: String) {
+        guard !seenIds.contains(id) else { return }
+        seenIds = seenStore.appendSeenIds([id])
+    }
+
     func setGuess(_ value: Int) {
         guard phase == .guess else { return }
         let next = min(99, max(1, value))
@@ -306,7 +311,7 @@ final class RodeoViewModel14973: ObservableObject {
             best: nextBest,
             reveal: RodeoSavedReveal14973(card: card, run: nextRun, readAt: readAt)
         )
-        seenIds = seenStore.appendSeenIds([card.id])
+        recordShownCard(card.id)
     }
 
     func advanceToNextCard() {
