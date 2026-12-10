@@ -8,6 +8,12 @@ import XCTest
 
 @MainActor
 final class DailyGameBetCheck632Tests: XCTestCase {
+    #if canImport(UIKit)
+    override class func setUp() {
+        super.setUp()
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+    }
+    #endif
 
     private func repoRoot(filePath: StaticString = #filePath) -> URL {
         URL(fileURLWithPath: "\(filePath)")
@@ -63,58 +69,25 @@ final class DailyGameBetCheck632Tests: XCTestCase {
         let tracker = makeIsolatedTracker()
         XCTAssertFalse(tracker.hasAnsweredBetCheck)
 
-        // Fresh install: initial load lands on `.betCheckGate` before Card 1 starts.
+        // Draft D2: fresh install skips `.betCheckGate` and opens Card 1 directly in `.playingCard`.
         let day1VM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
         await day1VM.load(restoreSavedCompletion: false)
 
-        XCTAssertEqual(day1VM.phase, .betCheckGate)
-        XCTAssertTrue(day1VM.showsBetCheckBeforeCard1)
-        XCTAssertFalse(day1VM.showsBetCheckOnCurrentReveal)
-        XCTAssertNil(day1VM.betCheckChoice)
-        XCTAssertEqual(
-            DailyGameCopy12619.betCheckPrompt,
-            "Quick one before you start: can you bet on anything here?"
-        )
-        XCTAssertEqual(DailyGameCopy12619.betCheckBeginButton, "Start card 1")
-
-        day1VM.selectBetCheck(.yes)
-        XCTAssertNil(day1VM.betCheckChoice)
-        XCTAssertEqual(day1VM.betCheckBannerChoice, .yes)
         XCTAssertEqual(day1VM.phase, .playingCard)
         XCTAssertFalse(day1VM.showsBetCheckBeforeCard1)
-        XCTAssertTrue(tracker.hasAnsweredBetCheck)
-        XCTAssertEqual(
-            DailyGameCopy12619.betCheckReply(.yes, yesPercent: 23),
-            "Many people say yes (23% so far). Nope: nothing to bet, nothing to buy. You just guess."
-        )
-        XCTAssertEqual(
-            DailyGameCopy12619.betCheckReply(.yes, yesPercent: nil),
-            "Nope: nothing to bet, nothing to buy. You just guess."
-        )
-        XCTAssertEqual(
-            DailyGameCopy12619.betCheckReply(.yes, yesPercent: 9),
-            "Nope: nothing to bet, nothing to buy. You just guess."
-        )
-        XCTAssertEqual(
-            DailyGameCopy12619.betCheckReply(.no, yesPercent: 23),
-            "Right: nothing to bet, nothing to buy. You just guess."
-        )
-        XCTAssertEqual(
-            DailyGameCopy12619.betCheckReply(.no, yesPercent: nil),
-            "Right: nothing to bet, nothing to buy. You just guess."
-        )
-        let editionWithPct = try makeEdition(betCheckYesPctJSON: "23")
-        XCTAssertEqual(editionWithPct.betCheckYesPct, 23)
-        XCTAssertNil(edition.betCheckYesPct)
+        XCTAssertFalse(day1VM.showsBetCheckOnCurrentReveal)
+        XCTAssertNil(day1VM.betCheckChoice)
+        XCTAssertNil(day1VM.betCheckBannerChoice)
+        XCTAssertFalse(tracker.hasAnsweredBetCheck)
 
-        // Card 1 reveal on Day 1 clears the card 1 reply banner, never shows bet check again, and advances immediately.
+        // Card 1 reveal advances immediately with no bet check prompt or reply banner.
         day1VM.selectTapOption(0)
         day1VM.lockInCurrentAnswer()
         XCTAssertNil(day1VM.betCheckBannerChoice)
         XCTAssertFalse(day1VM.showsBetCheckOnCurrentReveal)
         XCTAssertTrue(day1VM.canAdvanceCurrentReveal)
 
-        // Practice replay after answering: goes straight to Card 1 with no bet check.
+        // Practice replay: goes straight to Card 1 with no bet check.
         day1VM.restartLocallyForPractice()
         XCTAssertEqual(day1VM.phase, .playingCard)
         XCTAssertFalse(day1VM.showsBetCheckBeforeCard1)
@@ -124,7 +97,7 @@ final class DailyGameBetCheck632Tests: XCTestCase {
         XCTAssertFalse(day1VM.showsBetCheckOnCurrentReveal)
         XCTAssertTrue(day1VM.canAdvanceCurrentReveal)
 
-        // Day 2 / new session on the same device: skips `.betCheckGate` straight to `.playingCard`.
+        // Day 2 / new session on the same device: also opens straight on `.playingCard`.
         let day2VM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
         await day2VM.load(restoreSavedCompletion: false)
         XCTAssertEqual(day2VM.phase, .playingCard)
@@ -395,6 +368,51 @@ final class DailyGameBetCheck632Tests: XCTestCase {
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("14565-632-prompt-largest-390.png")) }
             h.tearDown()
         }
+    }
+
+    func testDraftD2FreshLoadOpensCard1DirectlyAt390pt() async throws {
+        let json = """
+        {
+          "day": "2026-12-04",
+          "today_day": "2026-12-04",
+          "is_today": true,
+          "edition_code": "4M",
+          "frozen_at": "2026-12-04T14:00:00Z",
+          "bet_check_yes_pct": null,
+          "pack": {
+            "id": "2026-12-04",
+            "code": "4M",
+            "asOf": "Fri Dec 4, 6:00 AM PT",
+            "perRound": 5,
+            "steps": [
+              {"name": "Easy", "how": "Above or below 50%? Which is more likely? One tap each."}
+            ],
+            "coinTaps": [0, 1],
+            "topics": ["Sports"],
+            "cards": [
+              {"id":"e1","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"🏒","prompt":"The Harbor City Comets win the North Cup","short":"Comets win North Cup","context":"Best-of-seven series starts Friday.","answer":24},
+              {"id":"e2","kind":"side","flavor":"side","ours":false,"topic":"Sports","emoji":"🏀","prompt":"The Riverdale Foxes finish above 50%","short":"Foxes above 50%","context":"Regular season schedule.","answer":64}
+            ]
+          }
+        }
+        """
+        let edition = try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(json.utf8))
+        let tracker = makeIsolatedTracker()
+        let vm = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+        await vm.load(restoreSavedCompletion: false)
+        XCTAssertEqual(vm.phase, .playingCard)
+        XCTAssertFalse(vm.showsBetCheckBeforeCard1)
+
+        let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) })
+        let img = h.snapshot()
+        let joined = DailyGameAXTreeCall227.strings(in: h.host).joined(separator: " | ")
+        XCTAssertTrue(joined.contains("The Harbor City Comets win the North Cup"), "Expected Card 1 prompt immediately: \(joined)")
+        XCTAssertTrue(joined.contains(DailyGameCopy12619.pureLuckCard1Intro), "Expected Pure Luck Card 1 intro: \(joined)")
+        XCTAssertFalse(joined.contains("Quick one before you start"), "Expected pre-card-1 intro gate absent: \(joined)")
+        if let outDir = renderOutDir() {
+            try img.pngData()?.write(to: outDir.appendingPathComponent("draft-d2-after-390.png"))
+        }
+        h.tearDown()
     }
     #endif
 }

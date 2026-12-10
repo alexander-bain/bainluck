@@ -280,9 +280,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let tracker = DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "MountTest.\(UUID().uuidString)")!)
         let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
         await gameVM.load(restoreSavedCompletion: false)
-        XCTAssertEqual(gameVM.phase, .betCheckGate)
-        gameVM.selectBetCheck(.no)
-        gameVM.beginCard1AfterBetCheck()
+        XCTAssertEqual(gameVM.phase, .playingCard)
         gameVM.selectTapOption(0)
         gameVM.lockInCurrentAnswer()
         gameVM.advanceAfterReveal()
@@ -472,9 +470,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let tracker = DailyGameReturnPing12619(defaults: UserDefaults(suiteName: "RevealTop.\(UUID().uuidString)")!)
         let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
         await gameVM.load(restoreSavedCompletion: false)
-        XCTAssertEqual(gameVM.phase, .betCheckGate)
-        gameVM.selectBetCheck(.no)
-        gameVM.beginCard1AfterBetCheck()
+        XCTAssertEqual(gameVM.phase, .playingCard)
         gameVM.selectTapOption(0)
         gameVM.lockInCurrentAnswer()
         if case .revealedCard = gameVM.phase {} else {
@@ -631,9 +627,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         let store = DailyGameGroupStore12619(defaults: defaults)
         let gameVM = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
         await gameVM.load(restoreSavedCompletion: false)
-        XCTAssertEqual(gameVM.phase, .betCheckGate)
-        gameVM.selectBetCheck(.no)
-        gameVM.beginCard1AfterBetCheck()
+        XCTAssertEqual(gameVM.phase, .playingCard)
 
         // Card 1: correct after 4s
         gameVM.advanceClock(by: 4)

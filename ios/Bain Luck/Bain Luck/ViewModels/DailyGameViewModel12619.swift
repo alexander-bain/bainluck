@@ -550,9 +550,8 @@ final class DailyGameViewModel12619: ObservableObject {
                     currentIndex = answers.count
                     prepareCurrentCard()
                 }
-            } else if !betCheckCompletedOnDevice {
-                phase = .betCheckGate
             } else {
+                // Draft D2: Play opens Card 1 directly without a yes/no intro screen.
                 prepareCurrentCard()
             }
         } catch let error as APIError {
