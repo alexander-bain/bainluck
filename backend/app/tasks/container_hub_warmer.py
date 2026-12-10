@@ -72,6 +72,7 @@ from app.utils.container_presentation import (
     edition_for_slug,
 )
 from app.utils.container_read_cache import CachedRead, decode_entry, encode_entry
+from app.utils.grouping_licence_registry import record_runtime_kind_suspension
 from app.utils.nfl_week_identity import STAGE_POSTSEASON, STAGE_PRESEASON, STAGE_REGULAR
 
 logger = logging.getLogger(__name__)
@@ -168,10 +169,7 @@ def _discover_week_slug(collections: list[dict]) -> str | None:
 
 
 async def _publish_discover_week_card(client, published, leaders: WeekLeaders | None) -> None:
-    from app.utils.grouping_licences import (
-        detect_served_card_violation,
-        record_runtime_kind_suspension,
-    )
+    from app.utils.grouping_licences import detect_served_card_violation
 
     now = time.time()
     card = (

@@ -3123,10 +3123,10 @@ async def evaluate_roundup_producer(
             feed_item = None
 
         if producer_kind:
+            from app.utils.grouping_licence_registry import record_runtime_kind_suspension
             from app.utils.grouping_licences import (
                 detect_served_card_violation,
                 load_grouping_licences,
-                record_runtime_kind_suspension,
             )
 
             active_licences = (

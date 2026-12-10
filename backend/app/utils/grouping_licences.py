@@ -31,16 +31,10 @@ from zoneinfo import ZoneInfo
 
 from app.utils.container_presentation import normalize_container_web_href
 from app.utils.grouping_licence_registry import (
-    LICENCES_SCHEMA_VERSION as LICENCES_SCHEMA_VERSION,
-    UNLICENSED_PROPOSED_KINDS as UNLICENSED_PROPOSED_KINDS,
-    VALID_LICENCE_STATUSES as VALID_LICENCE_STATUSES,
     default_grouping_licences_registry as default_grouping_licences_registry,
     get_kind_licence_status as get_kind_licence_status,
-    is_kind_licensed as is_kind_licensed,
     is_kind_licensed_for_promotion as is_kind_licensed_for_promotion,
     load_grouping_licences as load_grouping_licences,
-    record_runtime_kind_suspension as record_runtime_kind_suspension,
-    reset_runtime_kind_suspensions as reset_runtime_kind_suspensions,
     save_grouping_licences as save_grouping_licences,
     suspend_grouping_kind as suspend_grouping_kind,
 )

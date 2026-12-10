@@ -59,7 +59,6 @@ from app.utils.container_game_winner import (
     is_the_games_own_winner_market,
 )
 from app.utils.nfl_week_identity import (
-    STAGE_PRESEASON as STAGE_PRESEASON,
     STAGE_REGULAR as STAGE_REGULAR,
     NflWeek as NflWeek,
     parse_round_identity as parse_round_identity,
