@@ -518,10 +518,11 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       ? [shown.sections.slice(0, 2), ...shown.sections.slice(2).map(section => [section])]
       : [shown?.sections ?? []]).map((group, groupIndex) => <div key={group[0]?.key ?? groupIndex} className={shown?.slug === "midterms-2026" && groupIndex === 0 ? "grid grid-cols-1 md:col-span-2 md:grid-cols-2 xl:col-span-1 xl:grid-cols-1 gap-6 items-start" : "space-y-6 min-w-0"}>
     {group.map((section, sectionIndex) => {
+      const isLeaderBars = section.visualBlock?.form_id === "leader_bars";
       const visibleSectionMembers = pairedCoveredMarketIds.size > 0
         ? section.members.filter((m) => !(m.type === "market" && pairedCoveredMarketIds.has(m.id)))
         : section.members;
-      if (visibleSectionMembers.length === 0 && section.layout !== "party") return null;
+      if (visibleSectionMembers.length === 0 && section.layout !== "party" && !isLeaderBars) return null;
       const lone = shown?.sections.length === 1 && section.cls === "unclassified";
       const midterms = shown?.slug === "midterms-2026";
       const repeatsPageHeadline =
@@ -538,17 +539,24 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       {!lone && repeatsPageHeadline && section.note && (
         <p data-section-note={section.cls} className="text-sm text-text-secondary">{section.note}</p>
       )}
-      {allowMachineryBlocks && section.visualBlock ? (
-        <PricedSectionShell
-          owner={`section-${section.key}`}
-          members={visibleSectionMembers}
-          report={reportPriceVisibility}
-        >
+      {(allowMachineryBlocks || isLeaderBars) && section.visualBlock ? (
+        visibleSectionMembers.length > 0 ? (
+          <PricedSectionShell
+            owner={`section-${section.key}`}
+            members={visibleSectionMembers}
+            report={reportPriceVisibility}
+          >
+            <MachinerySectionRenderer
+              visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
+              members={visibleSectionMembers.map(priced)}
+            />
+          </PricedSectionShell>
+        ) : (
           <MachinerySectionRenderer
-            visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
-            members={visibleSectionMembers.map(priced)}
+            visualBlock={section.visualBlock}
+            members={[]}
           />
-        </PricedSectionShell>
+        )
       ) : section.layout === "party" && control(108620) && control(108621) ? (
         midterms && atlasEnabled ? (
           <MidtermsAtlasChamberControl senate={control(108620)} house={control(108621)} />
