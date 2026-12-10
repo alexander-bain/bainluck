@@ -52,7 +52,7 @@ comment = f"""**CU entity seed: research run, Dec 8** (draft PR {pr_url}, not fo
 - **Tied:** {st['markets_tied_any']:,} markets ({pct(st['share_tied_any'])}) have at least one entity linked to Wikidata; {pct(st['share_tied_sure'])} have a sure link.
 - **Entities:** {st['entities_linked']:,} Wikidata items linked ({st['entities_linked_sure']:,} sure). {st['entities_unresolved_candidates']:,} candidate names unresolved, {st['unresolved_never_searched']:,} of them never searched before the time bound.
 - **The check (300 drawn, graded against each item's own page):** sure **{pct(s['precision_strict'])}** ({s['correct']} of {s['n']}; target 95%, {met}); unsure {pct(u['precision_strict'])} ({u['correct']} of {u['n']}). Fact precision against the page: {fact_line}.
-- **Took:** {tm['active_h']} of active time ({tm['wall_h']} on the clock, with the Mac asleep {tm['sleep_h']}). {tm['wd_requests']:,} Wikidata requests, {tm['api_requests']} requests to our public API.
+- **Took:** {tm['active_h']} of active time ({tm['wall_h']} on the clock; the run stopped for {tm['pause_h']}, from 6:44 PM to 8:53 PM PT). {tm['wd_requests']:,} Wikidata requests, {tm['api_requests']} requests to our public API.
 - **Stopped by:** {tm['stop_short']}
 
 Loading any of it is the founder's call: `how_to_load.md` in the PR lays out the four decisions (new kinds, where the Wikidata id lives, which facts, whether links are stored).
