@@ -1122,36 +1122,58 @@ async def retry_pending_deletions(now: Optional[datetime] = None) -> dict[str, A
                 await finish_deletion(db, user_id)
                 finished += 1
             except Exception as exc:
-                await db.rollback()
-                user = await _locked_user(db, user_id)
-                if user is None:
-                    finished += 1
-                    continue
-                started_at = _deletion_started_at_from_fields(
-                    user.email_preferences, user.deletion_retry_at, current
-                )
-                if current - started_at >= DELETION_RETRY_MAX_AGE:
-                    # Drop the stored grant and erase our rows after 24h so an unreachable
-                    # or misconfigured provider cannot hold an account half-deleted forever.
-                    user.apple_grants = None
-                    await erase_account_rows(user, db)
-                    await db.commit()
-                    expired_erased += 1
-                    finished += 1
-                    logger.error(
-                        "Provider account deletion exceeded 24h retry bound (%s); "
-                        "erased local account rows and dropped stored grant",
-                        type(exc).__name__,
+                try:
+                    await db.rollback()
+                    user = await _locked_user(db, user_id)
+                    if user is None:
+                        finished += 1
+                        continue
+                    started_at = _deletion_started_at_from_fields(
+                        user.email_preferences, user.deletion_retry_at, current
                     )
-                else:
-                    _stamp_deletion_started_at(user, started_at)
-                    user.deletion_retry_at = current + timedelta(minutes=10)
-                    await db.commit()
+                    if current - started_at >= DELETION_RETRY_MAX_AGE:
+                        # Drop the stored grant and erase our rows after 24h so an unreachable
+                        # or misconfigured provider cannot hold an account half-deleted forever.
+                        user.apple_grants = None
+                        await erase_account_rows(user, db)
+                        await db.commit()
+                        expired_erased += 1
+                        finished += 1
+                        logger.error(
+                            "Provider account deletion exceeded 24h retry bound (%s); "
+                            "erased local account rows and dropped stored grant",
+                            type(exc).__name__,
+                        )
+                    else:
+                        _stamp_deletion_started_at(user, started_at)
+                        user.deletion_retry_at = current + timedelta(minutes=10)
+                        await db.commit()
+                        failed += 1
+                        logger.warning(
+                            "Provider account deletion will be retried (%s)",
+                            type(exc).__name__,
+                        )
+                except Exception as recovery_exc:
                     failed += 1
-                    logger.warning(
-                        "Provider account deletion will be retried (%s)",
-                        type(exc).__name__,
+                    logger.error(
+                        "Provider account deletion recovery failed (%s)",
+                        type(recovery_exc).__name__,
                     )
+                    try:
+                        await db.rollback()
+                        user = await _locked_user(db, user_id)
+                        if user is not None:
+                            started_at = _deletion_started_at_from_fields(
+                                user.email_preferences, user.deletion_retry_at, current
+                            )
+                            _stamp_deletion_started_at(user, started_at)
+                            user.deletion_retry_at = current + timedelta(minutes=10)
+                            await db.commit()
+                    except Exception:
+                        try:
+                            await db.rollback()
+                        except Exception:
+                            pass
 
     async with get_task_session() as db:
         remaining = (

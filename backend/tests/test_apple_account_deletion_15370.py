@@ -439,3 +439,75 @@ async def test_pending_deletion_logs_error_past_1h_and_forces_local_erasure_past
     assert verdict_empty.is_green is True
 
 
+@pytest.mark.asyncio
+async def test_retry_pending_deletions_isolates_failed_24h_recovery_per_account(
+    monkeypatch, caplog
+):
+    _, factory, cm = _make_sqlite_sessions()
+    monkeypatch.setattr("app.tasks.base.get_task_session", cm)
+    monkeypatch.setattr(
+        routes,
+        "finish_deletion",
+        AsyncMock(side_effect=RuntimeError("provider unreachable")),
+    )
+
+    now = datetime.now(timezone.utc)
+    started_25h_ago = now - timedelta(hours=25)
+    with factory() as s:
+        u1 = User(
+            firebase_uid="uid-25h-broken",
+            email="broken25@example.invalid",
+            apple_linked=True,
+            apple_subject="sub-b25",
+            apple_grants={"native": "sealed-1"},
+            deletion_retry_at=now - timedelta(minutes=2),
+            email_preferences={"_deletion_started_at": started_25h_ago.isoformat()},
+            created_at=started_25h_ago,
+        )
+        u2 = User(
+            firebase_uid="uid-25h-healthy",
+            email="healthy25@example.invalid",
+            apple_linked=True,
+            apple_subject="sub-h25",
+            apple_grants={"native": "sealed-2"},
+            deletion_retry_at=now - timedelta(minutes=1),
+            email_preferences={"_deletion_started_at": started_25h_ago.isoformat()},
+            created_at=started_25h_ago,
+        )
+        s.add_all([u1, u2])
+        s.commit()
+        uid1, uid2 = u1.id, u2.id
+
+    real_erase = routes.erase_account_rows
+
+    async def _erase_fail_first(user, db):
+        if user.id == uid1:
+            raise RuntimeError("fk constraint blocked")
+        return await real_erase(user, db)
+
+    monkeypatch.setattr(routes, "erase_account_rows", _erase_fail_first)
+
+    with caplog.at_level(logging.ERROR, logger=routes.logger.name):
+        summary = await routes.retry_pending_deletions(now=now)
+
+    assert summary["due"] == 2
+    assert summary["finished"] == 1
+    assert summary["expired_erased"] == 1
+    assert summary["failed"] == 1
+    assert summary["terminal"] == "partial"
+    assert any(
+        r.levelno == logging.ERROR and "recovery failed" in r.getMessage()
+        for r in caplog.records
+    )
+
+    with factory() as s:
+        assert s.scalar(select(User).where(User.id == uid2)) is None
+        u1_after = s.scalar(select(User).where(User.id == uid1))
+        assert u1_after is not None
+        retry_at = u1_after.deletion_retry_at
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        assert retry_at > now
+
+
+
