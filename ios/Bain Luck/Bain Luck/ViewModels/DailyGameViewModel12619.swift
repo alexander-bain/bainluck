@@ -362,6 +362,22 @@ final class DailyGameViewModel12619: ObservableObject {
         hasCompletedTodayOnDevice(date: date) || tracker.hasFinishedAnyGame()
     }
 
+    /// Returning-player summary on the Play door for signed-in players with finished Daily history (`#15310`).
+    func returningPlayDoorSummary(
+        date: Date = Date(),
+        playerGivenName: String?
+    ) -> PlayDoorWelcomeBackSummary15310? {
+        guard hasFinishedAnyGameOnDevice(date: date) else { return nil }
+        let day = DailyGameBadge625A.pacificDayString(for: date)
+        let gamesPlayed = max(1, tracker.playedDaysCount())
+        let streakDays = tracker.currentStreak(on: day)
+        return PlayDoorWelcomeBackSummary15310(
+            givenName: playerGivenName,
+            gamesPlayed: gamesPlayed,
+            streakDays: streakDays
+        )
+    }
+
     /// Reloads today's edition when nothing has loaded yet or when the Pacific
     /// calendar day has rolled over since the loaded edition (`#12619` Piece 1b).
     func reloadIfPacificDayChanged(date: Date = Date()) async {

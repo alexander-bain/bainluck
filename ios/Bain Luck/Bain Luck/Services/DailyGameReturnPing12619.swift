@@ -303,18 +303,18 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
         return storedDay == dayPT
     }
 
+    /// Distinct Pacific calendar days recorded as played on this device (`#15310`).
+    func playedDaysCount() -> Int {
+        lock.lock()
+        let count = playedDaysSetLocked().count
+        lock.unlock()
+        return count
+    }
+
     /// Current consecutive Pacific-day streak ending today (`referenceDayPT`) or still active from yesterday.
     func currentStreak(on referenceDayPT: String = DailyGameBadge625A.pacificDayString()) -> Int {
         lock.lock()
-        var playedDays = Set(defaults.stringArray(forKey: StorageKey.playedDaysHistoryPT) ?? [])
-        if let today = defaults.string(forKey: StorageKey.playedTodayDayPT), !today.isEmpty {
-            playedDays.insert(today)
-        }
-        if let local = defaults.string(forKey: StorageKey.localAnswersDayPT),
-           !local.isEmpty,
-           defaults.data(forKey: StorageKey.localAnswersData) != nil {
-            playedDays.insert(local)
-        }
+        let playedDays = playedDaysSetLocked()
         lock.unlock()
 
         var calendar = Calendar(identifier: .gregorian)
@@ -344,6 +344,19 @@ final class DailyGameReturnPing12619: @unchecked Sendable {
             cursor = prev
         }
         return streak
+    }
+
+    private func playedDaysSetLocked() -> Set<String> {
+        var playedDays = Set(defaults.stringArray(forKey: StorageKey.playedDaysHistoryPT) ?? [])
+        if let today = defaults.string(forKey: StorageKey.playedTodayDayPT), !today.isEmpty {
+            playedDays.insert(today)
+        }
+        if let local = defaults.string(forKey: StorageKey.localAnswersDayPT),
+           !local.isEmpty,
+           defaults.data(forKey: StorageKey.localAnswersData) != nil {
+            playedDays.insert(local)
+        }
+        return playedDays
     }
 
     private func recordPlayedDayHistoryLocked(_ dayPT: String) {
