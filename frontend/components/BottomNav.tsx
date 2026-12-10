@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
+import usePacificDay from "@/hooks/usePacificGuessDay";
 import { usePathname } from "next/navigation";
 import { useAnalyticsContext } from "@/components/Analytics";
 import BainLuckMark from "@/components/BainLuckMark";
@@ -14,6 +15,7 @@ import {
 
 export default function BottomNav() {
   const pathname = usePathname();
+  const day = usePacificDay();
   const { track } = useAnalyticsContext();
   const [browseOpen, setBrowseOpen] = useState(false);
   const [showPlayDot, setShowPlayDot] = useState(false);
@@ -26,7 +28,7 @@ export default function BottomNav() {
   // #10476 — a page change (a followed link, Back) always leaves Browse shut.
   useEffect(() => {
     setBrowseOpen(false);
-  }, [pathname]);
+  }, [pathname, day]);
 
   // Decision 625: A — dot on Play until today's daily game is finished on this device.
   // #14893: keep an arriving group code in the Play link so navigating back never drops it.
@@ -43,7 +45,7 @@ export default function BottomNav() {
       window.removeEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayState);
       window.removeEventListener("storage", syncPlayState);
     };
-  }, [pathname]);
+  }, [pathname, day]);
 
   useEffect(() => {
     if (!browseOpen) return;
