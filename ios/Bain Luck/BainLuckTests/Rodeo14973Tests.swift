@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import XCTest
 @testable import Bain_Luck
@@ -133,6 +134,97 @@ final class Rodeo14973Tests: XCTestCase {
         XCTAssertEqual(vm.run, 0)
     }
 
+    func testHandicapTopicsAndTipsDescribeTheSameTwentyPlaysAsTheHeadline() {
+        let (defaults, suite) = makeDefaults("handicap-window")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let progress = RodeoProgressStore14973(defaults: defaults)
+        let old = (0..<3).map { RodeoPlay14919(cardId: "old-\($0)", topic: .spaceAndTech, answer: 10, guess: 29) }
+        let recent = (0..<20).map { RodeoPlay14919(cardId: "recent-\($0)", topic: .sports, answer: 50, guess: 50) }
+        progress.save(plays: old + recent, best: 23)
+        let game = RodeoViewModel14973(
+            progressStore: progress,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeCards(2)
+        )
+        XCTAssertEqual(game.handicapScore, 0)
+        XCTAssertEqual(game.topicLines.map(\.topic), [.sports])
+        XCTAssertEqual(game.topicLines.map(\.cards), [20])
+        XCTAssertTrue(game.insightLines.isEmpty)
+        XCTAssertEqual(game.run, 23)
+    }
+
+    func testShuffleDoesNotImmediatelyAskTheCardWhoseAnswerWasRevealed() throws {
+        let (defaults, suite) = makeDefaults("shuffle-edge")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let progress = RodeoProgressStore14973(defaults: defaults)
+        let seen = ShowdownSeenStore14973(defaults: defaults)
+        let deck = makeCards(2)
+        let firstFlag = OSAllocatedUnfairLock(initialState: true)
+        let draw: @Sendable () -> Double = {
+            firstFlag.withLock { isFirst in
+                let value = isFirst ? 0.999 : 0.0
+                isFirst = false
+                return value
+            }
+        }
+        let game = RodeoViewModel14973(
+            progressStore: progress,
+            seenStore: seen,
+            randomSource: draw,
+            initialBank: deck
+        )
+        for idx in 0..<deck.count {
+            XCTAssertEqual(game.currentCard?.id, deck[idx].id)
+            game.setGuess(try XCTUnwrap(game.currentCard).answer)
+            game.lockGuess()
+            game.advanceToNextCard()
+        }
+        XCTAssertEqual(game.currentCard?.id, deck[0].id)
+        XCTAssertEqual(Set(game.order), Set(deck.indices))
+        let restored = RodeoViewModel14973(
+            progressStore: progress,
+            seenStore: seen,
+            randomSource: { 0 },
+            initialBank: deck
+        )
+        XCTAssertEqual(restored.currentCard?.id, deck[0].id)
+    }
+
+    func testLongFirstRunSurvivesClosingTheAppBeyondTheHistoryLimit() async throws {
+        let (defaults, suite) = makeDefaults("long-run")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let progress = RodeoProgressStore14973(defaults: defaults)
+        let seen = ShowdownSeenStore14973(defaults: defaults)
+        let deck = makeCards(2)
+        let game = RodeoViewModel14973(progressStore: progress, seenStore: seen, initialBank: deck)
+        for _ in 0...RodeoRules14919.keptPlays {
+            game.setGuess(try XCTUnwrap(game.currentCard).answer)
+            game.lockGuess()
+            game.advanceToNextCard()
+        }
+        let count = RodeoRules14919.keptPlays + 1
+        XCTAssertEqual(game.run, count)
+        let reopened = RodeoViewModel14973(
+            cardsFetcher: {
+                RodeoCardsResponse14919(
+                    cards: deck,
+                    readAt: "",
+                    count: 2,
+                    byTopic: [:],
+                    minPercent: 5,
+                    maxPercent: 95,
+                    readyForSwitch: true
+                )
+            },
+            progressStore: progress,
+            seenStore: seen
+        )
+        await reopened.loadIfNeeded()
+        XCTAssertEqual(reopened.run, count)
+        XCTAssertEqual(reopened.best, count)
+        XCTAssertEqual(reopened.plays.count, RodeoRules14919.keptPlays)
+    }
+
     func testStartOverClearsProgressAndAdvancesOffReveal() {
         let (defaults, suiteName) = makeDefaults("startover")
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -159,6 +251,41 @@ final class Rodeo14973Tests: XCTestCase {
         XCTAssertTrue(vm.plays.isEmpty)
         XCTAssertTrue(progressStore.load().plays.isEmpty)
         XCTAssertNotEqual(vm.currentCard?.id, firstId)
+    }
+
+    func testOnlyCardCannotExtendTheRunUntilTheBankHasAnotherCard() async throws {
+        let (defaults, suite) = makeDefaults("one-card")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let progress = RodeoProgressStore14973(defaults: defaults)
+        let seen = ShowdownSeenStore14973(defaults: defaults)
+        let deck = makeCards(2)
+        func response(_ cards: [RodeoCard14919]) -> RodeoCardsResponse14919 {
+            RodeoCardsResponse14919(
+                cards: cards,
+                readAt: "",
+                count: cards.count,
+                byTopic: [:],
+                minPercent: 5,
+                maxPercent: 95,
+                readyForSwitch: false
+            )
+        }
+        let only = response([deck[0]])
+        let more = response(deck)
+        let game = RodeoViewModel14973(cardsFetcher: { only }, progressStore: progress, seenStore: seen)
+        await game.loadIfNeeded()
+        game.setGuess(try XCTUnwrap(game.currentCard).answer)
+        game.lockGuess()
+        game.advanceToNextCard()
+        guard case .failed = game.phase else { return XCTFail("Repeated the only available card") }
+        await game.loadBank()
+        guard case .failed = game.phase else { return XCTFail("Retry dealt the same card again") }
+        XCTAssertEqual(game.run, 1)
+        let later = RodeoViewModel14973(cardsFetcher: { more }, progressStore: progress, seenStore: seen)
+        await later.loadIfNeeded()
+        XCTAssertEqual(later.phase, .guess)
+        XCTAssertEqual(later.currentCard, deck[1])
+        XCTAssertEqual(later.run, 1)
     }
 
     func testEmptyDeckAndNetworkErrorTransitionToFailedPhase() async {
