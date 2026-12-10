@@ -1,0 +1,15 @@
+{
+  "review": "https://github.com/alexander-bain/bainluck/issues/13756#issuecomment-7226745054",
+  "as_of": "2026-11-25",
+  "entities": {
+    "Q223511": {"kind": "team", "connection": "Team based in Cincinnati"},
+    "Q826751": {"kind": "team", "connection": "Team based in Cincinnati"},
+    "Q153417": {"kind": "organisation", "connection": "Headquarters in Cincinnati"},
+    "Q114834007": {"kind": "person", "connection": "Born in Cincinnati"},
+    "Q27881473": {"kind": "person", "connection": "Born in Cincinnati"},
+    "Q557948": {"kind": "person", "connection": "Born in Cincinnati"},
+    "Q7035226": {"kind": "person", "connection": "Born in Cincinnati"},
+    "Q1149781": {"kind": "person", "connection": "Born in Cincinnati"},
+    "Q8877": {"kind": "person", "connection": "Born in Cincinnati"}
+  }
+}

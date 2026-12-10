@@ -1752,6 +1752,9 @@ class Entity(Base):
     # id, etc.) so a source's own identifier can pin the entity.
     external_ref: Mapped[Optional[str]] = mapped_column(String(200), index=True)
 
+    wikidata_id: Mapped[Optional[str]] = mapped_column(
+        String(32), unique=True, index=True
+    )
     entity_metadata: Mapped[Optional[dict]] = mapped_column(JSONB)
     confidence: Mapped[Optional[float]] = mapped_column(
         Numeric(3, 2), server_default="1.0"
@@ -1771,6 +1774,28 @@ class Entity(Base):
     __table_args__ = (
         Index("ix_entities_kind_sport_key", "kind", "sport_key"),
         Index("ix_entities_date_window", "date_window_start", "date_window_end"),
+    )
+
+
+class MarketEntity(Base):
+    """A screened entity link for one canonical market ID."""
+
+    __tablename__ = "market_entities"
+
+    market_id: Mapped[int] = mapped_column(
+        ForeignKey("futures_markets.id", ondelete="CASCADE"), primary_key=True
+    )
+    entity_id: Mapped[int] = mapped_column(
+        ForeignKey("entities.id", ondelete="CASCADE"), primary_key=True
+    )
+    rule: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[float] = mapped_column(Numeric(3, 2), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ix_market_entities_entity_market", "entity_id", "market_id"),
     )
 
 
