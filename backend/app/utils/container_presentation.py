@@ -149,11 +149,33 @@ def market_destination(market_id: int) -> dict:
             "api": f"/api/futures/{int(market_id)}"}
 
 
+def container_public_slug(slug: str) -> str:
+    """Public container path segment with any internal ``machinery-`` prefix stripped."""
+    return str(slug or "").strip().removeprefix("machinery-")
+
+
+def container_public_href(slug: str) -> str:
+    """Canonical reader-facing web path for a container (#15382)."""
+    return f"/containers/{container_public_slug(slug)}"
+
+
+def normalize_container_web_href(href: str | None, slug: str) -> str:
+    """Normalize any legacy ``/collections/`` or prefixed container web path to ``/containers/<name>``."""
+    raw = str(href or "").strip()
+    if raw.startswith("/collections/"):
+        return container_public_href(raw.removeprefix("/collections/"))
+    if raw.startswith("/containers/"):
+        return container_public_href(raw.removeprefix("/containers/"))
+    if raw:
+        return raw
+    return container_public_href(slug)
+
+
 def container_destination(slug: str) -> dict:
-    """A collection hub. The web route is ``frontend/app/collections/[slug]``
-    (#9886). Search's collection card and a hub's nested children both read
-    this, so every entry to one collection lands on the same page."""
-    return {"kind": "container", "slug": slug, "web": f"/collections/{slug}",
+    """A container hub. The web route is ``frontend/app/containers/[slug]``
+    (#9886, #15382). Search's container card and a hub's nested children both read
+    this, so every entry to one container lands on the same page."""
+    return {"kind": "container", "slug": slug, "web": container_public_href(slug),
             "api": f"/api/containers/{slug}"}
 
 

@@ -61,7 +61,7 @@ PREGAME_FRESHNESS_LIMIT_S = 2 * 3600
 LIVE_GAME_FRESHNESS_LIMIT_S = 2 * 60
 
 _ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_ADMITTED_COLLECTION_ROUTE_RE = re.compile(r"^/collections/[a-z0-9][a-z0-9_-]*$")
+_ADMITTED_COLLECTION_ROUTE_RE = re.compile(r"^/(?:containers|collections)/[a-z0-9][a-z0-9_-]*$")
 _ADMITTED_FUTURES_ROUTE_RE = re.compile(r"^/futures/[^/?#]+$")
 _ADMITTED_EVENT_ROUTE_RE = re.compile(r"^/events/[^/?#]+$")
 

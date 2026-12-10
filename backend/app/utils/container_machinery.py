@@ -35,6 +35,7 @@ from app.utils.plain_rate_outcome import (
 from app.utils.container_presentation import (
     MEMBER_EVENT,
     MEMBER_MARKET,
+    container_public_href,
     event_destination,
     market_destination,
 )
@@ -6765,7 +6766,7 @@ async def produce_container_machinery(
             )
 
     slug = str(definition["slug"])
-    dest_href = f"/collections/{slug}"
+    dest_href = container_public_href(slug)
     dynamic_title = assert_clean_grouping_title(
         _build_dynamic_title_from_set(definition, built_sections),
         slug=slug,

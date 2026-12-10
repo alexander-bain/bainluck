@@ -509,7 +509,7 @@ class TestExit3SecondKindExamVerdict:
             unmapped_defn, now_fn=lambda: NOW_NOV_8
         )
         assert producer.slug == "mystery-fc-next-3-games"
-        assert producer.destination_href == "/collections/mystery-fc-next-3-games"
+        assert producer.destination_href == "/containers/mystery-fc-next-3-games"
 
         # 2. produce_subject_sequence must return RoundupRefusal(("unmapped_team_sport", ...))
         refusal = await produce_subject_sequence(
