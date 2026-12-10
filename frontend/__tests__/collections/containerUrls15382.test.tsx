@@ -204,7 +204,7 @@ describe("#15382 container addresses (/containers/<name> and permanent redirects
     const unknownHub = await fetchCollection("does-not-exist");
     expect(unknownHub.state).toBe("unavailable");
     expect(unknownHub.slug).toBe("does-not-exist");
-    expect(unknownHub.note).toBe("This collection isn't available right now.");
+    expect(unknownHub.note).toBe("Nothing on this list right now.");
 
     const parsedFromCleanApi = parseCollection(publishedRoundupPayload("harbor-week"), "harbor-week");
     expect(parsedFromCleanApi.children[0].href).toBe("/containers/harbor-semis");
