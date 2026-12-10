@@ -3769,6 +3769,141 @@ async def serve_roundup(
     return out
 
 
+def is_read_time_roundup_producer(producer: RoundupProducer) -> bool:
+    """Return True when a non-machinery producer must match ``serve_roundup`` on Discover."""
+    if _is_machinery_producer_slug(producer.slug):
+        return False
+    rule = producer.rule if isinstance(producer.rule, Mapping) else {}
+    return (
+        str(rule.get("materialize") or "").strip().lower() == "read-time"
+        or str(producer.membership or "").strip().lower() == "time-boxed-tonight"
+    )
+
+
+def _roundup_producer_index() -> dict[str, RoundupProducer]:
+    index: dict[str, RoundupProducer] = {}
+    for producer in ROUNDUP_PRODUCERS.values():
+        keys = [
+            producer.slug,
+            f"roundup:{producer.slug}",
+            f"roundup:{producer.slug.removeprefix('roundup-')}",
+        ]
+        if producer.story_key:
+            keys.insert(0, producer.story_key)
+        for raw_key in keys:
+            norm = str(raw_key or "").strip().lower()
+            if norm and norm not in index:
+                index[norm] = producer
+    return index
+
+
+def _match_roundup_producer_for_card(
+    card: Mapping[str, Any],
+    index: Mapping[str, RoundupProducer],
+) -> Optional[RoundupProducer]:
+    data = card.get("data") if isinstance(card.get("data"), Mapping) else {}
+    coll_ref = (
+        data.get("collection_ref")
+        if isinstance(data.get("collection_ref"), Mapping)
+        else {}
+    )
+    for raw_key in (coll_ref.get("slug"), data.get("slug")):
+        norm = str(raw_key or "").strip().lower()
+        if norm and norm in index:
+            return index[norm]
+    for cand in sorted(_roundup_card_candidate_keys(card)):
+        norm = str(cand or "").strip().lower()
+        if norm and norm in index:
+            return index[norm]
+    return None
+
+
+async def filter_available_read_time_roundups(
+    items: Sequence[dict[str, Any]],
+    db: Any,
+    *,
+    now: Optional[float | datetime] = None,
+) -> Sequence[dict[str, Any]]:
+    """Enforce ``serve_roundup`` availability/content on Discover read-time cards."""
+    if not items or db is None:
+        return items
+    index = _roundup_producer_index()
+    if not index:
+        return items
+    verdicts: dict[str, Any] = {}
+    out_items: list[dict[str, Any]] = []
+    changed = False
+    for item in items:
+        if not isinstance(item, Mapping):
+            out_items.append(item)
+            continue
+        producer = _match_roundup_producer_for_card(item, index)
+        if producer is None or not is_read_time_roundup_producer(producer):
+            out_items.append(item)
+            continue
+        verdict = verdicts.get(producer.slug)
+        if verdict is None:
+            try:
+                fresh_item, fresh_payload = await asyncio.wait_for(
+                    evaluate_roundup_producer(
+                        producer,
+                        db,
+                        now=now,
+                        stale_while_revalidate_seconds=ROUNDUP_PAGE_SWR_MAX_AGE_S,
+                    ),
+                    timeout=ROUNDUP_PRODUCER_TIMEOUT_SECONDS,
+                )
+                verdict = (
+                    fresh_item
+                    if fresh_item is not None and fresh_payload is not None
+                    else False
+                )
+            except asyncio.TimeoutError:
+                if hasattr(db, "rollback") and callable(db.rollback):
+                    try:
+                        await db.rollback()
+                    except Exception:  # noqa: BLE001
+                        logger.debug(
+                            "roundup_containers: rollback after read-time verdict timeout failed for %s",
+                            producer.slug,
+                        )
+                logger.warning(
+                    "Discover read-time container check timed out for %s; hiding card",
+                    producer.slug,
+                )
+                verdict = False
+            except Exception:  # noqa: BLE001
+                if hasattr(db, "rollback") and callable(db.rollback):
+                    try:
+                        await db.rollback()
+                    except Exception:  # noqa: BLE001
+                        logger.debug(
+                            "roundup_containers: rollback after read-time verdict error failed for %s",
+                            producer.slug,
+                        )
+                logger.warning(
+                    "Discover read-time container check errored for %s; hiding card",
+                    producer.slug,
+                    exc_info=True,
+                )
+                verdict = False
+            verdicts[producer.slug] = verdict
+        if verdict is False:
+            changed = True
+            continue
+        assert isinstance(verdict, Mapping)
+        if verdict.get("data") is not None and item.get("data") != verdict.get("data"):
+            merged = dict(item)
+            merged["data"] = copy.deepcopy(verdict["data"])
+            if "headline" in verdict and verdict["headline"]:
+                merged["headline"] = verdict["headline"]
+            out_items.append(merged)
+            changed = True
+        else:
+            out_items.append(item)
+    return out_items if changed else items
+
+
 async def roundup_feed_items(
     db: Any,
     *,
@@ -5586,16 +5721,24 @@ async def add_roundup_feed_items(
                     rem_producers, db
                 )
             for rem_idx, rem_producer in rem_entries:
+                is_rem_time_boxed = (
+                    str(rem_producer.membership or "").strip().lower()
+                    == "time-boxed-tonight"
+                )
                 quiet_meta: dict[str, Any] = {}
-                last_good = await _load_last_good_roundup_copy(
-                    rem_producer,
-                    db,
-                    now=now,
-                    local_only=False,
-                    fail_closed_on_shared_error=True,
-                    prefetched_shared=prefetched_shared.get(rem_producer.slug),
-                    shared_read_ok=shared_read_ok,
-                    quiet_out=quiet_meta,
+                last_good = (
+                    None
+                    if is_rem_time_boxed
+                    else await _load_last_good_roundup_copy(
+                        rem_producer,
+                        db,
+                        now=now,
+                        local_only=False,
+                        fail_closed_on_shared_error=True,
+                        prefetched_shared=prefetched_shared.get(rem_producer.slug),
+                        shared_read_ok=shared_read_ok,
+                        quiet_out=quiet_meta,
+                    )
                 )
                 if last_good is not None:
                     fi_lg, _cp_lg, _age_lg, _keep_lg = last_good
@@ -5671,8 +5814,12 @@ async def add_roundup_feed_items(
         # On a fresh process after a restart (`_roundup_local_cache` empty for
         # this slug), let standing round-ups reuse their warm shared Redis copy
         # immediately rather than burning DB budget and dropping cards.
+        is_time_boxed = (
+            str(producer.membership or "").strip().lower() == "time-boxed-tonight"
+        )
         standing_cold_restart = (
             not is_mach_prod
+            and not is_time_boxed
             and public_shared_ok
             and pref_val is not None
             and (producer.slug, "live") not in _roundup_local_cache
@@ -5685,6 +5832,9 @@ async def add_roundup_feed_items(
                 allow_stale=(
                     _is_machinery_producer_slug(producer.slug)
                     or standing_cold_restart
+                ),
+                stale_while_revalidate_seconds=(
+                    ROUNDUP_PAGE_SWR_MAX_AGE_S if is_time_boxed else None
                 ),
                 prefetched_shared=pref_val if public_shared_ok else _PREFETCH_UNSET,
                 shared_read_ok=public_shared_ok,
@@ -5703,13 +5853,17 @@ async def add_roundup_feed_items(
                         producer.slug,
                     )
             timeout_quiet: dict[str, Any] = {}
-            last_good = await _load_last_good_after_failure(
-                producer,
-                db,
-                now=now,
-                pref_val=pref_val,
-                public_shared_ok=public_shared_ok,
-                quiet_out=timeout_quiet,
+            last_good = (
+                None
+                if is_time_boxed
+                else await _load_last_good_after_failure(
+                    producer,
+                    db,
+                    now=now,
+                    pref_val=pref_val,
+                    public_shared_ok=public_shared_ok,
+                    quiet_out=timeout_quiet,
+                )
             )
             if last_good is not None:
                 fi_lg, _cp_lg, age_lg, keep_lg = last_good
@@ -5783,13 +5937,17 @@ async def add_roundup_feed_items(
                         producer.slug,
                     )
             error_quiet: dict[str, Any] = {}
-            last_good = await _load_last_good_after_failure(
-                producer,
-                db,
-                now=now,
-                pref_val=pref_val,
-                public_shared_ok=public_shared_ok,
-                quiet_out=error_quiet,
+            last_good = (
+                None
+                if is_time_boxed
+                else await _load_last_good_after_failure(
+                    producer,
+                    db,
+                    now=now,
+                    pref_val=pref_val,
+                    public_shared_ok=public_shared_ok,
+                    quiet_out=error_quiet,
+                )
             )
             if last_good is not None:
                 fi_lg, _cp_lg, age_lg, keep_lg = last_good

@@ -16,8 +16,11 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
+
+if TYPE_CHECKING:
+    from app.utils.roundup_containers import RoundupMembers, RoundupRefusal
 
 from app.utils.team_short_name import is_college_sport, school_label
 from app.utils.container_presentation import MEMBER_EVENT, event_destination
@@ -36,6 +39,7 @@ __all__ = [
     "CLOSEST_GAMES_TONIGHT_ID",
     "CLOSEST_GAMES_TONIGHT_PRODUCER",
     "CLOSEST_GAMES_TONIGHT_SLUG",
+    "MAX_CLOSEST_LEADER_PROBABILITY",
     "PRODUCER_KIND_WINDOW_EVENTS_CLOSEST",
     "SPORTS_DAY_CUTOFF_HOUR_ET",
     "SPORTS_DAY_TZ",
@@ -53,6 +57,7 @@ __all__ = [
 PRODUCER_KIND_WINDOW_EVENTS_CLOSEST = "window_events_closest"
 SPORTS_DAY_TZ = ZoneInfo("America/New_York")
 SPORTS_DAY_CUTOFF_HOUR_ET = 6
+MAX_CLOSEST_LEADER_PROBABILITY = 0.65
 
 CLOSEST_GAMES_TONIGHT_SLUG = "roundup-closest-games-tonight"
 CLOSEST_GAMES_TONIGHT_ID = "roundup:closest-games-tonight"
@@ -347,14 +352,16 @@ def select_closest_window_events(
     league: Optional[str] = None,
     footer_template: str = "The 4 closest of {n} games tonight",
     extra_eligible_count: int = 0,
+    max_leader_probability: Optional[float] = MAX_CLOSEST_LEADER_PROBABILITY,
 ) -> RoundupMembers | RoundupRefusal:
     """Pure selector for ``window_events_closest``.
 
     Filters ``event_cards`` to games in ``[window_start, window_end)`` passing
     ``tonights_games._is_eligible`` and carrying a two-sided blended win
-    probability. Requires at least ``minimum`` eligible games (refusing with
-    ``RoundupRefusal`` otherwise), selects the ``count`` games with the lowest
-    blended leader probability, and orders them highest leader first.
+    probability at or below ``max_leader_probability`` (65%). Requires at
+    least ``minimum`` eligible games (refusing with ``RoundupRefusal``
+    otherwise), selects the ``count`` games with the lowest blended leader
+    probability, and orders them closest first.
     """
     if footer_template:
         _validate_narrative_copy(footer_template)
@@ -378,6 +385,11 @@ def select_closest_window_events(
         if leader is None:
             continue
         leader_prob, _leader_label, row_label, observed_at, source_mark = leader
+        if (
+            max_leader_probability is not None
+            and leader_prob > float(max_leader_probability) + 1e-9
+        ):
+            continue
         seen_ids.add(raw_id)
 
         card_dict = dict(raw_card)
@@ -448,7 +460,7 @@ def select_closest_window_events(
         repaired_label = None
     shown = sorted(
         closest,
-        key=lambda g: (-g.leader_prob, g.commence_iso, g.event_id),
+        key=lambda g: (g.leader_prob, g.commence_iso, g.event_id),
     )
 
     members = [
@@ -671,6 +683,12 @@ async def produce_window_events_closest(
     count = int(rule.get("count", 4))
     minimum = int(rule.get("minimum", count))
     league = rule.get("league")
+    max_leader_prob_raw = rule.get("max_leader_probability")
+    max_leader_probability = (
+        float(max_leader_prob_raw)
+        if max_leader_prob_raw is not None
+        else MAX_CLOSEST_LEADER_PROBABILITY
+    )
     footer_template = str(definition.get("footer") or "")
     extra_eligible_count = 0
 
@@ -807,10 +825,13 @@ async def produce_window_events_closest(
                     and 0.0 < ap < 1.0
                 ):
                     continue
+                leader_prob = max(hp, ap)
+                if leader_prob > max_leader_probability + 1e-9:
+                    continue
                 if sport_key and sport_prices_a_draw(sport_key):
                     draw_ids.append(ev_id)
                 else:
-                    non_draw_ranked.append((max(hp, ap), commence_iso, ev_id))
+                    non_draw_ranked.append((leader_prob, commence_iso, ev_id))
 
             if (len(non_draw_ranked) + len(draw_ids)) < required:
                 return _rc().RoundupRefusal(
@@ -870,6 +891,7 @@ async def produce_window_events_closest(
         league=league,
         footer_template=footer_template,
         extra_eligible_count=extra_eligible_count,
+        max_leader_probability=max_leader_probability,
     )
 
 
