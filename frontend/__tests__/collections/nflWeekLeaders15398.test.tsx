@@ -513,5 +513,28 @@ describe("#15398 Slice 1 — NFL week leader_bars container & Discover card", ()
     const unlicensedHtml = renderToStaticMarkup(<CollectionHub slug="nfl-2025-week-14" initialHub={unlicensedHub} />);
     expect(unlicensedHtml).not.toContain('data-testid="week-leaders-partial-note"');
     expect(unlicensedHtml).not.toContain("From 9 of 14 games");
+
+    const fourLeaderPayload = makeWeekPayload({
+      includeLeaderSection: true,
+      weekLeaders: {
+        status: "partial",
+        game_count: 14,
+        evaluated_game_count: 9,
+        unavailable_game_ids: [106],
+        omitted: [],
+      },
+    });
+    const baseLeaderSection = fourLeaderPayload.sections[1];
+    fourLeaderPayload.sections = [
+      fourLeaderPayload.sections[0],
+      baseLeaderSection,
+      { ...baseLeaderSection, class: "week_rushing_yards", title: "70 or more rushing yards" },
+      { ...baseLeaderSection, class: "week_receiving_yards", title: "70 or more receiving yards" },
+      { ...baseLeaderSection, class: "week_anytime_touchdowns", title: "Scores a touchdown" },
+    ];
+    const fourLeadersHub = parseCollection(fourLeaderPayload, "nfl-2025-week-14");
+    const fourLeadersHtml = renderToStaticMarkup(<CollectionHub slug="nfl-2025-week-14" initialHub={fourLeadersHub} />);
+    expect(fourLeadersHtml.match(/data-testid="week-leaders-partial-note"/g)).toHaveLength(1);
+    expect(fourLeadersHtml.match(/From 9 of 14 games/g)).toHaveLength(1);
   });
 });
