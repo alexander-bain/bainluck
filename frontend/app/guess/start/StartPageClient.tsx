@@ -24,6 +24,7 @@ import { fetchMyGuessGames } from "@/lib/guess/sync";
 
 import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
 
+import usePacificDay from "@/hooks/usePacificGuessDay";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
 
 const PRIMARY =
@@ -75,10 +76,12 @@ export default function StartPageClient({
   const [showSignInOptions, setShowSignInOptions] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const auth = useOptionalAuthContext();
+  const day = usePacificDay();
 
   // Read after the first paint, so the server's page and the browser's first
   // page are the same page.
   useEffect(() => {
+    if (!day) return;
     const localPlayed = hasPlayedTodayGame();
     setPlayedToday(localPlayed);
     setHasFinishedAny(hasEverFinishedAnyDaily());
@@ -97,7 +100,7 @@ export default function StartPageClient({
     return () => {
       cancelled = true;
     };
-  }, [auth]);
+  }, [auth, day]);
 
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
 
@@ -112,7 +115,7 @@ export default function StartPageClient({
 
         <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="start-today-sticky">
           <Link
-            href={playedToday ? "/guess" : "/guess?from=start"}
+            href={playedToday ? `/guess?day=${pacificTodayPackId()}` : "/guess?from=start"}
             className={PRIMARY}
             onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
             data-testid="start-today"

@@ -30,7 +30,7 @@ import { patchMachineryVisualBlock } from "@/lib/machineryVisualBlockPatch";
 import { priceKey } from "@/lib/discover/priceRefresh";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import {
-  acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, containerPath, fetchCollection, openCollectionRead, publicContainerSlug, reconcileCollectionContext,
+  acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, containerPath, fetchCollection, MACHINERY_SLUG_PREFIX, openCollectionRead, publicContainerSlug, reconcileCollectionContext,
   isNflWeekCollectionSlug, pricedCollectionMember, relatedMarketLinks, servedSettledMember, settleCollectionPage, settleCollectionRead,
   type CollectionHub as Hub, type CollectionMember, type CollectionPageRequest, type CollectionReadingContext,
 } from "@/lib/collections";
@@ -177,12 +177,14 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     return () => ctrl.abort();
   }, [isOscarsHub]);
 
-  const allowMachineryBlocks = isMachinerySlice1Enabled() || slug.startsWith("machinery-");
+  const isMachineryCollection =
+    Boolean(shown?.storedSlug?.startsWith(MACHINERY_SLUG_PREFIX)) ||
+    slug.startsWith(MACHINERY_SLUG_PREFIX);
+  const allowMachineryBlocks = isMachinerySlice1Enabled() || isMachineryCollection;
   const machinerySectionsActive =
     allowMachineryBlocks && Boolean(shown?.sections.some((s) => s.visualBlock));
-  const isMachinerySlug = slug.startsWith("machinery-");
   const machineryReadIncomplete =
-    isMachinerySlug &&
+    isMachineryCollection &&
     Boolean(
       shown &&
         (shown.state !== "published" ||

@@ -114,8 +114,8 @@ describe("/guess — the page opens the link's own set", () => {
     expect(byId("set-note")?.textContent).toContain("the set this link was made on");
     expect(byId("link-note")).toBeNull();
     expect(document.body.textContent).toContain(`Numbers as of ${GUESS_PACK_C1.asOf}`);
-    // The way back to today's cards is a plain link to the page with no group on it.
-    expect(byId("set-note")?.querySelector("a")?.getAttribute("href")).toBe("/guess");
+    // The way back to today's cards opens today's game via the start entry (#15395 row 12).
+    expect(byId("set-note")?.querySelector("a")?.getAttribute("href")).toBe("/guess?from=start");
   });
 
   it("a link from the newest set shows its sender and no note about sets", async () => {

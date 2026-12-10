@@ -233,9 +233,9 @@ describe("#15382 container addresses (/containers/<name> and permanent redirects
 
   it("configures permanent redirects in next.config.mjs and tracks analytics under /containers/<name>", () => {
     const nextConfigSrc = fs.readFileSync(path.join(process.cwd(), "next.config.mjs"), "utf8");
-    expect(nextConfigSrc).toContain('source: "/collections/machinery-:slug"');
-    expect(nextConfigSrc).toContain('source: "/collections/:slug"');
-    expect(nextConfigSrc).toContain('source: "/containers/machinery-:slug"');
+    expect(nextConfigSrc).toContain('source: "/collections/machinery-:slug([a-z0-9-]+)"');
+    expect(nextConfigSrc).toContain('source: "/collections/:slug([a-z0-9-]+)"');
+    expect(nextConfigSrc).toContain('source: "/containers/machinery-:slug([a-z0-9-]+)"');
     expect(nextConfigSrc).toContain('destination: "/containers/:slug"');
 
     renderToStaticMarkup(<CollectionPageClient slug="machinery-harbor-week" initialHub={null} />);
