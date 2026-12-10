@@ -80,7 +80,6 @@ final class ShowdownViewModel14973: ObservableObject {
         case final
     }
 
-    static let minChanceChangeShown = 3
     static let defaultMonteCarloRounds = 4000
 
     typealias CardsFetcher = @Sendable () async throws -> RodeoCardsResponse14919
@@ -253,7 +252,7 @@ final class ShowdownViewModel14973: ObservableObject {
     }
 
     var showBoardInPlay: Bool {
-        phase == .reveal || (phase == .guess && currentIndex > 0)
+        phase == .guess || phase == .reveal
     }
 
     var saidGuessesBySeat: [Int]? {
@@ -326,7 +325,8 @@ final class ShowdownViewModel14973: ObservableObject {
         return ShowdownRules14919.displayedChances(latestSecondChances, cardsRemain: cardsRemainForBoard)[seatIndex]
     }
 
-    /// Returns rounded point delta (`>= 3` up or `<= -3` down), or `nil` when smaller than `minChanceChangeShown`.
+    /// Returns each seat's signed point change since the previous card (`current - prior`),
+    /// or `nil` before the first card is revealed (`Call 284`).
     func chanceDelta(forSeat seatIndex: Int) -> Int? {
         Self.delta(latest: latestChances, previous: previousChances, cardsRemain: cardsRemainForBoard, seatIndex: seatIndex)
     }
@@ -344,9 +344,7 @@ final class ShowdownViewModel14973: ObservableObject {
         }
         let current = ShowdownRules14919.displayedChances(latest, cardsRemain: cardsRemain)[seatIndex]
         let prior = ShowdownRules14919.displayedChances(before, cardsRemain: true)[seatIndex]
-        let value = current - prior
-        guard abs(value) >= Self.minChanceChangeShown else { return nil }
-        return value
+        return current - prior
     }
 
     // MARK: - Bank Loading
@@ -432,18 +430,22 @@ final class ShowdownViewModel14973: ObservableObject {
         luckGuesses = drawnLuck
         currentIndex = 0
         guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: resolvedNames.count)
+        let newRoundID = UUID()
+        roundID = newRoundID
+        let roundKey = ShowdownRules14919.roundKey(
+            cardIds: dealtCards.map(\.id),
+            fallbackId: newRoundID.uuidString
+        )
         let initial = ShowdownRules14919.placeChancesByCards(
             seats: freshSeats,
             remaining: ShowdownRules14919.cardsPerRound,
             answers: bankAnswers,
-            random: randomSource,
+            random: ShowdownRules14919.seededChanceRandom(roundKey: roundKey, card: 0),
             rounds: winChanceRounds
         )
         history = [initial.first]
         secondHistory = [initial.second]
         phase = .guess
-        let newRoundID = UUID()
-        roundID = newRoundID
         seenStore.savedDeck = SavedShowdownDeck14973(
             id: newRoundID,
             bank: bank,
@@ -475,11 +477,15 @@ final class ShowdownViewModel14973: ObservableObject {
         }
         seats = updatedSeats
         let remaining = max(0, ShowdownRules14919.cardsPerRound - (currentIndex + 1))
+        let roundKey = ShowdownRules14919.roundKey(
+            cardIds: cards.map(\.id),
+            fallbackId: roundID?.uuidString ?? "round"
+        )
         let nextChances = ShowdownRules14919.placeChancesByCards(
             seats: updatedSeats,
             remaining: remaining,
             answers: bankAnswers,
-            random: randomSource,
+            random: ShowdownRules14919.seededChanceRandom(roundKey: roundKey, card: currentIndex + 1),
             rounds: winChanceRounds
         )
         history.append(nextChances.first)
