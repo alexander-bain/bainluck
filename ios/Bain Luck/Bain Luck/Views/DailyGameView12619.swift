@@ -3739,7 +3739,7 @@ struct EarlierGroupBoardSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Board for \(board.day)")
+                    Text(DailyGameGroupBoardLogic12619.earlierBoardHeading(forDayPT: board.day))
                         .font(.title3.weight(.bold))
                         .foregroundStyle(DS.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)

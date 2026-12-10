@@ -19,6 +19,10 @@ final class DatedGroupInvitationTests: XCTestCase {
         XCTAssertTrue(nav.handleURL(try XCTUnwrap(URL(string: "\(base)&day=\(yesterday)"))))
         XCTAssertEqual(nav.selectedTab, .play)
         XCTAssertNil(nav.activeDailyGameGroupCode)
+
+        let heading = DailyGameGroupBoardLogic12619.earlierBoardHeading(forDayPT: "2026-12-08")
+        XCTAssertEqual(heading, "Board for Tuesday, December 8")
+        XCTAssertFalse(heading.contains("2026-12-08"))
     }
 
     #if os(iOS)
@@ -79,7 +83,8 @@ final class DatedGroupInvitationTests: XCTestCase {
                 try img.pngData()?.write(to: outDir.appendingPathComponent("15395-row18-earlier-board-\(suffix)-390.png"))
             }
             let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
-            XCTAssertTrue(strings.contains { $0.contains("Board for \(day)") }, "Missing title at \(suffix): \(strings)")
+            XCTAssertTrue(strings.contains { $0.contains("Board for Thursday, December 3") }, "Missing title at \(suffix): \(strings)")
+            XCTAssertFalse(strings.contains { $0.contains(day) }, "Heading leaked stored day form at \(suffix): \(strings)")
             XCTAssertTrue(strings.contains { $0.contains("Jordan") }, "Missing entry row at \(suffix): \(strings)")
             let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
             XCTAssertTrue(ellipses.isEmpty, "Unexpected truncation in EarlierGroupBoardSheet at \(suffix): \(ellipses)")

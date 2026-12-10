@@ -139,10 +139,47 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
     }
 
     static func earlierBoard(for group: String?, day: String?, currentDay: String) -> EarlierBoard? {
-        guard let group, isValidGroupCode(group), let day, !day.isEmpty, day != currentDay else {
+        guard let group, isValidGroupCode(group),
+              let day, !day.isEmpty, day != currentDay,
+              parsePacificDay(day) != nil else {
             return nil
         }
         return EarlierBoard(group: group, day: day)
+    }
+
+    static func earlierBoardHeading(forDayPT dayPT: String) -> String {
+        let pacific = DailyGameReturnPing12619.pacificTimeZone
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = pacific
+        guard let noon = parsePacificDay(dayPT),
+              let formattedDay = Optional(noon).map({ date -> String in
+                  let formatter = DateFormatter()
+                  formatter.calendar = calendar
+                  formatter.timeZone = pacific
+                  formatter.locale = Locale(identifier: "en_US")
+                  formatter.dateFormat = "EEEE, MMMM d"
+                  return formatter.string(from: date)
+              }) else {
+            return "Earlier board"
+        }
+        return "Board for \(formattedDay)"
+    }
+
+    private static func parsePacificDay(_ raw: String) -> Date? {
+        guard raw.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        let pacific = DailyGameReturnPing12619.pacificTimeZone
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = pacific
+        let parser = DateFormatter()
+        parser.calendar = calendar
+        parser.timeZone = pacific
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        parser.isLenient = false
+        guard let midnight = parser.date(from: raw) else { return nil }
+        return calendar.date(bySettingHour: 12, minute: 0, second: 0, of: midnight)
     }
 
     /// Extracts a group code (and optional sender name `n` / `day`) from a pasted `/guess` link,
