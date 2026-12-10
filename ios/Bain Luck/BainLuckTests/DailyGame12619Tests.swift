@@ -578,6 +578,73 @@ final class DailyGame12619Tests: XCTestCase {
             h.tearDown()
         }
     }
+
+    func testEarlierDailyBannerAndHasPlayedCurrentPacificDayRenderCleanlyAt390AndAX5() async throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let outDir = (ProcessInfo.processInfo.environment["BL_15395_RENDER_DIR"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_BL_15395_RENDER_DIR"])
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        if let outDir {
+            try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        }
+
+        let old = try makeEdition(day: "2026-12-03")
+        let later = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-04T08:01:00Z"))
+        let suite = "DailyGameEarlierBanner.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(dayPT: "2026-12-03", answers: Array(repeating: 0, count: 15), timedOutIndices: [])
+        )
+        let vm = DailyGameViewModel12619(loader: { old }, tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(old, startAtIndex: 1, answers: [0], phase: .playingCard)
+        await vm.reloadIfPacificDayChanged(date: later)
+        XCTAssertTrue(vm.newerDailyAvailable)
+        XCTAssertFalse(vm.hasPlayedCurrentPacificDay, "Current Pacific day is unplayed even though the open game rolled past midnight")
+
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        for (size, suffix) in [
+            (DynamicTypeSize.large, "default"),
+            (DynamicTypeSize.accessibility5, "ax5"),
+        ] {
+            let root = NavigationStack {
+                DailyGameView12619(vm: vm)
+            }
+            .environment(\.colorScheme, .light)
+            .environment(\.horizontalSizeClass, .compact)
+            .frame(width: 390, height: 844)
+            let host = hostForMeasurement(root, at: size)
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            for _ in 0..<8 {
+                host.view.frame = bounds
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            }
+            let img = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+                _ = host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            XCTAssertTrue(strings.contains { $0.contains("This is an earlier Daily.") }, "Missing banner copy at \(suffix): \(strings)")
+            XCTAssertTrue(strings.contains { $0.contains("Play today") }, "Missing Play today's Daily CTA at \(suffix): \(strings)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected truncation in earlier-Daily banner at \(suffix): \(ellipses)")
+            if let outDir {
+                try img.pngData()?.write(to: outDir.appendingPathComponent("15429-earlier-daily-banner-\(suffix)-390.png"))
+            }
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+    }
     #endif
 
     func testOpenFinishedGameChangesAtPacificMidnightWithoutAnotherAppearance() async throws {

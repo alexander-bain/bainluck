@@ -261,20 +261,33 @@ struct DailyGameView12619: View {
         }
         .safeAreaInset(edge: .top) {
             if vm.newerDailyAvailable {
-                HStack {
-                    Text("This is an earlier Daily.")
-                    Spacer()
-                    Button("Play today’s Daily") {
-                        if vm.phase == .finished {
-                            Task { await vm.load() }
+                VStack(spacing: 0) {
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("This is an earlier Daily.")
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                playTodaysDailyBannerButton
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
-                            confirmLeaveOlderDaily = true
+                            HStack(spacing: 12) {
+                                Text("This is an earlier Daily.")
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                playTodaysDailyBannerButton
+                            }
                         }
                     }
+                    .font(.subheadline)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.surface)
+                    Divider()
                 }
-                .font(.subheadline)
-                .padding()
-                .background(DS.surface)
             }
         }
         .confirmationDialog("Leave this unfinished game?", isPresented: $confirmLeaveOlderDaily) {
@@ -421,6 +434,18 @@ struct DailyGameView12619: View {
                     )
                 }
         }
+    }
+
+    private var playTodaysDailyBannerButton: some View {
+        Button("Play today’s Daily") {
+            if vm.phase == .finished {
+                Task { await vm.load() }
+            } else {
+                confirmLeaveOlderDaily = true
+            }
+        }
+        .fontWeight(.semibold)
+        .foregroundStyle(DS.blueReadable)
     }
 
     /// Top-aligned scrolling page wrapper so shorter reveal/summary phases stay directly
