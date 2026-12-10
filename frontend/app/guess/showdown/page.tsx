@@ -106,6 +106,7 @@ function Board({
 }) {
   const rows = standingsByCards(seats);
   const showSecond = cardsRemain && seats.length >= 3;
+  const hasPlayedCards = seats.some((seat) => seat.misses.length > 0);
   const percentages = cardsRemain ? boardChances(chances) : [];
   const beforePercentages = cardsRemain && before ? boardChances(before) : null;
   const secondPercentages = showSecond ? boardChances(secondChances) : [];
@@ -165,7 +166,9 @@ function Board({
                 )}
                 <td className="py-1.5 pl-1.5 text-right font-bold">
                   {row.cardsWon}
-                  <span className="block text-xs font-normal text-text-secondary">miss {row.totalMiss}</span>
+                  {hasPlayedCards && (
+                    <span className="block text-xs font-normal text-text-secondary">miss {row.totalMiss}</span>
+                  )}
                 </td>
                 {cardsRemain && (
                   <td className="py-1.5 pl-1.5 text-right whitespace-nowrap">
@@ -174,7 +177,7 @@ function Board({
                       <>
                         {" "}
                         <span
-                          className="text-xs font-normal text-text-secondary"
+                          className="text-xs font-normal text-text-primary"
                           data-testid={`showdown-chance-change-${row.seat}`}
                         >
                           {formatSignedChange(change)}

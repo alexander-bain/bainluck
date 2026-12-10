@@ -294,10 +294,11 @@ describe("#15478 Call 284 — Showdown seeded chances, starting board, and signe
       await setName("showdown-name-1", "Devon");
       await tap("showdown-start");
 
-      // Before card 1: starting chances board is visible with no signed delta yet.
+      // Before card 1: starting chances board is visible with no signed delta and no "miss 0" yet.
       const beforeBoard = host.querySelector('[data-testid="showdown-board"]');
       expect(beforeBoard).not.toBeNull();
       expect(beforeBoard?.textContent).toContain("Before card 1");
+      expect(beforeBoard?.textContent).not.toContain("miss 0");
       expect(beforeBoard?.querySelectorAll('[data-testid^="showdown-chance-change-"]')).toHaveLength(0);
 
       const readShownFirstBySeat = () => {
@@ -324,10 +325,12 @@ describe("#15478 Call 284 — Showdown seeded chances, starting board, and signe
         expect(host.querySelector('[data-testid="showdown-board"]')?.textContent).toContain(
           `After card ${cardNum}`,
         );
+        expect(host.querySelector('[data-testid="showdown-board"]')?.textContent).toContain("miss ");
         for (const seat of [0, 1, 2]) {
           const deltaEl = host.querySelector(`[data-testid="showdown-chance-change-${seat}"]`) as HTMLElement | null;
           expect(deltaEl).not.toBeNull();
-          expect(deltaEl!.className).toContain("text-text-secondary");
+          expect(deltaEl!.className).toContain("text-text-primary");
+          expect(deltaEl!.className).not.toContain("text-text-secondary");
           expect(deltaEl!.className).not.toContain("text-accent-danger");
           const expectedDelta = currentBySeat.get(seat)! - prevBySeat.get(seat)!;
           const expectedText =
