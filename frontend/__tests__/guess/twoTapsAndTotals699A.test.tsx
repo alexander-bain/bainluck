@@ -211,31 +211,19 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     });
     await flushUi(6);
 
-    // /guess own start screen never showed, and question screen has ONLY the question
+    // /guess own start screen and bet-check gate never showed; card 1 opens immediately
     expect(host.querySelector('[data-testid="start-button"]')).toBeNull();
-    expect(host.querySelector('[data-testid="bet-check-gate"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="board"]')).toBeNull();
+    expect(host.querySelector('[data-testid="bet-check-gate"]')).toBeNull();
+    expect(host.querySelector('[data-testid="bet-check-begin"]')).toBeNull();
     expect(host.querySelector('[data-testid="bet-check-steps"]')).toBeNull();
+    expect(host.querySelector('[data-testid="bet-check-reply"]')).toBeNull();
     expect(host.textContent).not.toContain("Up next");
     expect(host.textContent).not.toContain("Your name on the board");
 
-    // Tap 2: Yes or No goes straight to card 1 (no "Start card 1" tap) with reply above card 1
-    const noBtn = host.querySelector<HTMLButtonElement>('[data-testid="bet-check-no"]');
-    expect(noBtn).not.toBeNull();
-    await act(async () => {
-      noBtn?.click();
-    });
-    await flushUi();
-
-    expect(host.querySelector('[data-testid="bet-check-gate"]')).toBeNull();
-    expect(host.querySelector('[data-testid="bet-check-begin"]')).toBeNull();
     const card = host.querySelector('[data-testid="card"]');
-    const reply = host.querySelector('[data-testid="bet-check-reply"]');
     expect(card).not.toBeNull();
-    expect(reply?.textContent).toBe("Right: nothing to bet, nothing to buy. You just guess.");
-    expect((reply!.compareDocumentPosition(card!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
 
-    // Lock in card 1 -> reply disappears, funnel steps recorded
+    // Lock in card 1 -> funnel steps keep their existing names (arrived, first_card_answered)
     const tap0 = host.querySelector<HTMLButtonElement>('[data-testid="tap-0"]');
     await act(async () => {
       tap0?.click();
@@ -246,13 +234,12 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="bet-check-reply"]')).toBeNull();
     expect(host.querySelector('[data-testid="reveal"]')).not.toBeNull();
     await act(async () => {
       await flushFunnelCounts();
     });
     expect(funnelSteps).toContain("arrived");
-    expect(funnelSteps).toContain("bet_check_no");
+    expect(funnelSteps).not.toContain("bet_check_no");
     expect(funnelSteps).toContain("first_card_answered");
   });
 

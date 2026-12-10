@@ -283,7 +283,7 @@ describe("#14729 rows 10 and 11 — phone share sheet (652: A) and pre-card-1 be
     expect(copyBtn?.textContent).toBe("Copy");
   });
 
-  it("row 11 (friend link arrival): asks pre-card-1 bet question before card 1 for a first-time visitor arriving via #g= link", async () => {
+  it("DRAFT D2 (row 11 friend link arrival): goes straight to card 1 with no bet-check gate on #g= link arrival", async () => {
     const friend = emptyEntry(DAILY_PACK, "Maya", "link");
     friend.guesses[0] = 1;
     const hash = `#${encodeGroup(DAILY_PACK, [friend])}`;
@@ -306,21 +306,9 @@ describe("#14729 rows 10 and 11 — phone share sheet (652: A) and pre-card-1 be
     });
     await flushUi();
 
-    const gate = findByTestId(host, "bet-check-gate");
-    expect(gate).toBeDefined();
-    expect(gate?.textContent).toContain("Quick one before you start: can you bet on anything here?");
-    expect(findByTestId(host, "card")).toBeUndefined();
-
-    await act(async () => {
-      invokeClick(findByTestId(host, "bet-check-no")!);
-    });
-    await flushUi();
     expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
+    expect(findByTestId(host, "bet-check-reply")).toBeUndefined();
     expect(findByTestId(host, "card")).toBeDefined();
-    expect(findByTestId(host, "bet-check-reply")?.textContent).toBe(
-      "Right: nothing to bet, nothing to buy. You just guess.",
-    );
-    expect(postedSteps).toContain("bet_check_no");
   });
 
   it("row 10 (phone state with group): includes the board sentence only when the shared link carries a group", async () => {

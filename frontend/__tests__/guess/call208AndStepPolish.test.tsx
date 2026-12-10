@@ -169,20 +169,15 @@ describe("Call 208 + amended Call 207 + question/step-end/results polish", () =>
     expect(readPlayLinks()).toEqual(["/guess", "/guess"]);
   });
 
-  it("renders bold 'bet' in question + full viewport wrapper on bet-check screen", async () => {
+  it("DRAFT D2: opens card 1 directly without bet-check-screen or bet-check-gate", async () => {
     await act(async () => {
       root?.render(<ChanceGame pack={DAY_PACK} autoStartFromDoor />);
     });
     await flushUi();
 
-    const screen = host.querySelector('[data-testid="bet-check-screen"]') as HTMLElement | null;
-    expect(screen?.className).toContain("min-h-[calc(100svh-5rem)]");
-
-    const gate = host.querySelector('[data-testid="bet-check-gate"]') as HTMLElement | null;
-    expect(gate).not.toBeNull();
-    const strong = gate?.querySelector("strong");
-    expect(strong?.textContent).toBe("bet");
-    expect(strong?.className).toContain("font-black");
+    expect(host.querySelector('[data-testid="bet-check-screen"]')).toBeNull();
+    expect(host.querySelector('[data-testid="bet-check-gate"]')).toBeNull();
+    expect(host.querySelector('[data-testid="card"]')).not.toBeNull();
   });
 
   it("amended Call 207: shows Easy/Medium/Hard under the 3 mark groups with the active step in primary text color", async () => {

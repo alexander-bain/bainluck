@@ -2132,7 +2132,7 @@ export default function ChanceGame({
       setLinkSenderName(urlSender);
       if (autoStartFromDoor && !initialGroupCode && fromLink.length === 0) {
         setBetCheckAnswer(null);
-        setBetCheckStage(hasAnsweredBetCheck() ? "hidden" : "ask");
+        setBetCheckStage("hidden");
         if (!autoStartedRef.current) {
           autoStartedRef.current = true;
           trackGuessGameStart({
@@ -2384,12 +2384,8 @@ export default function ChanceGame({
     setPendingJoinBoard(false);
     setSaveStatus("idle");
     setSaveError(null);
-    if (!hasAnsweredBetCheck()) {
-      setBetCheckAnswer(null);
-      setBetCheckStage("ask");
-    } else {
-      setBetCheckStage("hidden");
-    }
+    setBetCheckAnswer(null);
+    setBetCheckStage("hidden");
     trackGuessGameStart({
       guess_day: pack.id,
       player_count: all.length,
@@ -2409,12 +2405,8 @@ export default function ChanceGame({
     setShowStartBoard(false);
     setPublicPage(1);
     setPendingJoinBoard(false);
-    if (saved.phase === "play" && saved.index === 0 && !hasAnsweredBetCheck()) {
-      setBetCheckAnswer(null);
-      setBetCheckStage("ask");
-    } else {
-      setBetCheckStage("hidden");
-    }
+    setBetCheckAnswer(null);
+    setBetCheckStage("hidden");
     setGame({ phase: saved.phase, index: saved.index, turn: saved.turn, here: saved.here, link: saved.link });
     setSaved(null);
   }, [saved, isLegacyPack, groupCode, loadBoard, effectiveReturnStage]);

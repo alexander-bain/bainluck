@@ -191,7 +191,7 @@ describe("#15228 Decision 725: D / Call 246 reply before card 1", () => {
     );
   });
 
-  it("renders Yes reply with served percentage and keeps 'bet' bold in gate + funnel step", async () => {
+  it("DRAFT D2: tapping start-button goes directly to card 1 without bet-check-gate or bet-check-reply", async () => {
     await act(async () => {
       root?.render(<ChanceGame pack={SAMPLE_PACK} betCheckYesPct={23} />);
     });
@@ -202,65 +202,11 @@ describe("#15228 Decision 725: D / Call 246 reply before card 1", () => {
     });
     await flushUi();
 
-    const gate = findByTestId(host, "bet-check-gate");
-    expect(gate).toBeDefined();
-    const boldBet = walk(gate!).find(
-      (n) => n.tagName === "STRONG" && n.textContent === "bet",
-    );
-    expect(boldBet).toBeDefined();
-
-    await act(async () => {
-      invokeClick(findByTestId(host, "bet-check-yes")!);
-    });
-    await flushUi();
-
-    expect(findByTestId(host, "bet-check-reply")?.textContent).toBe(
-      "Many people say yes (23% so far). Nope: nothing to bet, nothing to buy. You just guess.",
-    );
-    expect(recordedSteps).toContain("G:bet_check_yes");
-  });
-
-  it("renders Yes reply without first sentence when betCheckYesPct is null", async () => {
-    await act(async () => {
-      root?.render(<ChanceGame pack={SAMPLE_PACK} betCheckYesPct={null} />);
-    });
-    await flushUi();
-
-    await act(async () => {
-      invokeClick(findByTestId(host, "start-button")!);
-    });
-    await flushUi();
-
-    await act(async () => {
-      invokeClick(findByTestId(host, "bet-check-yes")!);
-    });
-    await flushUi();
-
-    expect(findByTestId(host, "bet-check-reply")?.textContent).toBe(
-      "Nope: nothing to bet, nothing to buy. You just guess.",
-    );
-    expect(recordedSteps).toContain("G:bet_check_yes");
-  });
-
-  it("renders No reply and records bet_check_no unchanged", async () => {
-    await act(async () => {
-      root?.render(<ChanceGame pack={SAMPLE_PACK} betCheckYesPct={23} />);
-    });
-    await flushUi();
-
-    await act(async () => {
-      invokeClick(findByTestId(host, "start-button")!);
-    });
-    await flushUi();
-
-    await act(async () => {
-      invokeClick(findByTestId(host, "bet-check-no")!);
-    });
-    await flushUi();
-
-    expect(findByTestId(host, "bet-check-reply")?.textContent).toBe(
-      "Right: nothing to bet, nothing to buy. You just guess.",
-    );
-    expect(recordedSteps).toContain("G:bet_check_no");
+    expect(findByTestId(host, "bet-check-gate")).toBeUndefined();
+    expect(findByTestId(host, "bet-check-screen")).toBeUndefined();
+    expect(findByTestId(host, "bet-check-reply")).toBeUndefined();
+    expect(findByTestId(host, "card")).toBeDefined();
+    expect(recordedSteps).not.toContain("G:bet_check_yes");
+    expect(recordedSteps).not.toContain("G:bet_check_no");
   });
 });

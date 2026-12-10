@@ -82,8 +82,8 @@ describe("#15273 Call 256 — hide N% to win at zero answered cards", () => {
       };
       await act(async () => root?.render(<ChanceGame pack={pack} autoStartFromDoor />));
       await flushUi();
+      expect(host.querySelector('[data-testid="bet-check-gate"]')).toBeNull();
       for (const selector of [
-        '[data-testid="bet-check-no"]',
         '[data-testid="card"] button',
         '[data-testid="lock-button"]',
         '[data-testid="next-button"]',

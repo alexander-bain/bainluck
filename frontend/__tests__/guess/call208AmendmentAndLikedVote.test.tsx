@@ -548,17 +548,11 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
     });
     await flushUi();
 
-    await act(async () => {
-      (host.querySelector('[data-testid="bet-check-no"]') as HTMLButtonElement).click();
-    });
-    await flushUi();
-
-    const betReply = host.querySelector('[data-testid="bet-check-reply"]');
+    expect(host.querySelector('[data-testid="bet-check-gate"]')).toBeNull();
     const pureLuckIntro = host.querySelector('[data-testid="pure-luck-intro"]');
     expect(pureLuckIntro?.textContent).toBe(
       "You're up against Pure Luck, which picks at random. Beat it.",
     );
-    expect(betReply?.parentElement).toBe(pureLuckIntro?.parentElement);
     expect(pureLuckIntro?.className).toContain("font-normal");
 
     const tapZero = host.querySelector('[data-testid="tap-0"]') as HTMLButtonElement | null;
