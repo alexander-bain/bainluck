@@ -10,8 +10,8 @@ WHAT ONE LINE SAYS (``PREVIEW_RECEIPT_FORMAT``):
 
 * counts for the minute: ``published`` blends, ``revoked``, ``recomposed``,
   ``superseded``, ``withdrawn``, ``fenced``, ``authority_refused``,
-  ``publish_errors``, ``no_reading`` — deltas of the refresher's cumulative
-  counters, read only when the minute closes;
+  ``preview_errors`` (delta of ``publish_errors``), ``no_reading`` — deltas of
+  the refresher's cumulative counters, read only when the minute closes;
 * ``refused=`` the ledger's refusals by status, plus ``local_*`` drops the
   authority adapter made before any Redis call (``-`` when none);
 * ``committed`` — committed input revisions handed to this arm (per event,
@@ -29,7 +29,7 @@ THE SHIP'S SUBSETS (appended after ``capacity_end``; every field above keeps
 its meaning so earlier lines stay comparable):
 
 * ``observation_timeouts`` — observation-preview reads that ran past their
-  budget (they preview only unchanged repeats); no longer in ``publish_errors``;
+  budget (they preview only unchanged repeats); no longer in ``preview_errors``;
 * ``read_required=`` the ``read_required`` refusals by ledger phase
   (``propose``, ``retire``, ``retire_idle``, ...; ``-`` when none);
 * ``first`` / ``repeat`` — charged blends with no earlier published blend for
@@ -44,7 +44,7 @@ its meaning so earlier lines stay comparable):
 * ``live_moved_late`` — live, moved blends whose charge was purged as older
   than ``PREVIEW_RECEIPT_AWAIT_S`` (also in ``unpreviewed``; never timed).
   Marks purged at the minute close had no blend and stay unclassified.
-* ``error_at=`` — per-step breakdown of ``publish_errors`` (``admission``,
+* ``error_at=`` — per-step breakdown of ``preview_errors`` (``admission``,
   ``capacity``, ``claim``, ``compose``, ``ledger_settle``, ``observation``,
   ``publish``, ``retire``, ``settle``; ``-`` when none), so a skipped
   provisional admission read can be told from a real failure at a glance.
@@ -115,7 +115,7 @@ PREVIEW_RECEIPT_COUNTS = (
 PREVIEW_RECEIPT_FORMAT = (
     "blend_preview[%s]: preview-receipt run=%s window_start=%s window_s=%.3f "
     "published=%d revoked=%d recomposed=%d superseded=%d withdrawn=%d fenced=%d "
-    "authority_refused=%d publish_errors=%d no_reading=%d refused=%s "
+    "authority_refused=%d preview_errors=%d no_reading=%d refused=%s "
     "committed=%d measured=%d coalesced=%d unpreviewed=%d latency_clock=mono "
     "p50_ms=%s p90_ms=%s p99_ms=%s max_ms=%s latency_dropped=%d worst=%s "
     "capacity_passes=%d capacity_error=%d capacity_end=%s "

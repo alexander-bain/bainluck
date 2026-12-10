@@ -488,7 +488,16 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       const member = shown.members.find((member) => (document.getElementById(collectionMemberDomId(member.key))?.getBoundingClientRect().bottom ?? 0) > 0);
       if (member) remember(member.key);
     }} />}
-    {!machineryReadIncomplete && shown?.note && <p role="status" className="text-sm text-text-secondary">{shown.note}</p>}
+    {!machineryReadIncomplete && (shown?.state === "unavailable" ? (
+      <div className="space-y-3" data-testid="collection-unavailable">
+        <p role="status" className="text-sm text-text-secondary">{shown.note ?? "Nothing on this list right now."}</p>
+        <Link href="/discover" className="inline-block text-sm font-semibold text-accent-brand hover:underline">
+          Back to Discover
+        </Link>
+      </div>
+    ) : shown?.note ? (
+      <p role="status" className="text-sm text-text-secondary">{shown.note}</p>
+    ) : null)}
     {!machineryReadIncomplete && shown?.theme && !shown.theme.inventoryComplete && <p className="text-sm text-text-secondary">This list may not include every market yet.</p>}
     {!machineryReadIncomplete && shown?.children.map((child) => <Link key={child.key} id={collectionMemberDomId(child.key)} data-collection-child={child.key.replace(/^container:/, "")} href={child.href} onClick={() => remember(child.key)} className="flex justify-between gap-4 rounded-card border border-surface-border bg-surface-card p-4 font-semibold text-text-primary hover:bg-surface-elevated">{child.name}<span aria-hidden>›</span></Link>)}
     {!machineryReadIncomplete && activePairedSets.length > 0 && (

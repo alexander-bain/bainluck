@@ -4831,11 +4831,19 @@ async def get_feed(
                 project_registered_futures_cards,
                 project_super_bowl_card,
             )
+            from app.utils.roundup_containers import (
+                filter_available_read_time_roundups,
+            )
 
             items = await project_registered_futures_cards(payload["items"])
             if (mode or "").lower() == "sports":
                 wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
                 items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
+            items = await filter_available_read_time_roundups(
+                items,
+                db,
+                now=_request_now,
+            )
             if items is not payload["items"]:
                 payload = {**payload, "items": items}
         return payload
