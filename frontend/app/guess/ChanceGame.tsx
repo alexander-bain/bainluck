@@ -3878,7 +3878,7 @@ export default function ChanceGame({
     const selfVerdictOutcome = cardMarkOutcome(card, selfGuess) === "right" ? "right" : "wrong";
     const selfVerdictPoints = pointsFor(card, selfGuess);
     const selfVerdictMiss =
-      !isTap(card) && isValidGuess(card, selfGuess) ? missFor(card, selfGuess) : null;
+      card.kind === "chance" && isValidGuess(card, selfGuess) ? missFor(card, selfGuess) : null;
     const selfVerdictMissLabel =
       selfVerdictMiss === null
         ? undefined
