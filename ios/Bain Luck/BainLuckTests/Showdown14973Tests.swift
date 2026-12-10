@@ -504,11 +504,12 @@ final class Showdown14973Tests: XCTestCase {
                 "Same players",
                 "Change players",
                 "Chance of winning, card by card",
+                "Our estimate after each card",
                 "Maya",
                 "Devon",
                 "Pure Luck",
-                "card 1",
             ],
+            expectedAccessibilityWords: ["1 to 2", "10 to 11"],
             forbiddenWords: ["stay on this device"]
         )
         if let chartModel = guessVM.endChartModel {
@@ -634,6 +635,7 @@ final class Showdown14973Tests: XCTestCase {
         dynamicType: DynamicTypeSize,
         height: CGFloat,
         expectedWords: [String],
+        expectedAccessibilityWords: [String] = [],
         forbiddenWords: [String] = [],
         expectedAccessibilityLabelCounts: [String: Int] = [:]
     ) throws {
@@ -707,8 +709,15 @@ final class Showdown14973Tests: XCTestCase {
                 "Unexpected '\(bad)' in \(fileName) OCR: \(joined)"
             )
         }
-        if !expectedAccessibilityLabelCounts.isEmpty {
+        if !expectedAccessibilityWords.isEmpty || !expectedAccessibilityLabelCounts.isEmpty {
             let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            let axJoined = strings.joined(separator: " ")
+            for phrase in expectedAccessibilityWords {
+                XCTAssertTrue(
+                    axJoined.localizedCaseInsensitiveContains(phrase),
+                    "Missing accessibility '\(phrase)' in \(fileName): \(axJoined)"
+                )
+            }
             for (label, expectedCount) in expectedAccessibilityLabelCounts {
                 let actual = strings.filter { $0 == label }.count
                 XCTAssertEqual(actual, expectedCount, "Expected \(expectedCount) '\(label)' accessibility nodes in \(fileName), got \(actual): \(strings)")
