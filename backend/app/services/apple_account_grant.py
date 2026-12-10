@@ -9,6 +9,7 @@ Reads four owner-configured environment variables when live:
 """
 
 import asyncio
+import inspect
 import json
 import os
 import time
@@ -114,9 +115,21 @@ async def capture(
     except AppleGrantNotConfiguredError:
         raise
     data = response.json()
-    claims = await asyncio.to_thread(
-        firebase_auth.verify_apple_id_token, data.get("id_token", ""), client_id
+    verify_kwargs = (
+        {"raise_on_jwks_error": True}
+        if "raise_on_jwks_error"
+        in inspect.signature(firebase_auth.verify_apple_id_token).parameters
+        else {}
     )
+    try:
+        claims = await asyncio.to_thread(
+            firebase_auth.verify_apple_id_token,
+            data.get("id_token", ""),
+            client_id,
+            **verify_kwargs,
+        )
+    except firebase_auth.AppleSigningKeysUnavailableError:
+        raise HTTPException(503, "Apple is unavailable. Try again.") from None
     if not claims or not claims.get("sub"):
         raise HTTPException(403, "Apple could not confirm this account.")
     if subject:

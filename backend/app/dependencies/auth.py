@@ -80,6 +80,13 @@ async def _resolve_user(
         )
         return None
 
+    if user.deletion_retry_at is not None:
+        logger.info(
+            "Rejecting token for account with deletion in progress: uid=%s",
+            firebase_uid,
+        )
+        return None
+
     return user
 
 

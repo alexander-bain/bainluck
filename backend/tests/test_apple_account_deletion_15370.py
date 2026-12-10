@@ -513,4 +513,101 @@ async def test_retry_pending_deletions_isolates_failed_24h_recovery_per_account(
         assert retry_at > now
 
 
+@pytest.mark.asyncio
+async def test_deletion_in_progress_rejects_ordinary_requests_while_retry_route_works(
+    monkeypatch,
+):
+    """#15370 follow-up (a): once deletion starts, other devices sign out while retry works."""
+    import httpx
+    from fastapi import HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials
+
+    from app.dependencies import auth as auth_deps
+    from app.main import app
+    from app.services.database import get_db_rw
+
+    engine, factory, _ = _make_sqlite_sessions()
+    now = datetime.now(timezone.utc)
+    with factory() as s:
+        s.add(
+            User(
+                firebase_uid="uid-deleting",
+                email="del@x.invalid",
+                access_level="user",
+                deletion_retry_at=now,
+            )
+        )
+        s.commit()
+
+    sess = factory()
+    async_db = _SyncSessionAsyncAdapter(sess)
+
+    async def _override_rw():
+        yield async_db
+
+    monkeypatch.setattr(auth_deps, "verify_id_token", lambda tok: {"uid": "uid-deleting"})
+    monkeypatch.setattr(grants, "delete_firebase_user", lambda uid: None)
+    monkeypatch.setattr(grants, "revoke", AsyncMock(return_value=None))
+    app.dependency_overrides[get_db_rw] = _override_rw
+    try:
+        creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="tok-deleting")
+        assert await auth_deps.get_optional_user(creds, async_db) is None
+        with pytest.raises(HTTPException) as exc_info:
+            await auth_deps.get_current_user(creds, async_db)
+        assert exc_info.value.status_code == 401
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_me = await client.get(
+                "/api/auth/me",
+                headers={"Authorization": "Bearer tok-deleting"},
+            )
+            assert r_me.status_code == 401
+
+            r_retry = await client.post(
+                "/api/auth/me/deletion",
+                headers={"Authorization": "Bearer tok-deleting"},
+                json={},
+            )
+            assert r_retry.status_code == 200
+            assert r_retry.json()["status"] == "deleted"
+    finally:
+        app.dependency_overrides.clear()
+        sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_apple_jwks_fetch_failure_returns_503_apple_unavailable(monkeypatch):
+    """#15370 follow-up (b): Apple signing key fetch failure answers 503, never 403."""
+    import jwt as pyjwt
+    from cryptography.fernet import Fernet
+    from fastapi import HTTPException
+
+    from app.services import firebase_auth
+
+    monkeypatch.setenv("APPLE_GRANT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+    class _FakeResp:
+        def json(self):
+            return {"id_token": "hdr.payload.sig", "refresh_token": "rtok"}
+
+    class _BrokenJWKS:
+        def get_signing_key_from_jwt(self, _tok):
+            raise pyjwt.PyJWKClientConnectionError("network timeout")
+
+    monkeypatch.setattr(grants, "_post", AsyncMock(return_value=_FakeResp()))
+    monkeypatch.setattr(firebase_auth, "_apple_jwks_client", _BrokenJWKS())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await grants.capture(
+            "auth-code",
+            "com.bainluck.Bain-Luck",
+            subject="apple-sub-1",
+            email="u@x.invalid",
+        )
+    assert exc_info.value.status_code == 503
+    assert "Apple is unavailable" in str(exc_info.value.detail)
+
+
 
