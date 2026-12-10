@@ -30,6 +30,63 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
     }
     #endif
 
+    #if os(iOS)
+    func testUnsentFirstScoreOffersRetryWhenTheBoardItselfLoaded() throws {
+        let edition = try loadServerBuiltEdition()
+        let (tracker, defaults, suite) = makeIsolatedTracker()
+        let (store, storeDefaults, storeSuite) = makeIsolatedGroupStore()
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            storeDefaults.removePersistentDomain(forName: storeSuite)
+        }
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished)
+        let sender = DailyGameBoardAutoSenderCall211(store: store, tracker: tracker, submitter: { _, _ in
+            throw URLError(.cannotConnectToHost)
+        })
+        let publicBoard = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in
+            DailyGamePublicBoardResponse12619(
+                day: edition.pack.id, editionCode: edition.pack.code, totalCount: 0,
+                page: 1, pageSize: 20, totalPages: 1, entries: [], me: nil
+            )
+        })
+        let groupBoard = DailyGameGroupBoardViewModel12619(loader: { code, _ in
+            DailyGameGroupBoardResponse12619(day: edition.pack.id, editionCode: edition.pack.code, groupCode: code, entries: [])
+        })
+        let result = DailyGameView12619(
+            vm: vm, isSignedIn: false, groupBoardVM: groupBoard, groupStore: store,
+            publicBoardVM: publicBoard, boardAutoSender: sender
+        )
+        let (img, labels, text) = try Self.renderPhoneScrolledTo(
+            result, dynamicType: .large, uiSize: .large, matchingAnyOf: ["Retry posting my score", DailyGameCopy12619.finishedTitle]
+        )
+        let screen = (labels + [text]).joined(separator: " ")
+        XCTAssertTrue(screen.contains("Could not add your score right now."))
+        XCTAssertTrue(screen.contains("Retry posting my score"))
+
+        let failedShareView = DailyGameView12619(
+            vm: vm, isSignedIn: false, groupBoardVM: groupBoard, groupStore: store,
+            publicBoardVM: publicBoard, initialChallengeShareFailed: true
+        )
+        let (shareImg, shareLabels, shareText) = try Self.renderPhoneScrolledTo(
+            failedShareView, dynamicType: .large, uiSize: .large, matchingAnyOf: [DailyGameCopy12619.backTomorrowPrompt]
+        )
+        XCTAssertTrue((shareLabels + [shareText]).joined(separator: " ").contains("The challenge couldn’t be sent. Try sending it again."))
+
+        if let exportDir = ProcessInfo.processInfo.environment["EXPORT_15329_C4_DIR"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15329_C4_DIR"],
+           !exportDir.isEmpty {
+            try FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+            if let png1 = img.pngData() {
+                try png1.write(to: URL(fileURLWithPath: exportDir).appendingPathComponent("15329-f11-public-score-retry-390.png"))
+            }
+            if let png2 = shareImg.pngData() {
+                try png2.write(to: URL(fileURLWithPath: exportDir).appendingPathComponent("15329-f20-challenge-share-failed-390.png"))
+            }
+        }
+    }
+    #endif
+
     private func loadServerBuiltEdition() throws -> DailyGameEdition12619 {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -128,7 +185,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         let exportDir = ProcessInfo.processInfo.environment["EXPORT_15329_C3_DIR"]
             ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15329_C3_DIR"]
 
-        let permNote = "Couldn’t request notification permission. Try again."
+        let permNote = "Couldn’t turn on the reminder. Try again."
         let permView = DailyGameView12619(
             vm: vm, isSignedIn: false,
             initialNotificationsAuthorized: false,
@@ -140,7 +197,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         )
         XCTAssertTrue((permLabels + [permOcr]).joined(separator: " ").contains(permNote), "\(permLabels)")
 
-        let schedNote = "The reminder couldn’t be scheduled. Try again."
+        let schedNote = "Couldn’t turn on the reminder. Try again."
         let schedView = DailyGameView12619(
             vm: vm, isSignedIn: false,
             initialNotificationsAuthorized: true,
@@ -211,6 +268,31 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         XCTAssertEqual(reloaded.backTomorrowChoice, .yes)
         XCTAssertTrue(reloaded.hasSentChallengeToday)
     }
+
+    func testShareDismissAdvancesForFinishedAndCancelledAndSkipsForFailed() {
+        XCTAssertTrue(DailyGameView12619.shouldAdvancePostResultAskOnShareDismiss(.finished))
+        XCTAssertTrue(DailyGameView12619.shouldAdvancePostResultAskOnShareDismiss(.cancelled))
+        XCTAssertFalse(DailyGameView12619.shouldAdvancePostResultAskOnShareDismiss(.failed))
+    }
+
+    #if os(iOS)
+    func testShareServiceFailureIsNotReportedAsUserCancellation() async {
+        let sent = expectation(description: "share completed")
+        var receipts: [Bool] = []
+        let sheet = DailyGameShareSheet12619(text: "Play this game") { completed in
+            receipts.append(completed)
+            if completed { sent.fulfill() }
+        }
+        let activity = sheet.makeActivityViewController()
+        activity.completionWithItemsHandler?(nil, false, nil, URLError(.cannotConnectToHost))
+        await Task.yield()
+        activity.completionWithItemsHandler?(nil, false, nil, nil)
+        await Task.yield()
+        activity.completionWithItemsHandler?(.message, true, nil, nil)
+        await fulfillment(of: [sent], timeout: 3)
+        XCTAssertEqual(receipts, [false, true])
+    }
+    #endif
 
     func testShareCancellationLeavesRow3UntickedAndCompletedShareTicksIt() async throws {
         let edition = try loadServerBuiltEdition()

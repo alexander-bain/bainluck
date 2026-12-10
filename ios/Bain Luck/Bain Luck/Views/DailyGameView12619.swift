@@ -50,9 +50,12 @@ struct DailyGameView12619: View {
     @State private var keptGroupCodeState: String?
     @State private var savedBoardNameState: String?
     @State private var activeBoardNicknameState: String?
+    @State private var boardPostError: String?
+    @State private var isPostingFinishedScore = false
     @State private var boardNameSavedNote: String?
     @State private var draftBoardName: String = ""
     @State private var boardNamePromptPurpose: BoardNamePromptPurpose?
+    @State private var challengeShareFailed: Bool
     @State private var pendingShareItem: DailyGameShareItem12619?
     @State private var queuedShareItemAfterNameSheet: DailyGameShareItem12619?
     @State private var isPreparingChallenge = false
@@ -101,6 +104,7 @@ struct DailyGameView12619: View {
         initialShowInPlayGraphsCall218: Bool = false,
         initialNotificationsAuthorized: Bool? = nil,
         initialMorningReminderEnabled: Bool? = nil,
+        initialChallengeShareFailed: Bool = false,
         initialReminderPermissionNote: String? = nil,
         initialReminderSchedulingFailed: Bool = false
     ) {
@@ -133,6 +137,7 @@ struct DailyGameView12619: View {
         self._savedBoardNameState = State(initialValue: groupStore.boardName)
         self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
         self._showInPlayGraphsCall218 = State(initialValue: initialShowInPlayGraphsCall218)
+        self._challengeShareFailed = State(initialValue: initialChallengeShareFailed)
         self._reminderPermissionNote = State(initialValue: initialReminderPermissionNote)
         self._reminderSchedulingFailed = State(initialValue: initialReminderSchedulingFailed)
     }
@@ -361,13 +366,17 @@ struct DailyGameView12619: View {
             boardNameSheet(purpose: purpose)
                 .presentationDetents([.medium])
         }
-        .sheet(
-            item: $pendingShareItem,
-            onDismiss: {
+        .sheet(item: $pendingShareItem, onDismiss: {
+            let outcome: DailyGameShareOutcome12619 = challengeShareFailed
+                ? .failed
+                : (vm.hasSentChallengeToday ? .finished : .cancelled)
+            if Self.shouldAdvancePostResultAskOnShareDismiss(outcome) {
                 vm.advancePostResultAsk(isSignedIn: isSignedIn)
             }
-        ) { item in
-            DailyGameShareSheet12619(text: item.text) { completed in
+        }) { item in
+            DailyGameShareSheet12619(text: item.text, onFailure: {
+                challengeShareFailed = true
+            }) { completed in
                 Self.handleChallengeShareCompletion728(completed: completed, vm: vm)
             }
                 .onAppear {
@@ -1686,6 +1695,10 @@ struct DailyGameView12619: View {
                 EmptyView()
             }
 
+            if challengeShareFailed {
+                Text("The challenge couldn’t be sent. Try sending it again.")
+                    .font(.footnote)
+            }
             backTomorrowCard
 
             if let forecastPercent = vm.returnForecastPercent {
@@ -1756,6 +1769,13 @@ struct DailyGameView12619: View {
                         }
                     )
                 }
+            }
+            if let boardPostError {
+                Text(boardPostError).font(.footnote)
+                Button("Retry posting my score") {
+                    Task { await autoSyncFinishedBoard(pack: pack) }
+                }
+                .disabled(isPostingFinishedScore)
             }
             Color.clear
                 .frame(height: 0)
@@ -1927,7 +1947,13 @@ struct DailyGameView12619: View {
                             cardId: card.id
                         )
                     } label: {
-                        Text("\(card.emoji) \(card.short)")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(card.emoji) \(card.short)")
+                            if let error = cardRatingController.errorMessage(forDay: vm.edition?.day ?? pack.id, cardId: card.id),
+                               cardRatingController.vote(forDay: vm.edition?.day ?? pack.id, cardId: card.id) == nil {
+                                Text(error)
+                            }
+                        }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(isSelected ? DS.textOnAccent : DS.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1970,6 +1996,10 @@ struct DailyGameView12619: View {
         guard !wasSelected else { return nil }
         return Task { @MainActor in
             await cardRatingController.submitVote(day: day, cardId: cardId, vote: .up)
+            if cardRatingController.vote(forDay: day, cardId: cardId) == nil,
+               vm.likedCardIds.contains(cardId) {
+                vm.toggleLikedCard(cardId)
+            }
         }
     }
 
@@ -2513,7 +2543,7 @@ struct DailyGameView12619: View {
             )
             .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.notifications")
             if reminderSchedulingFailed {
-                Text("The reminder couldn’t be scheduled. Try again.").font(.footnote)
+                Text("Couldn’t turn on the reminder. Try again.").font(.footnote)
             } else if let reminderPermissionNote, !notificationsAuthorizedState {
                 Text(reminderPermissionNote).font(.footnote)
             }
@@ -2671,7 +2701,7 @@ struct DailyGameView12619: View {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         reminderPermissionNote = settings.authorizationStatus == .denied
             ? "Notifications are off. You can turn them on in Settings."
-            : "Couldn’t request notification permission. Try again."
+            : "Couldn’t turn on the reminder. Try again."
     }
 
     private func triggerChecklistChallengeSend() {
@@ -2680,6 +2710,18 @@ struct DailyGameView12619: View {
         Task {
             await runChallengeSend(usingName: shareName, persistExplicitName: groupStore.hasExplicitBoardName)
         }
+    }
+
+    nonisolated enum DailyGameShareOutcome12619: Equatable, Sendable {
+        case finished
+        case cancelled
+        case failed
+    }
+
+    nonisolated static func shouldAdvancePostResultAskOnShareDismiss(
+        _ outcome: DailyGameShareOutcome12619
+    ) -> Bool {
+        outcome != .failed
     }
 
     @MainActor
@@ -2860,7 +2902,9 @@ struct DailyGameView12619: View {
 
     @MainActor
     func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
-        guard !vm.isPracticeReplay else { return }
+        guard !vm.isPracticeReplay, !isPostingFinishedScore else { return }
+        isPostingFinishedScore = true
+        defer { isPostingFinishedScore = false }
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
@@ -2886,10 +2930,14 @@ struct DailyGameView12619: View {
             syncedNickname = nickname
             explicitEntryId = nil
             wasAlreadySent = true
-        case .skippedIncomplete, .skippedNoSavedGame, .failed:
+        case .failed(let message):
+            boardPostError = message
+            return
+        case .skippedIncomplete, .skippedNoSavedGame:
             return
         }
 
+        boardPostError = nil
         keptGroupCodeState = syncedCode
         activeBoardNicknameState = syncedNickname
         canReloadExistingBoard = true
@@ -2975,6 +3023,7 @@ struct DailyGameView12619: View {
         guard !vm.isPracticeReplay else { return }
         guard !isPreparingChallenge else { return }
         guard let pack = vm.pack else { return }
+        challengeShareFailed = false
         isPreparingChallenge = true
         defer { isPreparingChallenge = false }
 
@@ -3180,7 +3229,7 @@ struct DailyGameView12619: View {
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             if reminderSchedulingFailed {
-                Text("The reminder couldn’t be scheduled. Try again.").font(.footnote)
+                Text("Couldn’t turn on the reminder. Try again.").font(.footnote)
             } else if let reminderPermissionNote {
                 Text(reminderPermissionNote).font(.footnote)
             }
@@ -3525,15 +3574,31 @@ private struct DailyGameLockInButtonStyle: ButtonStyle {
 #if os(iOS)
 struct DailyGameShareSheet12619: UIViewControllerRepresentable {
     let text: String
+    var onFailure: (@MainActor () -> Void)? = nil
     var onCompletion: (@MainActor (Bool) -> Void)? = nil
 
     func makeActivityViewController() -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)
         let completionHandler = onCompletion
-        controller.completionWithItemsHandler = { _, completed, _, _ in
-            guard let completionHandler else { return }
-            Task { @MainActor in
-                completionHandler(completed)
+        let failureHandler = onFailure
+        controller.completionWithItemsHandler = { _, completed, _, error in
+            let failed = error != nil
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    if failed {
+                        failureHandler?()
+                    } else {
+                        completionHandler?(completed)
+                    }
+                }
+            } else {
+                Task { @MainActor in
+                    if failed {
+                        failureHandler?()
+                    } else {
+                        completionHandler?(completed)
+                    }
+                }
             }
         }
         return controller
@@ -3547,6 +3612,7 @@ struct DailyGameShareSheet12619: UIViewControllerRepresentable {
 #else
 struct DailyGameShareSheet12619: View {
     let text: String
+    var onFailure: (@MainActor () -> Void)? = nil
     var onCompletion: (@MainActor (Bool) -> Void)? = nil
     var body: some View {
         VStack(spacing: 12) {

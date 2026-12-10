@@ -458,7 +458,9 @@ final class DailyGameViewModel12619: ObservableObject {
                 prepareCurrentCard()
             }
         } catch let error as APIError {
-            if case .httpError(let code, _) = error, code == 503 {
+            if case .httpError(503, let body) = error, let body,
+               let response = try? JSONDecoder().decode(DailyGameUnavailable12619.self, from: Data(body.utf8)),
+               response.reason == "unscheduled" {
                 phase = .failed(DailyGameCopy12619.unscheduledDetailFallback)
             } else {
                 phase = .failed(error.errorDescription ?? DailyGameCopy12619.loadErrorFallback)
