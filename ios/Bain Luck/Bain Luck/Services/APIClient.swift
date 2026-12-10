@@ -2197,6 +2197,16 @@ actor APIClient {
         return Self.buildReturnForecastSelectionResult15268(from: response)
     }
 
+    /// Checks whether the signed-in account is still in its first-session forecast stage for `day`.
+    func canOfferFirstSessionForecast(day: String) async throws -> Bool {
+        struct ForecastStage: Decodable, Sendable {
+            let day: String
+            let stage: String
+        }
+        let response: ForecastStage = try await fetch("/api/guess/return-forecast")
+        return response.day == day && response.stage == "first_session"
+    }
+
     /// Saves a finished Daily game for the signed-in player (`POST /api/guess/me/games`, `#15290`).
     func saveGuessDailyGame15290(
         _ payload: DailyGameSyncSavePayload15290
