@@ -97,7 +97,7 @@ describe("#15396 rows 2, 11, 21, 29 — web Rodeo core fixes", () => {
       await tap("rodeo-lock");
     };
     await lockSafeHighGuess();
-    expect(host.querySelector('[data-testid="rodeo-no-insight"]')?.textContent).toContain("3 cards");
+    expect(host.querySelector('[data-testid="rodeo-no-insight"]')?.textContent).toContain("3 similar cards");
     for (let i = 0; i < 2; i += 1) {
       await tap("rodeo-next");
       await lockSafeHighGuess();
