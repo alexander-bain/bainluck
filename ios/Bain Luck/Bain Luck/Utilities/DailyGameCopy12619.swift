@@ -142,10 +142,11 @@ enum DailyGameCopy12619 {
         "+\(points) pts"
     }
 
-    // Draft D3: show how far off a non-exact numeric guess was beside the points earned.
-    static func revealScoreLine(points: Int, miss: Int?, isTap: Bool, isExact: Bool) -> String {
+    // Draft D3 / Call 290 (#15465): show how far off a non-exact .chance guess was beside the points earned.
+    // Count, two-slider (.duo), and tap cards show earned points alone, matching ChanceGame.tsx.
+    static func revealScoreLine(points: Int, miss: Int?, isChance: Bool, isExact: Bool) -> String {
         let earned = pointsEarnedBadge(points)
-        guard !isTap, let miss, !isExact, miss > 0 else { return earned }
+        guard isChance, let miss, !isExact, miss > 0 else { return earned }
         let unit = miss == 1 ? "point" : "points"
         return "\(miss) \(unit) away. \(earned)"
     }
