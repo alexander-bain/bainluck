@@ -60,14 +60,9 @@ export default function ResultsMoreWaysPanel({
 
       {showAsk && auth && (
         <div className="space-y-2 border-t border-surface-border pt-3" data-testid="results-sign-in-ask">
-          <div className="space-y-0.5">
-            <p className="text-sm font-bold text-text-primary" data-testid="results-sign-in-play-line">
-              Sign in to play. Free.
-            </p>
-            <p className="text-sm text-text-primary" data-testid="results-sign-in-profile-line">
-              Add today&apos;s answers to your profile.
-            </p>
-          </div>
+          <p className="text-sm font-bold text-text-primary" data-testid="results-sign-in-profile-line">
+            Add today&apos;s answers to your profile. Free.
+          </p>
           {!choicesOpen ? (
             <button
               type="button"
