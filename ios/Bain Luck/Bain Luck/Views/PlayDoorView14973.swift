@@ -51,11 +51,9 @@ final class PlayDoorExamplesStore14966 {
     }
 }
 
-/// Decision `674: A` (#14973, #14919) — One Play tab door:
-/// - Before the first Daily finishes: Today's game only.
-/// - After Daily finishes when signed out: Rodeo and Showdown appear and ask for sign-in
-///   using the exact website copy ("Sign in to play the Rodeo and Showdown" / "Free. Two more ways to play.").
-/// - After Daily finishes when signed in: Today's game + Rodeo + Showdown unlocked.
+/// Decision `674: A` + `748: A` (#14973, #14919, #15369) — One Play tab door:
+/// - Before the first Daily finishes: Today's game only (`quietSignInButton` if signed out with finished history).
+/// - After Daily finishes or when signed in: Today's game + Rodeo + Showdown open directly (no sign-in gate).
 struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent: View>: View {
     let isPlayedToday: Bool
     let hasFinishedAnyGame: Bool
@@ -72,10 +70,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption) private var badgeHorizontalPadding: CGFloat = 10
-    @ScaledMetric(relativeTo: .caption) private var badgeVerticalPadding: CGFloat = 4
     @State private var showQuietSignInSheet = false
     /// Locked once before the appearance's first frame so a late fetch never shifts this screen.
     @State private var lockedExamplesForAppearance: [GuessFirstScreenExample14966]
@@ -137,29 +132,23 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
 
     var body: some View {
         let isPinned = isPlayButtonPinned
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    heroHeader
-                    todayCard(isButtonPinned: isPinned)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                heroHeader
+                todayCard(isButtonPinned: isPinned)
 
-                    if !isPlayedToday && !isSignedIn && hasFinishedAnyGame {
-                        quietSignInButton
-                    }
-
-                    if isPlayedToday || isSignedIn {
-                        moreWaysSection(scrollProxy: proxy)
-                    }
-                    if isPlayedToday && !isSignedIn {
-                        signInCard
-                            .id("playDoorSignIn14973")
-                    }
+                if !isPlayedToday && !isSignedIn && hasFinishedAnyGame {
+                    quietSignInButton
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 16)
-                .frame(maxWidth: 520, alignment: .leading)
-                .frame(maxWidth: .infinity)
+
+                if isPlayedToday || isSignedIn {
+                    moreWaysSection
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 16)
+            .frame(maxWidth: 520, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
         .coordinateSpace(name: "playDoorScroll14973")
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
@@ -603,7 +592,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         .background(DS.surface)
     }
 
-    private func moreWaysSection(scrollProxy: ScrollViewProxy) -> some View {
+    private var moreWaysSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(PlayDoorCopy14973.moreWaysHeading.uppercased())
                 .font(.caption.weight(.heavy))
@@ -615,16 +604,14 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 title: PlayDoorCopy14973.rodeoTitle,
                 description: PlayDoorCopy14973.rodeoLine,
                 route: .rodeo,
-                accessibilityId: "playDoor14973.rodeo",
-                scrollProxy: scrollProxy
+                accessibilityId: "playDoor14973.rodeo"
             )
 
             wayRow(
                 title: PlayDoorCopy14973.showdownTitle,
                 description: PlayDoorCopy14973.showdownLine,
                 route: .showdown,
-                accessibilityId: "playDoor14973.showdown",
-                scrollProxy: scrollProxy
+                accessibilityId: "playDoor14973.showdown"
             )
         }
     }
@@ -634,31 +621,13 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         title: String,
         description: String,
         route: PlayDoorRoute14973,
-        accessibilityId: String,
-        scrollProxy: ScrollViewProxy
+        accessibilityId: String
     ) -> some View {
         let cardContent = VStack(alignment: .leading, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title)
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    if !isSignedIn {
-                        signInBadgeView
-                    }
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(title)
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !isSignedIn {
-                        signInBadgeView
-                    }
-                }
-            }
+            Text(title)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
 
             Text(description)
                 .font(.subheadline)
@@ -669,7 +638,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         .padding(15)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            isSignedIn ? DS.cardBg : DS.cardBg.opacity(0.85),
+            DS.cardBg,
             in: RoundedRectangle(cornerRadius: 18, style: .continuous)
         )
         .overlay(
@@ -677,48 +646,18 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .stroke(DS.border, lineWidth: 1.5)
         )
 
-        if isSignedIn {
-            NavigationLink(value: route) {
-                cardContent
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier(accessibilityId)
-        } else {
-            Button {
-                ReduceMotionSupport.withMotion(.easeInOut(duration: 0.2), reduceMotion: reduceMotion) {
-                    scrollProxy.scrollTo("playDoorSignIn14973", anchor: .bottom)
-                }
-            } label: {
-                cardContent
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier(accessibilityId)
+        NavigationLink(value: route) {
+            cardContent
         }
-    }
-
-    private var signInBadgeView: some View {
-        Text(PlayDoorCopy14973.signInBadge)
-            .font(.caption.weight(.bold))
-            .foregroundStyle(DS.textSecondaryReadable)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: true)
-            .padding(.horizontal, badgeHorizontalPadding)
-            .padding(.vertical, badgeVerticalPadding)
-            .background(DS.trackBg)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(DS.border, lineWidth: 1))
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityId)
     }
 
     private var signInCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(PlayDoorCopy14973.signInHeadline)
+            Text(PlayDoorCopy14973.alreadyHaveAccountSignInLine)
                 .font(.headline.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text(PlayDoorCopy14973.signInSubheadline)
-                .font(.subheadline)
-                .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
 
             SystemAppleSignInButton14822(

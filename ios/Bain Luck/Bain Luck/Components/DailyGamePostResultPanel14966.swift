@@ -76,16 +76,10 @@ struct DailyGamePostResultPanel14966<RodeoContent: View, ShowdownContent: View>:
                     .overlay(DS.border)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(DailyGameCopy12619.postResultSignInPlayFreeLine)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(DS.textPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(DailyGameCopy12619.postResultAddAnswersProfileLine)
-                            .font(.subheadline)
-                            .foregroundStyle(DS.textPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text(DailyGameCopy12619.postResultAddAnswersProfileLine)
+                        .font(.subheadline)
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if !choicesOpen {
                         Button {

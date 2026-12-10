@@ -17,7 +17,8 @@ final class AppleSignInButtonRow10_14822Tests: XCTestCase {
     func testFourScreensMountSystemAppleSignInControlWithActionAndGoogleBesideIt() throws {
         var playDoorTaps = 0
         let playDoorView = PlayDoorView14973(
-            isPlayedToday: true,
+            isPlayedToday: false,
+            hasFinishedAnyGame: true,
             isSignedIn: false,
             onAppleSignIn: { playDoorTaps += 1 },
             onGoogleSignIn: {},
@@ -25,7 +26,11 @@ final class AppleSignInButtonRow10_14822Tests: XCTestCase {
             rodeoDestination: { Text("Rodeo") },
             showdownDestination: { Text("Showdown") }
         )
-        let playDoorButtons = try mountAndFindAppleButtons(playDoorView, identifier: "playDoor14973.appleSignIn")
+        let playDoorButtons = try mountAndFindAppleButtons(
+            playDoorView,
+            identifier: "playDoor14973.appleSignIn",
+            expandSignInLabel: PlayDoorCopy14973.alreadyHaveAccountSignInLine
+        )
         XCTAssertEqual(playDoorButtons.count, 1)
         playDoorButtons[0].sendActions(for: .touchUpInside)
         XCTAssertEqual(playDoorTaps, 1)
@@ -114,11 +119,18 @@ final class AppleSignInButtonRow10_14822Tests: XCTestCase {
             }
         }
 
-        let found = findViews(ofType: ASAuthorizationAppleIDButton.self, in: host.view)
+        let searchController: UIViewController = {
+            var top: UIViewController = host
+            while let presented = top.presentedViewController {
+                top = presented
+            }
+            return top
+        }()
+        let found = findViews(ofType: ASAuthorizationAppleIDButton.self, in: searchController.view)
         for btn in found {
             XCTAssertEqual(btn.accessibilityIdentifier, identifier)
         }
-        let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+        let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: searchController)
         XCTAssertTrue(
             strings.contains { $0.localizedCaseInsensitiveContains("Continue with Google") },
             "Google sign-in button must remain beside Apple sign-in: \(strings)"
