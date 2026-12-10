@@ -85,6 +85,63 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
         )
     }
 
+    func testSignedInWebsiteFinishOpensThatResultAndBoardOnThePhone() async throws {
+        let edition = try makeEditionIncludingDuoAndCount()
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let vm = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+        let day = edition.pack.id
+        let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "\(day)T20:00:00Z"))
+        let sample = DailyGameAccountSyncBuilder15290.buildDailyPayload(
+            pack: edition.pack, answers: sampleAnswers, stepTimes: sampleStepTimes,
+            boardEntryId: 77, groupCode: "friends123", source: "live"
+        )
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        var webGame = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(sample)) as? [String: Any])
+        webGame["client_game_id"] = "web-daily-\(day)"
+        WebFinishOrigin.reply = try JSONSerialization.data(withJSONObject: ["daily_game": webGame, "daily_streak": 2])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WebFinishOrigin.self]
+        let api = APIClient(session: URLSession(configuration: configuration))
+        await api.setAuthTokenProvider { "fixture-session" }
+
+        await vm.refreshForPlayDoor(accountUserID: "fixture-account", date: date, api: api)
+        guard vm.phase == .finished else { return XCTFail("The iPhone offered a new game after the account had finished.") }
+        XCTAssertTrue(vm.hasCompletedTodayOnDevice(date: date))
+        XCTAssertEqual(vm.answers, sampleAnswers)
+        XCTAssertEqual(vm.stepTimes, sampleStepTimes)
+        XCTAssertEqual(vm.totalPoints, sample.score)
+        XCTAssertEqual(vm.currentStreak, 2)
+        #if canImport(UIKit)
+        let boardRead = expectation(description: "Read the web finisher's original public board entry")
+        let groupRead = expectation(description: "Read the original group on the same day")
+        let publicBoard = DailyGamePublicBoardViewModel12619 { requestedDay, _, _, entryId in
+            if requestedDay == day && entryId == 77 { boardRead.fulfill() }
+            throw URLError(.notConnectedToInternet)
+        }
+        let groupBoard = DailyGameGroupBoardViewModel12619(loader: { code, requestedDay in
+            if code == "friends123" && requestedDay == day { groupRead.fulfill() }
+            throw URLError(.notConnectedToInternet)
+        })
+        let screen = DailyGameView12619(vm: vm, isSignedIn: true, accountUserId: "fixture-account",
+                                        groupBoardVM: groupBoard, publicBoardVM: publicBoard)
+        let host = hostForMeasurement(screen, at: .large)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        await fulfillment(of: [boardRead, groupRead], timeout: 5)
+        window.isHidden = true
+        window.rootViewController = nil
+        #endif
+        XCTAssertNil(tracker.loadLocalCompletion(for: day), "An account result must not be copied into guest history.")
+
+        await vm.refreshForPlayDoor(accountUserID: nil, date: date, api: api)
+        XCTAssertFalse(vm.hasCompletedTodayOnDevice(date: date))
+    }
+
     func testPayloadEncodesExactGuessSyncServerContractWithNoExtraFields() throws {
         let edition = try makeEditionIncludingDuoAndCount()
         let payload = DailyGameAccountSyncBuilder15290.buildDailyPayload(
@@ -542,4 +599,22 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
         }
     }
     #endif
+}
+
+private nonisolated final class WebFinishOrigin: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var reply = Data()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let correct = request.httpMethod == "GET" && request.url?.path == "/api/guess/me/games"
+            && request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-session"
+            && query.contains(URLQueryItem(name: "include_answers", value: "true"))
+            && query.contains(URLQueryItem(name: "day", value: "2026-12-04"))
+        let response = HTTPURLResponse(url: request.url!, statusCode: correct ? 200 : 400, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.reply)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
