@@ -2174,6 +2174,14 @@ struct DailyGameView12619: View {
            let storedId = groupStore.submittedEntryId(groupCode: code, dayPT: targetDay) {
             return storedId
         }
+        let loadedBoardCode: String? = {
+            if case .loaded(let board) = groupBoardVM.state,
+               code == nil || board.groupCode == code,
+               targetDay == nil || board.day == targetDay {
+                return board.groupCode
+            }
+            return nil
+        }()
         let loadedEntries: [DailyGameGroupBoardEntry12619]? = {
             if let boardEntries { return boardEntries }
             if case .loaded(let board) = groupBoardVM.state,
@@ -2186,15 +2194,17 @@ struct DailyGameView12619: View {
         if let restored = vm.restoredAccountGame,
            targetDay == nil || restored.dayPt == targetDay {
             if let restoredId = restored.boardEntryId, restoredId > 0 {
-                if let loadedEntries,
-                   loadedEntries.contains(where: { $0.entryId == restoredId }) {
-                    return restoredId
+                if let loadedEntries {
+                    return loadedEntries.contains(where: { $0.entryId == restoredId }) ? restoredId : nil
                 }
                 if code == nil || restored.metaJson?.groupCode == code {
                     return restoredId
                 }
+                return nil
             }
-            if let loadedEntries, let pack = vm.pack {
+            if let resolvedCode = code ?? loadedBoardCode,
+               restored.metaJson?.groupCode == resolvedCode,
+               let loadedEntries, let pack = vm.pack {
                 let ownAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
                 if ownAnswers.count == pack.cards.count {
                     let answerMatches = loadedEntries.filter { entry in
@@ -2205,7 +2215,7 @@ struct DailyGameView12619: View {
                         return answerMatches[0].entryId
                     }
                     if answerMatches.count > 1,
-                       let signedInName = (playerName ?? activeBoardDisplayNickname(for: code))?
+                       let signedInName = (playerName ?? activeBoardDisplayNickname(for: resolvedCode))?
                            .trimmingCharacters(in: .whitespacesAndNewlines),
                        !signedInName.isEmpty,
                        let namedMatch = answerMatches.first(where: {
