@@ -432,6 +432,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                               )
                             }
                             aria-label={`Down 1 for ${seat.name}`}
+                            disabled={guesses[i] <= 1}
                             data-testid={`showdown-step-down-${i}`}
                             className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
                           >
@@ -456,6 +457,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                               )
                             }
                             aria-label={`Up 1 for ${seat.name}`}
+                            disabled={guesses[i] >= 99}
                             data-testid={`showdown-step-up-${i}`}
                             className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
                           >
