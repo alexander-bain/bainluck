@@ -1933,14 +1933,6 @@ export default function ChanceGame({
 
   useEffect(() => {
     if (isLegacyPack || !isToday) return;
-    if (returnConfig.mode === "account" && returnConfig.stage === "first_return") {
-      const ackKey = `${pack.id}:grade_shown`;
-      if (!returnActivityRef.current.has(ackKey)) {
-        returnActivityRef.current.add(ackKey);
-        void recordReturnForecastPlayActivity(pack.id, "grade_shown");
-      }
-      return;
-    }
     if (effectiveReturnStage !== "first_session") return;
     const stages: Array<"started" | "easy_finished" | "all_finished"> = [];
     if (doneCardsCount >= 1) stages.push("started");

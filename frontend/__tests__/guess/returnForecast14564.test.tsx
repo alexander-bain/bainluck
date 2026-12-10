@@ -25,6 +25,7 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
+import * as returnForecastLib from "@/lib/guess/returnForecast";
 import {
   TOO_FEW_PLAYERS_LINE,
   evaluateReturnForecast,
@@ -232,6 +233,51 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     expect(host.querySelector('[data-testid="return-settlement"]')?.textContent).toContain(
       "We said 38%. You came back.",
     );
+  });
+
+  it("does not send grade_shown while the tab is hidden and sends it once when visible for account first_return", async () => {
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    let visibility: DocumentVisibilityState = "hidden";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+    const activitySpy = jest
+      .spyOn(returnForecastLib, "recordReturnForecastPlayActivity")
+      .mockResolvedValue(undefined);
+    try {
+      installFetchMock("first_return");
+      await act(async () => {
+        root?.render(<ChanceGame pack={DAILY_PACK} />);
+      });
+      await flushUi();
+      expect(host.querySelector('[data-testid="return-settlement"]')?.textContent).toContain(
+        "We said 38%. You came back.",
+      );
+      const gradeShownCalls = () =>
+        activitySpy.mock.calls.filter(([day, stage]) => day === DAILY_PACK.id && stage === "grade_shown");
+      expect(gradeShownCalls()).toHaveLength(0);
+
+      visibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flushUi();
+      expect(gradeShownCalls()).toHaveLength(1);
+
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flushUi();
+      expect(gradeShownCalls()).toHaveLength(1);
+    } finally {
+      activitySpy.mockRestore();
+      if (originalVisibility) {
+        Object.defineProperty(document, "visibilityState", originalVisibility);
+      } else {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+    }
   });
 
   it("repeats the percentage shown on day one at both ends of the scale", () => {
