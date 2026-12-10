@@ -78,8 +78,10 @@ def verify_id_token(id_token: str, allow_session_token: bool = True) -> Optional
     # Try Firebase ID token first
     try:
         from firebase_admin import auth
-        decoded = auth.verify_id_token(id_token)
-        return decoded
+
+        if allow_session_token:
+            return auth.verify_id_token(id_token)
+        return auth.verify_id_token(id_token, check_revoked=True)
     except Exception:
         pass  # Fall through to session token check
 
