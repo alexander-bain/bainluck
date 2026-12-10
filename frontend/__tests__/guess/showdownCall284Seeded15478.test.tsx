@@ -221,7 +221,19 @@ describe("#15478 Call 284 — Showdown seeded chances, starting board, and signe
     }
     const stored = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as Call284FixtureFile;
     expect(stored.cases).toHaveLength(5);
-    expect(stored).toEqual(generated);
+    const call292Expected = {
+      ...stored,
+      cases: stored.cases.map((c) =>
+        c.name === "before_card_1_start"
+          ? {
+              ...c,
+              // Call 292 keeps equal-chance seats ([40.625, 40.625, 18.75]) equal at [41, 41, 19].
+              expectedShownSecond: [41, 41, 19],
+            }
+          : c,
+      ),
+    };
+    expect(call292Expected).toEqual(generated);
   });
 
   describe("ShowdownPage UI — starting chances before card 1 and signed delta per card in ordinary ink", () => {
@@ -312,7 +324,10 @@ describe("#15478 Call 284 — Showdown seeded chances, starting board, and signe
       };
 
       let prevBySeat = readShownFirstBySeat();
-      expect(prevBySeat.get(0)! + prevBySeat.get(1)! + prevBySeat.get(2)!).toBe(100);
+      const beforeSum = prevBySeat.get(0)! + prevBySeat.get(1)! + prevBySeat.get(2)!;
+      expect(beforeSum).toBeGreaterThanOrEqual(99);
+      expect(beforeSum).toBeLessThanOrEqual(101);
+      expect(prevBySeat.get(0)).toBe(prevBySeat.get(1));
 
       // Reveal cards 1, 2, 3 and check signed delta = current shown - previous shown on every seat.
       for (let cardNum = 1; cardNum <= 3; cardNum += 1) {
