@@ -128,7 +128,6 @@ class TestKnownOptionSyncRotation:
         # Simulate more than 6 hours passing between runs (2h cadence * 4 -> >6h TTL window).
         fake_epoch = [base_now.timestamp()]
         monkeypatch.setattr(kt.time, "time", lambda: fake_epoch[0])
-        monkeypatch.setattr(kt, "_LAST_OPTION_SYNC_STAMP", 0.0)
 
         service = _Service()
         for run_idx in range(runs_needed):
@@ -244,7 +243,7 @@ class TestSkippedWaitVisibility:
 
         monkeypatch.setattr(kt, "get_task_session", _cm)
         monkeypatch.setattr(kt, "_load_option_sync_checked_at", lambda _ids: {})
-        monkeypatch.setattr(kt, "_mark_option_sync_checked", lambda _ids: None)
+        monkeypatch.setattr(kt, "_mark_option_sync_checked", lambda _ids, **_kw: None)
 
         with caplog.at_level(logging.INFO, logger=kt.logger.name):
             stats = await kt._sync_known_kalshi_event_options(

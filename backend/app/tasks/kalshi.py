@@ -1626,8 +1626,8 @@ _KNOWN_OPTION_SYNC_DEADLINE_S = 30.0
 _KNOWN_OPTION_SYNC_IMMINENT_DAYS = 35
 _KNOWN_OPTION_SYNC_POOL_LIMIT = 500
 _KNOWN_OPTION_SYNC_HISTORY_TTL_S = 30 * 86400
+# Hash entries store only Unix timestamps per market id and expire via the 30d TTL at current pool sizes.
 _KNOWN_OPTION_SYNC_CHECKED_AT_KEY = "bainluck:kalshi:option_sync_checked_at"
-_LAST_OPTION_SYNC_STAMP = 0.0
 
 
 def _load_option_sync_checked_at(market_ids: list[int]) -> dict[int, float]:
@@ -1653,17 +1653,27 @@ def _load_option_sync_checked_at(market_ids: list[int]) -> dict[int, float]:
     return out
 
 
-def _mark_option_sync_checked(market_ids: list[int]) -> None:
+def _mark_option_sync_checked(
+    market_ids: list[int],
+    *,
+    checked_at: Optional[datetime] = None,
+) -> None:
     """Persist last-checked order timestamps so rotation visits the full pool (#15432)."""
-    global _LAST_OPTION_SYNC_STAMP
     if not market_ids:
         return
     try:
         from app.tasks.redis_state import get_redis_client
 
         rc = get_redis_client(socket_timeout=2.0, socket_connect_timeout=2.0)
-        base_ts = max(time.time(), _LAST_OPTION_SYNC_STAMP + 1e-3)
-        _LAST_OPTION_SYNC_STAMP = base_ts + len(market_ids) * 1e-6
+        if checked_at is not None:
+            aware_ts = (
+                checked_at
+                if checked_at.tzinfo is not None
+                else checked_at.replace(tzinfo=timezone.utc)
+            )
+            base_ts = aware_ts.timestamp()
+        else:
+            base_ts = time.time()
         mapping = {
             str(mid): f"{base_ts + idx * 1e-6:.6f}"
             for idx, mid in enumerate(market_ids)
@@ -1934,7 +1944,10 @@ async def _sync_known_kalshi_event_options(
             if sleep_s > 0:
                 await asyncio.sleep(sleep_s)
 
-    _mark_option_sync_checked(checked_ids)
+    if now is not None:
+        _mark_option_sync_checked(checked_ids, checked_at=now)
+    else:
+        _mark_option_sync_checked(checked_ids)
     skipped_rows = [r for r in eligible if r.id not in reached_ids]
     skipped = len(skipped_rows)
     skipped_timestamps = [getattr(r, "volume_updated_at", None) for r in skipped_rows]
