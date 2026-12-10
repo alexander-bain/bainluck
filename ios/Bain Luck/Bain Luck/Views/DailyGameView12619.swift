@@ -2543,7 +2543,7 @@ struct DailyGameView12619: View {
             )
             .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.notifications")
             if reminderSchedulingFailed {
-                Text("Couldn't turn on the reminder. Try again.").font(.footnote)
+                Text("Couldn’t turn on the reminder. Try again.").font(.footnote)
             } else if let reminderPermissionNote, !notificationsAuthorizedState {
                 Text(reminderPermissionNote).font(.footnote)
             }
@@ -2701,7 +2701,7 @@ struct DailyGameView12619: View {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         reminderPermissionNote = settings.authorizationStatus == .denied
             ? "Notifications are off. You can turn them on in Settings."
-            : "Couldn't turn on the reminder. Try again."
+            : "Couldn’t turn on the reminder. Try again."
     }
 
     private func triggerChecklistChallengeSend() {
@@ -3229,7 +3229,7 @@ struct DailyGameView12619: View {
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             if reminderSchedulingFailed {
-                Text("Couldn't turn on the reminder. Try again.").font(.footnote)
+                Text("Couldn’t turn on the reminder. Try again.").font(.footnote)
             } else if let reminderPermissionNote {
                 Text(reminderPermissionNote).font(.footnote)
             }

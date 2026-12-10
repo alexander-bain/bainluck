@@ -185,7 +185,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         let exportDir = ProcessInfo.processInfo.environment["EXPORT_15329_C3_DIR"]
             ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15329_C3_DIR"]
 
-        let permNote = "Couldn't turn on the reminder. Try again."
+        let permNote = "Couldn’t turn on the reminder. Try again."
         let permView = DailyGameView12619(
             vm: vm, isSignedIn: false,
             initialNotificationsAuthorized: false,
@@ -197,7 +197,7 @@ final class DailyGameChecklistDecision728Tests: XCTestCase {
         )
         XCTAssertTrue((permLabels + [permOcr]).joined(separator: " ").contains(permNote), "\(permLabels)")
 
-        let schedNote = "Couldn't turn on the reminder. Try again."
+        let schedNote = "Couldn’t turn on the reminder. Try again."
         let schedView = DailyGameView12619(
             vm: vm, isSignedIn: false,
             initialNotificationsAuthorized: true,
