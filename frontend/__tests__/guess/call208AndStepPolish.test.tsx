@@ -147,10 +147,10 @@ describe("Call 208 + amended Call 207 + question/step-end/results polish", () =>
       savePendingGroup(todayId, "grpopen1");
     });
     await flushUi();
-    expect(loadTodayPendingPlayHref()).toBe(`/guess?group=grpopen1&day=${encodeURIComponent(todayId)}`);
+    expect(loadTodayPendingPlayHref()).toBe("/guess?group=grpopen1");
     expect(readPlayLinks()).toEqual([
-      `/guess?group=grpopen1&day=${encodeURIComponent(todayId)}`,
-      `/guess?group=grpopen1&day=${encodeURIComponent(todayId)}`,
+      "/guess?group=grpopen1",
+      "/guess?group=grpopen1",
     ]);
 
     await act(async () => {

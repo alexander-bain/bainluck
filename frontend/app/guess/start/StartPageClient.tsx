@@ -121,7 +121,7 @@ export default function StartPageClient({
         data-testid="start-today-sticky"
       >
           <Link
-            href={playedToday ? `/guess?day=${pacificTodayPackId()}` : "/guess?from=start"}
+            href={playedToday ? "/guess?view=today" : "/guess?from=start"}
             className={PRIMARY}
             onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
             data-testid="start-today"
