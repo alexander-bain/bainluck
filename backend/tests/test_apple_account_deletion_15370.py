@@ -17,7 +17,10 @@ from httpx import ASGITransport, AsyncClient
 import jwt
 import pytest
 from sqlalchemy import create_engine, select
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
+
 
 from app.dependencies.auth import get_deletion_uid
 from app.models.models import (
@@ -44,6 +47,17 @@ from app.models.push_device import PushDevice
 from app.routes import auth as routes
 from app.services import apple_account_grant as grants
 from app.services.database import get_db_rw
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(_type, _compiler, **_kw):
+    return "JSON"
+
+
+@compiles(ARRAY, "sqlite")
+def _compile_array_sqlite(_type, _compiler, **_kw):
+    return "JSON"
+
 
 _ALL_TABLES = [
     User.__table__,
@@ -335,7 +349,7 @@ async def test_pending_deletion_logs_error_past_1h_and_forces_local_erasure_past
     monkeypatch.setattr(grants, "revoke", AsyncMock(side_effect=RuntimeError("apple down")))
     monkeypatch.setattr(grants, "delete_firebase_user", MagicMock(side_effect=RuntimeError("firebase down")))
 
-    t0 = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+    t0 = datetime.now(timezone.utc)
     with factory() as s:
         u = User(
             firebase_uid="uid-stuck-24h",
