@@ -1,4 +1,6 @@
 /** @jest-environment jsdom */
+import fs from "node:fs";
+import path from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { GamePack } from "@/lib/guess/types";
@@ -70,7 +72,7 @@ import {
   MAX_RATING_RETRY_ATTEMPTS,
 } from "@/lib/guess/ratingRetry";
 import ChanceGame from "@/app/guess/ChanceGame";
-import { SHOW_WEBSITE_GET_APP_ROW } from "@/app/guess/BackTomorrowChecklist";
+import { BACK_TOMORROW_CHECKLIST_COPY, SHOW_WEBSITE_GET_APP_ROW } from "@/app/guess/BackTomorrowChecklist";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 
@@ -384,6 +386,8 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     const checklist = container!.querySelector('[data-testid="back-tomorrow-checklist"]')!;
     expect(checklist).not.toBeNull();
     expect(checklist.querySelector('[data-testid="checklist-row-get-app"]')).toBeNull();
+    expect(checklist.querySelector('[data-testid="checklist-row-sign-in"]')?.textContent).toContain("Keeps your scores day to day.");
+    expect(checklist.querySelector('[data-testid="checklist-row-sign-in"]')?.textContent).not.toMatch(/unlocks|rodeo|showdown/i);
     expect(checklist.querySelector('[data-testid="back-tomorrow-checklist-count"]')?.textContent).toBe("0 of 2");
 
     // Click Send (copies link when no native share sheet) -> checks off, shows "Link copied", count "1 of 2".
@@ -479,5 +483,44 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     expect(challengeRow.getAttribute("data-done")).toBe("no");
     expect(challengeRow.querySelector('[data-testid="checklist-btn-challenge"]')).not.toBeNull();
     expect(challengeRow.querySelector('[data-testid="checklist-copied-challenge"]')).toBeNull();
+  });
+
+  it("Call 281 guard: no /guess source string says signing in unlocks, opens, or is needed for Rodeo or Showdown", () => {
+    expect(BACK_TOMORROW_CHECKLIST_COPY.signIn.line).toBe("Keeps your scores day to day.");
+
+    const rootDir = path.resolve(__dirname, "../..");
+    const sourceFiles: string[] = [];
+    for (const rel of ["app/guess", "lib/guess"]) {
+      const stack = [path.join(rootDir, rel)];
+      while (stack.length > 0) {
+        const dir = stack.pop()!;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) stack.push(full);
+          else if (/\.(ts|tsx)$/.test(entry.name)) sourceFiles.push(full);
+        }
+      }
+    }
+
+    const forbidden = [
+      /\bunlocks?\b[^.\n"']{0,80}\b(?:rodeo|showdown)\b/i,
+      /\b(?:sign\s*in|signed\s*in|signing\s*in|account)\b[^.\n"']{0,80}\b(?:unlocks?|opens?|needed(?:\s+for)?|required(?:\s+for)?)\b[^.\n"']{0,80}\b(?:rodeo|showdown)\b/i,
+      /\b(?:rodeo|showdown)\b[^.\n"']{0,80}\b(?:requires?|needs?)\s+(?:an?\s+)?(?:account|sign\s*in)\b/i,
+    ];
+
+    const violations: string[] = [];
+    for (const file of sourceFiles) {
+      const text = fs
+        .readFileSync(file, "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/.*$/gm, "");
+      for (const pattern of forbidden) {
+        const match = text.match(pattern);
+        if (match) {
+          violations.push(`${path.relative(rootDir, file)}: ${match[0]}`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });
