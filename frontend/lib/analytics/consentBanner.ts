@@ -39,7 +39,7 @@ export const GUESS_FIRST_RESULT_EVENT = 'bainluck:guess-first-result';
  * Identified telemetry (GA4) remains off while undecided.
  */
 export function isSharedSetLandingPath(pathname: string | null | undefined): boolean {
-  return typeof pathname === 'string' && /^\/collections\/[^/]+/.test(pathname);
+  return typeof pathname === 'string' && /^\/(?:containers|collections)\/[^/]+/.test(pathname);
 }
 
 /**

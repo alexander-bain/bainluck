@@ -131,9 +131,31 @@ const object = (value: unknown): ObjectValue | null => value !== null && typeof 
 const text = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+export const MACHINERY_SLUG_PREFIX = "machinery-";
+export const publicContainerSlug = (slug: string): string =>
+  slug.startsWith(MACHINERY_SLUG_PREFIX) ? slug.slice(MACHINERY_SLUG_PREFIX.length) : slug;
 export const safeCollectionSlug = (value: unknown): value is string => typeof value === "string" && value.length <= 200 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
 export const isNflWeekCollectionSlug = (slug: string): boolean => /^nfl-\d{4}-(?:preseason-|postseason-)?week-[1-9]\d?$/.test(slug);
-export const collectionPath = (slug: string): string | null => safeCollectionSlug(slug) ? `/collections/${slug}` : null;
+export const containerPath = (slug: string): string | null => {
+  if (!safeCollectionSlug(slug)) return null;
+  const clean = publicContainerSlug(slug);
+  return safeCollectionSlug(clean) ? `/containers/${clean}` : null;
+};
+export const normalizeContainerHref = (href: string): string => {
+  const trimmed = href.trim();
+  const match = /^\/(?:collections|containers)\/([^/?#]+)(.*)$/.exec(trimmed);
+  if (!match) return trimmed;
+  const target = containerPath(match[1]);
+  return target ? `${target}${match[2]}` : trimmed;
+};
+export const collectionPath = containerPath;
+export const isAcceptedContainerWebHref = (slug: string, web: unknown): boolean => {
+  if (typeof web !== "string" || !safeCollectionSlug(slug)) return false;
+  const clean = publicContainerSlug(slug);
+  return web === `/containers/${clean}` || web === `/collections/${slug}` || web === `/collections/${clean}`;
+};
+const matchesContainerSlug = (servedSlug: unknown, requestedSlug: string): boolean =>
+  typeof servedSlug === "string" && (servedSlug === requestedSlug || publicContainerSlug(servedSlug) === publicContainerSlug(requestedSlug));
 export const collectionMemberDomId = (key: string): string => `collection-member-${key}`;
 
 function member(value: unknown, quiet = false): CollectionMember | null {
@@ -244,15 +266,16 @@ function editionLabel(value: unknown, slug: string): string | null {
 
 export function parseCollection(value: unknown, slug: string): CollectionHub {
   const row = object(value);
-  if (!safeCollectionSlug(slug) || !row || row.slug !== slug) throw new Error("This collection isn't available right now.");
+  const canonicalSlug = publicContainerSlug(slug);
+  if (!safeCollectionSlug(slug) || !safeCollectionSlug(canonicalSlug) || !row || !matchesContainerSlug(row.slug, slug)) throw new Error("This collection isn't available right now.");
   const known: CollectionState[] = ["published", "unpublished", "withdrawn", "empty", "unavailable"];
   const state: CollectionState = known.includes(row.state as CollectionState) ? row.state as CollectionState : "unpublished";
   const header = object(row.container);
   const isRoundup = header?.kind === "roundup";
-  const title = (state === "published" || state === "empty") && header?.slug === slug && text(header.name) ? header.name : null;
-  const shortName = (state === "published" || state === "empty") && header?.slug === slug && text(header.short_name) ? header.short_name.trim() : null;
-  const base: CollectionHub = { slug, revision: positive(row.revision) ? row.revision : null, state, title, shortName,
-    edition: editionLabel(row.edition, slug), sections: [], children: [], members: [], related: {}, note: null, theme: null,
+  const title = (state === "published" || state === "empty") && matchesContainerSlug(header?.slug, slug) && text(header?.name) ? header.name : null;
+  const shortName = (state === "published" || state === "empty") && matchesContainerSlug(header?.slug, slug) && text(header?.short_name) ? header.short_name.trim() : null;
+  const base: CollectionHub = { slug: canonicalSlug, revision: positive(row.revision) ? row.revision : null, state, title, shortName,
+    edition: editionLabel(row.edition, canonicalSlug), sections: [], children: [], members: [], related: {}, note: null, theme: null,
     dek: null, family: null };
   if (state !== "published") {
     const notes = { unpublished: "This collection isn't available yet.", withdrawn: "This collection is no longer available.",
@@ -316,13 +339,17 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
   if (Array.isArray(row.children)) for (const value of row.children) {
     const child = object(value), destination = object(child?.destination);
     if (!child || child.publication_state !== "published") continue;
-    const href = safeCollectionSlug(child.slug) ? collectionPath(child.slug) : null;
-    if (!href || !text(child.name) || !destination || destination.kind !== "container" || destination.slug !== child.slug || destination.api !== `/api/containers/${child.slug}` || (destination.web != null && destination.web !== href)) { partial = true; continue; }
-    if (!seenChildren.has(href)) children.push({ key: `container:${child.slug}`, name: child.name, href });
+    const childSlug = safeCollectionSlug(child.slug) ? child.slug : null;
+    const href = childSlug ? containerPath(childSlug) : null;
+    if (!childSlug || !href || !text(child.name) || !destination || destination.kind !== "container" || destination.slug !== childSlug || destination.api !== `/api/containers/${childSlug}` || (destination.web != null && !isAcceptedContainerWebHref(childSlug, destination.web))) { partial = true; continue; }
+    if (!seenChildren.has(href)) children.push({ key: `container:${publicContainerSlug(childSlug)}`, name: child.name, href });
     seenChildren.add(href);
   }
   const pin = object(row.discover_pin);
-  const admittedPin = slug === "midterms-2026" && pin?.slug === slug && pin.href === collectionPath(slug) && text(pin.name) && text(pin.subtitle) && text(pin.pin_until) && Number.isFinite(Date.parse(pin.pin_until)) ? pin as unknown as CollectionPin : null;
+  const canonicalPinPath = containerPath(canonicalSlug);
+  const admittedPin = canonicalSlug === "midterms-2026" && canonicalPinPath && pin?.slug === canonicalSlug && isAcceptedContainerWebHref(canonicalSlug, pin.href) && text(pin.name) && text(pin.subtitle) && text(pin.pin_until) && Number.isFinite(Date.parse(pin.pin_until))
+    ? { ...(pin as unknown as CollectionPin), href: canonicalPinPath }
+    : null;
   const rawCaption = object(row.caption) ?? object(header?.caption);
   let admittedCaption: CollectionCaption | null = null;
   if (rawCaption && rawCaption.no_number_verified === true && text(rawCaption.commentary) && !/\d/.test(rawCaption.commentary)) {
@@ -352,17 +379,17 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
   let admittedParent: CollectionParent | null = null;
   if (rawParent && safeCollectionSlug(rawParent.slug) && text(rawParent.name)) {
     const pDest = object(rawParent.destination);
-    const pHref = collectionPath(rawParent.slug);
+    const pHref = containerPath(rawParent.slug);
     if (
       pHref &&
       (!pDest ||
         (pDest.kind === "container" &&
           pDest.slug === rawParent.slug &&
           pDest.api === `/api/containers/${rawParent.slug}` &&
-          (pDest.web == null || pDest.web === pHref)))
+          (pDest.web == null || isAcceptedContainerWebHref(rawParent.slug, pDest.web))))
     ) {
       admittedParent = {
-        slug: rawParent.slug,
+        slug: publicContainerSlug(rawParent.slug),
         name: rawParent.name.trim(),
         href: pHref,
       };
@@ -370,12 +397,14 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
   }
   const admittedMoreSets: CollectionMoreSet[] = [];
   if (Array.isArray(row.more_sets)) {
-    const seenMore = new Set<string>([slug]);
+    const seenMore = new Set<string>([canonicalSlug]);
     for (const rawItem of row.more_sets) {
       if (admittedMoreSets.length >= 2) break;
       const item = object(rawItem);
-      if (!item || !safeCollectionSlug(item.slug) || !text(item.name) || seenMore.has(item.slug)) continue;
-      const mHref = collectionPath(item.slug);
+      if (!item || !safeCollectionSlug(item.slug) || !text(item.name)) continue;
+      const itemCleanSlug = publicContainerSlug(item.slug);
+      if (seenMore.has(itemCleanSlug)) continue;
+      const mHref = containerPath(item.slug);
       if (!mHref) continue;
       const mDest = object(item.destination);
       if (
@@ -383,7 +412,7 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
         (mDest.kind !== "container" ||
           mDest.slug !== item.slug ||
           mDest.api !== `/api/containers/${item.slug}` ||
-          (mDest.web != null && mDest.web !== mHref))
+          (mDest.web != null && !isAcceptedContainerWebHref(item.slug, mDest.web)))
       ) {
         continue;
       }
@@ -405,9 +434,9 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
         item.lead_rendered_percent <= 100
           ? item.lead_rendered_percent
           : null;
-      seenMore.add(item.slug);
+      seenMore.add(itemCleanSlug);
       admittedMoreSets.push({
-        slug: item.slug,
+        slug: itemCleanSlug,
         name: item.name.trim(),
         href: mHref,
         dek: text(item.dek) ? item.dek.trim() : null,
@@ -470,26 +499,45 @@ async function resolveMachineryAdminHeaders(slug: string): Promise<Record<string
     return undefined;
   }
 }
-export async function fetchCollection(slug: string, signal?: AbortSignal, page?: CollectionPageRequest): Promise<CollectionHub> {
-  if (!safeCollectionSlug(slug)) throw new Error("This collection isn't available right now.");
+const isKnownNonMachinerySlug = (slug: string): boolean =>
+  slug === "ai" ||
+  slug === "midterms-2026" ||
+  slug === "oscars-2027" ||
+  isNflWeekCollectionSlug(slug) ||
+  /^nfl-\d{4}$/.test(slug) ||
+  /^mlb-\d{4}-postseason$/.test(slug) ||
+  /^polymarket-event-[1-9][0-9]{0,17}$/.test(slug);
+function buildContainerUrl(apiSlug: string, page?: CollectionPageRequest): string {
   // The cursor is opaque and belongs to its revision; both travel together.
   const params = new URLSearchParams();
   if (page) {
     params.set("revision", String(page.revision));
     params.set("cursor", page.cursor);
   }
-  if (isNflWeekCollectionSlug(slug)) params.set("compact", "true");
+  if (isNflWeekCollectionSlug(apiSlug)) params.set("compact", "true");
   const query = params.toString();
-  const path = `${API_URL}/api/containers/${slug}`;
-  const url = query ? `${path}?${query}` : path;
-  const adminHeaders = slug.startsWith("machinery-")
+  const path = `${API_URL}/api/containers/${apiSlug}`;
+  return query ? `${path}?${query}` : path;
+}
+export async function fetchCollection(slug: string, signal?: AbortSignal, page?: CollectionPageRequest): Promise<CollectionHub> {
+  if (!safeCollectionSlug(slug)) throw new Error("This collection isn't available right now.");
+  const url = buildContainerUrl(slug, page);
+  const adminHeaders = slug.startsWith(MACHINERY_SLUG_PREFIX)
     ? await resolveMachineryAdminHeaders(slug)
     : null;
   const init: RequestInit = adminHeaders
     ? { cache: "no-store", signal, headers: adminHeaders }
     : { cache: "no-store", signal };
-  const response = await fetch(url, init);
-  if (response.status === 404) return parseCollection({ slug, state: "unavailable" }, slug);
+  let response = await fetch(url, init);
+  if (response.status === 404 && !page && !slug.startsWith(MACHINERY_SLUG_PREFIX) && !isKnownNonMachinerySlug(slug)) {
+    const machinerySlug = `${MACHINERY_SLUG_PREFIX}${slug}`;
+    const fallbackHeaders = await resolveMachineryAdminHeaders(machinerySlug);
+    const fallbackInit: RequestInit = fallbackHeaders
+      ? { cache: "no-store", signal, headers: fallbackHeaders }
+      : { cache: "no-store", signal };
+    response = await fetch(buildContainerUrl(machinerySlug, page), fallbackInit);
+  }
+  if (response.status === 404) return parseCollection({ slug: publicContainerSlug(slug), state: "unavailable" }, slug);
   if (!response.ok) throw new Error("Couldn't load this collection. Please try again.");
   return parseCollection(await response.json(), slug);
 }
@@ -626,8 +674,8 @@ export function parseCollectionWeekNavigation(value: unknown, slug: string): Col
     if (value === null) return null;
     const link = object(value), destination = object(link?.destination), edition = object(link?.edition);
     const match = typeof link?.slug === "string" ? /^nfl-(\d{4})-(preseason-|postseason-)?week-([1-9]\d?)$/.exec(link.slug) : null;
-    if (!link || !match || match[1] !== current[1] || (rank(match) - rank(current)) * direction <= 0 || !edition || !editionLabel(edition, link.slug as string) || edition.kind !== "nfl_week" || !text(link.label) || !destination || destination.kind !== "container" || destination.slug !== link.slug || destination.api !== `/api/containers/${link.slug}` || destination.web !== collectionPath(link.slug as string)) throw new Error("Week navigation isn't available right now.");
-    return { slug: link.slug as string, label: `NFL ${edition.season} · ${edition.stage === "Regular Season" ? "" : `${edition.stage} `}Week ${edition.week}`, href: destination.web as string };
+    if (!link || !match || match[1] !== current[1] || (rank(match) - rank(current)) * direction <= 0 || !edition || !editionLabel(edition, link.slug as string) || edition.kind !== "nfl_week" || !text(link.label) || !destination || destination.kind !== "container" || destination.slug !== link.slug || destination.api !== `/api/containers/${link.slug}` || !isAcceptedContainerWebHref(link.slug as string, destination.web)) throw new Error("Week navigation isn't available right now.");
+    return { slug: publicContainerSlug(link.slug as string), label: `NFL ${edition.season} · ${edition.stage === "Regular Season" ? "" : `${edition.stage} `}Week ${edition.week}`, href: containerPath(link.slug as string) ?? (destination.web as string) };
   };
   if (state !== "available") {
     if (row.previous !== null || row.next !== null) throw new Error("Week navigation isn't available right now.");

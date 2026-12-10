@@ -89,6 +89,36 @@ const nextConfig = {
       // serving — it is linked from Discover, Entertainment and the movers rails.
       // Never write this as `/futures/:path*`.
       {
+        source: "/collections/machinery-:slug",
+        destination: "/containers/:slug",
+        permanent: true,
+      },
+      {
+        source: "/collections/machinery-:slug/opengraph-image",
+        destination: "/containers/:slug/opengraph-image",
+        permanent: true,
+      },
+      {
+        source: "/collections/:slug",
+        destination: "/containers/:slug",
+        permanent: true,
+      },
+      {
+        source: "/collections/:slug/opengraph-image",
+        destination: "/containers/:slug/opengraph-image",
+        permanent: true,
+      },
+      {
+        source: "/containers/machinery-:slug",
+        destination: "/containers/:slug",
+        permanent: true,
+      },
+      {
+        source: "/containers/machinery-:slug/opengraph-image",
+        destination: "/containers/:slug/opengraph-image",
+        permanent: true,
+      },
+      {
         source: "/futures",
         destination: "/discover",
         permanent: false,

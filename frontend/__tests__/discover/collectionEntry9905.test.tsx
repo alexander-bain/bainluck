@@ -118,13 +118,13 @@ describe("#9905 admission", () => {
     expect(admitCollection(collection())).toEqual({
       slug: "nfl-2026-week-5",
       name: "NFL 2026 · Week 5",
-      href: "/collections/nfl-2026-week-5",
+      href: "/containers/nfl-2026-week-5",
       subtitle: "16 games · 40 markets",
     });
   });
 
   it("admits the MLB postseason and the preseason / postseason NFL weeks", () => {
-    expect(admitCollection(collection({}, "mlb-2026-postseason"))?.href).toBe("/collections/mlb-2026-postseason");
+    expect(admitCollection(collection({}, "mlb-2026-postseason"))?.href).toBe("/containers/mlb-2026-postseason");
     expect(admitCollection(collection({}, "mlb-2026-postseason"))?.subtitle).toBe("4 games · 1 market");
     for (const [stage, slug] of [
       ["Pre Season", "nfl-2026-preseason-week-2"],
@@ -132,7 +132,7 @@ describe("#9905 admission", () => {
     ]) {
       const week = Number(slug.slice(-1));
       const item = collection({ edition: { kind: "nfl_week", league: "nfl", season: 2026, stage, week } }, slug);
-      expect(admitCollection(item)?.href).toBe(`/collections/${slug}`);
+      expect(admitCollection(item)?.href).toBe(`/containers/${slug}`);
     }
   });
 
@@ -268,7 +268,7 @@ describe("#9905 the card", () => {
 
   it("is one link to the canonical hub, naming it and what it holds", () => {
     expect(html.match(/<a /g)).toHaveLength(1);
-    expect(html).toContain('href="/collections/nfl-2026-week-5"');
+    expect(html).toContain('href="/containers/nfl-2026-week-5"');
     expect(html).toContain("NFL 2026 · Week 5");
     expect(html).toContain("16 games · 40 markets");
     expect(html).toContain('data-testid="discover-collection-card"');
@@ -289,7 +289,7 @@ describe("#9905 the card", () => {
     const raw = serializeFeedSnapshot({ page1, rest: [], visibleCount: 20, hasMore: true });
     const restored = parseFeedSnapshot<FeedItem>(raw)!;
     expect(compose(restored.page1)).toEqual(before);
-    expect(admitCollection(restored.page1[1])?.href).toBe("/collections/nfl-2026-week-5");
+    expect(admitCollection(restored.page1[1])?.href).toBe("/containers/nfl-2026-week-5");
   });
 });
 
