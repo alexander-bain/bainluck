@@ -24,6 +24,8 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var scheduleGeneration: UInt64 = 0
+    private var syncSequence: UInt64 = 0
+    private var pendingWrite: Task<Bool, Never>?
     private let addRequestHandler: AddRequestHandler
     private let cancelRequestsHandler: CancelRequestsHandler
     private let authorizationStatusHandler: AuthorizationStatusHandler
@@ -155,25 +157,55 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
         now: Date = Date(),
         calendar: Calendar = .current
     ) async -> Bool {
-        guard dailyGameEnabledProvider() else {
-            cancelRequestsHandler([Self.notificationIdentifier])
-            return false
+        let (generation, sequence) = lock.withLock {
+            syncSequence &+= 1
+            return (scheduleGeneration, syncSequence)
         }
-        guard isEnabled else {
-            cancelRequestsHandler([Self.notificationIdentifier])
-            return false
-        }
-        let syncGen = currentGeneration()
-
-        let status = await authorizationStatusHandler()
-        guard GameAlertsPreference13083.isNotificationAuthorized(status),
-              isEnabled,
-              currentGeneration() == syncGen else {
-            cancelRequestsHandler([Self.notificationIdentifier])
-            return false
+        let status: UNAuthorizationStatus
+        if dailyGameEnabledProvider(), isEnabled {
+            status = await authorizationStatusHandler()
+        } else {
+            status = .denied
         }
 
-        cancelRequestsHandler([Self.notificationIdentifier])
+        // Permission checks can finish in either order. Apply only the latest
+        // state, serializing system writes that use the same request identifier.
+        let write = lock.withLock {
+            let previous = pendingWrite
+            let task = Task {
+                _ = await previous?.value
+                guard lock.withLock({ scheduleGeneration == generation && syncSequence == sequence }) else {
+                    // A newer sync or switch change owns the schedule.
+                    if !isEnabled { cancelRequestsHandler([Self.notificationIdentifier]) }
+                    return false
+                }
+                guard isEnabled, GameAlertsPreference13083.isNotificationAuthorized(status) else {
+                    cancelRequestsHandler([Self.notificationIdentifier])
+                    return false
+                }
+                return await schedule(
+                    playedToday: playedToday,
+                    streak: streak,
+                    now: now,
+                    calendar: calendar,
+                    syncGen: generation
+                )
+            }
+            pendingWrite = task
+            return task
+        }
+        return await write.value
+    }
+
+    private func schedule(
+        playedToday: Bool,
+        streak: Int,
+        now: Date,
+        calendar: Calendar,
+        syncGen: UInt64
+    ) async -> Bool {
+        // iOS replaces a pending request with the same identifier when add succeeds,
+        // so leave any already-scheduled reminder intact if scheduling fails.
 
         let copy = Self.notificationContent(streak: streak)
         let content = UNMutableNotificationContent()
@@ -200,11 +232,14 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
         do {
             try await addRequestHandler(request)
             guard isEnabled, currentGeneration() == syncGen else {
-                cancelRequestsHandler([Self.notificationIdentifier])
+                if !isEnabled { cancelRequestsHandler([Self.notificationIdentifier]) }
                 return false
             }
             return true
         } catch {
+            if playedToday || !isEnabled {
+                cancelRequestsHandler([Self.notificationIdentifier])
+            }
             return false
         }
     }
