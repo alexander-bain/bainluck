@@ -1130,15 +1130,15 @@ struct DailyGameView12619: View {
                             .foregroundStyle(DS.blueReadable)
                     }
                 }
-                Slider(
-                    value: Binding(
-                        get: { Double(vm.draftGuess ?? 50) },
-                        set: { vm.updateSliderGuess(Int($0.rounded())) }
-                    ),
-                    in: 0...100,
-                    step: 1
+                PercentSliderStepRow15315(
+                    value: current,
+                    range: 0...100,
+                    sliderLabel: DailyGameCopy12619.chanceSliderHint,
+                    sliderIdentifier: "dailyGame12619.chanceSlider",
+                    stepDownIdentifier: "dailyGame12619.chanceSlider.stepDown",
+                    stepUpIdentifier: "dailyGame12619.chanceSlider.stepUp",
+                    onChange: { vm.updateSliderGuess($0) }
                 )
-                .tint(DS.blueReadable)
             }
 
         case .count:
@@ -1154,15 +1154,15 @@ struct DailyGameView12619: View {
                         .font(.title3.weight(.heavy).monospacedDigit())
                         .foregroundStyle(DS.blueReadable)
                 }
-                Slider(
-                    value: Binding(
-                        get: { Double(vm.draftGuess ?? (upper / 2)) },
-                        set: { vm.updateSliderGuess(Int($0.rounded())) }
-                    ),
-                    in: 0...Double(upper),
-                    step: 1
+                PercentSliderStepRow15315(
+                    value: current,
+                    range: 0...upper,
+                    sliderLabel: DailyGameCopy12619.countSliderHint,
+                    sliderIdentifier: "dailyGame12619.countSlider",
+                    stepDownIdentifier: "dailyGame12619.countSlider.stepDown",
+                    stepUpIdentifier: "dailyGame12619.countSlider.stepUp",
+                    onChange: { vm.updateSliderGuess($0) }
                 )
-                .tint(DS.blueReadable)
             }
 
         case .duo:
@@ -1173,28 +1173,28 @@ struct DailyGameView12619: View {
                 if card.parts.indices.contains(0) {
                     Text("\(card.parts[0].label): \(first)%")
                         .font(.subheadline.weight(.bold).monospacedDigit())
-                    Slider(
-                        value: Binding(
-                            get: { Double(first) },
-                            set: { vm.updateSliderGuess(Int($0.rounded()) * DailyGameScoring12619.duoBase + second) }
-                        ),
-                        in: 0...100,
-                        step: 1
+                    PercentSliderStepRow15315(
+                        value: first,
+                        range: 0...100,
+                        sliderLabel: card.parts[0].label,
+                        sliderIdentifier: "dailyGame12619.duoSlider.0",
+                        stepDownIdentifier: "dailyGame12619.duoSlider.0.stepDown",
+                        stepUpIdentifier: "dailyGame12619.duoSlider.0.stepUp",
+                        onChange: { vm.updateSliderGuess($0 * DailyGameScoring12619.duoBase + second) }
                     )
-                    .tint(DS.blueReadable)
                 }
                 if card.parts.indices.contains(1) {
                     Text("\(card.parts[1].label): \(second)%")
                         .font(.subheadline.weight(.bold).monospacedDigit())
-                    Slider(
-                        value: Binding(
-                            get: { Double(second) },
-                            set: { vm.updateSliderGuess(first * DailyGameScoring12619.duoBase + Int($0.rounded())) }
-                        ),
-                        in: 0...100,
-                        step: 1
+                    PercentSliderStepRow15315(
+                        value: second,
+                        range: 0...100,
+                        sliderLabel: card.parts[1].label,
+                        sliderIdentifier: "dailyGame12619.duoSlider.1",
+                        stepDownIdentifier: "dailyGame12619.duoSlider.1.stepDown",
+                        stepUpIdentifier: "dailyGame12619.duoSlider.1.stepUp",
+                        onChange: { vm.updateSliderGuess(first * DailyGameScoring12619.duoBase + $0) }
                     )
-                    .tint(DS.blueReadable)
                 }
             }
         }
