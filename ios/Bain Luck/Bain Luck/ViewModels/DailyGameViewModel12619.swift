@@ -63,6 +63,7 @@ final class DailyGameViewModel12619: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .loading
+    @Published private(set) var newerDailyAvailable = false
     @Published private(set) var edition: DailyGameEdition12619?
     @Published private(set) var currentIndex: Int = 0
     @Published private(set) var answers: [Int?] = []
@@ -89,7 +90,8 @@ final class DailyGameViewModel12619: ObservableObject {
     private var restoredAccountStreak = 0
     private var accountUserID: String?
     private var accountAPI = APIClient.shared
-
+    private var midnightTask: Task<Void, Never>?
+    private var watchedDayPT: String?
     private let loader: @Sendable () async throws -> DailyGameEdition12619
     private let tracker: DailyGameReturnPing12619
     private let funnel: DailyGameFunnelRecorder12619
@@ -100,7 +102,8 @@ final class DailyGameViewModel12619: ObservableObject {
     private let runClockLoop: Bool
     private var clockTask: Task<Void, Never>?
     private var backTomorrowTask: Task<Void, Never>?
-    private var isLoadingInFlight: Bool = false
+    private var loadingDayPT: String?
+    private var loadID = UUID()
     private var lastAttemptedDayPT: String?
     private let initialTodayDayPT: String
 
@@ -156,10 +159,28 @@ final class DailyGameViewModel12619: ObservableObject {
 
     deinit {
         clockTask?.cancel()
+        midnightTask?.cancel()
         backTomorrowTask?.cancel()
     }
 
     var pack: DailyGamePack12619? { edition?.pack }
+
+    private func watchForPacificMidnight(after date: Date) {
+        let day = DailyGameBadge625A.pacificDayString(for: date)
+        guard runClockLoop, watchedDayPT != day else { return }
+        watchedDayPT = day
+        midnightTask?.cancel()
+        midnightTask = Task { [weak self] in
+            do { try await DailyGameBadge625A.waitForPacificMidnight(after: date) }
+            catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.midnightTask = nil
+            // A visible result or untouched edition can roll forward immediately.
+            // Do not take answers away from someone still playing this edition.
+            guard self.phase == .finished || self.answers.isEmpty else { return }
+            await self.reloadIfPacificDayChanged()
+        }
+    }
 
     var currentCard: DailyGameCard12619? {
         guard let pack, pack.cards.indices.contains(currentIndex) else { return nil }
@@ -244,7 +265,14 @@ final class DailyGameViewModel12619: ObservableObject {
         return pct
     }
 
-    /// Consecutive Pacific-day streak reported by the device tracker for reminders.
+    var hasPlayedCurrentPacificDay: Bool {
+        if newerDailyAvailable {
+            return tracker.isPlayedToday(dayPT: DailyGameBadge625A.pacificDayString())
+        }
+        return isPlayedToday
+    }
+
+    /// Consecutive Pacific-day streak reported by the device tracker or restored account game for reminders.
     var currentStreak: Int {
         let dayPT = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? initialTodayDayPT
         if restoredAccountGame?.dayPt == dayPT {
@@ -364,6 +392,7 @@ final class DailyGameViewModel12619: ObservableObject {
 
     /// Refreshes `isPlayedToday` synchronously from on-device completion storage.
     func refreshPlayedTodayFromTracker(date: Date = Date()) {
+        watchForPacificMidnight(after: date)
         if tracker.isPlayedToday(dayPT: DailyGameBadge625A.pacificDayString(for: date)) {
             isPlayedToday = true
         }
@@ -394,14 +423,19 @@ final class DailyGameViewModel12619: ObservableObject {
     /// calendar day has rolled over since the loaded edition (`#12619` Piece 1b).
     func reloadIfPacificDayChanged(date: Date = Date()) async {
         refreshPlayedTodayFromTracker(date: date)
-        guard !isLoadingInFlight else { return }
         let currentDay = DailyGameBadge625A.pacificDayString(for: date)
+        guard loadingDayPT != currentDay else { return }
         if case .loading = phase {
             await load(restoreSavedCompletion: true, expectedDayPT: currentDay)
             return
         }
         let loadedDay = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT
         if loadedDay != currentDay {
+            if pack != nil, !isPracticeReplay, !answers.isEmpty,
+               phase != .finished || newerDailyAvailable {
+                newerDailyAvailable = true
+                return
+            }
             await load(restoreSavedCompletion: true, expectedDayPT: currentDay)
         }
     }
@@ -429,9 +463,10 @@ final class DailyGameViewModel12619: ObservableObject {
     }
 
     private func restoreAccountResult(for pack: DailyGamePack12619) async -> Bool {
+        let capturedLoadID = loadID
         while let owner = accountUserID {
             let response = try? await accountAPI.fetchAccountDaily15290(dayPT: pack.id)
-            guard edition?.pack.id == pack.id, !Task.isCancelled, !isPracticeReplay else { return false }
+            guard loadID == capturedLoadID, edition?.pack.id == pack.id, !Task.isCancelled, !isPracticeReplay else { return false }
             guard accountUserID == owner else { continue }
             guard let response,
                   let result = response.dailyGame,
@@ -452,19 +487,28 @@ final class DailyGameViewModel12619: ObservableObject {
     }
 
     func load(restoreSavedCompletion: Bool = true, expectedDayPT: String? = nil) async {
-        guard !isLoadingInFlight else { return }
-        isLoadingInFlight = true
-        defer { isLoadingInFlight = false }
         let targetDayPT = expectedDayPT ?? DailyGameBadge625A.pacificDayString()
+        guard loadingDayPT != targetDayPT else { return }
+        let request = UUID()
+        loadID = request
+        loadingDayPT = targetDayPT
+        defer { if loadID == request { loadingDayPT = nil } }
         lastAttemptedDayPT = targetDayPT
         isPlayedToday = tracker.isPlayedToday(dayPT: targetDayPT)
             || tracker.loadLocalCompletion(for: targetDayPT) != nil
         stopClock()
+        newerDailyAvailable = false
         phase = .loading
         isPracticeReplay = false
         restoredAccountGame = nil
         do {
             let loaded = try await loader()
+            guard loadID == request else { return }
+            if let expectedDayPT, (loaded.day ?? loaded.pack.id) != expectedDayPT {
+                edition = nil
+                phase = .failed(DailyGameCopy12619.loadErrorFallback)
+                return
+            }
             edition = loaded
             let dayPT = loaded.pack.id
             lastAttemptedDayPT = loaded.day ?? dayPT
@@ -512,6 +556,7 @@ final class DailyGameViewModel12619: ObservableObject {
                 prepareCurrentCard()
             }
         } catch let error as APIError {
+            guard loadID == request else { return }
             if case .httpError(503, let body) = error, let body,
                let response = try? JSONDecoder().decode(DailyGameUnavailable12619.self, from: Data(body.utf8)),
                response.reason == "unscheduled" {
@@ -520,6 +565,7 @@ final class DailyGameViewModel12619: ObservableObject {
                 phase = .failed(error.errorDescription ?? DailyGameCopy12619.loadErrorFallback)
             }
         } catch {
+            guard loadID == request else { return }
             phase = .failed(DailyGameCopy12619.loadErrorFallback)
         }
     }

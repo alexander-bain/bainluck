@@ -41,6 +41,14 @@ nonisolated enum DailyGameBadge625A {
         return formatter.string(from: date)
     }
 
+    /// Wait for a calendar boundary in Los Angeles (including 23- and 25-hour days).
+    static func waitForPacificMidnight(after date: Date = Date()) async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = DailyGameReturnPing12619.pacificTimeZone
+        let midnight = calendar.dateInterval(of: .day, for: date)!.end
+        try await Task.sleep(for: .seconds(midnight.timeIntervalSince(date)))
+    }
+
     static func isDailyReminderEnabled(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: dailyReminderEnabledDefaultsName)
     }

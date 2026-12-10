@@ -228,9 +228,11 @@ def format_issue_body(
     os_version = state.get("os_version", "?")
     page = state.get("current_page") or state.get("current_tab", "?")
     network = state.get("network", "?")
-    user_name = state.get("user_name", "")
-    user_id = state.get("user_id", "")
-    user_display = user_name if user_name and user_name != "anonymous" else (f"user {user_id}" if user_id else "anonymous")
+    raw_name = str(state.get("user_name") or "").strip()
+    is_signed_in = bool(state.get("user_id")) or (
+        bool(raw_name) and raw_name.lower() != "anonymous"
+    )
+    user_display = "signed in" if is_signed_in else "not signed in"
 
     admin_url = f"{FRONTEND_URL}/admin/bug-reports?id={report_id}"
 

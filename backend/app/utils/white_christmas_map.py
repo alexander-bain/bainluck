@@ -35,7 +35,7 @@ OUTLINE_DATA_PATH = (
 # Public URL wired onto `machinery-white-christmas` so both web and the current
 # 1.0.7 iPhone build render the map automatically.
 WHITE_CHRISTMAS_MAP_URL = (
-    "https://api.bainluck.com/api/containers/machinery-white-christmas/map.png"
+    "https://api.bainluck.com/api/containers/white-christmas/map.png"
 )
 
 # Canonical 11 White Christmas cities:

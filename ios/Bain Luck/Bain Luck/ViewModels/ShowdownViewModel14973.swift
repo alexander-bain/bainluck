@@ -405,9 +405,7 @@ final class ShowdownViewModel14973: ObservableObject {
 
     func startRound() {
         guard bank.count >= ShowdownRules14919.cardsPerRound else { return }
-        let resolvedNames = typedNames.enumerated().map { idx, typed in
-            ShowdownRules14919.seatName(typed, seat: idx)
-        }
+        let resolvedNames = ShowdownRules14919.tableNames(typedNames)
         var freshSeats = resolvedNames.map {
             ShowdownSeat14919(name: $0, misses: [], isLuck: false)
         }
@@ -428,7 +426,7 @@ final class ShowdownViewModel14973: ObservableObject {
             count: ShowdownRules14919.cardsPerRound,
             random: randomSource
         )
-        seenIds = seenStore.appendSeenIds(dealtCards.map(\.id))
+        seenIds = seenStore.appendSeenIds([dealtCards[0].id])
         seats = freshSeats
         cards = dealtCards
         luckGuesses = drawnLuck
@@ -494,6 +492,7 @@ final class ShowdownViewModel14973: ObservableObject {
         guard phase == .reveal else { return }
         if currentIndex + 1 < ShowdownRules14919.cardsPerRound {
             currentIndex += 1
+            seenIds = seenStore.appendSeenIds([cards[currentIndex].id])
             guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: humanPlayerCount)
             phase = .guess
             saveRound()
