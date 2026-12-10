@@ -27,7 +27,8 @@ from app.utils.grouping_licence_registry import load_grouping_licences
 from app.utils.roundup_containers import load_roundup_definitions_from_dir
 from app.utils.task_verdict import FAILED, PARTIAL, verdict_for
 
-NOW = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+# All exam and snapshot times in these fixtures use this fixed clock.
+NOW = datetime(2024, 12, 4, 12, tzinfo=timezone.utc)
 TEAM = "Port City 88ers"
 OTHER_TEAM = "Lake Bluff Pines"
 PLAYER = "Mara Quill"
@@ -335,7 +336,7 @@ def test_week_cases_replay_the_served_prices_and_refuse_stale_inputs():
             },
         )
     _, [frozen] = freeze_week_leader_cases(
-        "nfl-2026-week-14", set(games), games, now=NOW.timestamp()
+        "nfl-2024-week-14", set(games), games, now=NOW.timestamp()
     )
     assert frozen["reproduces"]
     assert frozen["best_single"]["probability"] == 0.7431
@@ -344,7 +345,7 @@ def test_week_cases_replay_the_served_prices_and_refuse_stale_inputs():
             NOW - timedelta(days=10)
         ).isoformat()
     _, cards = freeze_week_leader_cases(
-        "nfl-2026-week-14", set(games), games, now=NOW.timestamp()
+        "nfl-2024-week-14", set(games), games, now=NOW.timestamp()
     )
     assert cards == []
 
