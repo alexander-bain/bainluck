@@ -1,0 +1,240 @@
+{
+  "public_game_lists": {
+    "https://api.bainluck.com/api/events?sport=basketball_nba&days=19&past_days=0&limit=300&league_page=true": {
+      "read_at": "2026-12-09T22:38:51.509873+00:00",
+      "http": 200,
+      "returned": 48
+    },
+    "https://api.bainluck.com/api/events?sport=americanfootball_nfl&days=70&past_days=0&limit=200&league_page=true": {
+      "read_at": "2026-12-09T22:39:02.514963+00:00",
+      "http": 200,
+      "returned": 50
+    }
+  },
+  "game_details": {
+    "15195696": {
+      "game": {
+        "id": 15195696,
+        "sport": "basketball_nba",
+        "home_team": "New York Knicks",
+        "away_team": "San Antonio Spurs",
+        "commence_time": "2026-12-25T17:00:00+00:00",
+        "status": "scheduled",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.5,
+        "hero_probability_away": 0.5,
+        "hero_probability_observed_at": "2026-11-13T04:30:29.221750+00:00",
+        "hero_probability_source": "blend",
+        "start_is_tbd": false,
+        "start_is_from_schedule": true,
+        "away_team_id": 38,
+        "home_team_id": 108,
+        "espn_id": "401909097",
+        "current_odds": {
+          "away_rendered_percent": 50,
+          "home_rendered_percent": 50
+        }
+      },
+      "read_at": "2026-12-09T22:43:59.638802+00:00",
+      "url": "https://api.bainluck.com/api/events/15195696",
+      "http": 200
+    },
+    "15195697": {
+      "game": {
+        "id": 15195697,
+        "sport": "basketball_nba",
+        "home_team": "Boston Celtics",
+        "away_team": "Miami Heat",
+        "commence_time": "2026-12-25T19:30:00+00:00",
+        "status": "scheduled",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.6256,
+        "hero_probability_away": 0.3744,
+        "hero_probability_observed_at": "2026-11-13T04:30:29.270572+00:00",
+        "hero_probability_source": "blend",
+        "start_is_tbd": false,
+        "start_is_from_schedule": true,
+        "away_team_id": 101,
+        "home_team_id": 100,
+        "espn_id": "401909098",
+        "current_odds": {
+          "away_rendered_percent": 37,
+          "home_rendered_percent": 63
+        }
+      },
+      "read_at": "2026-12-09T22:44:10.639768+00:00",
+      "url": "https://api.bainluck.com/api/events/15195697",
+      "http": 200
+    },
+    "15195698": {
+      "game": {
+        "id": 15195698,
+        "sport": "basketball_nba",
+        "home_team": "Los Angeles Lakers",
+        "away_team": "Philadelphia 76ers",
+        "commence_time": "2026-12-25T22:00:00+00:00",
+        "status": "scheduled",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.5108,
+        "hero_probability_away": 0.4892,
+        "hero_probability_observed_at": "2026-11-13T04:30:29.323130+00:00",
+        "hero_probability_source": "blend",
+        "start_is_tbd": false,
+        "start_is_from_schedule": true,
+        "away_team_id": 50,
+        "home_team_id": 49,
+        "espn_id": "401909099",
+        "current_odds": {
+          "away_rendered_percent": 49,
+          "home_rendered_percent": 51
+        }
+      },
+      "read_at": "2026-12-09T22:44:21.643119+00:00",
+      "url": "https://api.bainluck.com/api/events/15195698",
+      "http": 200
+    },
+    "15195699": {
+      "game": {
+        "id": 15195699,
+        "sport": "basketball_nba",
+        "home_team": "Minnesota Timberwolves",
+        "away_team": "Oklahoma City Thunder",
+        "commence_time": "2026-12-26T01:00:00+00:00",
+        "status": "scheduled",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.4118,
+        "hero_probability_away": 0.5882,
+        "hero_probability_observed_at": "2026-11-03T05:57:35.405294+00:00",
+        "hero_probability_source": "blend",
+        "start_is_tbd": false,
+        "start_is_from_schedule": true,
+        "away_team_id": 153,
+        "home_team_id": 106,
+        "espn_id": "401909100",
+        "current_odds": {
+          "away_rendered_percent": 59,
+          "home_rendered_percent": 41
+        }
+      },
+      "read_at": "2026-12-09T22:44:32.648533+00:00",
+      "url": "https://api.bainluck.com/api/events/15195699",
+      "http": 200
+    },
+    "15195700": {
+      "game": {
+        "id": 15195700,
+        "sport": "basketball_nba",
+        "home_team": "Golden State Warriors",
+        "away_team": "Denver Nuggets",
+        "commence_time": "2026-12-26T03:30:00+00:00",
+        "status": "scheduled",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.4658,
+        "hero_probability_away": 0.5342,
+        "hero_probability_observed_at": "2026-11-13T04:30:29.378813+00:00",
+        "hero_probability_source": "blend",
+        "start_is_tbd": false,
+        "start_is_from_schedule": true,
+        "away_team_id": 154,
+        "home_team_id": 46,
+        "espn_id": "401909101",
+        "current_odds": {
+          "away_rendered_percent": 53,
+          "home_rendered_percent": 47
+        }
+      },
+      "read_at": "2026-12-09T22:44:43.653237+00:00",
+      "url": "https://api.bainluck.com/api/events/15195700",
+      "http": 200
+    },
+    "14780153": {
+      "game": {
+        "id": 14780153,
+        "sport": "americanfootball_nfl",
+        "home_team": "Chicago Bears",
+        "away_team": "Green Bay Packers",
+        "commence_time": "2026-12-25T18:00:00+00:00",
+        "status": "scheduled",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.5193,
+        "hero_probability_away": 0.4807,
+        "hero_probability_observed_at": "2026-09-13T17:21:07.891002+00:00",
+        "hero_probability_source": "blend",
+        "start_is_tbd": false,
+        "start_is_from_schedule": true,
+        "away_team_id": 559,
+        "home_team_id": 561,
+        "espn_id": "401873141",
+        "current_odds": {
+          "away_rendered_percent": 48,
+          "home_rendered_percent": 52
+        }
+      },
+      "read_at": "2026-12-09T22:44:54.658396+00:00",
+      "url": "https://api.bainluck.com/api/events/14780153",
+      "http": 200
+    },
+    "15176235": {
+      "game": {
+        "id": 15176235,
+        "sport": "americanfootball_nfl",
+        "home_team": "Denver Broncos",
+        "away_team": "Buffalo Bills",
+        "commence_time": "2026-12-25T21:30:00+00:00",
+        "status": "scheduled",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.4573,
+        "hero_probability_away": 0.5427,
+        "hero_probability_observed_at": "2026-09-13T17:21:07.904371+00:00",
+        "hero_probability_source": "blend",
+        "start_is_tbd": false,
+        "start_is_from_schedule": true,
+        "away_team_id": 538,
+        "home_team_id": 566,
+        "espn_id": "401873142",
+        "current_odds": {
+          "away_rendered_percent": 54,
+          "home_rendered_percent": 46
+        }
+      },
+      "read_at": "2026-12-09T22:45:05.664347+00:00",
+      "url": "https://api.bainluck.com/api/events/15176235",
+      "http": 200
+    },
+    "14780154": {
+      "game": {
+        "id": 14780154,
+        "sport": "americanfootball_nfl",
+        "home_team": "Seattle Seahawks",
+        "away_team": "Los Angeles Rams",
+        "commence_time": "2026-12-26T01:15:00+00:00",
+        "status": "scheduled",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.493163,
+        "hero_probability_away": 0.506837,
+        "hero_probability_observed_at": "2026-12-09T22:36:00.417333+00:00",
+        "hero_probability_source": "blend",
+        "start_is_tbd": false,
+        "start_is_from_schedule": true,
+        "away_team_id": 544,
+        "home_team_id": 12,
+        "espn_id": "401873143",
+        "current_odds": {
+          "away_rendered_percent": 51,
+          "home_rendered_percent": 49
+        }
+      },
+      "read_at": "2026-12-09T22:45:16.666701+00:00",
+      "url": "https://api.bainluck.com/api/events/14780154",
+      "http": 200
+    }
+  }
+}

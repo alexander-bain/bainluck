@@ -16,13 +16,15 @@ Run locally with:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event as sa_event, text, update
+from sqlalchemy import event as sa_event, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -1269,6 +1271,40 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
             win_probability_sources=_wps(0.55),
         ))
 
+    # Keep the saved schedule, with fresh test-only probabilities.
+    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "winter_scheduled_games.json"
+    holiday_rows = json.loads(fixture.read_text(encoding="utf-8"))["game_details"].values()
+    teams_by_name = {
+        (team.sport_id, team.name): team for team in await session.scalars(select(Team))
+    }
+    for record in holiday_rows:
+        game = record["game"]
+        sport = nba if game["sport"] == "basketball_nba" else nfl
+        teams = []
+        for name in (game["away_team"], game["home_team"]):
+            identity = (sport.id, name)
+            team = teams_by_name.get(identity)
+            if team is None:
+                team = Team(sport_id=sport.id, name=name)
+                teams_by_name[identity] = team
+                session.add(team)
+            teams.append(team)
+        away, home = teams
+        session.add(
+            Event(
+                sport_id=sport.id,
+                external_id=f"fixture-{game['espn_id']}",
+                espn_id=game["espn_id"],
+                away_team=away,
+                home_team=home,
+                away_team_name=away.name,
+                home_team_name=home.name,
+                status="scheduled",
+                commence_time=datetime.fromisoformat(game["commence_time"]),
+                win_probability_sources=_wps(0.55),
+            )
+        )
+
     # Test values for the existing all-candidate preview test, including the
     # positive controls that the dated public replies could not supply.
     for provider, external, label, category, rows, exclusive in (
@@ -1314,7 +1350,8 @@ async def pg_machinery(monkeypatch):
             await conn.run_sync(tbl.create)
 
     maker = async_sessionmaker(engine, expire_on_commit=False)
-    now_dt = datetime.now(timezone.utc)
+    # Exercise all dated definitions inside their preview windows.
+    now_dt = datetime(2026, 12, 9, 23, tzinfo=timezone.utc)
     async with maker() as seed_session:
         await _seed_all_candidates(seed_session, now_dt)
 

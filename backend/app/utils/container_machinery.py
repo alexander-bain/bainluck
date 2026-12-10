@@ -1877,6 +1877,12 @@ def _effective_market_volume(
 # Official December schedule entries. These are schedule IDs, never local member IDs.
 # The College Football Playoff lists four first-round games. Bowl games share both days.
 _SCHEDULE_GROUPS = {
+    "nba-christmas-2026": (
+        "basketball_nba", ("401909097", "401909098", "401909099", "401909100", "401909101"),
+    ),
+    "nfl-christmas-2026": (
+        "americanfootball_nfl", ("401873141", "401873142", "401873143"),
+    ),
     "nba-cup-final-2026": ("basketball_nba", ("401909456",)),
     "cfp-first-round-2026": (
         "americanfootball_ncaaf", ("401874295", "401874296", "401874297", "401874298"),
@@ -1910,6 +1916,32 @@ def _dated_game_is_ready(event: Mapping[str, Any], now: datetime) -> bool:
             for p in (event.get("hero_probability"), event.get("hero_probability_away"))
         )
     )
+
+
+def _complete_round_schedule(
+    games: Sequence[Mapping[str, Any]], expected: int, days: Sequence[str], sport: str
+) -> bool:
+    """Require distinct, identified teams and kickoffs on the scheduled days."""
+    if len(games) != expected:
+        return False
+    teams: set[str] = set()
+    team_ids: set[int] = set()
+    for game in games:
+        kickoff = _parse_iso_dt_utc(game.get("commence_time"))
+        if kickoff is None or game.get("start_is_tbd"):
+            return False
+        if kickoff.astimezone(_sport_play_timezone(sport)).date().isoformat() not in days:
+            return False
+        for side in ("away_team", "home_team"):
+            name = str(game.get(side) or "").strip().casefold()
+            team_id = game.get(f"{side}_id")
+            if type(team_id) is not int or team_id <= 0 or team_id in team_ids:
+                return False
+            if name in {"", "tbd", "tba", "unknown", "n/a"} or name in teams:
+                return False
+            teams.add(name)
+            team_ids.add(team_id)
+    return True
 
 
 def _dated_award_rows(
@@ -3946,6 +3978,11 @@ async def _load_snapshot_from_db(
         for q in (sec.get("atom_query") or {},)
         if q.get("kind") == "events" and q.get("schedule_group") in _SCHEDULE_GROUPS
     }
+    needs_complete_schedule = any(
+        (sec.get("atom_query") or {}).get("require_complete_schedule")
+        for sec in sections_cfg
+        if isinstance(sec, Mapping)
+    )
     if sport_keys or schedule_groups:
         event_query = (
             select(Event)
@@ -3972,6 +4009,7 @@ async def _load_snapshot_from_db(
 
         from app.utils.draw_priced_winner import sport_prices_a_draw
         from app.utils.settled_hero import is_finished_status, settled_current_chance
+        from app.utils.start_placeholder import start_is_tbd
 
         rows = rows_by_id.values()
         for ev in rows:
@@ -4050,6 +4088,15 @@ async def _load_snapshot_from_db(
                 "home_team": home_team_str,
                 "away_team": away_team_str,
                 "commence_time": ev.commence_time.isoformat() if ev.commence_time else "",
+                **(
+                    {
+                        "start_is_tbd": start_is_tbd(ev.event_tags, ev.commence_time, ev.status),
+                        "away_team_id": ev.away_team_id,
+                        "home_team_id": ev.home_team_id,
+                    }
+                    if needs_complete_schedule
+                    else {}
+                ),
                 "status": ev.status or "scheduled",
                 "home_score": ev.home_score,
                 "away_score": ev.away_score,
@@ -5922,6 +5969,10 @@ async def produce_container_machinery(
                     ev for ev in all_events
                     if ev.get("sport") == sport_req and str(ev.get("espn_id")) in fixture_keys
                 ]
+                if aq.get("require_complete_schedule") and not _complete_round_schedule(
+                    section_events, min_items, aq.get("schedule_days") or (), sport_req
+                ):
+                    return RoundupRefusal((("container_machinery", f"incomplete_schedule:{sec_key}"),))
                 keys = [str(ev["espn_id"]) for ev in section_events]
                 if sorted(keys) != sorted(fixture_keys) or not all(
                     _dated_game_is_ready(ev, now_dt) for ev in section_events
@@ -7066,7 +7117,7 @@ def build_container_machinery_producer(
 
 
 def register_machinery_slice1_candidates(*, enabled: Optional[Any] = None) -> list[str]:
-    """Register all ``machinery-*.json`` candidate definitions into ``ROUNDUP_PRODUCERS``."""
+    """Register machinery candidates eligible for normal container and feed reads."""
     from app.utils.roundup_containers import ROUNDUP_PRODUCERS, register_roundup_producer
 
     slugs: list[str] = []
@@ -7075,6 +7126,10 @@ def register_machinery_slice1_candidates(*, enabled: Optional[Any] = None) -> li
             slugs.append(path.stem)
             continue
         defn = load_machinery_definition(path)
+        if defn["rule"].get("preview_only") is True:
+            # The authenticated preview reads the file directly. Registration
+            # would also expose the slug and make it eligible for auto-promotion.
+            continue
         prod = build_container_machinery_producer(defn, enabled=enabled)
         if enabled is None and prod.slug in ROUNDUP_PRODUCERS:
             slugs.append(prod.slug)

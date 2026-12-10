@@ -287,6 +287,14 @@ def build_synthetic_snapshot_for_definition(
                 }
                 if fixture_keys:
                     ev_payload["espn_id"] = fixture_keys[eidx]
+                if aq.get("require_complete_schedule") and aq.get("schedule_days"):
+                    game_day = aq["schedule_days"][0]
+                    first_start = datetime.fromisoformat(f"{game_day}T15:00:00+00:00")
+                    ev_payload.update(
+                        away_team_id=2 * eid,
+                        home_team_id=2 * eid + 1,
+                        commence_time=(first_start + timedelta(hours=eidx)).isoformat(),
+                    )
                 events.append(ev_payload)
             continue
 

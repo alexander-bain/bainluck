@@ -1,0 +1,52 @@
+{
+  "slug": "machinery-nba-christmas-2026",
+  "stage": "preview",
+  "look": "bars",
+  "membership": "computed-produced",
+  "kind": "roundup",
+  "relations": [
+    "same_event",
+    "sibling"
+  ],
+  "level": "member",
+  "kicker": "NBA",
+  "name": "NBA Christmas Day",
+  "category": "basketball",
+  "tag": "NBA",
+  "section_title": "Christmas Day games",
+  "footer": "",
+  "rule": {
+    "producer": "container_machinery",
+    "preview_only": true,
+    "refusal": "all-or-nothing",
+    "materialize": "read-time",
+    "valid_from": "2026-12-09T00:00:00-08:00",
+    "valid_until": "2026-12-26T00:00:00-08:00",
+    "require_fresh_members": true,
+    "card_rows": 3,
+    "card_section_key": "christmas_games",
+    "suppress_card_photo": true,
+    "sections": [
+      {
+        "key": "christmas_games",
+        "title": "Christmas Day games",
+        "item_noun": "games",
+        "note": "Each game, with the earliest start first.",
+        "atom_query": {
+          "kind": "events",
+          "schedule_group": "nba-christmas-2026",
+          "require_complete_schedule": true,
+          "include_completed": true,
+          "order_by": "kickoff_asc",
+          "min_items": 5,
+          "max_items": 5,
+          "initial_visible_limit": 3,
+          "schedule_days": [
+            "2026-12-25"
+          ]
+        }
+      }
+    ],
+    "card_subtitle": "Five games on Christmas Day, in start-time order."
+  }
+}

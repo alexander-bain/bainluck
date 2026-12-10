@@ -35,9 +35,9 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2025, 6, 15, 20, 0, tzinfo=timezone.utc)
 
 
-def test_all_55_candidate_definitions_follow_title_and_subtitle_rules() -> None:
+def test_all_57_candidate_definitions_follow_title_and_subtitle_rules() -> None:
     paths = sorted(discover_machinery_candidate_paths())
-    assert len(paths) == 55
+    assert len(paths) == 57
 
     for path in paths:
         raw = json.loads(path.read_text(encoding="utf-8"))
