@@ -107,9 +107,14 @@ struct PreferencesView: View {
     }
 
     #if DEBUG
-    init(loadedPrefsForTest: PreferencesResponse, scrollToActionsForTest: Bool = false) {
+    init(
+        loadedPrefsForTest: PreferencesResponse,
+        scrollToActionsForTest: Bool = false,
+        deletionCoordinatorForTest: AccountDeletionCoordinator15370? = nil
+    ) {
         _viewModel = StateObject(wrappedValue: PreferencesViewModel(loadedPrefs: loadedPrefsForTest))
         _scrollToActionsForTest = State(initialValue: scrollToActionsForTest)
+        _deletionCoordinator = StateObject(wrappedValue: deletionCoordinatorForTest ?? AccountDeletionCoordinator15370())
         self.notificationStatusReader = { await NotificationManager.shared.notificationAuthorizationStatus() }
     }
 
@@ -138,16 +143,7 @@ struct PreferencesView: View {
     @State private var activeOnboardingSheet: PreferencesOnboardingDestination14217? = nil
     @State private var showSignInSheet = false
     @State private var showDeleteConfirmation = false
-    @State private var isDeletingAccount = false
-    /// Set when deletion SUCCEEDS. The reader is told in words that the
-    /// account is gone before this screen goes away — a silent dismiss is
-    /// indistinguishable from a tap that did nothing, and App Review has to be
-    /// able to see the flow complete (#678).
-    @State private var showDeletionComplete = false
-    /// Set when deletion FAILS. Nil means no failure to report. This used to
-    /// be swallowed: the catch reset the spinner and said nothing, so a
-    /// server-side failure looked exactly like a successful no-op.
-    @State private var deletionErrorMessage: String?
+    @StateObject private var deletionCoordinator = AccountDeletionCoordinator15370()
     /// Mirrors `TelemetryConsent` so the toggle re-renders on change. The
     /// authority remains the source of truth — this is a view cache, seeded in
     /// `onAppear`, never the thing that decides.
@@ -317,24 +313,45 @@ struct PreferencesView: View {
             MyStuffView()
                 .environmentObject(authManager)
         }
-        // Both alerts hang off the whole screen, not off the Delete Account
+        // Both dialogs hang off the whole screen, not off the Delete Account
         // button: deleting flips `isAuthenticated`, which removes that button
         // from the hierarchy, and an alert attached to it would go with it.
-        .alert("Account Deleted", isPresented: $showDeletionComplete) {
-            Button("OK") { dismiss() }
+        .confirmationDialog(
+            AccountDeletionCopy15370.appleAuthDialogTitle,
+            isPresented: $deletionCoordinator.showAppleDeletionOptions,
+            titleVisibility: .visible
+        ) {
+            Button(AccountDeletionCopy15370.useAppleAndDeleteButton) {
+                deletionCoordinator.startDeletion(useApple: true, using: authManager)
+            }
+            Button(AccountDeletionCopy15370.deleteWithoutAppleButton, role: .destructive) {
+                deletionCoordinator.startDeletion(manualIfMissing: true, using: authManager)
+            }
+            Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your account and all associated data have been permanently deleted.")
+            Text(AccountDeletionCopy15370.appleAuthDialogMessage)
         }
         .alert(
-            "Couldn't Delete Account",
+            deletionCoordinator.activeNotice?.title ?? "",
             isPresented: Binding(
-                get: { deletionErrorMessage != nil },
-                set: { if !$0 { deletionErrorMessage = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) { deletionErrorMessage = nil }
-        } message: {
-            Text(deletionErrorMessage ?? "")
+                get: { deletionCoordinator.activeNotice != nil },
+                set: { if !$0 { deletionCoordinator.activeNotice = nil } }
+            ),
+            presenting: deletionCoordinator.activeNotice
+        ) { notice in
+            switch notice {
+            case .completed:
+                Button("OK") { dismiss() }
+            case .appleUnavailable:
+                Button(AccountDeletionCopy15370.tryAgainButton) {
+                    deletionCoordinator.retryLastAttempt(using: authManager)
+                }
+                Button("Cancel", role: .cancel) {}
+            case .deletionPending, .wrongAppleAccount, .failed:
+                Button("OK", role: .cancel) {}
+            }
+        } message: { notice in
+            Text(notice.message)
         }
     }
 
@@ -1131,7 +1148,7 @@ struct PreferencesView: View {
                         .fontWeight(.medium)
                         .foregroundStyle(.red)
                     Spacer()
-                    if isDeletingAccount {
+                    if deletionCoordinator.isDeletingAccount {
                         ProgressView()
                             .tint(.red)
                     } else {
@@ -1148,25 +1165,14 @@ struct PreferencesView: View {
                 .shadow(color: .black.opacity(0.03), radius: 4, x: 0, y: 2)
             }
             .buttonStyle(.plain)
-            .disabled(isDeletingAccount)
+            .disabled(deletionCoordinator.isDeletingAccount)
             .confirmationDialog(
                 "Delete Account",
                 isPresented: $showDeleteConfirmation,
                 titleVisibility: .visible
             ) {
                 Button("Delete Account", role: .destructive) {
-                    isDeletingAccount = true
-                    deletionErrorMessage = nil
-                    Task {
-                        do {
-                            try await authManager.deleteAccount()
-                            isDeletingAccount = false
-                            showDeletionComplete = true
-                        } catch {
-                            isDeletingAccount = false
-                            deletionErrorMessage = Self.deletionFailureMessage(for: error)
-                        }
-                    }
+                    deletionCoordinator.startDeletion(using: authManager)
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
