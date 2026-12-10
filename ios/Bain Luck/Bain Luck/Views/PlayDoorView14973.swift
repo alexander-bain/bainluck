@@ -20,7 +20,7 @@ final class PlayDoorExamplesStore14966 {
     private var cachedExamples: [GuessFirstScreenExample14966] = []
     private var fetchedAt: Date?
     var examples: [GuessFirstScreenExample14966] {
-        let now = Date()
+        let now = nowProvider()
         guard let fetchedAt, now.timeIntervalSince(fetchedAt) < 600,
               DailyGameBadge625A.pacificDayString(for: fetchedAt) == DailyGameBadge625A.pacificDayString(for: now)
         else { return [] }
@@ -28,14 +28,19 @@ final class PlayDoorExamplesStore14966 {
     }
     private var inFlightTask: Task<[GuessFirstScreenExample14966], Never>?
     private let defaultLoader: @Sendable () async throws -> [GuessFirstScreenExample14966]
+    private let nowProvider: @Sendable () -> Date
 
-    init(loader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil) {
+    init(
+        loader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil,
+        nowProvider: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.defaultLoader = loader ?? { try await APIClient.shared.fetchGuessFirstScreenExamples() }
+        self.nowProvider = nowProvider
     }
 
     func seedForTesting(_ items: [GuessFirstScreenExample14966]) {
         cachedExamples = GuessFirstScreenExample14966.validatedThree(items)
-        fetchedAt = Date()
+        fetchedAt = nowProvider()
     }
 
     func prefetch(loader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil) async {
@@ -43,7 +48,7 @@ final class PlayDoorExamplesStore14966 {
             _ = await inFlightTask.value
             return
         }
-        let requestedAt = Date()
+        let requestedAt = nowProvider()
         let chosenLoader = loader ?? defaultLoader
         let task = Task { @MainActor in
             let fetched = (try? await chosenLoader()) ?? []
@@ -52,8 +57,10 @@ final class PlayDoorExamplesStore14966 {
         inFlightTask = task
         let validated = await task.value
         inFlightTask = nil
-        cachedExamples = validated
-        fetchedAt = requestedAt
+        if !validated.isEmpty {
+            cachedExamples = validated
+            fetchedAt = requestedAt
+        }
     }
 }
 
