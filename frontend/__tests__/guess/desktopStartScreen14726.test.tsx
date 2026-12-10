@@ -169,7 +169,7 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
     expect(text).toContain("Start");
     expect(text).toContain("Your name on the board (optional)");
     expect(text).toContain("pass one phone around");
-    expect(text).toContain("Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
+    expect(text).toContain("Guess what the world thinks will happen. Today's number comes from live markets.");
     expect(text).not.toContain("Just for fun");
     expect(text).toContain("Nothing to bet, nothing to buy.");
     expect(text).toContain("Pure Luck plays too.");

@@ -181,7 +181,7 @@ describe("/guess — the page", () => {
     expect(text).toContain("Oddly Fun");
     expect(text).toContain("Your name on the board (optional)");
     expect(text).toContain(
-      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+      "Guess what the world thinks will happen. Today's number comes from live markets.",
     );
     expect(text).not.toContain("Just for fun");
     expect(text).toContain(`Numbers as of ${GUESS_PACK.asOf}`);

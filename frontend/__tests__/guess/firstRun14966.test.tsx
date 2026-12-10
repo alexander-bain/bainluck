@@ -313,7 +313,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
 
     const startTagline = container!.querySelector('[data-testid="start-tagline"]');
     expect(startTagline?.textContent).toBe(
-      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+      "Guess what the world thinks will happen. Today's number comes from live markets.",
     );
     expect(startTagline?.textContent).not.toContain("Just for fun");
     expect(container!.querySelector('[data-testid="start-not-betting"]')?.textContent).toBe(
@@ -331,7 +331,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
 
     const homeTagline = container!.querySelector('[data-testid="home-tagline"]');
     expect(homeTagline?.textContent).toBe(
-      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+      "Guess what the world thinks will happen. Today's number comes from live markets.",
     );
     expect(homeTagline?.textContent).not.toContain("Just for fun");
     expect(container!.textContent).toContain("15 cards in 3 steps.");

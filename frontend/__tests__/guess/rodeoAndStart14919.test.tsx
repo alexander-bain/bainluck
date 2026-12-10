@@ -357,7 +357,7 @@ describe("what a first visit prints", () => {
     const text = visibleTextFromHtml(html);
     expect(text).toContain("Play today's game");
     expect(text).toContain(
-      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+      "Guess what the world thinks will happen. Today's number comes from live markets.",
     );
     expect(text).not.toContain("Just for fun");
     expect(text).toContain("Nothing to bet, nothing to buy.");

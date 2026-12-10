@@ -219,7 +219,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
 
     expect(host.textContent).toContain("Oddly Fun");
     expect(host.textContent).toContain("15 cards in 3 steps.");
-    expect(host.textContent).toContain("Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
+    expect(host.textContent).toContain("Guess what the world thinks will happen. Today's number comes from live markets.");
     expect(host.textContent).not.toContain("Just for fun");
     expect(host.textContent).toContain("Nothing to bet, nothing to buy.");
     expect(host.textContent).not.toContain("🎲");

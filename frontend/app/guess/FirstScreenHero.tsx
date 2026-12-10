@@ -141,7 +141,7 @@ export default function FirstScreenHero({
         className="mx-auto mt-3.5 max-w-[19rem] text-lg font-normal leading-snug text-text-primary text-balance"
         data-testid={taglineTestId}
       >
-        Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.
+        Guess what the world thinks will happen. Today&apos;s number comes from live markets.
       </p>
 
       {validExamples.length === 3 ? (

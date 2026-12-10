@@ -175,7 +175,7 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "start-more-ways")).toBeUndefined();
       expect(byTestId(host, "start-open-more")).toBeUndefined();
       expect(host.textContent).not.toMatch(/Rodeo|Showdown|Other ways to play/);
-      expect(host.textContent).toContain("Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
+      expect(host.textContent).toContain("Guess what the world thinks will happen. Today's number comes from live markets.");
       expect(host.textContent).not.toContain("Just for fun");
       expect(host.textContent).toContain("Nothing to bet, nothing to buy.");
       expect(host.textContent).not.toContain("Just a fun quiz.");

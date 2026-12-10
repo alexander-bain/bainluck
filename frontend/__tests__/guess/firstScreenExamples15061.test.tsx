@@ -108,7 +108,7 @@ describe("709: D and B first screen (#15061 updated)", () => {
     expect(guessingRow.querySelector(".text-xl.font-black")).not.toBeNull();
 
     expect(tagline.textContent).toBe(
-      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+      "Guess what the world thinks will happen. Today's number comes from live markets.",
     );
     expect(tagline.textContent).not.toContain("Just for fun");
     expect(tagline.className).toContain("text-lg");
@@ -145,7 +145,7 @@ describe("709: D and B first screen (#15061 updated)", () => {
       "Not gambling",
     );
     expect(container!.querySelector('[data-testid="home-tagline"]')?.textContent).toBe(
-      "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.",
+      "Guess what the world thinks will happen. Today's number comes from live markets.",
     );
     expect(container!.querySelector('[data-testid="start-examples"]')?.textContent).toContain(
       "The world thinks there's…",
