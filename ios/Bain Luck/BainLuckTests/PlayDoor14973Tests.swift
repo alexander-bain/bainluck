@@ -37,7 +37,7 @@ final class PlayDoor14973Tests: XCTestCase {
         XCTAssertEqual(PlayDoorCopy14973.freeDailyGuessingGame, "A free daily guessing game")
         XCTAssertEqual(
             PlayDoorCopy14973.subtitle,
-            "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
+            "Guess what the world thinks will happen. Today's number comes from live markets."
         )
         XCTAssertEqual(PlayDoorCopy14973.examplesCardTitle, "The world thinks there's…")
         XCTAssertEqual(PlayDoorCopy14973.exampleChanceBridge, "chance that")
@@ -160,7 +160,7 @@ final class PlayDoor14973Tests: XCTestCase {
             fileName: "door-before-daily-default-390.png",
             dynamicType: .large,
             height: 844,
-            expectedWords: ["Oddly Fun", "A free daily guessing game", "Beat Pure Luck", "Nothing to bet, nothing to buy.", "Play today's game", "A new set every day"],
+            expectedWords: ["Oddly Fun", "A free daily guessing game", "Today's number comes from live markets.", "Nothing to bet, nothing to buy.", "Play today's game", "A new set every day"],
             forbiddenWords: ["Just for fun", "Keep going: the Rodeo", "Play it with someone: Showdown", "Sign in to play", "Just a fun quiz"]
         )
         try renderAndVerify(

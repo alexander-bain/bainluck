@@ -66,7 +66,8 @@ nonisolated enum PlayDoorCopy14973 {
     static let notPredictionMarketVisible = "A prediction market"
     static let notPredictionMarketAccessibility = "Not a prediction market"
     static let freeDailyGuessingGame = "A free daily guessing game"
-    static let subtitle = "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
+    // Draft D1: say what Today's number is before Play.
+    static let subtitle = "Guess what the world thinks will happen. Today's number comes from live markets."
     static let examplesCardTitle = "The world thinks there's…"
     static let exampleChanceBridge = "chance that"
     static let quizNote = "Nothing to bet, nothing to buy."

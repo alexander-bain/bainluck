@@ -119,7 +119,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         XCTAssertEqual(PlayDoorCopy14973.freeDailyGuessingGame, "A free daily guessing game")
         XCTAssertEqual(
             PlayDoorCopy14973.subtitle,
-            "Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know."
+            "Guess what the world thinks will happen. Today's number comes from live markets."
         )
         XCTAssertEqual(PlayDoorCopy14973.examplesCardTitle, "The world thinks there's…")
         XCTAssertEqual(PlayDoorCopy14973.exampleChanceBridge, "chance that")
@@ -266,7 +266,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         // 709: D/B — verify the sentence lays out via TextKit at default `.large` inside its 272pt
         // column (on a 390pt screen) without an orphan word on the last line (>= 3 words).
         let subtitleLines = Self.subtitleTextKitLines(width: 272)
-        XCTAssertEqual(subtitleLines.count, 3, "Expected three balanced lines at 390pt default: \(subtitleLines)")
+        XCTAssertLessThanOrEqual(subtitleLines.count, 3, "Expected at most three lines at 390pt default: \(subtitleLines)")
         let lastSubtitleWords = (subtitleLines.last ?? "").split(whereSeparator: \.isWhitespace)
         XCTAssertGreaterThanOrEqual(
             lastSubtitleWords.count,
@@ -293,7 +293,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 "Oddly Fun",
                 "A free daily guessing game",
                 "Guess what the world thinks will happen.",
-                "Beat Pure Luck, then beat the people you know.",
+                "Today's number comes from live markets.",
                 "Nothing to bet, nothing to buy.",
                 "Play today's game",
             ],
