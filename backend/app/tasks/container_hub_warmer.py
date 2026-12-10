@@ -48,13 +48,25 @@ holds a slot beside the live price poll for one budget plus one build at most.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import math
 import os
 import time
 from typing import Optional
 
-from app.utils.container_nfl import STAGE_POSTSEASON, STAGE_REGULAR
+from app.utils.container_nfl import STAGE_POSTSEASON, STAGE_PRESEASON, STAGE_REGULAR
+from app.utils.container_nfl_leaders import (
+    WEEK_LEADERS_DISCOVER_KEY,
+    WEEK_PROP_LEADERS_KIND,
+    WeekLeaders,
+    compose_week_leader_card,
+    decode_week_leaders,
+    week_game_ids,
+    week_leaders_key,
+    week_prop_leaders_licensed,
+)
 from app.utils.container_presentation import EDITION_NFL_WEEK, edition_for_slug
 from app.utils.container_read_cache import CachedRead, decode_entry, encode_entry
 
@@ -135,6 +147,100 @@ def _reader_hubs(collections: list[dict]) -> list[tuple[str, bool]]:
     return [(next(latest_weeks)[-1], True) if compact else (slug, False) for slug, compact in selected]
 
 
+def _discover_week_slug(collections: list[dict]) -> str | None:
+    # Browse already derives each week's status from its scheduled games.
+    # Prefer the in-progress week, otherwise the next one in the league's order.
+    stage_order = {STAGE_PRESEASON: 0, STAGE_REGULAR: 1, STAGE_POSTSEASON: 2}
+    choices = []
+    for card in collections:
+        slug, status = card.get("slug"), card.get("status")
+        edition = edition_for_slug(slug) or {}
+        if edition.get("kind") == EDITION_NFL_WEEK and status in ("live", "scheduled"):
+            choices.append((
+                -edition["season"], status != "live", stage_order[edition["stage"]],
+                edition["week"], slug,
+            ))
+    return min(choices)[-1] if choices else None
+
+
+async def _publish_discover_week_card(client, published, leaders: WeekLeaders | None) -> None:
+    from app.utils.grouping_licences import (
+        detect_served_card_violation,
+        record_runtime_kind_suspension,
+    )
+
+    now = time.time()
+    card = (
+        compose_week_leader_card(published.slug, published.revision, leaders, now=now)
+        if leaders is not None
+        else None
+    )
+    if card is not None:
+        violation = detect_served_card_violation(card)
+        if violation is not None:
+            wrong_slug, reason = violation
+            record_runtime_kind_suspension(
+                WEEK_PROP_LEADERS_KIND, wrong_card_slug=wrong_slug, reason=reason,
+            )
+            card = None
+    ttl = max(1, math.ceil(leaders.valid_until - now)) if card is not None else 1
+    try:
+        async with asyncio.timeout(0.1):
+            await asyncio.to_thread(
+                client.set, WEEK_LEADERS_DISCOVER_KEY, json.dumps(card), ex=ttl,
+            )
+    except Exception:
+        logger.debug("Week prop leaders Discover cache write failed", exc_info=True)
+
+
+async def _warm_week_leaders(client, published, remaining_s: float) -> WeekLeaders | None:
+    from app.tasks.container_week_leaders import prepare_week_leaders
+
+    game_ids = week_game_ids(published)
+    if not game_ids:
+        return None
+    key = week_leaders_key(published.slug, published.revision)
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(min(0.1, remaining_s)):
+            raw = await asyncio.to_thread(client.get, key)
+    except Exception:
+        logger.debug("NFL week leader snapshot cache read failed", exc_info=True)
+        return None
+    now = time.time()
+    current = decode_week_leaders(raw, now)
+    if current is not None and current.valid_until - now > BEAT_PERIOD_S:
+        return current
+
+    # Leave space for the cache write. The per-game read owns its earlier
+    # deadline so it can return games that finished while another timed out.
+    budget_s = remaining_s - (time.monotonic() - started) - 0.1
+    if budget_s <= 0:
+        return current
+    fresh = await prepare_week_leaders(game_ids, client, budget_s=budget_s)
+    now = time.time()
+    if (
+        fresh.summary["status"] == "unavailable"
+        and current is not None
+        and current.valid_until > now
+    ):
+        return current
+    ttl = math.ceil(fresh.valid_until - now)
+    if ttl <= 0:
+        return None
+    try:
+        async with asyncio.timeout(0.1):
+            await asyncio.to_thread(client.set, key, fresh.encode(), ex=ttl)
+    except Exception:
+        logger.debug("NFL week leader snapshot cache write failed", exc_info=True)
+        return (
+            current
+            if current is not None and current.valid_until > time.time()
+            else None
+        )
+    return fresh
+
+
 async def _warm_container_hubs() -> dict:
     """One pass. Returns a summary whose ``status`` is ``ok`` unless a build failed."""
     from app.routes.containers import _build_entry, _prepare_week_market_preview
@@ -158,7 +264,19 @@ async def _warm_container_hubs() -> dict:
     client = get_redis_client()
     async with async_session_maker() as session:
         read = await discover_collections(session, limit=MAX_COLLECTIONS)
-    candidates = _reader_hubs([card for card in read.collections if isinstance(card, dict)])
+    collections = [card for card in read.collections if isinstance(card, dict)]
+    candidates = _reader_hubs(collections)
+    leaders_licensed = week_prop_leaders_licensed()
+    discover_week = _discover_week_slug(collections) if leaders_licensed else None
+    if discover_week is not None:
+        preferred = (discover_week, True)
+        if preferred not in candidates and len(candidates) >= MAX_HUBS:
+            replace_index = max(
+                (i for i, (_slug, compact) in enumerate(candidates) if compact),
+                default=len(candidates) - 1,
+            )
+            candidates.pop(replace_index)
+        candidates = [preferred, *(candidate for candidate in candidates if candidate != preferred)]
     summary["hubs"] = len(candidates)
 
     for slug, compact in candidates:
@@ -174,12 +292,21 @@ async def _warm_container_hubs() -> dict:
                 # The reader opens the compact NFL week. A full inventory has
                 # a separate key and does not warm that page.
                 key = container_read_cache_key(slug, published.revision, True, compact)
+                week_leaders = None
+                remaining_s = PASS_BUDGET_S - (time.monotonic() - started)
+                if leaders_licensed and compact and remaining_s > 0:
+                    week_leaders = await _warm_week_leaders(client, published, remaining_s)
+                    if slug == discover_week:
+                        await _publish_discover_week_card(client, published, week_leaders)
                 if not needs_rebuild(_read_shared(client, key), time.time()):
                     summary["skipped"].append(slug)
                     continue
                 preview = await _prepare_week_market_preview(session, published) if compact else None
+                build_options = {"week_leaders": week_leaders} if week_leaders is not None else {}
                 if preview is None:
-                    fresh = await _build_entry(session, published, True, compact=compact)
+                    fresh = await _build_entry(
+                        session, published, True, compact=compact, **build_options,
+                    )
                 else:
                     # Publish the few IDs and counts before card hydration. A
                     # concurrent reader missing the body can reuse this work.
@@ -189,7 +316,10 @@ async def _warm_container_hubs() -> dict:
                             client.set(prepared_week_preview_key(key), preview.encode(), ex=ttl)
                         except Exception:  # noqa: BLE001 — the warm body can still be built
                             logger.debug("NFL week: prepared preview write failed", exc_info=True)
-                    fresh = await _build_entry(session, published, True, compact=True, prepared_preview=preview)
+                    fresh = await _build_entry(
+                        session, published, True, compact=True,
+                        prepared_preview=preview, **build_options,
+                    )
             _write_shared(client, key, fresh)
             summary["built"].append(slug)
         except Exception:  # noqa: BLE001 — one hub never stops the others

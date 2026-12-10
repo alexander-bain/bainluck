@@ -4671,7 +4671,11 @@ def _roundup_item_slug(item: Mapping[str, Any]) -> str:
 
 
 def _is_machinery_roundup_item(item: Mapping[str, Any]) -> bool:
-    """Return True only for container-machinery groupings (#12288), never standing round-ups."""
+    """True for grouping-form cards versioned with the machinery feed."""
+    from app.utils.container_nfl_leaders import is_week_leader_card
+
+    if is_week_leader_card(item):
+        return True
     slug = _roundup_item_slug(item)
     if not slug:
         return False
@@ -5452,7 +5456,7 @@ async def add_roundup_feed_items(
         ]
     if not include_preview:
         producers = [p for p in producers if not _is_preview_producer(p)]
-    if not producers:
+    if not producers and not machinery_only:
         return _maybe_defer_odd(items)
     # Keep public producers strictly ahead of preview producers so a slow or
     # cold preview set can never consume the public stage budget or trigger
@@ -5964,6 +5968,15 @@ async def add_roundup_feed_items(
                     continue
                 if prev_fi is not None and prev_cp is not None:
                     produced.append(prev_fi)
+
+    if machinery_only and killed_state_ok:
+        remaining_ms = int(1000 * (stage_budget - (time.perf_counter() - started)))
+        if remaining_ms > 0:
+            from app.utils.container_nfl_leaders import read_week_leader_card
+
+            leader_card = await read_week_leader_card(deadline_ms=min(100, remaining_ms))
+            if leader_card is not None:
+                produced.append(leader_card)
 
     if produced and (include_machinery or machinery_only):
         from app.utils.machinery_auto_promote import filter_machinery_groupings_by_gate

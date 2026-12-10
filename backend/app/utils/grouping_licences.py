@@ -189,6 +189,18 @@ def default_grouping_licences_registry() -> dict[str, Any]:
                 "suspended_by_card_slug": None,
                 "suspended_reason": None,
             },
+            "week_prop_leaders": {
+                "kind": "week_prop_leaders",
+                "status": "HELD",
+                "mode": "rules_only",
+                "relations": ["same_event", "same_measure", "same_window"],
+                "level": "member",
+                "exam_as_of": None,
+                "exam_receipt": None,
+                "suspended_at": None,
+                "suspended_by_card_slug": None,
+                "suspended_reason": None,
+            },
         },
     }
 

@@ -373,7 +373,9 @@ def evaluate_machinery_promotion_gate(
                 return _refuse(resolved_slug, "check_6_compose_failed", "empty_row_label")
 
         # Check 1: Enough to compare (>=3 trading members, each priced with a valid write time <=24h old).
-        raw_members = data.get("items") or ()
+        # Derived week rows carry their selected prop readings for the same
+        # checks as cards with fully hydrated market members.
+        raw_members = data.get("items") or data.get("_week_prop_members") or ()
         trading_members: list[Mapping[str, Any]] = []
         settled_count = 0
         unpriced_count = 0

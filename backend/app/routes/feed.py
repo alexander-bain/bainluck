@@ -4584,6 +4584,9 @@ def _public_feed_response(handler):
         payload = await handler(response, request, *args, **kwargs)
         if _is_feed_prewarm(request):
             return payload  # The warmer republishes this as an internal cache entry.
+        from app.utils.container_nfl_leaders import filter_week_leader_cards
+
+        payload = filter_week_leader_cards(payload, time.time())
         return _finish_trade_backed_feed(payload, refresh=not kwargs.get("debug"))
 
     return wrapped
