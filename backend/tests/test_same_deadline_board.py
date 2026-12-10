@@ -408,7 +408,7 @@ class TestLiveDefinitionsMakeCardsToday:
         assert feed_item["data"]["title"] == "By December 31"
         assert feed_item["data"]["collection_ref"] == {
             "slug": "by-december-31",
-            "href": "/collections/by-december-31",
+            "href": "/containers/by-december-31",
             "name": "By December 31",
             "revision": roundup_revision(
                 [62162058, 27594137, 30587891, 8422080, 13791228, 13794660]

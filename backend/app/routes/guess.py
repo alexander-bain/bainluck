@@ -40,6 +40,7 @@ from app.models.models import (
     GuessReturnModelRun,
     GuessReturnUserForecast,
     GuessRodeoCard,
+    GuessUserGame,
     User,
 )
 from app.utils.guess_return_forecast import (
@@ -876,6 +877,10 @@ async def get_today_guess_pack(
     """Return today's (or an active retained day's) frozen 15-card edition."""
     try:
         edition = await get_or_freeze_daily_edition(db, day)
+        current_pt = today_pt()
+        if day is None and edition.day_pt != current_pt:
+            # First undated read can span Pacific midnight; keep explicit ?day= pinned.
+            edition = await get_or_freeze_daily_edition(db, current_pt)
     except GuessEditionUnscheduledError:
         return JSONResponse(
             status_code=503,
@@ -889,7 +894,6 @@ async def get_today_guess_pack(
     except GuessEditionUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    current_pt = today_pt()
     return {
         "day": edition.day_pt.isoformat(),
         "today_day": current_pt.isoformat(),
@@ -952,6 +956,20 @@ async def get_public_guess_board(
             status_code=404,
             detail=str(snapshot.get("detail") or f"No edition stored for {target_day}."),
         )
+    if snapshot is not None and entry_id is not None:
+        aliases = snapshot.get("_entry_id_aliases") or {}
+        lookup_id = aliases.get(str(entry_id), entry_id)
+        if not any(row["entry_id"] == lookup_id for row in snapshot["entries"]):
+            # A read begun before submission can refill the cache after invalidation.
+            visible_id = await db.scalar(
+                select(GuessGroupEntry.id).where(
+                    GuessGroupEntry.id == entry_id,
+                    GuessGroupEntry.day_pt == target_day,
+                    GuessGroupEntry.hidden_at.is_(None),
+                )
+            )
+            if visible_id is not None:
+                snapshot = None
     if snapshot is None:
         try:
             edition = await get_or_freeze_daily_edition(db, target_day)
@@ -1580,17 +1598,19 @@ async def _account_played_before_day(
 
     try:
         async with db.begin_nested():
-            prior_play = await db.execute(
-                text(
-                    "SELECT 1 FROM guess_user_plays "
-                    "WHERE user_id = :uid AND day_pt < :day LIMIT 1"
-                ),
-                {"uid": user_id, "day": day},
+            prior_play = await db.scalar(
+                select(GuessUserGame.id)
+                .where(
+                    GuessUserGame.user_id == user_id,
+                    GuessUserGame.game_kind == "daily",
+                    GuessUserGame.day_pt < day,
+                )
+                .limit(1)
             )
-            if prior_play.first() is not None:
+            if prior_play is not None:
                 return True
     except (OperationalError, ProgrammingError):
-        # guess_user_plays may not exist before its migration lands.
+        # Optional table may not exist before migrations run.
         pass
 
     return False

@@ -208,6 +208,33 @@ final class Showdown14973Tests: XCTestCase {
 
     // MARK: - Setup Player Bounds & Naming
 
+    func testEveryHumanAndHouseSeatHasADistinctReadableName() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let vm = ShowdownViewModel14973(
+            randomSource: fixedRNG(),
+            winChanceRounds: 1,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeBank()
+        )
+        for _ in 0..<4 { vm.addPlayer() }
+        for (index, name) in ["Player 2", "  ", "Sam", "sam", "Pure Luck", "Rin"].enumerated() {
+            vm.updateTypedName(at: index, value: name)
+        }
+        vm.startRound()
+        let labels = vm.standingsRows.map(\.name)
+        XCTAssertEqual(labels.count, 7)
+        XCTAssertEqual(Set(labels.map { $0.lowercased() }).count, 7)
+        XCTAssertEqual(labels.first, "Player 2")
+        XCTAssertEqual(labels.last, "Pure Luck")
+        XCTAssertTrue(labels.contains("Rin"))
+        for _ in 0..<ShowdownRules14919.cardsPerRound {
+            vm.revealCurrentCard()
+            vm.advanceAfterReveal()
+        }
+        XCTAssertEqual(Set(vm.roundWinners.map { $0.lowercased() }).count, vm.roundWinners.count)
+    }
+
     func testSetupPlayerBoundsAndNameClamping() {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -267,7 +294,7 @@ final class Showdown14973Tests: XCTestCase {
         XCTAssertEqual(vm.seats.map(\.name), ["Maya", "Player 2", "Pure Luck"])
         XCTAssertEqual(vm.cards.count, ShowdownRules14919.cardsPerRound)
         XCTAssertFalse(vm.showBoardInPlay)
-        XCTAssertEqual(vm.seenIds.count, 10)
+        XCTAssertEqual(store.loadSeenIds(), [vm.cards[0].id])
         XCTAssertTrue(vm.hasTenUnseenAfterRound)
 
         let round1Ids = Set(vm.cards.map(\.id))
@@ -275,6 +302,7 @@ final class Showdown14973Tests: XCTestCase {
         for cardIdx in 0..<ShowdownRules14919.cardsPerRound {
             XCTAssertEqual(vm.phase, .guess)
             XCTAssertEqual(vm.currentIndex, cardIdx)
+            XCTAssertEqual(store.loadSeenIds(), Array(vm.cards.prefix(cardIdx + 1)).map(\.id))
             let answer = vm.cards[cardIdx].answer
             // Seat 0 hits within 1%; Seat 1 misses wide; clamped within 1...99.
             vm.setGuess(max(1, min(99, answer + 1)), forSeat: 0)
@@ -476,11 +504,12 @@ final class Showdown14973Tests: XCTestCase {
                 "Same players",
                 "Change players",
                 "Chance of winning, card by card",
+                "Our estimate after each card",
                 "Maya",
                 "Devon",
                 "Pure Luck",
-                "card 1",
             ],
+            expectedAccessibilityWords: ["1 to 2", "10 to 11"],
             forbiddenWords: ["stay on this device"]
         )
         if let chartModel = guessVM.endChartModel {
@@ -606,6 +635,7 @@ final class Showdown14973Tests: XCTestCase {
         dynamicType: DynamicTypeSize,
         height: CGFloat,
         expectedWords: [String],
+        expectedAccessibilityWords: [String] = [],
         forbiddenWords: [String] = [],
         expectedAccessibilityLabelCounts: [String: Int] = [:]
     ) throws {
@@ -679,8 +709,15 @@ final class Showdown14973Tests: XCTestCase {
                 "Unexpected '\(bad)' in \(fileName) OCR: \(joined)"
             )
         }
-        if !expectedAccessibilityLabelCounts.isEmpty {
+        if !expectedAccessibilityWords.isEmpty || !expectedAccessibilityLabelCounts.isEmpty {
             let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            let axJoined = strings.joined(separator: " ")
+            for phrase in expectedAccessibilityWords {
+                XCTAssertTrue(
+                    axJoined.localizedCaseInsensitiveContains(phrase),
+                    "Missing accessibility '\(phrase)' in \(fileName): \(axJoined)"
+                )
+            }
             for (label, expectedCount) in expectedAccessibilityLabelCounts {
                 let actual = strings.filter { $0 == label }.count
                 XCTAssertEqual(actual, expectedCount, "Expected \(expectedCount) '\(label)' accessibility nodes in \(fileName), got \(actual): \(strings)")

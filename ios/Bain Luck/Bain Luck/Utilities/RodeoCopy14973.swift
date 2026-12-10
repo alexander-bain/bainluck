@@ -25,6 +25,7 @@ nonisolated enum RodeoCopy14973 {
     static let loadingMessage = "Dealing your cards..."
     static let notEnoughCardsMessage = "Could not load enough cards for the Rodeo right now."
     static let loadErrorFallback = "Couldn't load the Rodeo right now. Check your connection and try again."
+    static let noNewCardMessage = "You’ve played the only card available. Try again for a new one."
     static let retryButton = "Try again"
 
     static let handicapHeading = "Your handicap"

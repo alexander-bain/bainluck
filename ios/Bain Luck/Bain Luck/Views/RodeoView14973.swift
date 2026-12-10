@@ -25,6 +25,15 @@ struct RodeoView14973: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            gameScreen
+                .onChange(of: vm.position) { _, _ in
+                    proxy.scrollTo("rodeo14973.activeCard", anchor: .top)
+                }
+        }
+    }
+
+    private var gameScreen: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerSection
@@ -38,6 +47,10 @@ struct RodeoView14973: View {
                     statsRow
                     if let card = vm.currentCard {
                         cardPanel(card)
+                            .id("rodeo14973.activeCard")
+                            .onChange(of: card.id, initial: true) { _, id in
+                                vm.recordShownCard(id)
+                            }
                     }
                     handicapScorecard
                     if let numbersReadLine = vm.numbersReadLine {
@@ -252,6 +265,7 @@ struct RodeoView14973: View {
 
             PercentSliderStepRow15315(
                 value: vm.guess,
+                sliderLabel: "Your guess, in percent",
                 sliderIdentifier: "rodeo14973.slider",
                 stepDownIdentifier: "rodeo14973.stepDown",
                 stepUpIdentifier: "rodeo14973.stepUp"
@@ -547,7 +561,7 @@ private struct RodeoWindowTrack14973: View {
 
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(DS.textPrimary)
-                        .frame(width: 4, height: 26)
+                        .frame(width: 4, height: guess == answer ? 14 : 26)
                         .offset(x: min(max(0, guessX - 2), width - 4))
                 }
                 .frame(height: 26)

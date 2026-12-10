@@ -16,6 +16,7 @@ from app.utils.congress_control_story import (
     has_congress_control_story_prefix,
     is_congress_control_story_key,
 )
+from app.utils.container_presentation import container_public_href
 from app.utils.deadline_family_story import (
     is_deadline_family_story_key,
     verify_and_select_deadline_family,
@@ -3205,7 +3206,7 @@ NFL_DIVISION_ROUNDUP_FOOTER = "The 4 closest of 8 divisions"
 NFL_DIVISION_ROUNDUP_ROWS = 4
 NFL_DIVISION_ROUNDUP_ID = "roundup:nfl-division-front-runners"
 NFL_DIVISION_ROUNDUP_SLUG = "roundup-nfl-division-front-runners"
-NFL_DIVISION_ROUNDUP_HREF = f"/collections/{NFL_DIVISION_ROUNDUP_SLUG}"
+NFL_DIVISION_ROUNDUP_HREF = container_public_href(NFL_DIVISION_ROUNDUP_SLUG)
 NFL_DIVISION_ROUNDUP_COLLECTION_REF: dict[str, str] = {
     "slug": NFL_DIVISION_ROUNDUP_SLUG,
     "href": NFL_DIVISION_ROUNDUP_HREF,
