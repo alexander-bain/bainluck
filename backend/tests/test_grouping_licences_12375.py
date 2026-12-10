@@ -231,7 +231,7 @@ class TestExit1LicensedProposalBecomesLiveCardThroughReviewedPath:
             assert p_path.exists()
             p_defn = load_roundup_definition(p_path)
             assert p_defn["proposal_id"] == expected_proposal_id
-            assert p_defn["destination_href"] == f"/collections/{promoted_slug}"
+            assert p_defn["destination_href"] == f"/containers/{promoted_slug}"
             assert p_defn["authored_by"]["proposer_kind"] == "sibling_family"
             assert p_defn["authored_by"]["licence_status"] == "PASS"
             assert p_defn["authored_by"]["review_path"] == "tier-b-pr"
