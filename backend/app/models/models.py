@@ -679,6 +679,27 @@ class User(Base):
         JSONB, nullable=True
     )
 
+    # #15370 (749: A): Sign in with Apple grant & retryable deletion state.
+    # NULL apple_linked means the legacy login did not record its provider.
+    apple_linked: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    apple_subject: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # One encrypted refresh grant per Apple client (native app or Services ID).
+    apple_grants: Mapped[Optional[dict]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=True
+    )
+    deletion_retry_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_users_pending_deletion",
+            "deletion_retry_at",
+            postgresql_where=text("deletion_retry_at IS NOT NULL"),
+            sqlite_where=text("deletion_retry_at IS NOT NULL"),
+        ),
+    )
+
     # Relationships
     favorites: Mapped[list["UserFavorite"]] = relationship(back_populates="user")
     preferences: Mapped[Optional["UserPreference"]] = relationship(
