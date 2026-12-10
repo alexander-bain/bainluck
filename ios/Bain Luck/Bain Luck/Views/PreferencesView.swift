@@ -453,11 +453,11 @@ struct PreferencesView: View {
             HStack(spacing: 20) {
                 statBadge(
                     icon: "heart.fill",
-                    value: "\(viewModel.uniqueTeamCount)",
+                    value: "\(viewModel.unifiedTeams.count)",
                     label: "Teams"
                 )
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(viewModel.uniqueTeamCount) Teams")
+                .accessibilityLabel("\(viewModel.unifiedTeams.count) Teams")
                 .accessibilityIdentifier("preferences.teamsBadge")
                 statBadge(
                     icon: "sparkles",
@@ -544,8 +544,8 @@ struct PreferencesView: View {
                 emptyTeamsCard
             } else {
                 VStack(spacing: 10) {
-                    teamGroupCard(type: "teams", items: viewModel.unifiedTeams)
-                    teamGroupCard(type: "rival", items: viewModel.rivalTeams)
+                    teamGroupCard(type: "teams", items: viewModel.unifiedTeams, showHeader: false)
+                    teamGroupCard(type: "rival", items: viewModel.rivalTeams, showHeader: true)
                 }
                 .padding(.horizontal)
 
@@ -593,20 +593,22 @@ struct PreferencesView: View {
     }
 
     @ViewBuilder
-    private func teamGroupCard(type: String, items: [FavoriteItem]) -> some View {
+    private func teamGroupCard(type: String, items: [FavoriteItem], showHeader: Bool = true) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                // Group header
-                HStack(spacing: 6) {
-                    Text(relationEmoji[type] ?? "")
-                        .font(.caption)
-                    Text(relationLabel[type] ?? type.capitalized)
-                        .font(.caption)
-                        .fontWeight(.bold)
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
+                if showHeader {
+                    // Group header
+                    HStack(spacing: 6) {
+                        Text(relationEmoji[type] ?? "")
+                            .font(.caption)
+                        Text(relationLabel[type] ?? type.capitalized)
+                            .font(.caption)
+                            .fontWeight(.bold)
+                            .foregroundStyle(.secondary)
+                            .textCase(.uppercase)
+                    }
+                    .padding(.leading, 4)
                 }
-                .padding(.leading, 4)
 
                 ForEach(items) { item in
                     teamCard(item, clearsMergedLists: type == "teams")
