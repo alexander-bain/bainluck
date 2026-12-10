@@ -33,6 +33,10 @@ def _make_user(
     user.email = email
     user.display_name = display_name
     user.photo_url = photo_url
+    user.deletion_retry_at = None
+    user.apple_subject = None
+    user.apple_linked = False
+    user.apple_grants = None
     user.created_at = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
     user.onboarding_completed = onboarding_completed
     prefs = MagicMock()
@@ -641,7 +645,7 @@ async def test_delete_me_unauthenticated(client):
 
 
 @pytest.mark.asyncio
-async def test_delete_me_authenticated(client, mock_db):
+async def test_delete_me_authenticated(client, mock_db, monkeypatch):
     """DELETE /me returns the deleted status for an authenticated caller.
 
     This is a CONTRACT test and nothing more. It used to assert
@@ -661,6 +665,9 @@ async def test_delete_me_authenticated(client, mock_db):
     from app.main import app
 
     user = _make_user()
+    mock_db.execute.return_value = _make_mock_result(user)
+    removed = MagicMock()
+    monkeypatch.setattr("app.services.apple_account_grant.delete_firebase_user", removed)
 
     async def _mock_current_user():
         return user
@@ -672,6 +679,7 @@ async def test_delete_me_authenticated(client, mock_db):
         assert resp.json() == {"status": "deleted"}
         # Statements were issued rather than the handler returning a cheerful
         # status having done nothing at all.
+        removed.assert_called_once_with(user.firebase_uid)
         assert mock_db.execute.await_count > 0
     finally:
         app.dependency_overrides.pop(get_current_user, None)
