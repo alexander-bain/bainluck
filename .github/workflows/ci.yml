@@ -3279,7 +3279,7 @@ jobs:
         # Same skip-detection as every gate in this job: a rejected submission
         # is an expensive way to find out the gate never ran.
         if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
-        run: "set -o pipefail\npython -m pytest tests/integration/test_account_deletion_678_pg.py \\\n  -v -s -rs 2>&1 | tee /tmp/delete678.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/delete678.txt; then\n  echo \"::error::#678 account-deletion gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
+        run: "set -o pipefail\npython -m pytest tests/integration/test_account_deletion_678_pg.py tests/integration/test_provider_account_removal.py \\\n  -v -s -rs 2>&1 | tee /tmp/delete678.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/delete678.txt; then\n  echo \"::error::#678 account-deletion gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#6221 folded market cross-sport net (real Postgres)"
         id: db_171_6221_folded_market_cross_sport_net_real_
         # The follow-up CERT-2879 named. #6221 made the soccer fold cross sport

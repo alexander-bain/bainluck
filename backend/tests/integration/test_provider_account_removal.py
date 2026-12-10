@@ -33,7 +33,9 @@ async def sessions():
                 tables.add(parent)
                 pending.append(parent)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all, tables=list(tables))
+        await conn.run_sync(
+            Base.metadata.create_all, tables=list(tables), checkfirst=True
+        )
     try:
         yield async_sessionmaker(engine, expire_on_commit=False)
     finally:
