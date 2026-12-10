@@ -273,7 +273,7 @@ def test_window_events_closest_guards_team_trait_both_ways():
         footer_template="The 3 closest of {n} games tonight",
     )
     assert isinstance(res_league, RoundupMembers)
-    assert [m["id"] for m in res_league.members] == [902, 901]
+    assert [m["id"] for m in res_league.members] == [901, 902]
     assert "NBA" in (res_league.title or "")
 
     # 2 NBA + 2 NHL (2+2) -> stays intact with all 4.

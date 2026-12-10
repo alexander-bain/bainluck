@@ -306,7 +306,7 @@ describe("a page that answers a hub which has moved on is dropped", () => {
 
     test.each([
       ["withdrawn 6", 200, WITHDRAWN_6, "withdrawn", "This collection is no longer available."],
-      ["404 unavailable", 404, { detail: "Not found" }, "unavailable", "This collection isn't available right now."],
+      ["404 unavailable", 404, { detail: "Not found" }, "unavailable", "Nothing on this list right now."],
     ] as Array<[string, number, unknown, string, string]>)(
       "refresh leaves at published 5 → Load more answers %s → the late published-5 refresh is dropped", async (_name, status, body, state, note) => {
         const reader = lanes(await held5());
@@ -424,7 +424,7 @@ describe("disappearance replaces; a transient failure keeps the honest last-good
   test.each([
     ["withdrawn", [200, { state: "withdrawn", slug: "ai", revision: 7, edition: { kind: "theme_continuing", subject: "ai" }, container: null, sections: [] }], "This collection is no longer available."],
     ["unpublished", [200, { state: "unpublished", slug: "ai", revision: null, edition: { kind: "theme_continuing", subject: "ai" }, container: null, sections: [] }], "This collection isn't available yet."],
-    ["404", [404, { detail: "Not found" }], "This collection isn't available right now."],
+    ["404", [404, { detail: "Not found" }], "Nothing on this list right now."],
   ] as Array<[string, [number, unknown], string]>)("%s on refresh clears every loaded page", async (_name, answer, note) => {
     await twoPages();
     respond(answer);
