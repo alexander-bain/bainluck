@@ -1,4 +1,5 @@
 import { fetchFirstScreenExamples } from "@/lib/guess/examples";
+import { hasKnownForDeck } from "@/lib/guess/knownForRodeoDeck";
 
 import StartPageClient from "./StartPageClient";
 
@@ -8,5 +9,5 @@ export const revalidate = 600;
 
 export default async function StartPage() {
   const examples = await fetchFirstScreenExamples();
-  return <StartPageClient examples={examples} />;
+  return <StartPageClient examples={examples} knownForAvailable={hasKnownForDeck()} />;
 }

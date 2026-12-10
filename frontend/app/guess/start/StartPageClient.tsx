@@ -23,6 +23,7 @@ import { hasEverFinishedAnyDaily, hasPlayedTodayGame, pacificTodayPackId } from 
 import { fetchMyGuessGames } from "@/lib/guess/sync";
 
 import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
+import KnownForRodeoEntrance from "./KnownForRodeoEntrance";
 
 import usePacificDay from "@/hooks/usePacificGuessDay";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
@@ -64,8 +65,10 @@ const MORE_WAYS: Way[] = [
 
 export default function StartPageClient({
   examples = [],
+  knownForAvailable = false,
 }: {
   examples?: GuessFirstScreenExample[];
+  knownForAvailable?: boolean;
 }) {
   usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun" });
   useScrollDepth({ pageType: "guess" });
@@ -104,16 +107,19 @@ export default function StartPageClient({
 
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
 
-  return (
-    <div className="px-1 pb-8">
-      <div className="mx-auto max-w-md space-y-4">
-        <FirstScreenHero
-          examples={examples}
-          taglineTestId="start-tagline"
-          notBettingTestId="start-not-betting"
-        />
+  const content = (
+    <div className="mx-auto max-w-md space-y-4">
+      <FirstScreenHero
+        examples={examples}
+        taglineTestId="start-tagline"
+        notBettingTestId="start-not-betting"
+      />
 
-        <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="start-today-sticky">
+      {/* Play's own scroller already ends above the tab bar and consent banner when active. */}
+      <div
+        className={knownForAvailable ? `${FIRST_SCREEN_STICKY_CTA_CLASS} max-md:bottom-0` : FIRST_SCREEN_STICKY_CTA_CLASS}
+        data-testid="start-today-sticky"
+      >
           <Link
             href={playedToday ? `/guess?day=${pacificTodayPackId()}` : "/guess?from=start"}
             className={PRIMARY}
@@ -184,24 +190,29 @@ export default function StartPageClient({
           </div>
         ) : null}
 
-        {showMore ? (
-          <div className="space-y-3" data-testid="start-more-ways">
-            <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">More ways to play</h2>
-            {MORE_WAYS.map((way) => (
-              <Link
-                key={way.testId}
-                href={way.href}
-                className={ROW}
-                onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: playedToday })}
-                data-testid={way.testId}
-              >
-                <span className="block text-lg font-black text-text-primary">{way.title}</span>
-                <span className="mt-1 block text-base text-text-secondary">{way.line}</span>
-              </Link>
-            ))}
-          </div>
-        ) : null}
-      </div>
+      {showMore ? (
+        <div className="space-y-3" data-testid="start-more-ways">
+          <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">More ways to play</h2>
+          {MORE_WAYS.map((way) => (
+            <Link
+              key={way.testId}
+              href={way.href}
+              className={ROW}
+              onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: playedToday })}
+              data-testid={way.testId}
+            >
+              <span className="block text-lg font-black text-text-primary">{way.title}</span>
+              <span className="mt-1 block text-base text-text-secondary">{way.line}</span>
+            </Link>
+          ))}
+        </div>
+      ) : null}
     </div>
+  );
+
+  return knownForAvailable ? (
+    <KnownForRodeoEntrance>{content}</KnownForRodeoEntrance>
+  ) : (
+    <div className="px-1 pb-8">{content}</div>
   );
 }
