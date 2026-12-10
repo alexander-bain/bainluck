@@ -24,7 +24,6 @@ function defaultDeckDir(): string {
 
 function readJsonFile<T>(filePath: string): T | null {
   try {
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return null;
     return JSON.parse(fs.readFileSync(filePath, "utf8")) as T;
   } catch {
     return null;
@@ -74,7 +73,7 @@ export function hasKnownForDeck(dir = defaultDeckDir()): boolean {
   if (!index) return false;
   const firstFile = path.join(dir, index.chunks[0].file);
   try {
-    return fs.existsSync(firstFile) && fs.statSync(firstFile).isFile();
+    return fs.statSync(firstFile).isFile();
   } catch {
     return false;
   }
