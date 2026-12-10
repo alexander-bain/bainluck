@@ -57,12 +57,16 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot> | null = null;
 
-  const TODAY_ID = pacificTodayPackId(new Date());
+  const TODAY_ID = "2025-11-18";
   const TODAY_PACK: GamePack = { ...GUESS_PACK, id: TODAY_ID, code: "p283today" };
   const EARLIER_DAY = "2025-11-15";
   const EARLIER_PACK: GamePack = { ...GUESS_PACK, id: EARLIER_DAY, code: "p283past" };
 
   beforeEach(() => {
+    jest.useFakeTimers({
+      doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setTimeout", "clearTimeout", "queueMicrotask"],
+      now: new Date("2025-11-18T19:00:00Z"),
+    });
     window.localStorage.clear();
     window.history.replaceState(null, "", "/guess");
     window.scrollTo = jest.fn();
@@ -82,9 +86,11 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
     globalThis.fetch = origFetch;
     window.scrollTo = origScrollTo;
     window.localStorage.clear();
+    jest.useRealTimers();
   });
 
   it("Rule 1: today's game address never names day across pending group links, restored tabs, completed results, and Start door", async () => {
+    expect(pacificTodayPackId(new Date())).toBe(TODAY_ID);
     savePendingGroup(TODAY_ID, "grpruleone1");
     expect(loadTodayPendingPlayHref()).toBe("/guess?group=grpruleone1");
 
