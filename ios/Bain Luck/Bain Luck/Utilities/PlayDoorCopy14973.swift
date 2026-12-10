@@ -81,7 +81,7 @@ nonisolated enum PlayDoorCopy14973 {
     static let rodeoTitle = "Keep going: the Rodeo"
     static let rodeoLine = "Sliders, one after another. Stay within 20 points of the world's number and the run goes on. Your handicap is your average miss: lower is better."
     static let showdownTitle = "Play it with someone: Showdown"
-    static let showdownLine = "Ten sliders, one phone, no clock. The lowest average miss wins."
+    static let showdownLine = "Ten cards, one phone: closest guess takes each, most cards wins."
 
     // Decision 748: A — Rodeo and Showdown open signed out; Play door keeps only quiet existing-account sign-in.
     static let appleSignInButton = "Continue with Apple"

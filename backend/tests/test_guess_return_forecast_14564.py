@@ -24,6 +24,7 @@ from app.models.models import (
     GuessReturnDailyGrade,
     GuessReturnModelRun,
     GuessReturnUserForecast,
+    GuessUserGame,
     Team,
     User,
     UserFavorite,
@@ -845,4 +846,41 @@ async def test_morning_grade_uses_prior_plain_rate_and_scores_accurate_forecasts
     assert grade_res["model_brier"] < grade_res["plain_brier"]
 
     db_sess.close()
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_first_session_prompt_checks_the_finished_daily_on_another_device(
+    monkeypatch,
+):
+    from app.routes import guess
+
+    today = date(2026, 5, 2)
+    yesterday = today - timedelta(days=1)
+    monkeypatch.setattr(guess, "today_pt", lambda: today)
+    engine = create_engine("sqlite:///:memory:")
+    _create_forecast_tables(engine)
+    GuessUserGame.__table__.create(engine)
+    with sessionmaker(bind=engine)() as session:
+        returning = User(
+            id=21, email="returning@example.invalid", access_level="user"
+        )
+        new = User(id=22, email="new@example.invalid", access_level="user")
+        session.add_all([returning, new])
+        session.add_all(
+            [
+                GuessUserGame(user_id=21, day_pt=yesterday, game_kind="daily"),
+                GuessUserGame(user_id=22, day_pt=today, game_kind="daily"),
+            ]
+        )
+        session.commit()
+        db = _SyncAsyncSession(session)
+        assert (await guess.get_guess_return_forecast(new, db))["stage"] == "first_session"
+        assert (await guess.get_guess_return_forecast(returning, db))["stage"] == "done"
+        receipt = await guess.record_guess_return_activity(
+            guess.ReturnForecastActivityIn(day_pt=today, stage="started"),
+            returning,
+            db,
+        )
+        assert receipt["recorded"] is False
     engine.dispose()

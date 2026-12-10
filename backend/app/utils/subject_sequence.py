@@ -32,7 +32,11 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from app.utils.team_short_name import is_college_sport, school_label
-from app.utils.container_presentation import MEMBER_EVENT, event_destination
+from app.utils.container_presentation import (
+    MEMBER_EVENT,
+    event_destination,
+    normalize_container_web_href,
+)
 from app.utils.field_band import _validate_narrative_copy
 from app.utils.grouping_captions import compose_container_caption
 from app.utils.source_mark import no_source_mark
@@ -211,7 +215,7 @@ def _normalize_team_destination_href(
         slug_part = cleaned.removeprefix("/team/").strip("/") or team_slug
         return canonical_team_page_href(slug_part, sport=sport, league=league)
     if cleaned:
-        return cleaned
+        return normalize_container_web_href(cleaned, team_slug)
     return canonical_team_page_href(team_slug, sport=sport, league=league)
 
 
@@ -863,16 +867,14 @@ def build_subject_sequence_producer(
                 league=str(rule.get("league") or category),
             )
         except ValueError:
-            destination_href = str(
-                rule.get("destination_href")
-                or definition.get("destination_href")
-                or f"/collections/{slug}"
+            destination_href = normalize_container_web_href(
+                rule.get("destination_href") or definition.get("destination_href"),
+                slug,
             )
     else:
-        destination_href = str(
-            rule.get("destination_href")
-            or definition.get("destination_href")
-            or f"/collections/{slug}"
+        destination_href = normalize_container_web_href(
+            rule.get("destination_href") or definition.get("destination_href"),
+            slug,
         )
     order = str(rule.get("order") or "sequence")
     presentation = str(rule.get("presentation") or "strip")

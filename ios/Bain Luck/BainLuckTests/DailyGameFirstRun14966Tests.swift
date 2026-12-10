@@ -136,7 +136,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         )
         XCTAssertEqual(
             PlayDoorCopy14973.showdownLine,
-            "Ten sliders, one phone, no clock. The lowest average miss wins."
+            "Ten cards, one phone: closest guess takes each, most cards wins."
         )
         XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile. Free.")
         XCTAssertEqual(
@@ -636,7 +636,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Keep going: the Rodeo",
                     "Sliders, one after another. Stay within 20 points and the run goes on.",
                     "Play it with someone: Showdown",
-                    "Ten sliders, one phone, no clock.",
+                    "Ten cards, one phone: closest guess takes each, most cards wins.",
                     "Add today's answers to your profile. Free.",
                     "Sign in",
                     "Which of these were good?",
@@ -954,6 +954,43 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         XCTAssertFalse(vm.likedCardIds.contains("e1"))
         XCTAssertEqual(sentRequests.count, 1)
         XCTAssertEqual(controller.vote(forDay: "2026-12-07", cardId: "e1"), .up)
+    }
+
+    func testReturningToPlayUsesTheNewMarketExamplesWhenAvailable() async {
+        let store = PlayDoorExamplesStore14966()
+        let previous = ["A", "B", "C"].map { GuessFirstScreenExample14966(percent: 20, clause: $0) }
+        let fresh = ["D", "E", "F"].map { GuessFirstScreenExample14966(percent: 40, clause: $0) }
+        await store.prefetch { previous }
+        XCTAssertEqual(store.examples, previous)
+        // The same store receives the app's next foreground prefetch.
+        await store.prefetch { fresh }
+        XCTAssertEqual(store.examples, fresh)
+    }
+
+    func testFailedOrEmptyPrefetchKeepsFreshExamplesAndExpiresAtTenMinutesOrPacificMidnight() async throws {
+        var now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-09T19:00:00Z"))
+        let store = PlayDoorExamplesStore14966(nowProvider: { now })
+        let good = ["A", "B", "C"].map { GuessFirstScreenExample14966(percent: 25, clause: $0) }
+        await store.prefetch { good }
+        XCTAssertEqual(store.examples, good)
+
+        // A transient error or empty response within the freshness window must not wipe or re-stamp good examples.
+        now = now.addingTimeInterval(300)
+        await store.prefetch { throw URLError(.notConnectedToInternet) }
+        XCTAssertEqual(store.examples, good)
+        await store.prefetch { [] }
+        XCTAssertEqual(store.examples, good)
+
+        // Expiry still counts from the last good fetch, not the failed retry.
+        now = now.addingTimeInterval(301)
+        XCTAssertTrue(store.examples.isEmpty)
+
+        // A Pacific midnight crossing expires the cache even within 10 minutes.
+        now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-10T07:58:00Z")) // 11:58 PM PT
+        await store.prefetch { good }
+        XCTAssertEqual(store.examples, good)
+        now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-10T08:01:00Z")) // 12:01 AM PT
+        XCTAssertTrue(store.examples.isEmpty)
     }
 
     func testLateExamplesPrefetchDoesNotShiftCurrentAppearanceButNextAppearanceShowsSentence() async throws {

@@ -218,6 +218,20 @@ function simulateWinChances(
     }
     for (const seat of leaders) wins[seat] += 1 / leaders.length;
   }
+  // People with the same miss distribution are equally likely to win.
+  // Share their simulated wins so sampling noise cannot favor one seat.
+  const peers = new Map<string, number[]>();
+  seats.forEach((seat, i) => {
+    if (seat.isLuck) return;
+    const key = [...seat.misses].sort((a, b) => a - b).join(",");
+    const group = peers.get(key);
+    if (group) group.push(i);
+    else peers.set(key, [i]);
+  });
+  for (const group of peers.values()) {
+    const share = group.reduce((sum, i) => sum + wins[i], 0) / group.length;
+    for (const i of group) wins[i] = share;
+  }
   return wins.map((w) => (w / plays) * 100);
 }
 
@@ -338,6 +352,24 @@ export function placeChancesByCards(
     }
   }
 
+  // Human seats with identical cards won and miss history share the same odds.
+  const peers = new Map<string, number[]>();
+  seats.forEach((seat, i) => {
+    if (seat.isLuck) return;
+    const key = `${baseCards[i]}:${[...seat.misses].sort((a, b) => a - b).join(",")}`;
+    const group = peers.get(key);
+    if (group) group.push(i);
+    else peers.set(key, [i]);
+  });
+  for (const group of peers.values()) {
+    const firstShare = group.reduce((sum, i) => sum + first[i], 0) / group.length;
+    const secondShare = group.reduce((sum, i) => sum + second[i], 0) / group.length;
+    for (const i of group) {
+      first[i] = firstShare;
+      second[i] = secondShare;
+    }
+  }
+
   return {
     first: first.map((w) => (w / plays) * 100),
     second: second.map((w) => (w / plays) * 100),
@@ -348,6 +380,26 @@ export function placeChancesByCards(
 export function shownChance(percent: number, cardsRemain: boolean): number {
   const rounded = Math.round(percent);
   return cardsRemain ? Math.min(99, Math.max(1, rounded)) : rounded;
+}
+
+/** Show all seats on one 100-point board while a card is still to play. */
+export function boardChances(chances: number[]): number[] {
+  if (chances.length === 0) return [];
+  const shown = chances.map((chance) => shownChance(chance, true));
+  let left = 100 - shown.reduce((sum, chance) => sum + chance, 0);
+  while (left !== 0 && shown.length > 1) {
+    const step = Math.sign(left);
+    let best = -1;
+    for (let i = 0; i < shown.length; i += 1) {
+      const next = shown[i] + step;
+      if (next < 1 || next > 99) continue;
+      if (best === -1 || step * (chances[i] - shown[i]) > step * (chances[best] - shown[best])) best = i;
+    }
+    if (best === -1) break;
+    shown[best] += step;
+    left -= step;
+  }
+  return shown;
 }
 
 /** A typed name, trimmed and cut to length, or the seat's plain name when left empty. */

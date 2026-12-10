@@ -122,7 +122,7 @@ function clampPct(value: number, low = 5, high = 95): number {
 }
 
 export function buildLocalSettlementLine(predictedPct: number, returned: boolean): string {
-  const pct = clampPct(predictedPct, 1, 99);
+  const pct = clampPct(predictedPct, 0, 100);
   return returned ? `We said ${pct}%. You came back.` : `We said ${pct}%. You sat that one out.`;
 }
 
@@ -222,6 +222,7 @@ interface StoredLocalForecast {
   firstDay: string;
   pct: number | null;
   gradedDay: string | null;
+  firstReturnDay?: string;
   selfForecast?: ReturnSelfForecast | null;
   asksAccepted?: ReturnAskKind[];
 }
@@ -264,6 +265,7 @@ function readStoredForecast(): StoredLocalForecast | null {
     firstDay,
     pct: typeof parsed.pct === "number" ? clampPct(parsed.pct, 0, 100) : null,
     gradedDay: typeof parsed.gradedDay === "string" ? parsed.gradedDay : null,
+    firstReturnDay: typeof parsed.firstReturnDay === "string" ? parsed.firstReturnDay : undefined,
     selfForecast: normalizeSelfForecast(parsed.selfForecast),
     asksAccepted: normalizeAsksAccepted(parsed.asksAccepted),
   };
@@ -345,16 +347,15 @@ export function resolveLocalReturnStage(currentDay: string, currentPct: number |
       return { stage: "first_session", line: null };
     }
     if (prev.firstDay < currentDay) {
-      const expectedPrev = previousPtDay(currentDay);
+      const firstReturnDay = prev.firstReturnDay ?? currentDay;
+      const expectedPrev = previousPtDay(firstReturnDay);
       const returned = expectedPrev !== null && prev.firstDay === expectedPrev;
       window.localStorage.setItem(
         LOCAL_STORE_NAME,
         JSON.stringify({
-          firstDay: prev.firstDay,
-          pct: prev.pct,
-          gradedDay: currentDay,
-          selfForecast: prev.selfForecast ?? null,
-          asksAccepted: prev.asksAccepted ?? [],
+          ...prev,
+          firstReturnDay,
+          gradedDay: prev.pct === null ? currentDay : null,
         } satisfies StoredLocalForecast),
       );
       if (prev.pct === null) {
@@ -368,6 +369,17 @@ export function resolveLocalReturnStage(currentDay: string, currentPct: number |
     return { stage: "first_session", line: null };
   } catch {
     return { stage: "first_session", line: null };
+  }
+}
+
+export function markLocalReturnGradeShown(day: string): void {
+  try {
+    const prev = readStoredForecast();
+    if (prev?.firstReturnDay && !prev.gradedDay) {
+      window.localStorage.setItem(LOCAL_STORE_NAME, JSON.stringify({ ...prev, gradedDay: day }));
+    }
+  } catch {
+    // A browser without writable storage can still show the line.
   }
 }
 

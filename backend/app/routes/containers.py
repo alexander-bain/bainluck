@@ -604,13 +604,14 @@ async def get_container_map_png(
         render_white_christmas_map_png,
     )
 
-    if slug != "machinery-white-christmas":
+    if slug not in ("white-christmas", "machinery-white-christmas"):
         raise HTTPException(status_code=404, detail="Not found")
+    canonical_slug = "machinery-white-christmas"
 
     ensure_optional_roundup_candidates()
 
     now_mono = time.monotonic()
-    cached = _MAP_PNG_CACHE.get(slug)
+    cached = _MAP_PNG_CACHE.get(canonical_slug)
     if cached is not None and (now_mono - cached[0]) < _MAP_PNG_TTL_S:
         return Response(
             content=cached[1],
@@ -620,7 +621,7 @@ async def get_container_map_png(
 
     city_probs: dict[str, float] = {}
     try:
-        producer = ROUNDUP_PRODUCERS.get(slug)
+        producer = ROUNDUP_PRODUCERS.get(canonical_slug)
         if producer is not None:
             cached_tuple = await asyncio.wait_for(
                 _load_last_good_roundup_copy(producer, db),
@@ -648,7 +649,7 @@ async def get_container_map_png(
 
     png_bytes = render_white_christmas_map_png(city_probs)
     if city_probs:
-        _MAP_PNG_CACHE[slug] = (now_mono, png_bytes)
+        _MAP_PNG_CACHE[canonical_slug] = (now_mono, png_bytes)
         cache_control = "public, max-age=300"
     else:
         cache_control = "no-store"
@@ -676,7 +677,7 @@ async def get_container_card_art_jpg(
     """Serve verified first-party static card art for machinery groupings."""
     from pathlib import Path as FilePath
 
-    asset = _CARD_ART_ASSETS.get(slug)
+    asset = _CARD_ART_ASSETS.get(slug) or _CARD_ART_ASSETS.get(f"machinery-{slug}")
     if asset is None:
         raise HTTPException(status_code=404, detail="Not found")
     filename, media_type = asset

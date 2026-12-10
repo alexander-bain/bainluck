@@ -29,7 +29,7 @@ import {
   HANDICAP_CARDS,
   insightLines,
   isSafe,
-  MIN_CARDS_FOR_A_LEAN,
+  MIN_CARDS_FOR_A_LINE,
   missOf,
   oneDecimal,
   resumeRodeo,
@@ -40,7 +40,14 @@ import {
 } from "@/lib/guess/rodeo";
 import { isServedRodeoCardId } from "@/lib/guess/api";
 import { useRodeoDeck } from "@/lib/guess/rodeoServed";
-import { clearRodeo, loadRodeo, loadShowdownSeen, saveRodeo } from "@/lib/guess/rodeoStorage";
+import {
+  clearRodeo,
+  loadRodeo,
+  loadShowdownSeen,
+  saveRodeo,
+  saveShowdownSeen,
+  type RodeoCardInProgress,
+} from "@/lib/guess/rodeoStorage";
 import { pacificTodayPackId } from "@/lib/guess/storage";
 import {
   ACCOUNT_SAVE_RETRY_COPY,
@@ -94,7 +101,7 @@ function WindowTrack({ answer, guess }: { answer: number; guess: number }) {
           style={{ left: `${low}%`, width: `${high - low}%` }}
         />
         <div className="absolute -top-2 h-8 w-1 -translate-x-1/2 rounded bg-accent-brand" style={{ left: `${answer}%` }} />
-        <div className="absolute -top-2 h-8 w-1 -translate-x-1/2 rounded bg-text-primary" style={{ left: `${guess}%` }} />
+        <div className="absolute -top-1 h-6 w-1 -translate-x-1/2 rounded bg-text-primary" style={{ left: `${guess}%` }} />
       </div>
       <span className="absolute bottom-0 whitespace-nowrap text-sm font-black tabular-nums text-text-primary" style={side(guess)}>
         You {guess}%
@@ -109,6 +116,10 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
   const authUserKey = auth?.user?.uid ?? null;
   const [order, setOrder] = useState<number[]>(() => bank.map((_, i) => i));
   const [position, setPosition] = useState(0);
+  const [dealt, setDealt] = useState(false);
+  const [restored, setRestored] = useState<RodeoCardInProgress | null>(null);
+  const [readyToSave, setReadyToSave] = useState(false);
+  const cleared = useRef(false);
   const [guess, setGuess] = useState(50);
   const [phase, setPhase] = useState<Phase>("guess");
   const [plays, setPlays] = useState<RodeoPlay[]>([]);
@@ -163,18 +174,69 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
       bank.map((c) => c.id),
       Math.random,
       loadShowdownSeen(),
+      saved.run,
     );
     setPlays(saved.plays);
     setBest(resumed.best);
-    setRun(resumed.run);
-    setOrder(resumed.order);
+    const frame = saved.current;
+    const index = frame ? bank.findIndex((c) => c.id === frame.card.id) : -1;
+    if (frame) {
+      setOrder(index < 0 ? resumed.order : [index, ...resumed.order.filter((i) => i !== index)]);
+      setRun(frame.run);
+    } else {
+      setRun(resumed.run);
+      setOrder(resumed.order);
+    }
+    setPhase(frame?.phase ?? "guess");
+    setGuess(frame?.guess ?? 50);
+    setRestored(frame ?? null);
+    setReadyToSave(true);
+    setDealt(true);
   }, [bank]);
 
-  const card: RodeoCard = bank[order[position % order.length]];
+  const card: RodeoCard = restored?.card ?? bank[order[position % order.length]];
+  const currentRead = restored?.readLabel ?? readLabel;
+  const currentServed = restored?.served ?? served;
+  const occupiesDeckPosition = !restored || bank[order[position % order.length]].id === restored.card.id;
+
+  useEffect(() => {
+    if (!readyToSave) return;
+    if (cleared.current && plays.length === 0 && guess === 50) return;
+    cleared.current = false;
+    const missNow = phase === "reveal" && plays.length > 0 ? missOf(plays[plays.length - 1]) : null;
+    const persistedRun = missNow !== null && !isSafe(missNow) ? 0 : run;
+    saveRodeo({
+      plays,
+      best,
+      run: persistedRun,
+      current: { card, phase, guess, run, readLabel: currentRead, served: currentServed },
+    });
+  }, [readyToSave, plays, best, card, phase, guess, run, currentRead, currentServed]);
+
   // A reveal is drawn from the play behind it, and only when there is one.
   const lastMiss = phase === "reveal" && plays.length > 0 ? missOf(plays[plays.length - 1]) : null;
   const revealing = lastMiss !== null;
   const safe = revealing && isSafe(lastMiss);
+
+  useEffect(() => {
+    if (!dealt || revealing) return;
+    function remember() {
+      // A locked card is already known to both games through its scored play.
+      if (loadRodeo().plays.some((play) => play.cardId === card.id)) return;
+      const seen = loadShowdownSeen();
+      if (!seen.includes(card.id)) saveShowdownSeen([...seen, card.id]);
+    }
+    function onVisibility() {
+      if (document.visibilityState === "hidden") remember();
+    }
+    window.addEventListener?.("pagehide", remember);
+    document.addEventListener?.("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener?.("pagehide", remember);
+      document.removeEventListener?.("visibilitychange", onVisibility);
+      remember();
+    };
+  }, [card.id, dealt, revealing]);
 
   const lock = useCallback(() => {
     const play: RodeoPlay = { cardId: card.id, topic: card.topic, answer: card.answer, guess };
@@ -189,7 +251,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     setRun(nextRun);
     setBest(nextBest);
     setPhase("reveal");
-    saveRodeo({ plays: nextPlays, best: nextBest });
+    saveRodeo({ plays: nextPlays, best: nextBest, run: cardSafe ? nextRun : 0 });
     trackGuessRodeoCardLock({
       topic: card.topic,
       miss,
@@ -226,16 +288,25 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
       setRun(0);
       setRunPlays([]);
     }
-    const nextPosition = position + 1;
-    if (nextPosition % order.length === 0) setOrder(dealOrder(bank.length));
+    setRestored(null);
+    const nextPosition = occupiesDeckPosition ? position + 1 : position;
+    if (occupiesDeckPosition && nextPosition % order.length === 0) {
+      const shuffled = dealOrder(bank.length);
+      if (shuffled.length > 1 && shuffled[0] === order[position % order.length]) {
+        const other = 1 + Math.floor(Math.random() * (shuffled.length - 1));
+        [shuffled[0], shuffled[other]] = [shuffled[other], shuffled[0]];
+      }
+      setOrder(shuffled);
+    }
     setPosition(nextPosition);
     setGuess(50);
     setPhase("guess");
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [bank.length, order.length, position, safe]);
+  }, [bank.length, occupiesDeckPosition, order, position, safe]);
 
   const startOver = useCallback(() => {
     const cardsPlayed = plays.length;
+    cleared.current = true;
     clearRodeo();
     setPlays([]);
     setRunPlays([]);
@@ -245,15 +316,19 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     // Starting over while a card's answer is showing: that card is spent and
     // there is no play behind it any more, so deal the next one. Left in
     // "reveal" the page had a verdict to print and nothing to print it from.
-    if (phase === "reveal") setPosition((at) => at + 1);
+    if (phase === "reveal") {
+      setRestored(null);
+      if (occupiesDeckPosition) setPosition((at) => at + 1);
+    }
     setGuess(50);
     setPhase("guess");
     trackGuessRodeoStartOver({ cards_played: cardsPlayed, run_length: run });
-  }, [phase, plays.length, run]);
+  }, [occupiesDeckPosition, phase, plays.length, run]);
 
   const score = useMemo(() => handicap(plays), [plays]);
-  const topics = useMemo(() => byTopic(plays), [plays]);
-  const insights = useMemo(() => insightLines(plays), [plays]);
+  const recent = useMemo(() => plays.slice(-HANDICAP_CARDS), [plays]);
+  const topics = useMemo(() => byTopic(recent), [recent]);
+  const insights = useMemo(() => insightLines(recent), [recent]);
   const yardstick = useMemo(() => yardstickLine(plays), [plays]);
   const counted = Math.min(HANDICAP_CARDS, plays.length);
 
@@ -283,6 +358,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
                   type="button"
                   onClick={() => setGuess((g) => Math.max(1, Math.min(99, g - 1)))}
                   aria-label="Down 1"
+                  disabled={guess <= 1}
                   data-testid="rodeo-step-down"
                   className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
                 >
@@ -304,6 +380,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
                   type="button"
                   onClick={() => setGuess((g) => Math.max(1, Math.min(99, g + 1)))}
                   aria-label="Up 1"
+                  disabled={guess >= 99}
                   data-testid="rodeo-step-up"
                   className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
                 >
@@ -389,8 +466,8 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
                 </ul>
               ) : (
                 <p className="text-base text-text-secondary" data-testid="rodeo-no-insight">
-                  {plays.length < MIN_CARDS_FOR_A_LEAN
-                    ? `After ${MIN_CARDS_FOR_A_LEAN} cards this card can start saying what you do well and what costs you.`
+                  {recent.length < MIN_CARDS_FOR_A_LINE
+                    ? `After ${MIN_CARDS_FOR_A_LINE} cards this card can start saying what you do well and what costs you.`
                     : "Nothing stands out yet. Keep playing and this card says so when something does."}
                 </p>
               )}
@@ -420,9 +497,9 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
         </div>
 
         <p className="text-sm text-text-secondary" data-testid="rodeo-footnote">
-          {served
-            ? `The numbers on these cards were read at ${readLabel}.`
-            : `A prototype. The numbers on these cards were read at ${readLabel} and do not update.`}
+          {currentServed
+            ? `The numbers on these cards were read at ${currentRead}.`
+            : `A prototype. The numbers on these cards were read at ${currentRead} and do not update.`}
         </p>
     </>
   );

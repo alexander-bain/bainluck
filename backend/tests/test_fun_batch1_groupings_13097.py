@@ -381,11 +381,11 @@ async def test_white_christmas_and_who_gets_engaged_suppress_unverified_card_pho
     wc_res = await produce_container_machinery(db, wc_def, now=NOW)
     assert wc_res.machinery_card.get("suppress_card_photo") is True
     assert wc_res.machinery_card.get("image_url") == (
-        "https://api.bainluck.com/api/containers/machinery-white-christmas/map.png"
+        "https://api.bainluck.com/api/containers/white-christmas/map.png"
     )
     wc_fi = sanitize_discover_feed_item(compose_roundup_feed_item(wc_prod, wc_res))
     assert wc_fi["data"].get("image_url") == (
-        "https://api.bainluck.com/api/containers/machinery-white-christmas/map.png"
+        "https://api.bainluck.com/api/containers/white-christmas/map.png"
     )
     assert wc_fi["data"].get("image_presentation") == "photo"
     assert all((s.get("data") or {}).get("image_url") is None for s in wc_fi["data"].get("items") or ())
@@ -399,7 +399,7 @@ async def test_white_christmas_and_who_gets_engaged_suppress_unverified_card_pho
     assert "%" not in eg_res.machinery_card["title"]
     eg_fi = sanitize_discover_feed_item(compose_roundup_feed_item(eg_prod, eg_res))
     assert eg_fi["data"].get("image_url") == (
-        "https://api.bainluck.com/api/containers/machinery-who-gets-engaged/card-art.jpg"
+        "https://api.bainluck.com/api/containers/who-gets-engaged/card-art.jpg"
     )
     assert eg_fi["data"].get("image_presentation") == "photo"
     assert eg_fi["data"].get("image_license") == "CC0 1.0 Public Domain"

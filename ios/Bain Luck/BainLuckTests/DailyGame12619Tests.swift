@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 #if canImport(UIKit)
@@ -336,6 +337,31 @@ final class DailyGame12619Tests: XCTestCase {
 
     // MARK: - 569: A Day-N Return Ping
 
+    func testReturningAfterMidnightKeepsAnswersUntilThePlayerChoosesToday() async throws {
+        let old = try makeEdition(day: "2026-12-03")
+        let fresh = try makeEdition(day: "2026-12-04")
+        let later = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-04T08:01:00Z"))
+        let suite = "DailyGameMidRound.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        var calls = 0
+        let model = DailyGameViewModel12619(loader: {
+            calls += 1
+            return fresh
+        }, tracker: tracker, runClockLoop: false)
+        model.seedForTesting(old, startAtIndex: 1, answers: [0], phase: .playingCard)
+        await model.reloadIfPacificDayChanged(date: later)
+        XCTAssertEqual(model.edition?.pack.id, "2026-12-03")
+        XCTAssertEqual(model.answers, [0])
+        XCTAssertEqual(calls, 0)
+
+        await model.load(expectedDayPT: "2026-12-04")
+        XCTAssertEqual(model.edition?.pack.id, "2026-12-04")
+        XCTAssertTrue(model.answers.isEmpty)
+        XCTAssertEqual(calls, 1)
+    }
+
     func testDayNPingSendsNothingWhenUnconfiguredAndShapesZeroIDPayloadsWhenInjected() {
         let suiteName = "DailyGamePing12619.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -459,6 +485,30 @@ final class DailyGame12619Tests: XCTestCase {
         return Harness12619(host: host, window: window, bounds: bounds)
     }
 
+    func testMorningReminderOnAnOpenPlayDoorPushesTheDailyGame() async throws {
+        let coordinator = NavigationCoordinator()
+        coordinator.dailyGameEnabledForTabRouting = true
+        coordinator.selectedTab = .play
+        let root = DailyGameTabHost12619()
+            .environmentObject(coordinator)
+            .environmentObject(AuthManager(restoreOnInit: false))
+        let harness = mountHarness(root, scheme: .light)
+        defer { harness.tearDown() }
+        func stack(_ vc: UIViewController) -> UINavigationController? {
+            if let nav = vc as? UINavigationController { return nav }
+            return vc.children.lazy.compactMap(stack).first
+        }
+        let nav = try XCTUnwrap(stack(harness.host))
+        XCTAssertEqual(nav.viewControllers.count, 1)
+        NotificationManager.routeDestinationOnIOS(
+            .dailyGame, navCoordinator: coordinator, closePresentations: { $0() }
+        )
+        let enteredDaily = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in nav.viewControllers.count == 2 }, object: nil
+        )
+        await fulfillment(of: [enteredDaily], timeout: 3)
+    }
+
     private func renderOutDir() -> URL? {
         guard let dir = ProcessInfo.processInfo.environment["DAILY_GAME_12619_RENDER_DIR"],
               !dir.isEmpty else {
@@ -553,7 +603,201 @@ final class DailyGame12619Tests: XCTestCase {
             h.tearDown()
         }
     }
+
+    func testEarlierDailyBannerAndHasPlayedCurrentPacificDayRenderCleanlyAt390AndAX5() async throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let outDir = (ProcessInfo.processInfo.environment["BL_15395_RENDER_DIR"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_BL_15395_RENDER_DIR"])
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        if let outDir {
+            try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        }
+
+        let old = try makeEdition(day: "2026-12-03")
+        let later = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-04T08:01:00Z"))
+        let suite = "DailyGameEarlierBanner.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        tracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(dayPT: "2026-12-03", answers: Array(repeating: 0, count: 15), timedOutIndices: [])
+        )
+        let vm = DailyGameViewModel12619(loader: { old }, tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(old, startAtIndex: 1, answers: [0], phase: .playingCard)
+        await vm.reloadIfPacificDayChanged(date: later)
+        XCTAssertTrue(vm.newerDailyAvailable)
+        XCTAssertFalse(vm.hasPlayedCurrentPacificDay, "Current Pacific day is unplayed even though the open game rolled past midnight")
+
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        for (size, suffix) in [
+            (DynamicTypeSize.large, "default"),
+            (DynamicTypeSize.accessibility5, "ax5"),
+        ] {
+            let root = NavigationStack {
+                DailyGameView12619(vm: vm)
+            }
+            .environment(\.colorScheme, .light)
+            .environment(\.horizontalSizeClass, .compact)
+            .frame(width: 390, height: 844)
+            let host = hostForMeasurement(root, at: size)
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            for _ in 0..<8 {
+                host.view.frame = bounds
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            }
+            let img = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+                _ = host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            }
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+            XCTAssertTrue(strings.contains { $0.contains("This is an earlier Daily.") }, "Missing banner copy at \(suffix): \(strings)")
+            XCTAssertTrue(strings.contains { $0.contains("Play today") }, "Missing Play today's Daily CTA at \(suffix): \(strings)")
+            let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(ellipses.isEmpty, "Unexpected truncation in earlier-Daily banner at \(suffix): \(ellipses)")
+            if let outDir {
+                try img.pngData()?.write(to: outDir.appendingPathComponent("15429-earlier-daily-banner-\(suffix)-390.png"))
+            }
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+    }
+
+    func testPartialSecondsAcrossCardsCountTowardsTheBoardTime() async throws {
+        let suite = "DailyGameTimeFractions.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        tracker.recordBetCheckAnswered()
+        let edition = try makeEdition(day: "2026-12-04")
+        let model = DailyGameViewModel12619(loader: { edition }, tracker: tracker)
+        let harness = mountHarness(
+            DailyGameView12619(vm: model, isSignedIn: false).environment(\.scenePhase, .active),
+            scheme: .light
+        )
+        defer { harness.tearDown() }
+        await model.load(expectedDayPT: "2026-12-04")
+
+        // Keep consecutive actions on the main actor, so even a slow simulator
+        // cannot run an unrelated whole-second timer callback between them.
+        func answerAfterPartOfASecond() {
+            Thread.sleep(forTimeInterval: 0.6)
+            model.selectTapOption(0)
+            model.lockInCurrentAnswer()
+            model.advanceAfterReveal()
+        }
+        answerAfterPartOfASecond()
+        answerAfterPartOfASecond()
+        XCTAssertEqual(model.answers.count, 2)
+        XCTAssertGreaterThanOrEqual(model.submissionStepTimes[0], 1)
+    }
+
+    func testReturningPlayersBoardClockStartsWhenDailyIsVisible() async throws {
+        let suite = "DailyGameVisibleClock.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        tracker.recordBetCheckAnswered()
+        let edition = try makeEdition(day: "2026-12-04")
+        let model = DailyGameViewModel12619(loader: { edition }, tracker: tracker)
+
+        // The Play menu preloads this returning player's game without opening it.
+        await model.load(expectedDayPT: "2026-12-04")
+        XCTAssertEqual(model.phase, .playingCard)
+        let hiddenTick = expectation(description: "offscreen menu time never counts")
+        hiddenTick.isInverted = true
+        let hidden = model.$cardElapsedSeconds.first(where: { $0 > 0 }).sink { _ in hiddenTick.fulfill() }
+        await fulfillment(of: [hiddenTick], timeout: 1.5)
+        hidden.cancel()
+        XCTAssertEqual(model.cardElapsedSeconds, 0)
+
+        let shown = expectation(description: "the first visible card starts recording time")
+        let start = model.cardElapsedSeconds
+        let visible = model.$cardElapsedSeconds.first(where: { $0 > start }).sink { _ in shown.fulfill() }
+        let harness = mountHarness(
+            DailyGameView12619(vm: model, isSignedIn: false).environment(\.scenePhase, .active),
+            scheme: .light
+        )
+        defer { harness.tearDown() }
+        await fulfillment(of: [shown], timeout: 4)
+        visible.cancel()
+    }
+
+    func testDailyRequestStartsWhileOptionalDoorExamplesAreStillLoading() async throws {
+        let store = PlayDoorExamplesStore14966.shared
+        let original = store.examples
+        store.seedForTesting([])
+        defer { store.seedForTesting(original) }
+        let started = expectation(description: "examples are waiting")
+        var release: CheckedContinuation<Void, Never>?
+        let examples = Task {
+            await store.prefetch {
+                await withCheckedContinuation { continuation in
+                    release = continuation
+                    started.fulfill()
+                }
+                return []
+            }
+        }
+        await fulfillment(of: [started], timeout: 3)
+
+        let blocker = ProductionNetworkBlockerURLProtocol15087.self
+        XCTAssertTrue(blocker.isRunningUnderXCTest)
+        blocker.installIfRunningUnderXCTest()
+        func requestsForToday() -> Int {
+            blocker.recordedBlockedRequests.filter {
+                $0.method == "GET" && URL(string: $0.urlString)?.path == "/api/guess/today"
+            }.count
+        }
+        let initialCount = requestsForToday()
+        let navigation = NavigationCoordinator()
+        navigation.dailyGameEnabledForTabRouting = true
+        navigation.selectedTab = .play
+        let root = DailyGameTabHost12619()
+            .environmentObject(navigation)
+            .environmentObject(AuthManager(restoreOnInit: false))
+            .environment(\.scenePhase, .active)
+        let harness = mountHarness(root, scheme: .light)
+        defer { harness.tearDown() }
+        let dailyStarted = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in requestsForToday() > initialCount }, object: nil
+        )
+        await fulfillment(of: [dailyStarted], timeout: 3)
+        release?.resume()
+        await examples.value
+    }
     #endif
+
+    func testOpenFinishedGameChangesAtPacificMidnightWithoutAnotherAppearance() async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = DailyGameReturnPing12619.pacificTimeZone
+        let justBeforeMidnight = calendar.startOfDay(for: Date()).addingTimeInterval(-0.1)
+        let oldDay = DailyGameBadge625A.pacificDayString(for: justBeforeMidnight)
+        let previous = try makeEdition(day: oldDay)
+        let suite = "DailyGameOpenMidnight.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        let newRequest = expectation(description: "today loads without switching tabs or reopening")
+        let model = DailyGameViewModel12619(loader: {
+            let next = try await self.makeEdition(day: DailyGameBadge625A.pacificDayString())
+            newRequest.fulfill()
+            return next
+        }, tracker: tracker)
+        model.seedForTesting(previous, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished)
+        await model.reloadIfPacificDayChanged(date: justBeforeMidnight)
+        XCTAssertEqual(model.phase, .finished)
+        await fulfillment(of: [newRequest], timeout: 2)
+        XCTAssertNotEqual(model.edition?.pack.id, oldDay)
+    }
 
     func testPureLuckNamingReplacesTheCoin647C() throws {
         XCTAssertEqual(DailyGameCopy12619.coinCompareTitle, "Pure Luck picked")
@@ -612,6 +856,38 @@ final class DailyGame12619Tests: XCTestCase {
             playedVM.isPlayedToday,
             "isPlayedToday must reflect today's saved completion immediately before load() hits the network"
         )
+    }
+
+    func testRequestStartedYesterdayCannotReplaceTodaysEdition() async throws {
+        let yesterday = try makeEdition(day: "2026-12-03")
+        let today = try makeEdition(day: "2026-12-04")
+        let before = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-04T07:59:59Z"))
+        let after = before.addingTimeInterval(2)
+        let suite = "DailyGameRollOver.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let started = expectation(description: "yesterday's request started")
+        var release: CheckedContinuation<DailyGameEdition12619, Never>?
+        var calls = 0
+        let model = DailyGameViewModel12619(
+            loader: {
+                calls += 1
+                if calls > 1 { return today }
+                return await withCheckedContinuation {
+                    release = $0
+                    started.fulfill()
+                }
+            },
+            tracker: DailyGameReturnPing12619(defaults: defaults, sender: nil),
+            runClockLoop: false
+        )
+        let first = Task { await model.reloadIfPacificDayChanged(date: before) }
+        await fulfillment(of: [started], timeout: 2)
+        await model.reloadIfPacificDayChanged(date: after)
+        release?.resume(returning: yesterday)
+        await first.value
+        XCTAssertEqual(model.edition?.pack.id, "2026-12-04")
+        XCTAssertEqual(calls, 2)
     }
 
     func testReloadIfPacificDayChangedRefreshesFinishedYesterdayEdition() async throws {

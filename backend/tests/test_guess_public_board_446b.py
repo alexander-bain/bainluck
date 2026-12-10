@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import json
@@ -785,4 +786,48 @@ async def test_public_board_score_curve_704a_random_below_30_and_players_at_30(p
     assert curve30["player_count"] == 30
     assert sum(curve30["player_counts"].values()) == 30
     assert curve30["random_games_count"] == 10_000
+
+
+@pytest.mark.asyncio
+async def test_board_keeps_a_confirmed_finish_when_an_older_read_fills_the_cache(
+    public_board_env, monkeypatch
+):
+    client, _, _, _, _, _ = public_board_env
+    today = await client.get("/api/guess/today")
+    day = today.json()["day"]
+    answers = [full_guess(card) for card in today.json()["pack"]["cards"]]
+    captured = asyncio.Event()
+    release = asyncio.Event()
+    build = guess_routes.build_public_board_snapshot
+
+    async def pause_first_read(db, edition):
+        result = await build(db, edition)
+        if not captured.is_set():
+            captured.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(guess_routes, "build_public_board_snapshot", pause_first_read)
+    slow_read = asyncio.create_task(client.get(f"/api/guess/board?day={day}"))
+    try:
+        await asyncio.wait_for(captured.wait(), timeout=5)
+        saved = await client.post(
+            "/api/guess/groups/crew123456/entries",
+            json={
+                "day": day,
+                "nickname": "Player",
+                "answers": answers,
+                "step_times": [1, 2, 3],
+            },
+        )
+        assert saved.status_code == 201
+    finally:
+        release.set()
+        await slow_read
+
+    entry_id = saved.json()["entry_id"]
+    board = await client.get(f"/api/guess/board?day={day}&entry_id={entry_id}")
+    assert board.status_code == 200
+    assert board.json()["me"] is not None
+    assert board.json()["me"]["entry_id"] == entry_id
 

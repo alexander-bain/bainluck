@@ -63,12 +63,16 @@ final class DailyGameViewModel12619: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .loading
+    @Published private(set) var newerDailyAvailable = false
     @Published private(set) var edition: DailyGameEdition12619?
     @Published private(set) var currentIndex: Int = 0
     @Published private(set) var answers: [Int?] = []
     @Published private(set) var stepTimes: [Int] = []
     @Published private(set) var timedOutIndices: Set<Int> = []
     @Published private(set) var cardElapsedSeconds: Int = 0
+    private var lastCardTick: ContinuousClock.Instant?
+    private var cardTailTenths = 0
+    private var stepRemainderTenths = 0
     @Published private(set) var isPlayedToday: Bool
     @Published var draftGuess: Int?
     @Published private(set) var betCheckChoice: DailyGameBetCheckChoice12619?
@@ -82,16 +86,20 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var postResultAsk: DailyGamePostResultAsk12619 = .challenge
     @Published private(set) var isPracticeReplay: Bool = false
 
+    private var midnightTask: Task<Void, Never>?
+    private var watchedDayPT: String?
     private let loader: @Sendable () async throws -> DailyGameEdition12619
     private let tracker: DailyGameReturnPing12619
     private let funnel: DailyGameFunnelRecorder12619
     private let signedInBackTomorrowSender: @Sendable (String, DailyGameBackTomorrowChoice12619) async throws -> APIClient.ReturnForecastSelectionResult15268
     private let anonymousBackTomorrowRecorder: @Sendable (DailyGameBackTomorrowChoice12619) -> Void
+    private var isGameVisible = false
     private let usesLegacyGuestFallbackOnNil: Bool
     private let runClockLoop: Bool
     private var clockTask: Task<Void, Never>?
     private var backTomorrowTask: Task<Void, Never>?
-    private var isLoadingInFlight: Bool = false
+    private var loadingDayPT: String?
+    private var loadID = UUID()
     private var lastAttemptedDayPT: String?
     private let initialTodayDayPT: String
 
@@ -147,10 +155,28 @@ final class DailyGameViewModel12619: ObservableObject {
 
     deinit {
         clockTask?.cancel()
+        midnightTask?.cancel()
         backTomorrowTask?.cancel()
     }
 
     var pack: DailyGamePack12619? { edition?.pack }
+
+    private func watchForPacificMidnight(after date: Date) {
+        let day = DailyGameBadge625A.pacificDayString(for: date)
+        guard runClockLoop, watchedDayPT != day else { return }
+        watchedDayPT = day
+        midnightTask?.cancel()
+        midnightTask = Task { [weak self] in
+            do { try await DailyGameBadge625A.waitForPacificMidnight(after: date) }
+            catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.midnightTask = nil
+            // A visible result or untouched edition can roll forward immediately.
+            // Do not take answers away from someone still playing this edition.
+            guard self.phase == .finished || self.answers.isEmpty else { return }
+            await self.reloadIfPacificDayChanged()
+        }
+    }
 
     var currentCard: DailyGameCard12619? {
         guard let pack, pack.cards.indices.contains(currentIndex) else { return nil }
@@ -236,6 +262,13 @@ final class DailyGameViewModel12619: ObservableObject {
     }
 
     /// Consecutive Pacific-day streak reported by the device tracker for reminders.
+    var hasPlayedCurrentPacificDay: Bool {
+        if newerDailyAvailable {
+            return tracker.isPlayedToday(dayPT: DailyGameBadge625A.pacificDayString())
+        }
+        return isPlayedToday
+    }
+
     var currentStreak: Int {
         let dayPT = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? initialTodayDayPT
         return tracker.currentStreak(on: dayPT)
@@ -352,6 +385,7 @@ final class DailyGameViewModel12619: ObservableObject {
 
     /// Refreshes `isPlayedToday` synchronously from on-device completion storage.
     func refreshPlayedTodayFromTracker(date: Date = Date()) {
+        watchForPacificMidnight(after: date)
         if tracker.isPlayedToday(dayPT: DailyGameBadge625A.pacificDayString(for: date)) {
             isPlayedToday = true
         }
@@ -382,31 +416,45 @@ final class DailyGameViewModel12619: ObservableObject {
     /// calendar day has rolled over since the loaded edition (`#12619` Piece 1b).
     func reloadIfPacificDayChanged(date: Date = Date()) async {
         refreshPlayedTodayFromTracker(date: date)
-        guard !isLoadingInFlight else { return }
         let currentDay = DailyGameBadge625A.pacificDayString(for: date)
+        guard loadingDayPT != currentDay else { return }
         if case .loading = phase {
             await load(restoreSavedCompletion: true, expectedDayPT: currentDay)
             return
         }
         let loadedDay = edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT
         if loadedDay != currentDay {
+            if pack != nil, !isPracticeReplay, !answers.isEmpty,
+               phase != .finished || newerDailyAvailable {
+                newerDailyAvailable = true
+                return
+            }
             await load(restoreSavedCompletion: true, expectedDayPT: currentDay)
         }
     }
 
     func load(restoreSavedCompletion: Bool = true, expectedDayPT: String? = nil) async {
-        guard !isLoadingInFlight else { return }
-        isLoadingInFlight = true
-        defer { isLoadingInFlight = false }
         let targetDayPT = expectedDayPT ?? DailyGameBadge625A.pacificDayString()
+        guard loadingDayPT != targetDayPT else { return }
+        let request = UUID()
+        loadID = request
+        loadingDayPT = targetDayPT
+        defer { if loadID == request { loadingDayPT = nil } }
         lastAttemptedDayPT = targetDayPT
         isPlayedToday = tracker.isPlayedToday(dayPT: targetDayPT)
             || tracker.loadLocalCompletion(for: targetDayPT) != nil
         stopClock()
+        newerDailyAvailable = false
         phase = .loading
         isPracticeReplay = false
         do {
             let loaded = try await loader()
+            guard loadID == request else { return }
+            if let expectedDayPT, (loaded.day ?? loaded.pack.id) != expectedDayPT {
+                edition = nil
+                phase = .failed(DailyGameCopy12619.loadErrorFallback)
+                return
+            }
             edition = loaded
             let dayPT = loaded.pack.id
             lastAttemptedDayPT = loaded.day ?? dayPT
@@ -474,6 +522,7 @@ final class DailyGameViewModel12619: ObservableObject {
                 prepareCurrentCard()
             }
         } catch let error as APIError {
+            guard loadID == request else { return }
             if case .httpError(503, let body) = error, let body,
                let response = try? JSONDecoder().decode(DailyGameUnavailable12619.self, from: Data(body.utf8)),
                response.reason == "unscheduled" {
@@ -482,6 +531,7 @@ final class DailyGameViewModel12619: ObservableObject {
                 phase = .failed(error.errorDescription ?? DailyGameCopy12619.loadErrorFallback)
             }
         } catch {
+            guard loadID == request else { return }
             phase = .failed(DailyGameCopy12619.loadErrorFallback)
         }
     }
@@ -629,8 +679,13 @@ final class DailyGameViewModel12619: ObservableObject {
         edition?.day ?? edition?.pack.id ?? lastAttemptedDayPT ?? initialTodayDayPT
     }
 
+    var isFirstForecastDayOnDevice: Bool {
+        guard let first = tracker.firstPlayedDayPT() else { return true }
+        return first >= currentBackTomorrowDayPT
+    }
+
     func selectBackTomorrow(_ choice: DailyGameBackTomorrowChoice12619, isSignedIn: Bool = false) {
-        guard phase == .finished else { return }
+        guard phase == .finished, isFirstForecastDayOnDevice else { return }
         backTomorrowChoice = choice
         let dayPT = currentBackTomorrowDayPT
         tracker.saveBackTomorrowChoice(choice, for: dayPT)
@@ -745,6 +800,8 @@ final class DailyGameViewModel12619: ObservableObject {
         stepTimes = Array(repeating: 0, count: max(1, pack.steps.count))
         timedOutIndices = []
         cardElapsedSeconds = 0
+        cardTailTenths = 0
+        stepRemainderTenths = 0
         currentIndex = 0
         prepareCurrentCard()
     }
@@ -773,7 +830,12 @@ final class DailyGameViewModel12619: ObservableObject {
             stepTimes = Array(repeating: 0, count: stepCount)
         }
         let stepIdx = min(stepCount - 1, currentIndex / perStepCount)
-        let elapsed = min(DailyGameScoring12619.maxReportedSecondsPerCard, max(0, cardElapsedSeconds))
+        // Preserve each card's final partial second and round each step cleanly, matching web.
+        let carry = currentIndex.isMultiple(of: perStepCount) ? 0 : stepRemainderTenths
+        let tenths = max(0, cardElapsedSeconds) * 10 + cardTailTenths + carry
+        let unclampedElapsed = (tenths + 5) / 10
+        let elapsed = min(DailyGameScoring12619.maxReportedSecondsPerCard, unclampedElapsed)
+        stepRemainderTenths = elapsed == unclampedElapsed ? (tenths - elapsed * 10) : 0
         stepTimes[stepIdx] += elapsed
 
         let completedCount = answers.count
@@ -831,6 +893,7 @@ final class DailyGameViewModel12619: ObservableObject {
     private func prepareCurrentCard() {
         guard let card = currentCard else { return }
         cardElapsedSeconds = 0
+        cardTailTenths = 0
         draftGuess = defaultDraft(for: card)
         phase = .playingCard
         startClockLoopIfNeeded()
@@ -849,20 +912,39 @@ final class DailyGameViewModel12619: ObservableObject {
         }
     }
 
+    func setGameVisible(_ visible: Bool) {
+        guard isGameVisible != visible else { return }
+        isGameVisible = visible
+        if visible && phase == .playingCard {
+            startClockLoopIfNeeded()
+        } else {
+            stopClock()
+        }
+    }
+
     private func startClockLoopIfNeeded() {
         stopClock()
-        guard runClockLoop else { return }
+        guard runClockLoop, isGameVisible else { return }
         clockTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { break }
                 guard let self, self.phase == .playingCard else { break }
+                self.lastCardTick = .now
                 self.advanceClock(by: 1)
             }
         }
+        lastCardTick = .now
     }
 
     private func stopClock() {
+        if let lastCardTick {
+            let elapsed = lastCardTick.duration(to: .now).components
+            // Capture at most the final sub-second interval so backgrounding never inflates step time.
+            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            cardTailTenths += Int((min(1, max(0, seconds)) * 10).rounded())
+            self.lastCardTick = nil
+        }
         clockTask?.cancel()
         clockTask = nil
     }

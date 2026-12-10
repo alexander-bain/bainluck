@@ -147,23 +147,28 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
 
         struct Boom: Error {}
         let store = DailyGameBoardReportedStore15010(defaults: defaults)
-        _ = store.markReported(day: "2026-12-07", entryId: 103)
+        _ = store.markReported(day: "2026-12-07", entryId: 103, displayName: "Morgan")
 
-        let controller = DailyGameBoardReportController15010(store: store) { _ in
-            throw Boom()
+        let controller = DailyGameBoardReportController15010(store: store) { submission in
+            if submission.appState?["entry_id"] == "104" {
+                throw Boom()
+            }
+            return BugReportResponse(status: "ok", id: 106)
         }
-        // Trigger failed state for entry 104, and confirming state for entry 102.
-        await controller.submitReport(day: "2026-12-07", board: .publicBoard, groupCode: nil, entryId: 104)
+        // Trigger failed state for entry 104, confirmed hidden report for 106 ("Drew"), and confirming for 102.
+        await controller.submitReport(day: "2026-12-07", board: .publicBoard, groupCode: nil, entryId: 104, displayName: "Taylor")
+        await controller.submitReport(day: "2026-12-07", board: .group, groupCode: "grp15010ab", entryId: 106, displayName: "Drew")
         controller.beginConfirm(entryId: 102, day: "2026-12-07")
 
         let sam = DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Sam", points: 150, totalTimeSeconds: 82)
         let quinn = DailyGameGroupBoardEntry12619(entryId: 102, nickname: "Quinn", points: 135, totalTimeSeconds: 95)
         let morgan = DailyGameGroupBoardEntry12619(entryId: 103, nickname: "Morgan", points: 120, totalTimeSeconds: 105)
+        let drew = DailyGameGroupBoardEntry12619(entryId: 106, nickname: "Drew", points: 110, totalTimeSeconds: 112)
         let groupBoard = DailyGameGroupBoardResponse12619(
             day: "2026-12-07",
             editionCode: "ED-TEST",
             groupCode: "grp15010ab",
-            entries: [sam, quinn, morgan]
+            entries: [sam, quinn, morgan, drew]
         )
         let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupBoard }, submitter: { _, _ in groupBoard })
         await groupVM.load(groupCode: "grp15010ab", day: "2026-12-07")
@@ -234,7 +239,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report this name?"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report name"), "\(v.name): \(ocr)")
-            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported. Thank you."), "\(v.name): \(ocr)")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported. Hidden on this phone."), "\(v.name): \(ocr)")
+            XCTAssertFalse(flat.localizedCaseInsensitiveContains("Morgan"), "\(v.name) must hide reported entry Morgan: \(ocr)")
+            XCTAssertFalse(flat.localizedCaseInsensitiveContains("Drew"), "\(v.name) must hide reported entry Drew: \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Try again"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report"), "\(v.name): \(ocr)")
             let ellipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
@@ -558,6 +565,145 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             strings = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
         }
         return (image, strings)
+    }
+
+    func testCall278ReportedNameLeavesPublicAndGroupBoardsImmediatelyAcrossReloadAndLaterDays() async throws {
+        let (defaults, suiteName) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var sentPayloads: [BugReportSubmission] = []
+        let controller = DailyGameBoardReportController15010(
+            store: DailyGameBoardReportedStore15010(defaults: defaults)
+        ) { payload in
+            sentPayloads.append(payload)
+            return BugReportResponse(status: "ok", id: 777)
+        }
+
+        let samGroup = DailyGameGroupBoardEntry12619(entryId: 401, nickname: "Sam", points: 155, totalTimeSeconds: 70)
+        let badGroup = DailyGameGroupBoardEntry12619(entryId: 501, nickname: "BadAlias278", points: 140, totalTimeSeconds: 80)
+        let groupDay1 = DailyGameGroupBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "ED-1",
+            groupCode: "grpcall278",
+            entries: [samGroup, badGroup]
+        )
+        let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupDay1 }, submitter: { _, _ in groupDay1 })
+        await groupVM.load(groupCode: "grpcall278", day: "2026-12-07")
+
+        let samPub = DailyGamePublicBoardEntry12619(entryId: 401, rank: 1, nickname: "Sam", points: 155)
+        let badPub = DailyGamePublicBoardEntry12619(entryId: 501, rank: 2, nickname: "BadAlias278", points: 140)
+        let pubDay1 = DailyGamePublicBoardResponse12619(
+            day: "2026-12-07",
+            editionCode: "ED-1",
+            totalCount: 5,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [samPub, badPub],
+            me: samPub,
+            pureLuck: DailyGamePublicBoardPureLuck12619(nickname: "Pure Luck", isPureLuck: true, rank: 3, points: 95)
+        )
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubDay1 })
+        await pubVM.load(day: "2026-12-07", page: 1, entryId: 401)
+
+        func renderBoth(
+            groupVM: DailyGameGroupBoardViewModel12619,
+            pubVM: DailyGamePublicBoardViewModel12619,
+            day: String,
+            controller: DailyGameBoardReportController15010
+        ) -> String {
+            let content = VStack(alignment: .leading, spacing: 14) {
+                DailyGameGroupBoardCard12619(
+                    vm: groupVM,
+                    groupCode: "grpcall278",
+                    day: day,
+                    currentPlayerNickname: "Sam",
+                    reportController: controller
+                )
+                DailyGamePublicBoardCard12619(
+                    vm: pubVM,
+                    currentPlayerEntryId: 401,
+                    onPageChange: { _ in },
+                    onRetry: {},
+                    reportController: controller
+                )
+            }
+            .padding(16)
+            .background(DS.surface)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.colorScheme, .light)
+            .environment(\.dynamicTypeSize, .large)
+
+            return Self.renderPhoneFittingView(
+                content,
+                width: 390,
+                fallbackHeight: 540,
+                style: .light,
+                dynamicType: .large,
+                contentSize: .large
+            ).strings.joined(separator: " ")
+        }
+
+        // Before report: visible on both boards
+        let before = renderBoth(groupVM: groupVM, pubVM: pubVM, day: "2026-12-07", controller: controller)
+        XCTAssertTrue(before.contains("BadAlias278"), before)
+
+        // Report on group board: payload stays exact, row disappears immediately from BOTH boards, confirmation visible
+        await controller.submitReport(
+            day: "2026-12-07",
+            board: .group,
+            groupCode: "grpcall278",
+            entryId: 501,
+            displayName: "BadAlias278"
+        )
+        XCTAssertEqual(sentPayloads.count, 1)
+        XCTAssertEqual(sentPayloads[0].appState?["entry_id"], "501")
+        XCTAssertEqual(sentPayloads[0].appState?["kind"], "guess_board_name_report")
+        XCTAssertNil(sentPayloads[0].appState?["nickname"])
+
+        let afterReport = renderBoth(groupVM: groupVM, pubVM: pubVM, day: "2026-12-07", controller: controller)
+        XCTAssertFalse(afterReport.contains("BadAlias278"), "Reported entry must leave both boards immediately: \(afterReport)")
+        XCTAssertTrue(afterReport.contains("Reported. Hidden on this phone."), afterReport)
+        XCTAssertTrue(afterReport.contains("Sam"), afterReport)
+
+        // Fresh controller reload on same day: stays gone
+        let reloaded = DailyGameBoardReportController15010(store: DailyGameBoardReportedStore15010(defaults: defaults))
+        let afterReload = renderBoth(groupVM: groupVM, pubVM: pubVM, day: "2026-12-07", controller: reloaded)
+        XCTAssertFalse(afterReload.contains("BadAlias278"), "Reported entry must stay gone on reload: \(afterReload)")
+
+        // Later day (2026-12-08) with different entryId (601) carrying the same name (different case): still hidden
+        let groupDay2 = DailyGameGroupBoardResponse12619(
+            day: "2026-12-08",
+            editionCode: "ED-2",
+            groupCode: "grpcall278",
+            entries: [
+                samGroup,
+                DailyGameGroupBoardEntry12619(entryId: 601, nickname: " badalias278 ", points: 130, totalTimeSeconds: 90),
+            ]
+        )
+        let groupVM2 = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupDay2 }, submitter: { _, _ in groupDay2 })
+        await groupVM2.load(groupCode: "grpcall278", day: "2026-12-08")
+
+        let pubDay2 = DailyGamePublicBoardResponse12619(
+            day: "2026-12-08",
+            editionCode: "ED-2",
+            totalCount: 4,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [
+                samPub,
+                DailyGamePublicBoardEntry12619(entryId: 601, rank: 2, nickname: "BADALIAS278", points: 130),
+            ],
+            me: samPub,
+            pureLuck: DailyGamePublicBoardPureLuck12619(nickname: "Pure Luck", isPureLuck: true, rank: 3, points: 95)
+        )
+        let pubVM2 = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubDay2 })
+        await pubVM2.load(day: "2026-12-08", page: 1, entryId: 401)
+
+        let nextDay = renderBoth(groupVM: groupVM2, pubVM: pubVM2, day: "2026-12-08", controller: reloaded)
+        XCTAssertFalse(nextDay.localizedCaseInsensitiveContains("BadAlias278"), "Same name on later day must stay hidden: \(nextDay)")
+        XCTAssertTrue(nextDay.contains("Sam"), nextDay)
     }
     #endif
 }

@@ -17,26 +17,38 @@ enum PlayDoorRoute14973: Hashable {
 final class PlayDoorExamplesStore14966 {
     static let shared = PlayDoorExamplesStore14966()
 
-    private(set) var examples: [GuessFirstScreenExample14966] = []
+    private var cachedExamples: [GuessFirstScreenExample14966] = []
+    private var fetchedAt: Date?
+    var examples: [GuessFirstScreenExample14966] {
+        let now = nowProvider()
+        guard let fetchedAt, now.timeIntervalSince(fetchedAt) < 600,
+              DailyGameBadge625A.pacificDayString(for: fetchedAt) == DailyGameBadge625A.pacificDayString(for: now)
+        else { return [] }
+        return cachedExamples
+    }
     private var inFlightTask: Task<[GuessFirstScreenExample14966], Never>?
     private let defaultLoader: @Sendable () async throws -> [GuessFirstScreenExample14966]
+    private let nowProvider: @Sendable () -> Date
 
-    init(loader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil) {
+    init(
+        loader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil,
+        nowProvider: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.defaultLoader = loader ?? { try await APIClient.shared.fetchGuessFirstScreenExamples() }
+        self.nowProvider = nowProvider
     }
 
     func seedForTesting(_ items: [GuessFirstScreenExample14966]) {
-        examples = GuessFirstScreenExample14966.validatedThree(items)
+        cachedExamples = GuessFirstScreenExample14966.validatedThree(items)
+        fetchedAt = nowProvider()
     }
 
     func prefetch(loader: (@Sendable () async throws -> [GuessFirstScreenExample14966])? = nil) async {
-        if !examples.isEmpty {
-            return
-        }
         if let inFlightTask {
             _ = await inFlightTask.value
             return
         }
+        let requestedAt = nowProvider()
         let chosenLoader = loader ?? defaultLoader
         let task = Task { @MainActor in
             let fetched = (try? await chosenLoader()) ?? []
@@ -45,8 +57,9 @@ final class PlayDoorExamplesStore14966 {
         inFlightTask = task
         let validated = await task.value
         inFlightTask = nil
-        if examples.isEmpty && !validated.isEmpty {
-            examples = validated
+        if !validated.isEmpty {
+            cachedExamples = validated
+            fetchedAt = requestedAt
         }
     }
 }
@@ -65,6 +78,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     let onAppleSignIn: () -> Void
     let onGoogleSignIn: () -> Void
     let preloadedExamples: [GuessFirstScreenExample14966]?
+    private let examplesStore: PlayDoorExamplesStore14966
     @ViewBuilder let dailyDestination: () -> DailyContent
     @ViewBuilder let rodeoDestination: () -> RodeoContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
@@ -73,6 +87,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showQuietSignInSheet = false
     /// Locked once before the appearance's first frame so a late fetch never shifts this screen.
+    @State private var examplesDay = DailyGameBadge625A.pacificDayString()
     @State private var lockedExamplesForAppearance: [GuessFirstScreenExample14966]
     @State private var inlinePlayButtonMaxY: CGFloat? = nil
     @State private var viewportHeight: CGFloat? = nil
@@ -103,6 +118,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.onAppleSignIn = onAppleSignIn
         self.onGoogleSignIn = onGoogleSignIn
         self.preloadedExamples = preloadedExamples
+        self.examplesStore = examplesStore
         let initial = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
         self._lockedExamplesForAppearance = State(initialValue: initial)
         self.dailyDestination = dailyDestination
@@ -115,7 +131,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @ScaledMetric(relativeTo: .title3) private var examplePercentColumnWidth: CGFloat = 58
 
     private var validatedExamples: [GuessFirstScreenExample14966] {
-        GuessFirstScreenExample14966.validatedThree(lockedExamplesForAppearance)
+        guard examplesDay == DailyGameBadge625A.pacificDayString() else { return [] }
+        return GuessFirstScreenExample14966.validatedThree(lockedExamplesForAppearance)
     }
 
     private var isPlayButtonPinned: Bool {
@@ -175,6 +192,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
             }
         }
         .onAppear {
+            examplesDay = DailyGameBadge625A.pacificDayString()
+            lockedExamplesForAppearance = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
             AnalyticsService.trackScreen(name: "play_door", type: "guess_start")
         }
         .onChange(of: isSignedIn) { _, signedIn in

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
+from app.utils.container_presentation import normalize_container_web_href
 from app.utils.grouping_licence_registry import (
     DEFAULT_LICENCES_PATH as DEFAULT_LICENCES_PATH,
     LICENCES_SCHEMA_VERSION as LICENCES_SCHEMA_VERSION,
@@ -459,7 +460,10 @@ def promote_licensed_proposal_to_definition(
         ),
     }
     if proposal.get("destination_href"):
-        definition["destination_href"] = str(proposal["destination_href"])
+        definition["destination_href"] = normalize_container_web_href(
+            str(proposal["destination_href"]),
+            slug,
+        )
     if proposal.get("order"):
         definition["order"] = str(proposal["order"])
     if proposal.get("presentation"):

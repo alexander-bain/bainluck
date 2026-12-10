@@ -1,4 +1,5 @@
 import { API_URL } from "./api";
+import { normalizeContainerHref } from "./collections";
 
 export type ReminderStorySlotCode = "of1" | "of2" | "of3";
 
@@ -107,7 +108,7 @@ export function normalizeStoryRoute(route: string): string {
   const withoutQuery = withoutHash.split("?")[0] ?? "";
   const withLeading = withoutQuery.startsWith("/") ? withoutQuery : `/${withoutQuery}`;
   const collapsed = withLeading.replace(/\/+$/, "") || "/";
-  return collapsed.toLowerCase();
+  return normalizeContainerHref(collapsed.toLowerCase());
 }
 
 function findEditionSlot(

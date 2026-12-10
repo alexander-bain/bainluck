@@ -1,9 +1,17 @@
 import Combine
 import Foundation
 
+nonisolated struct RodeoSavedReveal14973: Codable, Equatable, Sendable {
+    let card: RodeoCard14919
+    let run: Int
+    let readAt: String?
+}
+
 nonisolated struct RodeoSavedProgress14973: Codable, Equatable, Sendable {
     let plays: [RodeoPlay14919]
     let best: Int
+    var reveal: RodeoSavedReveal14973?
+    var currentRun: Int? = nil
 }
 
 /// On-device Rodeo progress store (`plays` capped to `RodeoRules14919.keptPlays`, plus `best`),
@@ -26,22 +34,51 @@ nonisolated struct RodeoProgressStore14973: Sendable {
         }
         return RodeoSavedProgress14973(
             plays: Array(decoded.plays.suffix(RodeoRules14919.keptPlays)),
-            best: max(0, decoded.best)
+            best: max(0, decoded.best),
+            reveal: decoded.reveal,
+            currentRun: decoded.currentRun.map { max(0, $0) }
         )
     }
 
-    func save(plays: [RodeoPlay14919], best: Int) {
+    func save(
+        plays: [RodeoPlay14919],
+        best: Int,
+        reveal: RodeoSavedReveal14973? = nil,
+        currentRun: Int? = nil
+    ) {
         let payload = RodeoSavedProgress14973(
             plays: Array(plays.suffix(RodeoRules14919.keptPlays)),
-            best: max(0, best)
+            best: max(0, best),
+            reveal: reveal,
+            currentRun: currentRun
         )
         guard let encoded = try? JSONEncoder().encode(payload) else { return }
         defaults.set(encoded, forKey: key)
     }
 
+    fileprivate func loadDraft() -> RodeoDraft14973? {
+        guard let data = defaults.data(forKey: key + ".draft") else { return nil }
+        return try? JSONDecoder().decode(RodeoDraft14973.self, from: data)
+    }
+
+    fileprivate func saveDraft(card: RodeoCard14919, guess: Int) {
+        guard let data = try? JSONEncoder().encode(RodeoDraft14973(card: card, guess: guess)) else { return }
+        defaults.set(data, forKey: key + ".draft")
+    }
+
+    fileprivate func clearDraft() {
+        defaults.removeObject(forKey: key + ".draft")
+    }
+
     func clear() {
         defaults.removeObject(forKey: key)
+        clearDraft()
     }
+}
+
+private nonisolated struct RodeoDraft14973: Codable {
+    let card: RodeoCard14919
+    let guess: Int
 }
 
 nonisolated enum RodeoPhase14973: Equatable, Sendable {
@@ -74,6 +111,7 @@ final class RodeoViewModel14973: ObservableObject {
     private let randomSource: RandomSource
     private var seenIds: [String]
     private var isLoading = false
+    private var restoredReveal: RodeoSavedReveal14973?
 
     init(
         cardsFetcher: @escaping CardsFetcher = { try await APIClient.shared.fetchRodeoCards14919(limit: 200) },
@@ -108,21 +146,45 @@ final class RodeoViewModel14973: ObservableObject {
             )
             self.bank = initialBank
             self.order = resumed.order
-            self.run = resumed.run
+            self.run = saved.currentRun ?? resumed.run
             self.best = resumed.best
             self.phase = initialPhase ?? .guess
         } else {
             self.bank = []
             self.order = []
-            self.run = RodeoRules14919.currentRun(saved.plays)
+            self.run = saved.currentRun ?? RodeoRules14919.currentRun(saved.plays)
             self.best = max(saved.best, RodeoRules14919.currentRun(saved.plays))
             self.phase = initialPhase ?? .loading
+        }
+        if initialPhase == nil, let reveal = saved.reveal, let play = saved.plays.last,
+           reveal.card.id == play.cardId, reveal.card.answer == play.answer {
+            restoredReveal = reveal
+            run = reveal.run
+            guess = play.guess
+            phase = .reveal
+        } else if phase == .guess {
+            restoreOrBeginDraft()
+        }
+    }
+
+    private func restoreOrBeginDraft() {
+        if let draft = progressStore.loadDraft(),
+           (1...99).contains(draft.guess),
+           let next = order.firstIndex(where: { bank[$0] == draft.card }) {
+            order.swapAt(0, next)
+            guess = draft.guess
+        }
+        if let currentCard {
+            progressStore.saveDraft(card: currentCard, guess: guess)
         }
     }
 
     // MARK: - Derived State
 
     var currentCard: RodeoCard14919? {
+        if phase == .reveal, let restoredReveal {
+            return restoredReveal.card
+        }
         guard !bank.isEmpty, !order.isEmpty else { return nil }
         let idx = order[position % order.count]
         guard idx >= 0 && idx < bank.count else { return nil }
@@ -151,11 +213,11 @@ final class RodeoViewModel14973: ObservableObject {
     }
 
     var topicLines: [RodeoTopicLine14919] {
-        RodeoRules14919.byTopic(plays)
+        RodeoRules14919.byTopic(Array(plays.suffix(RodeoRules14919.handicapCards)))
     }
 
     var insightLines: [String] {
-        RodeoRules14919.insightLines(plays)
+        RodeoRules14919.insightLines(Array(plays.suffix(RodeoRules14919.handicapCards)))
     }
 
     var countedCards: Int {
@@ -163,13 +225,14 @@ final class RodeoViewModel14973: ObservableObject {
     }
 
     var numbersReadLine: String? {
-        RodeoRules14919.numbersReadSentence(readAt)
+        RodeoRules14919.numbersReadSentence(restoredReveal == nil ? readAt : restoredReveal?.readAt)
     }
 
     // MARK: - Bank Loading
 
     @MainActor
     func loadIfNeeded() async {
+        if restoredReveal != nil { return }
         if !bank.isEmpty {
             if case .loading = phase {
                 phase = .guess
@@ -192,6 +255,10 @@ final class RodeoViewModel14973: ObservableObject {
                 phase = .failed(RodeoCopy14973.notEnoughCardsMessage)
                 return
             }
+            if let last = plays.last, response.cards.allSatisfy({ $0.id == last.cardId }) {
+                phase = .failed(RodeoCopy14973.noNewCardMessage)
+                return
+            }
             seenIds = seenStore.loadSeenIds()
             let resumed = RodeoRules14919.resumeRodeo(
                 plays: plays,
@@ -204,10 +271,11 @@ final class RodeoViewModel14973: ObservableObject {
             readAt = response.readAt
             order = resumed.order
             position = 0
-            run = resumed.run
+            run = progressStore.load().currentRun ?? resumed.run
             best = resumed.best
             guess = RodeoRules14919.luckGuess
             phase = .guess
+            restoreOrBeginDraft()
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? RodeoCopy14973.loadErrorFallback
             phase = .failed(message)
@@ -216,9 +284,17 @@ final class RodeoViewModel14973: ObservableObject {
 
     // MARK: - Gameplay Actions
 
+    func recordShownCard(_ id: String) {
+        guard !seenIds.contains(id) else { return }
+        seenIds = seenStore.appendSeenIds([id])
+    }
+
     func setGuess(_ value: Int) {
         guard phase == .guess else { return }
-        guess = min(99, max(1, value))
+        let next = min(99, max(1, value))
+        guard guess != next, let currentCard else { return }
+        guess = next
+        progressStore.saveDraft(card: currentCard, guess: next)
     }
 
     func lockGuess() {
@@ -241,8 +317,15 @@ final class RodeoViewModel14973: ObservableObject {
         run = nextRun
         best = nextBest
         phase = .reveal
-        progressStore.save(plays: nextPlays, best: nextBest)
-        seenIds = seenStore.appendSeenIds([card.id])
+        progressStore.clearDraft()
+        // Preserve zeroed currentRun when a miss ended the run, even while reveal displays the finished count.
+        progressStore.save(
+            plays: nextPlays,
+            best: nextBest,
+            reveal: RodeoSavedReveal14973(card: card, run: nextRun, readAt: readAt),
+            currentRun: safe ? nextRun : 0
+        )
+        recordShownCard(card.id)
     }
 
     func advanceToNextCard() {
@@ -250,18 +333,46 @@ final class RodeoViewModel14973: ObservableObject {
         if !isSafeReveal {
             run = 0
         }
+        progressStore.save(plays: plays, best: best, currentRun: isSafeReveal ? run : 0)
+        if restoredReveal != nil {
+            startAfterRestoredReveal()
+            return
+        }
+        if let previous = currentCard, bank.allSatisfy({ $0.id == previous.id }) {
+            phase = .failed(RodeoCopy14973.noNewCardMessage)
+            return
+        }
         let nextPosition = position + 1
         if !order.isEmpty && nextPosition % order.count == 0 {
             seenIds = seenStore.loadSeenIds()
             order = RodeoRules14919.dealUnplayedFirst(
                 bankIds: bank.map(\.id),
                 playedIds: plays.map(\.cardId) + seenIds,
+                avoidingFirst: currentCard?.id,
                 random: randomSource
             )
         }
         position = nextPosition
         guess = RodeoRules14919.luckGuess
         phase = .guess
+        if let currentCard {
+            progressStore.saveDraft(card: currentCard, guess: guess)
+        }
+    }
+
+    private func startAfterRestoredReveal() {
+        restoredReveal = nil
+        position = 0
+        guess = RodeoRules14919.luckGuess
+        if bank.isEmpty {
+            phase = .loading
+            Task { await loadIfNeeded() }
+        } else {
+            phase = .guess
+            if let currentCard {
+                progressStore.saveDraft(card: currentCard, guess: guess)
+            }
+        }
     }
 
     func startOver() {
@@ -269,6 +380,10 @@ final class RodeoViewModel14973: ObservableObject {
         plays = []
         best = 0
         run = 0
+        if restoredReveal != nil {
+            startAfterRestoredReveal()
+            return
+        }
         if case .reveal = phase {
             if !order.isEmpty {
                 let nextPosition = position + 1
@@ -277,6 +392,7 @@ final class RodeoViewModel14973: ObservableObject {
                     order = RodeoRules14919.dealUnplayedFirst(
                         bankIds: bank.map(\.id),
                         playedIds: seenIds,
+                        avoidingFirst: currentCard?.id,
                         random: randomSource
                     )
                 }
@@ -285,5 +401,8 @@ final class RodeoViewModel14973: ObservableObject {
             phase = .guess
         }
         guess = RodeoRules14919.luckGuess
+        if phase == .guess, let currentCard {
+            progressStore.saveDraft(card: currentCard, guess: guess)
+        }
     }
 }

@@ -24,6 +24,7 @@ import type { GamePack } from "@/lib/guess/types";
 
 import ChanceGame from "./ChanceGame";
 import GameLoading from "./GameLoading";
+import usePacificDay from "@/hooks/usePacificGuessDay";
 
 const EDITION_TIMEOUT_MS = 8000;
 
@@ -50,6 +51,8 @@ export default function GuessPage({
   useEngagementTime({ pageType: "guess" });
 
   const router = useContext(AppRouterContext);
+  const currentDay = usePacificDay();
+  const requestDay = useRef<string | null>(null);
   const [edition, setEdition] = useState<ResolvedEdition | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
 
@@ -72,6 +75,7 @@ export default function GuessPage({
       }
       return;
     }
+    requestDay.current = pacificTodayPackId();
     const request = new AbortController();
     activeRequest.current = request;
     setEdition(null);
@@ -208,9 +212,24 @@ export default function GuessPage({
     };
   }, [loadEdition]);
 
+  const previousEdition = Boolean(
+    currentDay && currentDay !== requestDay.current && edition?.isToday && !edition.isLegacyPack && edition.pack.id < currentDay,
+  );
+  const newDayHref = edition?.initialGroupCode
+    ? `/guess?group=${encodeURIComponent(edition.initialGroupCode)}`
+    : "/guess?from=start";
+
   return (
     // Two quick taps on a button are two taps, never a zoom.
     <div className="touch-manipulation" data-testid="guess-root">
+      {previousEdition && edition && (
+        <div className="mx-auto mb-4 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card p-4">
+          <p role="status">This is {formatDayLabel(edition.pack.id)}&apos;s game. A new Daily is ready.</p>
+          <a className="inline-flex min-h-11 items-center font-bold underline" href={newDayHref} data-testid="new-day-link">
+            Play today&apos;s cards
+          </a>
+        </div>
+      )}
       {edition?.fallbackNotice && (
         <div
           className="mx-auto mb-4 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card p-4"
@@ -233,7 +252,7 @@ export default function GuessPage({
           pack={edition.pack}
           initialGroupCode={edition.initialGroupCode}
           isLegacyPack={edition.isLegacyPack}
-          isToday={edition.isToday}
+          isToday={edition.isToday && !previousEdition}
           autoStartFromDoor={edition.autoStartFromDoor}
           initialGroupError={edition.initialGroupError}
           earlierDayNotice={edition.earlierDayNotice}
