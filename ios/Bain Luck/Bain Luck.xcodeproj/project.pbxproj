@@ -16,6 +16,7 @@
 		A7C0000000000000000000FD /* BainLuckWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A7C0000000000000000000F2 /* BainLuckWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A7C0000000000000000000DD /* BainLuckComplication.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A7C0000000000000000000D2 /* BainLuckComplication.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A7C12307000000000000000C /* BainLuckClip.app in Embed App Clips */ = {isa = PBXBuildFile; fileRef = A7C123070000000000000001 /* BainLuckClip.app */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A7C148220000000000000002 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A7C148220000000000000001 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -146,6 +147,7 @@
 		A7C0000000000000000000C2 /* BainLuckUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BainLuckUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A7C0000000000000000000A2 /* BainLuckWatchUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BainLuckWatchUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A7C123070000000000000001 /* BainLuckClip.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BainLuckClip.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A7C148220000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = BainLuckComplication/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -487,6 +489,7 @@
 				A70F40152FA6C20000170BF2 /* BainLuckWatch Watch App */,
 				A7C0000000000000000000F3 /* BainLuckWidget */,
 				A7C123070000000000000009 /* BainLuckClip */,
+				A7C148220000000000000001 /* PrivacyInfo.xcprivacy */,
 				A7C0000000000000000000E3 /* BainLuckTests */,
 				A7C0000000000000000000C3 /* BainLuckUITests */,
 				A7C0000000000000000000A3 /* BainLuckWatchUITests */,
@@ -861,6 +864,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A7C148220000000000000002 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
