@@ -136,7 +136,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         )
         XCTAssertEqual(
             PlayDoorCopy14973.showdownLine,
-            "Ten sliders, one phone, no clock. The lowest average miss wins."
+            "Ten cards, one phone: closest guess takes each, most cards wins."
         )
         XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile. Free.")
         XCTAssertEqual(
@@ -636,7 +636,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Keep going: the Rodeo",
                     "Sliders, one after another. Stay within 20 points and the run goes on.",
                     "Play it with someone: Showdown",
-                    "Ten sliders, one phone, no clock.",
+                    "Ten cards, one phone: closest guess takes each, most cards wins.",
                     "Add today's answers to your profile. Free.",
                     "Sign in",
                     "Which of these were good?",
