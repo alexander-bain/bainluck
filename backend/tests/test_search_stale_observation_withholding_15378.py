@@ -16,6 +16,7 @@ from app.routes.events import (
     _build_search_top_outcomes,
     _format_futures_for_search,
     _futures_card_has_no_answer,
+    _search_open_market_has_no_recent_probability,
     _search_withheld_price_ids,
 )
 from app.routes.futures import get_futures_market
@@ -182,7 +183,9 @@ async def test_search_withholds_stale_open_outcomes_in_single_and_batch(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_open_stale_market_stays_in_search_with_no_numbers_and_honest_flag(monkeypatch):
+async def test_open_stale_market_stays_in_search_with_no_numbers_and_honest_flag(
+    monkeypatch,
+):
     now = datetime.now(timezone.utc)
     market = _open_stale_with_settled_losers_market(now=now)
     db = _FleetDB(now)
@@ -262,6 +265,56 @@ async def test_search_and_detail_agree_on_which_outcomes_have_numbers(monkeypatc
     # 3. Settled market keeps its winner priced in search.
     settled_withheld = await _search_withheld_price_ids(_FleetDB(now), settled_market)
     assert _futures_card_has_no_answer(settled_market, settled_withheld) is False
-    settled_top = _build_search_top_outcomes(settled_market, limit=5, withheld=settled_withheld)
-    priced_in_search = {o["id"] for o in settled_top if o.get("probability") is not None}
+    settled_top = _build_search_top_outcomes(
+        settled_market, limit=5, withheld=settled_withheld
+    )
+    priced_in_search = {
+        o["id"] for o in settled_top if o.get("probability") is not None
+    }
     assert 9001 in priced_in_search
+
+
+@pytest.mark.asyncio
+async def test_partially_stale_board_still_renders_fresh_legs(monkeypatch):
+    now = datetime.now(timezone.utc)
+    market = _open_stale_with_settled_losers_market(now=now)
+    fresh_ts = now - timedelta(hours=1)
+    # Two live options stay stale (9001, 9002); two live options have fresh reads (9003, 9004).
+    for o in market.outcomes:
+        if o.id in (9003, 9004):
+            o.last_updated = fresh_ts
+            o.price_changed_at = fresh_ts
+
+    async def _no_other_arms(_db, _m):
+        return set()
+
+    monkeypatch.setattr(events_module, "_withheld_price_outcome_ids", _no_other_arms)
+    withheld = await _search_withheld_price_ids(_FleetDB(now), market)
+
+    assert {9001, 9002} <= set(withheld)
+    assert 9003 not in withheld
+    assert 9004 not in withheld
+    assert _search_open_market_has_no_recent_probability(market, withheld) is False
+    assert _futures_card_has_no_answer(market, withheld) is False
+
+    top = _build_search_top_outcomes(market, limit=5, withheld=withheld)
+    priced_ids = {o["id"] for o in top if o.get("probability") is not None}
+    assert {9003, 9004} <= priced_ids
+    assert 9001 not in priced_ids
+    assert 9002 not in priced_ids
+
+    card = _format_futures_for_search(market, withheld=withheld)
+    assert "no_recent_probability" not in card
+
+
+def test_plain_set_withheld_defaults_board_unobserved_fail_closed():
+    now = datetime.now(timezone.utc)
+    market = _open_stale_with_settled_losers_market(now=now)
+    # Remove settled losers so every unpriced/priced leg is covered by the plain set.
+    market.outcomes = [o for o in market.outcomes if o.resolution_source is None]
+    plain_withheld = {o.id for o in market.outcomes}
+
+    assert (
+        _search_open_market_has_no_recent_probability(market, plain_withheld) is False
+    )
+    assert _futures_card_has_no_answer(market, plain_withheld) is True

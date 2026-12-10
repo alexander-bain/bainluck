@@ -44051,7 +44051,7 @@ def _search_open_market_has_no_recent_probability(
     ]
     if not ungraded:
         return False
-    if any(leg_is_graded(getattr(o, "is_winner", None), getattr(o, "resolution_source", None)) and bool(getattr(o, "is_winner", False)) for o in real):
+    if any(bool(getattr(o, "is_winner", False)) for o in real):
         return False
     return all(o.current_probability is None or o.id in withheld for o in ungraded)
 
