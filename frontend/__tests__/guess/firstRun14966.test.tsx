@@ -468,17 +468,14 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     const publicBoard = container!.querySelector('[data-testid="public-board"]')!;
     expect((publicBoard.compareDocumentPosition(panel!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
 
-    // Signed out ask at the end of the panel (Call 196): both sentences in order, no trailing "Free." below button.
+    // Signed out ask at the end of the panel (#15369 748: A): no "Sign in to play", profile save ask + Sign in button + Free.
     const ask = container!.querySelector('[data-testid="results-sign-in-ask"]')!;
-    const playLine = container!.querySelector<HTMLElement>('[data-testid="results-sign-in-play-line"]')!;
     const profileLine = container!.querySelector<HTMLElement>('[data-testid="results-sign-in-profile-line"]')!;
     const signInBtn = container!.querySelector<HTMLButtonElement>('[data-testid="results-sign-in-button"]')!;
-    expect(playLine.textContent).toBe("Sign in to play. Free.");
-    expect(playLine.className).toContain("font-bold");
+    expect(container!.querySelector('[data-testid="results-sign-in-play-line"]')).toBeNull();
+    expect(ask.textContent).not.toContain("Sign in to play");
     expect(profileLine.textContent).toBe("Add today's answers to your profile.");
-    expect(profileLine.className).not.toContain("font-bold");
-    expect(profileLine.className).not.toContain("font-black");
-    expect((playLine.compareDocumentPosition(profileLine) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    expect(profileLine.className).toContain("font-bold");
     expect((profileLine.compareDocumentPosition(signInBtn) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
     expect(ask.textContent?.match(/Free\./g)?.length ?? 0).toBe(1);
     expect(signInBtn.textContent).toBe("Sign in");

@@ -401,12 +401,13 @@ describe("the pages on the served deck", () => {
     expect(byTestId(host, "rodeo-footnote")?.textContent).toContain("do not update");
   });
 
-  it("a person who is not signed in costs the server no read", async () => {
+  it("a person who is not signed in reaches Rodeo directly and reads the served deck (#15369 748: A)", async () => {
     const fetchMock = answerWith(servedBody(24));
     mockAuth = auth({ isAuthenticated: false });
     await mount(<RodeoPage />);
-    expect(byTestId(host, "guess-gate-ask")).toBeDefined();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(byTestId(host, "guess-gate-ask")).toBeUndefined();
+    expect(byTestId(host, "rodeo-lock")).toBeDefined();
+    expect(fetchMock).toHaveBeenCalled();
   });
 
   it("Showdown deals ten served cards, none twice, and says when their numbers were read", async () => {
