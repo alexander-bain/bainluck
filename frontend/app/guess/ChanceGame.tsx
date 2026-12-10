@@ -1230,7 +1230,7 @@ function PublicBoardPanel({
   const isSoloBoard = Boolean(readyBoard && readyBoard.total_count === 1 && readyBoard.entries.length === 1);
   const confirmHere = adminModeration?.confirmTarget?.board === "public" ? adminModeration.confirmTarget : null;
   const reportConfirmHere = boardReport?.confirmTarget?.board === "public" ? boardReport.confirmTarget : null;
-  const effectivePrimaryId = primaryEntryId ?? readyBoard?.me?.entry_id ?? null;
+  const effectivePrimaryId = readyBoard?.me?.entry_id ?? primaryEntryId ?? null;
   const effectiveMyEntryIds = useMemo(() => {
     const ids = new Set(myEntryIds);
     if (typeof readyBoard?.me?.entry_id === "number" && readyBoard.me.entry_id > 0) {
@@ -2268,15 +2268,21 @@ export default function ChanceGame({
       typeof knownPrimaryId === "number" &&
       knownPrimaryId > 0 &&
       storedEntries.some((s) => s.entryId === knownPrimaryId);
+    // Only fall back to exact-answer matching when the restored ID is absent from this group board,
+    // and require a unique match so another player with identical guesses is never absorbed.
     const shouldRecoverByGuesses =
-      hydratedFromAccount ||
-      (isUnnamedSolo && !boardNickname && (!knownPrimaryId || !storedHasKnownPrimaryId));
+      (!knownPrimaryId || !storedHasKnownPrimaryId) &&
+      (hydratedFromAccount || (isUnnamedSolo && !boardNickname));
+    const exactGuessMatches = shouldRecoverByGuesses
+      ? storedEntries.filter((s) => entriesShareAllGuesses(primary, s))
+      : [];
+    const uniqueGuessMatch = exactGuessMatches.length === 1 ? exactGuessMatches[0] : null;
 
     for (const s of storedEntries) {
       const idMatch = typeof s.entryId === "number" && typeof knownPrimaryId === "number" && s.entryId === knownPrimaryId;
       const nickMatch =
         isUnnamedSolo && Boolean(boardNickname) && s.name.trim().toLowerCase() === boardNickname!.trim().toLowerCase();
-      const guessMatch = shouldRecoverByGuesses && entriesShareAllGuesses(primary, s);
+      const guessMatch = uniqueGuessMatch !== null && s === uniqueGuessMatch;
       if (idMatch || nickMatch || guessMatch) {
         if (typeof s.entryId === "number" && s.entryId > 0) ids.add(s.entryId);
         const cleanName = s.name.trim().toLowerCase();
@@ -2308,12 +2314,6 @@ export default function ChanceGame({
     const filteredStored = storedEntries.filter((s) => {
       if (typeof s.entryId === "number" && hereIds.has(s.entryId)) return false;
       if (isUnnamedSolo && boardNickname && s.name.trim().toLowerCase() === boardNickname.trim().toLowerCase()) {
-        return false;
-      }
-      if (
-        (hydratedFromAccount || (isUnnamedSolo && !boardNickname)) &&
-        entriesShareAllGuesses(game.here[0], s)
-      ) {
         return false;
       }
       return true;
@@ -4329,10 +4329,21 @@ export default function ChanceGame({
       }`
     : "";
 
+    const cleanUrlInviteSender = inviteSenderFromUrl?.trim().toLowerCase() ?? null;
+    const urlSenderMatchesAccountName = Boolean(
+      cleanUrlInviteSender &&
+        auth?.user?.displayName &&
+        cleanUrlInviteSender === cleanDailyNickname(auth.user.displayName).toLowerCase(),
+    );
     const safeUrlInviteSender =
       inviteSenderFromUrl &&
-      !accountMatchedOwnNames.has(inviteSenderFromUrl.trim().toLowerCase()) &&
-      !(boardNickname && inviteSenderFromUrl.trim().toLowerCase() === boardNickname.trim().toLowerCase())
+      cleanUrlInviteSender &&
+      Boolean(groupCode) &&
+      !boardLoading &&
+      !accountMatchedOwnNames.has(cleanUrlInviteSender) &&
+      !(boardNickname && cleanUrlInviteSender === boardNickname.trim().toLowerCase()) &&
+      !urlSenderMatchesAccountName &&
+      !(hydratedFromAccount && !boardError)
         ? inviteSenderFromUrl
         : null;
     const inviteSenderName =

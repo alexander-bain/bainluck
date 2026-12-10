@@ -416,4 +416,249 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
     expect(host.querySelector('[data-testid="public-hide-9401"]')).toBeNull();
     expect(host.querySelector('[data-testid="public-hide-9402"]')).not.toBeNull();
   }, 15_000);
+
+  it("does not absorb another group player with identical guesses when restored board_entry_id matches a row, and prefers readyBoard.me.entry_id for the You badge", async () => {
+    const maraGuesses = DAY_TEST.cards.map((c) => fullGuess(c));
+    const maraAnswers = DAY_TEST.cards.map((card, idx) => ({
+      card_index: idx,
+      card_id: card.id,
+      card_kind: card.kind,
+      market_id: null,
+      outcome_id: null,
+      topic: card.topic,
+      categories_snapshot: [],
+      guess_value: maraGuesses[idx],
+      answer_value: 50,
+      abs_error: 0,
+      signed_bias: 0,
+      is_correct: true,
+      points: 20,
+      answered_at: "2025-11-18T18:30:00Z",
+    }));
+
+    window.localStorage.setItem("bainluck_previouslySignedIn", "true");
+    window.history.replaceState(null, "", "/guess?group=grpcol1&n=Mara");
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/guess/admin/hidden")) {
+        return mockJsonResponse(200, { authorized: true, entries: [] });
+      }
+      if (url.includes("/api/guess/me/games")) {
+        return mockJsonResponse(200, {
+          day_pt: DAY_TEST.id,
+          daily_played: true,
+          daily_streak: 2,
+          daily_days_played: 2,
+          games: [],
+          daily_game: {
+            id: 21,
+            game_kind: "daily",
+            day_pt: DAY_TEST.id,
+            client_game_id: "cg-15493-col",
+            edition_code: DAY_TEST.code,
+            board_entry_id: 9511,
+            score: 180,
+            correct_count: 9,
+            cards_count: DAY_TEST.cards.length,
+            avg_miss: 4,
+            step_times: [10, 10, 10],
+            meta_json: { group_code: "grpcol1" },
+            completed_at: "2025-11-18T18:31:00Z",
+            answers: maraAnswers,
+          },
+        });
+      }
+      if (url.includes("/api/guess/groups/grpcol1")) {
+        return mockJsonResponse(200, {
+          group_code: "grpcol1",
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          entries: [
+            {
+              entry_id: 9511,
+              nickname: "Mara",
+              answers: maraGuesses,
+              step_times: [10, 10, 10],
+              points: 180,
+              step_points: [60, 60, 60],
+              total_time_seconds: 30,
+            },
+            {
+              entry_id: 9512,
+              nickname: "Devon",
+              answers: maraGuesses,
+              step_times: [11, 11, 11],
+              points: 180,
+              step_points: [60, 60, 60],
+              total_time_seconds: 33,
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          steps: DAY_TEST.steps.map((s) => ({ name: s.name })),
+          total_count: 2,
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+          entries: [
+            {
+              entry_id: 9500,
+              rank: 1,
+              nickname: "Quiet Harbor",
+              points: 180,
+              step_points: [60, 60, 60],
+              step_labels: ["4 of 5", "4 of 5", "60"],
+              total_time_seconds: 30,
+            },
+            {
+              entry_id: 9512,
+              rank: 2,
+              nickname: "Silver Pine",
+              points: 180,
+              step_points: [60, 60, 60],
+              step_labels: ["4 of 5", "4 of 5", "60"],
+              total_time_seconds: 33,
+            },
+          ],
+          me: {
+            entry_id: 9500,
+            rank: 1,
+            nickname: "Quiet Harbor",
+            points: 180,
+            step_points: [60, 60, 60],
+            step_labels: ["4 of 5", "4 of 5", "60"],
+            total_time_seconds: 30,
+          },
+        });
+      }
+      return mockJsonResponse(200, {});
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="grpcol1" />);
+    });
+
+    await waitForCondition(
+      () =>
+        host.querySelector('[data-testid="public-board-you-badge"]') !== null &&
+        host.querySelector('[data-testid="group-hide-9512"]') !== null,
+    );
+
+    const stepText = host.querySelector('[data-testid="step-table"]')?.textContent ?? "";
+    expect(stepText).toContain("You");
+    expect(stepText).toContain("Devon");
+    expect(stepText).not.toContain("Mara");
+    expect(host.querySelector('[data-testid="group-report-9511"]')).toBeNull();
+    expect(host.querySelector('[data-testid="group-report-9512"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="group-hide-9512"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="results-board-context"]')?.textContent).toBe(
+      "See how you and Devon did.",
+    );
+    expect(host.querySelector('[data-testid="public-board-you-badge"]')?.textContent).toBe("You");
+    expect(host.querySelector('[data-testid="public-board-here-badge"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-hide-9500"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-hide-9512"]')).not.toBeNull();
+  }, 15_000);
+
+  it("never shows See how you and <own name> while group is loading or when restored with no group", async () => {
+    const maraGuesses = DAY_TEST.cards.map((c) => fullGuess(c));
+    const maraAnswers = DAY_TEST.cards.map((card, idx) => ({
+      card_index: idx,
+      card_id: card.id,
+      card_kind: card.kind,
+      market_id: null,
+      outcome_id: null,
+      topic: card.topic,
+      categories_snapshot: [],
+      guess_value: maraGuesses[idx],
+      answer_value: 50,
+      abs_error: 0,
+      signed_bias: 0,
+      is_correct: true,
+      points: 20,
+      answered_at: "2025-11-18T18:30:00Z",
+    }));
+
+    window.history.replaceState(null, "", "/guess?group=grpload1&n=Mara");
+    let resolveGroup: ((resp: Response) => void) | null = null;
+
+    globalThis.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/guess/me/games")) {
+        return Promise.resolve(
+          mockJsonResponse(200, {
+            day_pt: DAY_TEST.id,
+            daily_played: true,
+            daily_streak: 1,
+            daily_days_played: 1,
+            games: [],
+            daily_game: {
+              id: 22,
+              game_kind: "daily",
+              day_pt: DAY_TEST.id,
+              client_game_id: "cg-15493-load",
+              edition_code: DAY_TEST.code,
+              board_entry_id: null,
+              score: 180,
+              correct_count: 9,
+              cards_count: DAY_TEST.cards.length,
+              avg_miss: 4,
+              step_times: [10, 10, 10],
+              meta_json: {},
+              completed_at: "2025-11-18T18:31:00Z",
+              answers: maraAnswers,
+            },
+          }),
+        );
+      }
+      if (url.includes("/api/guess/groups/grpload1")) {
+        return new Promise<Response>((resolve) => {
+          resolveGroup = resolve;
+        });
+      }
+      return Promise.resolve(mockJsonResponse(200, {}));
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="grpload1" />);
+    });
+
+    await waitForCondition(() => host.querySelector('[data-testid="results"]') !== null && resolveGroup !== null);
+    // While the group board is still loading, ?n=Mara must not flash a self-invite heading.
+    expect(host.querySelector('[data-testid="results-board-context"]')?.textContent ?? "").not.toContain(
+      "See how you and Mara",
+    );
+
+    await act(async () => {
+      resolveGroup?.(
+        mockJsonResponse(200, {
+          group_code: "grpload1",
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          entries: [],
+        }),
+      );
+    });
+    await flushUi(8);
+    // Even after a loaded group with no matching friend row, ?n=Mara must not produce a self-invite.
+    expect(host.querySelector('[data-testid="results-board-context"]')?.textContent ?? "").not.toContain(
+      "See how you and Mara",
+    );
+
+    // Case c: restored solo daily with no group at all (?n=Mara) must also suppress self-invite.
+    window.history.replaceState(null, "", "/guess?n=Mara");
+    await act(async () => {
+      root?.render(<ChanceGame key="no-group-self-invite" pack={DAY_TEST} isToday={true} initialGroupCode={null} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="results"]') !== null);
+    await flushUi(6);
+    expect(host.querySelector('[data-testid="results-board-context"]')?.textContent ?? "").not.toContain(
+      "See how you and Mara",
+    );
+  }, 15_000);
 });
