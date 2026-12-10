@@ -301,15 +301,13 @@ struct ShowdownView14973: View {
                     Divider()
                         .overlay(DS.border)
                     if seat.isLuck {
-                        HStack(alignment: .firstTextBaseline) {
+                        HStack(alignment: .center, spacing: 12) {
                             Text(seat.name)
                                 .font(.headline.weight(.bold))
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 12)
-                            Text("\(vm.currentLuckGuess)%")
-                                .font(.title2.weight(.heavy).monospacedDigit())
-                                .foregroundStyle(DS.textPrimary)
+                            PureLuckFaceView716A(pose: .picking, size: 28)
                                 .accessibilityIdentifier("showdown14973.luckGuess")
                         }
                     } else {
