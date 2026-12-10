@@ -211,12 +211,27 @@ def _report_kind_label(app_state: dict | None, category: str | None = None) -> s
     return f"rage shake ({cat})" if cat else "rage shake"
 
 
+_CHALLENGE_SCREEN_RE = re.compile(
+    r"^(?:\s*Challenge\s*\(.*|(?:/guess)?/challenge/[^/?#]+.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _sanitize_public_screen(raw: object) -> str:
+    val = str(raw or "").strip()
+    if not val:
+        return "?"
+    if _CHALLENGE_SCREEN_RE.match(val):
+        return "Challenge"
+    return val
+
+
 def _report_screen(app_state: dict | None) -> str:
     state = app_state or {}
     for key in ("current_page", "current_tab", "screen", "screen_name", "page"):
         val = str(state.get(key) or "").strip()
         if val:
-            return val
+            return _sanitize_public_screen(val)
     return "?"
 
 
@@ -507,7 +522,9 @@ def format_digest_body(reports: list[dict], week_label: str) -> str:
     for r in reports:
         state = r.get("app_state") if isinstance(r.get("app_state"), dict) else None
         kind = str(r.get("kind") or _report_kind_label(state, r.get("category"))).replace("|", "/")
-        screen = str(r.get("screen") or r.get("page") or _report_screen(state)).replace("|", "/")
+        screen = _sanitize_public_screen(
+            r.get("screen") or r.get("page") or _report_screen(state)
+        ).replace("|", "/")
         build = str(r.get("build") or _report_build(state)).replace("|", "/")
         signed_in = r.get("is_signed_in")
         if signed_in is None:

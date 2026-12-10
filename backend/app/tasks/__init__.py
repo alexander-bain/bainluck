@@ -3622,7 +3622,11 @@ def digest_external_feature_requests_task(self):
         from app.routes.admin_utils import effective_access_level
         from app.tasks.base import get_task_session
         from app.tasks.bug_report_github import (
-            GITHUB_TOKEN, create_github_issue, format_digest_body, is_owner_email,
+            GITHUB_TOKEN,
+            _report_screen,
+            create_github_issue,
+            format_digest_body,
+            is_owner_email,
         )
         from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.utils.issue_labels import priority_label
@@ -3667,9 +3671,7 @@ def digest_external_feature_requests_task(self):
             reports = [
                 {
                     "id": r.id,
-                    "page": (r.app_state or {}).get("current_page")
-                    or (r.app_state or {}).get("current_tab")
-                    or "?",
+                    "page": _report_screen(getattr(r, "app_state", None)),
                     "category": getattr(r, "category", None),
                     "app_state": getattr(r, "app_state", None),
                     "description": r.description,

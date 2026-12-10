@@ -505,5 +505,166 @@ def test_ruling_760a_admin_report_keeps_typed_words_while_spoofed_app_state_fail
     assert "reporter:external" in spoof_labels
 
 
+def test_ruling_760a_challenge_screen_strips_group_code_while_event_screen_keeps_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Challenge (QUILL7) strips the invite code in title/body/digest while Event Detail keeps its id."""
+    challenge_state = {
+        "platform": "iOS",
+        "device_model": "iPhone 16",
+        "os_version": "18.2",
+        "current_page": "Challenge (QUILL7)",
+        "current_tab": "Discover",
+        "app_version": "1.1.0",
+        "build_number": "6013",
+        "user_name": MARA_NAME,
+        "user_id": MARA_ACCOUNT,
+    }
+    event_state = {
+        "platform": "iOS",
+        "device_model": "iPhone 16",
+        "os_version": "18.2",
+        "current_page": "Event Detail (id: 42069)",
+        "current_tab": "Feed",
+        "app_version": "1.1.0",
+        "build_number": "6013",
+        "user_name": MARA_NAME,
+        "user_id": MARA_ACCOUNT,
+    }
+
+    title_challenge = format_issue_title(
+        MARA_SENTENCE,
+        category="bug",
+        app_state=challenge_state,
+        report_id=77,
+        is_admin=False,
+    )
+    body_challenge = format_issue_body(
+        report_id=77,
+        description=MARA_SENTENCE,
+        category="bug",
+        app_state=challenge_state,
+        has_screenshot=False,
+        is_admin=False,
+        is_signed_in=True,
+    )
+    # Also check admin body Page row & digest direct page field.
+    body_admin_challenge = format_issue_body(
+        report_id=78,
+        description="Admin challenge report.",
+        category="ui",
+        app_state=challenge_state,
+        has_screenshot=False,
+        is_admin=True,
+        is_signed_in=True,
+    )
+    digest_body = format_digest_body(
+        [
+            {
+                "id": 77,
+                "category": "feature_request",
+                "page": "Challenge (QUILL7)",
+                "app_state": challenge_state,
+                "description": MARA_SENTENCE,
+                "is_admin": False,
+                "is_signed_in": True,
+            },
+            {
+                "id": 79,
+                "category": "feature_request",
+                "app_state": event_state,
+                "description": MARA_SENTENCE,
+                "is_admin": False,
+                "is_signed_in": True,
+            },
+        ],
+        week_label="2026-07-01",
+    )
+
+    for text in (title_challenge, body_challenge, body_admin_challenge, digest_body):
+        assert "QUILL7" not in text
+        assert "Challenge (QUILL7)" not in text
+    _assert_no_mara_pii_or_words(title_challenge)
+    _assert_no_mara_pii_or_words(body_challenge)
+    _assert_no_mara_pii_or_words(digest_body)
+
+    assert title_challenge == "[Bug Report] rage shake (bug) on Challenge (report #77)"
+    assert "| Page | Challenge |" in body_challenge
+    assert "| Page | Challenge |" in body_admin_challenge
+    assert "| #77 | rage shake (feature_request) | Challenge |" in digest_body
+    assert "Event Detail (id: 42069)" in digest_body
+
+    # Verify event screen keeps its id through title, body, and end-to-end tasks, and private row keeps QUILL7.
+    assert "Event Detail (id: 42069)" in format_issue_title(
+        MARA_SENTENCE, category="ui", app_state=event_state, report_id=79, is_admin=False
+    )
+    assert "| Page | Event Detail (id: 42069) |" in format_issue_body(
+        79, MARA_SENTENCE, "ui", event_state, False, is_admin=False, is_signed_in=True
+    )
+
+    bug_row = SimpleNamespace(
+        id=77,
+        user_id=int(MARA_ACCOUNT),
+        user_email=MARA_EMAIL,
+        description=MARA_SENTENCE,
+        screenshot_base64=None,
+        app_state=dict(challenge_state),
+        category="ui",
+        backlog_ref=None,
+    )
+    fr_row = SimpleNamespace(
+        id=177,
+        user_id=int(MARA_ACCOUNT),
+        user_email=MARA_EMAIL,
+        description=MARA_SENTENCE,
+        screenshot_base64=None,
+        app_state=dict(challenge_state),
+        category="feature_request",
+        backlog_ref=None,
+    )
+
+    class _TaskDB:
+        async def get(self, model, row_id):
+            if model.__name__ == "BugReport" and row_id == 77:
+                return bug_row
+            if model.__name__ == "User" and row_id == int(MARA_ACCOUNT):
+                return SimpleNamespace(id=int(MARA_ACCOUNT), email=MARA_EMAIL, access_level="reader")
+            return None
+
+        async def execute(self, _stmt):
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [fr_row]))
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield _TaskDB()
+
+    filed: list[tuple[str, str, list[str]]] = []
+    monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+    monkeypatch.setenv("ADMIN_USER_EMAILS", "owner@bainluck.com")
+    monkeypatch.setattr(
+        gh,
+        "create_github_issue",
+        lambda title, body, labels: filed.append((title, body, labels)) or (7800 + len(filed), "I_node"),
+    )
+    monkeypatch.setattr(gh, "add_to_project_board", lambda _nid: None)
+    monkeypatch.setattr("app.tasks.bug_report_owner_email.send_owner_bug_report_email", lambda *a, **k: _noop_async())
+    monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+    create_github_issue_for_bug_report_task.run(77)
+    digest_external_feature_requests_task.run()
+    assert len(filed) == 2
+
+    issue_title, issue_body, _ = filed[0]
+    digest_title, digest_task_body, _ = filed[1]
+    for text in (issue_title, issue_body, digest_title, digest_task_body):
+        assert "QUILL7" not in text
+        _assert_no_mara_pii_or_words(text)
+    assert "on Challenge (report #77)" in issue_title
+    assert "| Page | Challenge |" in issue_body
+    assert "| #177 | rage shake (feature_request) | Challenge |" in digest_task_body
+    assert bug_row.app_state["current_page"] == "Challenge (QUILL7)"
+    assert fr_row.app_state["current_page"] == "Challenge (QUILL7)"
+
+
 async def _noop_async():
     return None
