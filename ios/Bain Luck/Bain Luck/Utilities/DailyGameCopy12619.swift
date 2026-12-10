@@ -389,8 +389,7 @@ enum DailyGameCopy12619 {
     }
     static let postResultMoreWaysHeading = "Two more ways to play"
     static let postResultRodeoLine = "Sliders, one after another. Stay within 20 points and the run goes on."
-    static let postResultSignInPlayFreeLine = "Sign in to play. Free."
-    static let postResultAddAnswersProfileLine = "Add today's answers to your profile."
+    static let postResultAddAnswersProfileLine = "Add today's answers to your profile. Free."
 
     // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
     static let boardReportButton = "Report"

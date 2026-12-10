@@ -138,8 +138,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             PlayDoorCopy14973.showdownLine,
             "Ten sliders, one phone, no clock. The lowest average miss wins."
         )
-        XCTAssertEqual(DailyGameCopy12619.postResultSignInPlayFreeLine, "Sign in to play. Free.")
-        XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile.")
+        XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile. Free.")
         XCTAssertEqual(
             DailyGameCopy12619.pureLuckCard1Intro,
             "You're up against Pure Luck, which picks at random. Beat it."
@@ -638,12 +637,11 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Sliders, one after another. Stay within 20 points and the run goes on.",
                     "Play it with someone: Showdown",
                     "Ten sliders, one phone, no clock.",
-                    "Sign in to play. Free.",
-                    "Add today's answers to your profile.",
+                    "Add today's answers to your profile. Free.",
                     "Sign in",
                     "Which of these were good?",
                 ],
-                forbidden: ["Make Bain Luck yours", "Discover", "teams"]
+                forbidden: ["Make Bain Luck yours", "Discover", "teams", "Sign in to play. Free."]
             )
             try Self.renderAndVerifyOCR(
                 view,
@@ -656,11 +654,10 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     expectedFinishedLine,
                     "Your score is on today's board.",
                     "Two more ways to play",
-                    "Sign in to play. Free.",
                     "Add today's answers",
                     "Sign in",
                 ],
-                forbidden: ["Make Bain Luck yours"]
+                forbidden: ["Make Bain Luck yours", "Sign in to play. Free."]
             )
         }
 
@@ -787,10 +784,9 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "sent the link",
                     "Devon (You)",
                     "Two more ways to play",
-                    "Sign in to play. Free.",
-                    "Add today's answers to your profile.",
+                    "Add today's answers to your profile. Free.",
                 ],
-                forbidden: ["Make Bain Luck yours"]
+                forbidden: ["Make Bain Luck yours", "Sign in to play. Free."]
             )
             try Self.renderAndVerifyOCR(
                 view,

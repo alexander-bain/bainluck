@@ -1048,7 +1048,8 @@ final class PlayDoor14973Tests: XCTestCase {
             XCTAssertFalse(strings.localizedCaseInsensitiveContains("Sign in to play"))
         }
 
-        // 3. The post-result sign-in card earned after a Daily game stays intact when signed out.
+        // 3. The post-result sign-in card earned after a Daily game stays intact when signed out,
+        //    and reflects 748: A ("Add today's answers to your profile. Free.", never "Sign in to play. Free.").
         let postResult = DailyGamePostResultPanel14966(isSignedIn: false)
         try renderAndVerify(
             view: postResult,
@@ -1056,11 +1057,10 @@ final class PlayDoor14973Tests: XCTestCase {
             dynamicType: .large,
             height: 480,
             expectedWords: [
-                DailyGameCopy12619.postResultSignInPlayFreeLine,
                 DailyGameCopy12619.postResultAddAnswersProfileLine,
                 DailyGameCopy12619.accountSignInCTA,
             ],
-            forbiddenWords: []
+            forbiddenWords: ["Sign in to play"]
         )
     }
 
