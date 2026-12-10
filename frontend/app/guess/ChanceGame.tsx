@@ -181,6 +181,7 @@ import {
   fetchReturnForecast,
   flushPendingReturnForecastSelection,
   loadPendingReturnForecastSelection,
+  markLocalReturnGradeShown,
   readFirstSessionSelections,
   recordReturnForecastPlayActivity,
   recordReturnForecastSelection,
@@ -1116,6 +1117,7 @@ function SendTodaysGame({
   message,
   shareUrl,
   shareText,
+  dayPossessive,
   canShare,
   testId,
   onShared,
@@ -1123,6 +1125,7 @@ function SendTodaysGame({
   message: string;
   shareUrl: string;
   shareText?: string;
+  dayPossessive: string;
   canShare: boolean;
   testId: string;
   onShared: (method: "native_share" | "copy") => void;
@@ -1133,7 +1136,7 @@ function SendTodaysGame({
       className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
       data-testid={testId}
     >
-      <summary className="min-h-[28px] cursor-pointer font-bold">Send today&apos;s game</summary>
+      <summary className="min-h-[28px] cursor-pointer font-bold">Send {dayPossessive} game</summary>
       <p className="mt-1 text-text-secondary">
         {carriesAnswers
           ? "They play the same cards and see your answers if you have played any so far."
@@ -1356,6 +1359,7 @@ function PublicBoardPanel({
           onSendChallenge={onSendChallenge}
           challengeCopied={challengeCopied}
           checklistOpen={checklistOpen}
+          dayPossessive={dayPossessive}
           ownScore={myRankedEntries.some((entry) => entry.entry_id === readyBoard.entries[0]?.entry_id)}
         />
       ) : (
@@ -1605,7 +1609,7 @@ function EditionNotices({
       {earlierDayNotice && (
         <div className={PANEL} data-testid="earlier-day-banner">
           <p className="text-sm font-semibold text-text-primary">{earlierDayNotice}</p>
-          <a href="/guess" className="mt-1 inline-block text-sm font-black text-text-primary underline" data-testid="today-link">
+          <a href="/guess?from=start" className="mt-1 inline-block text-sm font-black text-text-primary underline" data-testid="today-link">
             Play today&apos;s cards
           </a>
         </div>
@@ -1810,6 +1814,18 @@ export default function ChanceGame({
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
   const [accountStreak, setAccountStreak] = useState<number>(0);
+  const refreshAccountStreak = useCallback(async () => {
+    if (!auth?.isAuthenticated || !authUserKey) return;
+    try {
+      const current = await fetchMyGuessGames(pack.id, { includeAnswers: false, getToken: auth.getToken });
+      const latest = latestAuthRef.current;
+      if (current && latest?.isAuthenticated && (latest.user?.uid || "signed-in") === authUserKey) {
+        setAccountStreak(current.daily_streak ?? 0);
+      }
+    } catch {
+      // The game is already saved. Keep the last confirmed streak if this read fails.
+    }
+  }, [auth, authUserKey, pack.id]);
   const [dailyAccountSyncPending, setDailyAccountSyncPending] = useState(false);
   const [returnForecastSyncPending, setReturnForecastSyncPending] = useState(false);
   const syncedDailyKeyRef = useRef<string | null>(null);
@@ -1956,6 +1972,27 @@ export default function ChanceGame({
       : returnConfig.mode === "account"
         ? (returnConfig.yesterday?.line ?? null)
         : localReturnState.line;
+
+  const showingReturnLine =
+    hydrated &&
+    Boolean(returnSettlementLine) &&
+    !isLegacyPack &&
+    (game.phase === "home" || (game.phase === "results" && !settledOnHomeThisVisit));
+  useEffect(() => {
+    if (!showingReturnLine) return;
+    const acknowledge = () => {
+      if (document.visibilityState === "hidden") return;
+      markLocalReturnGradeShown(pack.id);
+      const key = `${pack.id}:grade_shown`;
+      if (returnConfig.mode === "account" && !returnActivityRef.current.has(key)) {
+        returnActivityRef.current.add(key);
+        void recordReturnForecastPlayActivity(pack.id, "grade_shown");
+      }
+    };
+    acknowledge();
+    document.addEventListener("visibilitychange", acknowledge);
+    return () => document.removeEventListener("visibilitychange", acknowledge);
+  }, [showingReturnLine, pack.id, returnConfig.mode]);
 
   const chooseReturnSelfForecast = useCallback(
     (choice: ReturnSelfForecast) => {
@@ -2993,7 +3030,7 @@ export default function ChanceGame({
               applyAccountDaily(refreshed.daily_game);
             }
           } else if (item?.status === "saved") {
-            setAccountStreak((s) => Math.max(s, 1));
+            void refreshAccountStreak();
           }
         }
       } catch {
@@ -3006,7 +3043,7 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [hydrated, isLegacyPack, auth, authUserKey, pack, loadBoard]);
+  }, [hydrated, isLegacyPack, auth, authUserKey, pack, loadBoard, refreshAccountStreak]);
 
   const flushDailyAndForecastPending = useCallback(async () => {
     if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) return;
@@ -3019,7 +3056,7 @@ export default function ChanceGame({
     if (flushRes.flushed.some((g) => g.day_pt === pack.id)) {
       markCarriedInDay(authUserKey, pack.id);
       syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${boardEntryIdRef.current ?? 0}`;
-      setAccountStreak((s) => Math.max(s, 1));
+      void refreshAccountStreak();
     }
     if (!isToday) return;
     const rfRes = await flushPendingReturnForecastSelection(pack.id, {
@@ -3027,7 +3064,7 @@ export default function ChanceGame({
       getToken: auth.getToken,
     });
     setReturnForecastSyncPending(rfRes.pending);
-  }, [isLegacyPack, isToday, auth, authUserKey, pack.id]);
+  }, [isLegacyPack, isToday, auth, authUserKey, pack.id, refreshAccountStreak]);
 
   useEffect(() => {
     if (isLegacyPack || !auth?.isAuthenticated || !authUserKey || typeof window === "undefined") return;
@@ -3064,7 +3101,7 @@ export default function ChanceGame({
       if (res.saved) {
         markCarriedInDay(authUserKey, pack.id);
         setDailyAccountSyncPending(false);
-        setAccountStreak((s) => Math.max(s, 1));
+        void refreshAccountStreak();
       } else {
         setDailyAccountSyncPending(true);
       }
@@ -3075,6 +3112,7 @@ export default function ChanceGame({
     auth,
     authUserKey,
     accountHydrateDone,
+    refreshAccountStreak,
     hydratedFromAccount,
     game.phase,
     game.here,
@@ -3398,7 +3436,7 @@ export default function ChanceGame({
           {isLegacyPack && pack.id !== LATEST_PACK.id && (
             <p className={`${PANEL} text-sm font-semibold text-text-primary`} data-testid="set-note">
               You are playing the set this link was made on, so you can compare with everyone in it.{" "}
-              <a href="/guess" className="font-black text-accent-brand underline">
+              <a href="/guess?from=start" className="font-black text-accent-brand underline">
                 Play today&apos;s cards
               </a>
             </p>
@@ -3543,7 +3581,8 @@ export default function ChanceGame({
               <SendTodaysGame
                 message={shareMessage([], 0, url)}
                 shareUrl={url}
-                shareText="Think you can beat Pure Luck today?"
+                dayPossessive={dayPossessive}
+                shareText={isToday ? "Think you can beat Pure Luck today?" : `Think you can beat Pure Luck on ${dayPossessive} game?`}
                 canShare={canShare}
                 testId="home-send-game"
                 onShared={(method) => {
@@ -3833,7 +3872,7 @@ export default function ChanceGame({
       .sort((a, b) => b.points - a.points);
     const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
-    const nextWord = lastOfGame ? "See today's result" : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
+    const nextWord = lastOfGame ? `See ${dayPossessive} result` : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
     const answered = people.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(
@@ -3940,7 +3979,8 @@ export default function ChanceGame({
             <SendTodaysGame
               message={shareMessage([], 0, url)}
               shareUrl={url}
-              shareText="Think you can beat Pure Luck today?"
+              dayPossessive={dayPossessive}
+              shareText={isToday ? "Think you can beat Pure Luck today?" : `Think you can beat Pure Luck on ${dayPossessive} game?`}
               canShare={canShare}
               testId="reveal-send-game"
               onShared={(method) => {
@@ -4101,7 +4141,7 @@ export default function ChanceGame({
       ? `I scored ${challengeScore} on Oddly Fun. Can you beat me?`
       : winners.length === 1
         ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
-        : "Play today's Oddly Fun.";
+        : `Play ${dayPossessive} Oddly Fun.`;
 
   const together = report.together;
   const togetherLine =
@@ -4485,6 +4525,7 @@ export default function ChanceGame({
           <>
             <ScoreCurveCard
               scoreCurve={publicBoard?.score_curve}
+              dayPossessive={dayPossessive}
               playerScore={challengeScore}
               excludedOwnScore={publicBoard?.me?.points ?? null}
             />

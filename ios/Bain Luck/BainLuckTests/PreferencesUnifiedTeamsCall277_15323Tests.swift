@@ -215,21 +215,26 @@ final class PreferencesUnifiedTeamsCall277_15323Tests: XCTestCase {
 
         // Duplicate local/follow team renders once
         XCTAssertEqual(strings.filter { $0 == "Harbor City Comets" }.count, 1, "Duplicate row rendered in AX strings: \(strings)")
-        // Separate Following / Local / Alma Maters headers are gone; unified Teams + Rivals exist
+        // Top heart badge counts Teams only (3); "Your Teams" header keeps Teams + Rivals (4)
+        XCTAssertTrue(strings.contains("3 Teams"), "Expected heart badge to count Teams only (3): \(strings)")
+        XCTAssertFalse(strings.contains("4 Teams"), "Heart badge must exclude rivals: \(strings)")
+        let yourTeamsIdx = try XCTUnwrap(strings.firstIndex { $0.contains("Your Teams") })
+        XCTAssertEqual(Array(strings.dropFirst(yourTeamsIdx).prefix(3)), ["🏆 Your Teams", "4", "items"])
+        // Doubled "TEAMS" sub-heading and old group headers are gone; only Rivals keeps a group header
         XCTAssertFalse(strings.contains("Following"), "Old Following header still rendered: \(strings)")
         XCTAssertFalse(strings.contains("Local"), "Old Local header still rendered: \(strings)")
         XCTAssertFalse(strings.contains("Alma Maters"), "Old Alma Maters header still rendered: \(strings)")
         XCTAssertFalse(ocr.localizedCaseInsensitiveContains("Alma Maters"), "Old Alma Maters text rendered in OCR: \(ocr)")
-        XCTAssertTrue(strings.contains("Teams"), "Missing unified Teams group header: \(strings)")
+        XCTAssertFalse(strings.contains("Teams"), "Doubled 'Teams' sub-heading must not render under 'Your Teams': \(strings)")
+        XCTAssertFalse(strings.contains("❤️"), "Doubled heart sub-heading must not render under 'Your Teams': \(strings)")
         XCTAssertTrue(strings.contains("Rivals"), "Missing Rivals group header when rival present: \(strings)")
-        XCTAssertTrue(ocr.localizedCaseInsensitiveContains("TEAMS"), "Missing TEAMS in OCR: \(ocr)")
         XCTAssertTrue(ocr.localizedCaseInsensitiveContains("RIVALS"), "Missing RIVALS in OCR: \(ocr)")
 
-        let teamsIdx = try XCTUnwrap(strings.firstIndex(of: "Teams"))
+        let cometsIdx = try XCTUnwrap(strings.firstIndex(of: "Harbor City Comets"))
         let rivalsIdx = try XCTUnwrap(strings.firstIndex(of: "Rivals"))
         let owlsIdx = try XCTUnwrap(strings.firstIndex(of: "Northbrook Owls"))
         let bearsIdx = try XCTUnwrap(strings.firstIndex(of: "Redwood Bears"))
-        XCTAssertLessThan(teamsIdx, owlsIdx)
+        XCTAssertLessThan(yourTeamsIdx, cometsIdx)
         XCTAssertLessThan(owlsIdx, rivalsIdx, "Unified Teams must end before Rivals")
         XCTAssertLessThan(rivalsIdx, bearsIdx, "Rival-only team belongs under Rivals, not Teams")
 
@@ -246,7 +251,7 @@ final class PreferencesUnifiedTeamsCall277_15323Tests: XCTestCase {
         }
         """)
         let (noRivalStrings, _) = try renderPreferences(prefs: withoutRival, height: 950)
-        XCTAssertTrue(noRivalStrings.contains("Teams"))
+        XCTAssertFalse(noRivalStrings.contains("Teams"))
         XCTAssertFalse(noRivalStrings.contains("Rivals"), "Rivals header must hide when empty: \(noRivalStrings)")
     }
     #endif

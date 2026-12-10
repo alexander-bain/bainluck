@@ -5,11 +5,21 @@
 // Every read and write is guarded. A private window, a blocked store or a full
 // one must leave the game playable with nothing remembered.
 
-import { RODEO_KEPT_PLAYS, RODEO_TOPICS, type RodeoPlay } from "./rodeo";
+import { RODEO_KEPT_PLAYS, RODEO_TOPICS, type RodeoCard, type RodeoPlay } from "./rodeo";
 
 const RODEO_SLOT = "bainluck:guess:rodeo:v1";
 
+export interface RodeoCardInProgress {
+  card: RodeoCard;
+  phase: "guess" | "reveal";
+  guess: number;
+  run: number;
+  readLabel: string;
+  served: boolean;
+}
+
 export interface RodeoSaved {
+  current?: RodeoCardInProgress;
   plays: RodeoPlay[];
   best: number;
 }
@@ -28,15 +38,40 @@ function isPlay(value: unknown): value is RodeoPlay {
   );
 }
 
+function isCurrent(value: unknown): value is RodeoCardInProgress {
+  if (!value || typeof value !== "object") return false;
+  const frame = value as Partial<RodeoCardInProgress>;
+  const c = frame.card;
+  return Boolean(
+    c &&
+      typeof c.id === "string" &&
+      typeof c.prompt === "string" &&
+      typeof c.sub === "string" &&
+      RODEO_TOPICS.includes(c.topic) &&
+      Number.isInteger(c.answer) &&
+      c.answer >= 1 &&
+      c.answer <= 99 &&
+      (frame.phase === "guess" || frame.phase === "reveal") &&
+      Number.isInteger(frame.guess) &&
+      frame.guess! >= 1 &&
+      frame.guess! <= 99 &&
+      Number.isSafeInteger(frame.run) &&
+      frame.run! >= 0 &&
+      typeof frame.readLabel === "string" &&
+      typeof frame.served === "boolean",
+  );
+}
+
 export function loadRodeo(): RodeoSaved {
   if (typeof window === "undefined") return EMPTY;
   try {
     const raw = window.localStorage.getItem(RODEO_SLOT);
     if (!raw) return EMPTY;
-    const parsed = JSON.parse(raw) as { plays?: unknown; best?: unknown };
+    const parsed = JSON.parse(raw) as { plays?: unknown; best?: unknown; current?: unknown };
     const plays = Array.isArray(parsed.plays) ? parsed.plays.filter(isPlay) : [];
     const best = typeof parsed.best === "number" && parsed.best >= 0 ? Math.floor(parsed.best) : 0;
-    return { plays: plays.slice(-RODEO_KEPT_PLAYS), best };
+    const current = isCurrent(parsed.current) ? parsed.current : undefined;
+    return { plays: plays.slice(-RODEO_KEPT_PLAYS), best, ...(current ? { current } : {}) };
   } catch {
     return EMPTY;
   }
@@ -47,7 +82,7 @@ export function saveRodeo(saved: RodeoSaved): void {
   try {
     window.localStorage.setItem(
       RODEO_SLOT,
-      JSON.stringify({ plays: saved.plays.slice(-RODEO_KEPT_PLAYS), best: saved.best }),
+      JSON.stringify({ plays: saved.plays.slice(-RODEO_KEPT_PLAYS), best: saved.best, current: saved.current }),
     );
   } catch {
     // The game goes on without it.

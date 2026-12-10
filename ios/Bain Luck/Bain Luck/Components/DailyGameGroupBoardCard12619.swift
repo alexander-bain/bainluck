@@ -163,12 +163,32 @@ struct DailyGameGroupBoardCard12619: View {
             }
 
         case .loaded(let response):
-            let rows = DailyGameGroupBoardLogic12619.annotatedRows(
+            let allRows = DailyGameGroupBoardLogic12619.annotatedRows(
                 from: response.entries,
                 currentPlayerEntryId: currentPlayerEntryId,
                 currentPlayerNickname: currentPlayerNickname,
                 senderNickname: senderNickname
             )
+            let rows = allRows.filter { row in
+                !reportController.isEntryHidden(
+                    entryId: row.ranked.entry.entryId,
+                    displayName: row.ranked.entry.nickname,
+                    day: response.day,
+                    isCurrentPlayer: row.isSelf,
+                    isHouseRow: false
+                )
+            }
+            if reportController.hasConfirmedReport(
+                board: .group,
+                groupCode: response.groupCode,
+                day: response.day
+            ) {
+                Text(DailyGameCopy12619.boardReportConfirmed)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame12619.groupBoard.reportConfirmed")
+            }
             if rows.isEmpty {
                 Text("No scores on this group board yet.")
                     .font(.subheadline)
@@ -185,7 +205,7 @@ struct DailyGameGroupBoardCard12619: View {
                         )
                     }
 
-                    if rows.count == 1 {
+                    if allRows.count == 1 {
                         if isChecklistOpen {
                             Text(DailyGameCopy12619.soloBoardWaitingLine)
                                 .font(.subheadline)
@@ -262,7 +282,8 @@ struct DailyGameGroupBoardCard12619: View {
                         day: day,
                         board: .group,
                         groupCode: groupCode,
-                        entryId: entry.entryId
+                        entryId: entry.entryId,
+                        displayName: entry.nickname
                     )
                 }
             } else {
@@ -295,7 +316,8 @@ struct DailyGameGroupBoardCard12619: View {
                             day: day,
                             board: .group,
                             groupCode: groupCode,
-                            entryId: entry.entryId
+                            entryId: entry.entryId,
+                            displayName: entry.nickname
                         )
                     }
                 }
@@ -305,7 +327,8 @@ struct DailyGameGroupBoardCard12619: View {
                         day: day,
                         board: .group,
                         groupCode: groupCode,
-                        entryId: entry.entryId
+                        entryId: entry.entryId,
+                        displayName: entry.nickname
                     )
                 }
             }

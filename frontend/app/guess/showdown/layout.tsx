@@ -2,8 +2,10 @@ import type { Metadata } from "next";
 
 import { guessShare } from "@/lib/guess/shareMeta";
 
+import { SHOWDOWN_WAY } from "../waysCopy";
+
 const TITLE = "Oddly Fun Showdown";
-const DESCRIPTION = "Ten sliders, one phone, no clock. The lowest average miss wins.";
+const DESCRIPTION = SHOWDOWN_WAY.line;
 
 export const metadata: Metadata = {
   title: TITLE,
