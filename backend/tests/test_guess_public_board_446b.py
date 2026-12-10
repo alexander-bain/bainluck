@@ -426,7 +426,12 @@ async def test_public_board_paging_order_privacy_cache_and_admin_hide(public_boa
     b2 = p2.json()
     assert len(b2["entries"]) == 4
     assert b2["me"]["entry_id"] == created_ids["Player 13"]
-    assert b2["me"]["nickname"] == "Player 13"
+    assert b2["me"]["nickname"] != "Player 13"
+    assert any(
+        e["entry_id"] == created_ids["Player 13"] and e["nickname"] == b2["me"]["nickname"]
+        for e in b2["entries"]
+    )
+    assert "Player 13" not in json.dumps(b2)
     assert _contains_forbidden_group_code(b2, group_codes) == []
 
     # Admin hide requires header bearer auth (not missing, not ?secret=)
@@ -592,7 +597,10 @@ async def test_public_board_before_playing_has_no_entry_id_cards_or_answers_467a
     payload = res.json()
     assert payload["me"] is None
     assert payload["total_count"] == 2
-    assert [e["nickname"] for e in payload["entries"]] == ["Daphné", "Alex B."]
+    assert len(payload["entries"]) == 2
+    assert [e["nickname"] for e in payload["entries"]] != ["Daphné", "Alex B."]
+    assert "Daphné" not in json.dumps(payload)
+    assert "Alex B." not in json.dumps(payload)
 
     expected_entry_keys = {
         "rank",
@@ -661,8 +669,14 @@ async def test_public_board_dedups_same_name_and_answers_while_preserving_distin
     assert board_res.status_code == 200
     board = board_res.json()
     assert board["total_count"] == 3
-    assert len(board["entries"]) == 3
-    assert [e["nickname"] for e in board["entries"]] == ["Alex", "Sam", "Alex"]
+    assert [e["entry_id"] for e in board["entries"]] == [
+        id1,
+        res3.json()["entry_id"],
+        res4.json()["entry_id"],
+    ]
+    assert len({e["nickname"] for e in board["entries"]}) == 3
+    assert "Alex" not in json.dumps(board)
+    assert "Sam" not in json.dumps(board)
     assert board["me"]["entry_id"] == id1
 
 
@@ -703,7 +717,12 @@ async def test_public_board_carries_pure_luck_row_with_slider_and_legacy_50_fall
     assert pl["is_pure_luck"] is True
     assert pl["points"] == sum(pl["step_points"])
     assert pl["rank"] == 2  # Behind Topper (rank 1), ahead of Trailing
-    assert [e["nickname"] for e in board["entries"]] == ["Topper", "Trailing"]
+    assert [e["entry_id"] for e in board["entries"]] == [
+        r_top.json()["entry_id"],
+        r_trail.json()["entry_id"],
+    ]
+    assert "Topper" not in json.dumps(board)
+    assert "Trailing" not in json.dumps(board)
 
     # Expected Pure Luck score matches pack coinTaps + coinSliders exactly.
     expected_answers = [
