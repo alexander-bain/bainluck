@@ -267,7 +267,7 @@ struct DailyGameView12619: View {
                         }
                         await publicBoardVM.load(
                             day: currentBoardDayPT,
-                            page: publicBoardVM.currentPage,
+                            page: currentPublicBoardPage,
                             entryId: currentPlayerPublicBoardEntryId
                         )
                     }
@@ -1831,7 +1831,7 @@ struct DailyGameView12619: View {
                     Task {
                         await publicBoardVM.load(
                             day: currentBoardDayPT,
-                            page: publicBoardVM.currentPage,
+                            page: currentPublicBoardPage,
                             entryId: currentPlayerPublicBoardEntryId
                         )
                     }
@@ -1841,7 +1841,7 @@ struct DailyGameView12619: View {
             .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)") {
                 await publicBoardVM.loadIfNeeded(
                     day: currentBoardDayPT,
-                    page: publicBoardVM.currentPage,
+                    page: currentPublicBoardPage,
                     entryId: currentPlayerPublicBoardEntryId
                 )
             }
@@ -2081,6 +2081,11 @@ struct DailyGameView12619: View {
             ?? groupStore.boardName
     }
 
+    private var currentPublicBoardPage: Int {
+        guard case .loaded(let board) = publicBoardVM.state, board.day == currentBoardDayPT else { return 1 }
+        return publicBoardVM.currentPage
+    }
+
     private func currentPlayerGroupEntryId(for groupCode: String? = nil, dayPT: String? = nil) -> Int? {
         let code = groupCode ?? activeGroupBoardCode
         let targetDay = dayPT ?? currentBoardDayPT ?? effectiveGroupDay
@@ -2149,7 +2154,7 @@ struct DailyGameView12619: View {
                         Task {
                             await publicBoardVM.load(
                                 day: currentBoardDayPT,
-                                page: publicBoardVM.currentPage,
+                                page: currentPublicBoardPage,
                                 entryId: nil
                             )
                         }
@@ -2198,7 +2203,7 @@ struct DailyGameView12619: View {
                         Task {
                             await publicBoardVM.load(
                                 day: currentBoardDayPT,
-                                page: publicBoardVM.currentPage,
+                                page: currentPublicBoardPage,
                                 entryId: nil
                             )
                         }
@@ -2995,7 +3000,7 @@ struct DailyGameView12619: View {
         if wasAlreadySent {
             await publicBoardVM.loadIfNeeded(
                 day: dayPT,
-                page: publicBoardVM.currentPage,
+                page: currentPublicBoardPage,
                 entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
             )
         } else {

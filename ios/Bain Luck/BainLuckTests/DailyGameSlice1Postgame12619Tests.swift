@@ -399,6 +399,28 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
         return Slice1Harness(host: host, window: window, bounds: bounds)
     }
 
+    func testNewResultBoardOpensAtTodaysLeadersAfterPagingYesterday() async throws {
+        let edition = try decodeEdition()
+        let today = try XCTUnwrap(edition.day)
+        let todaysPage = expectation(description: "Fetched the new result board")
+        todaysPage.assertForOverFulfill = false
+        let board = DailyGamePublicBoardViewModel12619 { day, page, _, _ in
+            if day == today {
+                XCTAssertEqual(page, 1, "A new day starts at the leaders")
+                todaysPage.fulfill()
+            }
+            return .init(day: day ?? "", editionCode: "fixture", totalCount: 40,
+                         page: page, pageSize: 20, totalPages: 2, entries: [])
+        }
+        await board.load(day: "2026-12-02", page: 2)
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: completeAnswers, phase: .finished,
+                          isPracticeReplay: true)
+        let h = mountHarness(DailyGameView12619(vm: vm, publicBoardVM: board))
+        defer { h.tearDown() }
+        await fulfillment(of: [todaysPage], timeout: 8)
+    }
+
     private func renderOutDir() -> URL? {
         guard let dir = ProcessInfo.processInfo.environment["BL_12619_SLICE1_RENDER_DIR"]
             ?? ProcessInfo.processInfo.environment["TEST_RUNNER_BL_12619_SLICE1_RENDER_DIR"]
