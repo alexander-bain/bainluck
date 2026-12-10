@@ -164,6 +164,40 @@ final class DailyGameRevealCall249Tests: XCTestCase {
         XCTAssertTrue(labels.joined(separator: " ").contains("Pure Luck picked: 40%"), "\(labels)")
     }
 
+    func testDraftD3ShowsMissBesidePointsOnNumericNonExactRevealsOnly() throws {
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 16, miss: 4, isTap: false, isExact: false),
+            "4 points away. +16 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 19, miss: 1, isTap: false, isExact: false),
+            "1 point away. +19 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 20, miss: 0, isTap: false, isExact: true),
+            "+20 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 10, miss: 0, isTap: true, isExact: true),
+            "+10 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 0, miss: 1, isTap: true, isExact: false),
+            "+0 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 0, miss: nil, isTap: false, isExact: false),
+            "+0 pts"
+        )
+
+        let edition = makeEdition()
+        // Card 4 (.chance, answer 64) with guess 58 => 6 points away, +14 pts.
+        let awayView = makeRevealView(edition: edition, cardIndex: 4, guess: 58, points: 14)
+        let (awayImg, awayLabels, _) = Self.renderReveal(awayView, dynamicType: .large, uiSize: .large)
+        XCTAssertTrue(awayLabels.contains("6 points away. +14 pts"), "Missing '6 points away. +14 pts' in \(awayLabels)")
+        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: awayImg).isEmpty)
+    }
+
     func testEveryCardKindDrawsVerdictMarkAndRowCardsShowChipsWithoutSentencesAndWholeAX5() throws {
         let beforeOutDir = ProcessInfo.processInfo.environment["EXPORT_15232_BEFORE_DIR"]
             ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15232_BEFORE_DIR"]
