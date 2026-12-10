@@ -254,6 +254,24 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
 
     #if os(iOS)
     @MainActor
+    func testReminderTapBeforeNavigationMountsOpensPlayOnce() throws {
+        let queue = IntentRouteHandoff10873()
+        NotificationManager.routeDestinationOnIOS(
+            .dailyGame,
+            navCoordinator: nil,
+            closePresentations: { $0() },
+            handoff: { queue.post($0) }
+        )
+
+        let link = try XCTUnwrap(queue.consume())
+        let navigation = NavigationCoordinator()
+        navigation.dailyGameEnabledForTabRouting = true
+        XCTAssertTrue(navigation.handleURL(link))
+        XCTAssertEqual(navigation.selectedTab, .play)
+        XCTAssertNil(queue.consume())
+    }
+
+    @MainActor
     func testNotificationTapSelectsPlayTabWhenSwitchOnAndDiscoverFallbackWhenOff() async throws {
         let onCoord = NavigationCoordinator()
         onCoord.usesSidebarQuickLinks = false
