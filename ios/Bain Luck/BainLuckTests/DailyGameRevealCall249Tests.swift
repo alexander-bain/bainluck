@@ -261,6 +261,14 @@ final class DailyGameRevealCall249Tests: XCTestCase {
                     } else {
                         XCTAssertFalse(flat.contains(DailyGameCopy12619.correctHeading), "\(card.kind) non-exact answer must not show Right on heading: \(flat)")
                     }
+                    let miss = DailyGameScoring12619.missFor(card, guess: guess)
+                    let expectedScoreLine = DailyGameCopy12619.revealScoreLine(
+                        points: points,
+                        miss: miss,
+                        isTap: DailyGameScoring12619.isTap(card),
+                        isExact: isExact
+                    )
+                    XCTAssertTrue(labels.contains(expectedScoreLine), "\(card.kind) right=\(isRightCase) missing '\(expectedScoreLine)' in \(labels)")
 
                     if !card.tapOptions.isEmpty {
                         XCTAssertFalse(flat.contains("Your pick:"), "\(card.kind) row card must not draw 'Your pick:' sentence: \(flat)")
