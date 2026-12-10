@@ -81,9 +81,17 @@ _PREDICTION_MARKET_SOURCES = frozenset({"kalshi", "polymarket"})
 _GENERIC_OUTCOME_NAMES = frozenset({"yes", "no", "over", "under", ""})
 
 _FORBIDDEN_READER_COPY_RE = re.compile(
-    r"\b(container|containers|machinery|page|pages|question|questions)\b|\u2014|\u2013",
+    r"\b(?:"
+    r"container|containers|machinery|page|pages|question|questions"
+    r"|kalshi|polymarket|predictit|manifold|draftkings|fanduel"
+    r"|betmgm|caesars|betrivers|espnbet|pointsbet|betfair"
+    r"|bookmaker|bookmakers|sportsbook|sportsbooks"
+    r")\b|\u2014|\u2013",
     re.IGNORECASE,
 )
+
+_MARKET_SHORTLIST_LIMIT = 120
+_PER_OUTCOME_ENDPOINT_SNAPSHOT_LIMIT = 80
 
 # Deadline phrasing stripped when collapsing multi-deadline families of one thing.
 _DEADLINE_CLAUSES_RE = re.compile(
@@ -204,6 +212,17 @@ def _normalize_basis(raw: Any) -> Optional[str]:
     return cleaned or None
 
 
+def _safe_int(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _valid_probability(value: Any) -> Optional[float]:
     if value is None or isinstance(value, bool):
         return None
@@ -310,33 +329,33 @@ def _strip_transient_spikes(
                 spike_indices.add(0)
                 saw_transient = True
 
-    i = 1
+    i = 0
     while i < n:
         if i in spike_indices:
             i += 1
             continue
-        prev = ordered[i - 1]
-        cur = ordered[i]
-        jump = cur.probability - prev.probability
-        if abs(jump) < min_move_prob:
-            i += 1
-            continue
-        # Look forward up to 1 hour for a correction back toward prev.
+        base = ordered[i]
+        # Look forward for any excursion >= min_move_prob that reverts back toward base within 1h.
+        # Handles both single-step jumps and multi-step ramps (e.g., 40 -> 44 -> 48 -> 44 -> 40 at 15m steps).
         reverted_at: Optional[int] = None
+        max_dev = 0.0
         for j in range(i + 1, n):
-            dt = (ordered[j].observed_at - cur.observed_at).total_seconds()
-            if dt > TRANSIENT_REVERSION_WINDOW_SECONDS:
+            if j in spike_indices:
+                continue
+            dt_from_start = (ordered[j].observed_at - ordered[i + 1].observed_at).total_seconds()
+            if dt_from_start > TRANSIENT_REVERSION_WINDOW_SECONDS:
                 break
-            back_to_prev = abs(ordered[j].probability - prev.probability)
-            # Reverted if it moves >= 60% of the way back to baseline OR within 2pp.
-            if back_to_prev <= max(0.02, abs(jump) * 0.40):
+            dev = abs(ordered[j].probability - base.probability)
+            if max_dev >= min_move_prob and dev <= max(0.02, max_dev * 0.40):
                 reverted_at = j
                 break
+            if dev > max_dev:
+                max_dev = dev
         if reverted_at is not None:
-            for k in range(i, reverted_at):
+            for k in range(i + 1, reverted_at):
                 spike_indices.add(k)
             saw_transient = True
-            i = reverted_at + 1
+            i = reverted_at
             continue
         i += 1
 
@@ -413,18 +432,22 @@ def _same_basis_and_sources(
     now_obs: _ParsedObservation,
     market: Mapping[str, Any],
 ) -> bool:
-    """Trap 1 check: neither end vigged, both share identical basis & source set."""
+    """Trap 1 check: neither end vigged, both carry identical explicit basis & sources."""
     if start_obs.is_vigged or now_obs.is_vigged:
+        return False
+    if not start_obs.basis or not now_obs.basis:
         return False
     if start_obs.basis != now_obs.basis:
         return False
     if start_obs.basis in _VIGGED_BASES:
         return False
 
-    # Require matching source sets whenever sources are supplied on either end.
+    # Require explicit non-empty identical source sets on both ends.
     start_src = start_obs.sources
     now_src = now_obs.sources
-    if (start_src or now_src) and start_src != now_src:
+    if not start_src or not now_src:
+        return False
+    if start_src != now_src:
         return False
 
     # Check market-level source mismatch override if supplied.
@@ -657,13 +680,15 @@ def derive_mover_reason(
     """
     # 1. Explicit linked game finished inside window.
     candidate_event_ids: list[int] = []
-    if candidate.get("event_id") is not None:
-        candidate_event_ids.append(int(candidate["event_id"]))
+    parsed_cand_event = _safe_int(candidate.get("event_id"))
+    if parsed_cand_event is not None:
+        candidate_event_ids.append(parsed_cand_event)
     for eid in candidate.get("related_event_ids") or ():
-        if eid is not None:
-            candidate_event_ids.append(int(eid))
+        parsed_eid = _safe_int(eid)
+        if parsed_eid is not None:
+            candidate_event_ids.append(parsed_eid)
 
-    cand_team_id = candidate.get("team_id")
+    cand_team_id = _safe_int(candidate.get("team_id"))
     matching_events: list[Mapping[str, Any]] = []
     for eid in candidate_event_ids:
         ev = linked_events_by_id.get(eid)
@@ -671,68 +696,85 @@ def derive_mover_reason(
             matching_events.append(ev)
     if cand_team_id is not None:
         for ev in linked_events_list:
-            if ev.get("home_team_id") == cand_team_id or ev.get("away_team_id") == cand_team_id:
+            if not isinstance(ev, Mapping):
+                continue
+            if (
+                _safe_int(ev.get("home_team_id")) == cand_team_id
+                or _safe_int(ev.get("away_team_id")) == cand_team_id
+            ):
                 matching_events.append(ev)
 
     for ev in matching_events:
-        ev_status = str(ev.get("status") or "").strip().lower()
-        if ev_status not in _FINISHED_EVENT_STATUSES:
+        try:
+            ev_status = str(ev.get("status") or "").strip().lower()
+            if ev_status not in _FINISHED_EVENT_STATUSES:
+                continue
+            finished_at = _parse_utc(
+                ev.get("completed_at") or ev.get("finished_at") or ev.get("commence_time") or ev.get("updated_at")
+            )
+            if finished_at is None or not (window_start <= finished_at <= now):
+                continue
+            clause = _format_score_clause(ev)
+            if clause:
+                sentence = _clean_short_sentence(f"{clause}.")
+                if sentence:
+                    return sentence
+        except (TypeError, ValueError, KeyError, AttributeError):
             continue
-        finished_at = _parse_utc(
-            ev.get("completed_at") or ev.get("finished_at") or ev.get("commence_time") or ev.get("updated_at")
-        )
-        if finished_at is None or not (window_start <= finished_at <= now):
-            continue
-        clause = _format_score_clause(ev)
-        if clause:
-            sentence = _clean_short_sentence(f"{clause}.")
-            if sentence:
-                return sentence
 
     # 2. Related market settled inside window.
-    cand_id = int(candidate["market_id"])
+    cand_id = _safe_int(candidate.get("market_id"))
     cand_group = candidate.get("group_id")
     cand_canon = candidate.get("canonical_market_key")
-    cand_event = candidate.get("event_id")
+    cand_event = parsed_cand_event
     explicit_rel_ids = {
-        int(x) for x in (candidate.get("related_market_ids") or ()) if x is not None
+        parsed_rel
+        for x in (candidate.get("related_market_ids") or ())
+        if (parsed_rel := _safe_int(x)) is not None
     }
 
     for rel in related_markets_list:
-        rel_id = rel.get("market_id") if rel.get("market_id") is not None else rel.get("id")
-        if rel_id is not None and int(rel_id) == cand_id:
+        if not isinstance(rel, Mapping):
             continue
-        rel_status = str(rel.get("status") or "").strip().lower()
-        if rel_status not in {"resolved", "settled"}:
-            continue
-        settled_at = _parse_utc(rel.get("settled_at"))
-        if settled_at is None or not (window_start <= settled_at <= now):
-            continue
+        try:
+            rel_id_raw = rel.get("market_id") if rel.get("market_id") is not None else rel.get("id")
+            rel_id = _safe_int(rel_id_raw)
+            if rel_id is not None and cand_id is not None and rel_id == cand_id:
+                continue
+            rel_status = str(rel.get("status") or "").strip().lower()
+            if rel_status not in {"resolved", "settled"}:
+                continue
+            settled_at = _parse_utc(rel.get("settled_at"))
+            if settled_at is None or not (window_start <= settled_at <= now):
+                continue
 
-        matches_relation = (
-            (rel_id is not None and int(rel_id) in explicit_rel_ids)
-            or (cand_group and rel.get("group_id") == cand_group)
-            or (cand_canon and rel.get("canonical_market_key") == cand_canon)
-            or (cand_event is not None and rel.get("event_id") == cand_event)
-        )
-        if not matches_relation:
-            continue
+            rel_event = _safe_int(rel.get("event_id"))
+            matches_relation = (
+                (rel_id is not None and rel_id in explicit_rel_ids)
+                or (cand_group and rel.get("group_id") == cand_group)
+                or (cand_canon and rel.get("canonical_market_key") == cand_canon)
+                or (cand_event is not None and rel_event == cand_event)
+            )
+            if not matches_relation:
+                continue
 
-        rel_name = str(rel.get("name") or rel.get("title") or "").strip()
-        winner = str(rel.get("winning_outcome") or rel.get("winner_name") or "").strip()
-        if not winner:
-            for out in _iter_outcome_dicts(rel):
-                if out.get("is_winner") is True and out.get("name"):
-                    winner = str(out["name"]).strip()
-                    break
-        if rel_name and winner:
-            sentence = _clean_short_sentence(f"Related market {rel_name} settled {winner}.")
-            if sentence:
-                return sentence
-        elif rel_name:
-            sentence = _clean_short_sentence(f"Related market {rel_name} settled.")
-            if sentence:
-                return sentence
+            rel_name = str(rel.get("name") or rel.get("title") or "").strip()
+            winner = str(rel.get("winning_outcome") or rel.get("winner_name") or "").strip()
+            if not winner:
+                for out in _iter_outcome_dicts(rel):
+                    if out.get("is_winner") is True and out.get("name"):
+                        winner = str(out["name"]).strip()
+                        break
+            if rel_name and winner:
+                sentence = _clean_short_sentence(f"Related market {rel_name} settled {winner}.")
+                if sentence:
+                    return sentence
+            elif rel_name:
+                sentence = _clean_short_sentence(f"Related market {rel_name} settled.")
+                if sentence:
+                    return sentence
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
 
     return None
 
@@ -755,14 +797,14 @@ def _select_diverse_rows(
     league_counts: Counter[str] = Counter()
 
     for cand in ranked_candidates:
-        eid = cand.get("event_id")
+        eid = _safe_int(cand.get("event_id"))
         league = str(cand.get("league") or "").strip().lower()
-        event_blocked = eid is not None and int(eid) in seen_event_ids
+        event_blocked = eid is not None and eid in seen_event_ids
         league_blocked = bool(league) and league_counts[league] >= league_cap
         if len(selected) < max_rows and not event_blocked and not league_blocked:
             selected.append(cand)
             if eid is not None:
-                seen_event_ids.add(int(eid))
+                seen_event_ids.add(eid)
             if league:
                 league_counts[league] += 1
         else:
@@ -815,11 +857,11 @@ def _select_diverse_rows(
     ev_seen: set[int] = set()
     final_leagues: Counter[str] = Counter()
     for row in final_rows:
-        eid = row.get("event_id")
+        eid = _safe_int(row.get("event_id"))
         if eid is not None:
-            if int(eid) in ev_seen:
+            if eid in ev_seen:
                 return None, "lopsided_biggest_movers:event"
-            ev_seen.add(int(eid))
+            ev_seen.add(eid)
         lg = str(row.get("league") or "").strip().lower()
         if lg:
             final_leagues[lg] += 1
@@ -863,67 +905,90 @@ def select_biggest_movers(
     for raw_market in markets:
         if not isinstance(raw_market, Mapping):
             continue
-        market_id_raw = raw_market.get("market_id") if raw_market.get("market_id") is not None else raw_market.get("id")
-        if market_id_raw is None:
-            continue
-        market_id = int(market_id_raw)
-
-        resolved, reject_reason = _resolve_candidate_pair(
-            raw_market, defn, now_utc, MIN_MOVE_POINTS
-        )
-        if resolved is None:
-            trap_counts[reject_reason or "missing_window_start_observation"] = (
-                trap_counts.get(reject_reason or "missing_window_start_observation", 0) + 1
+        try:
+            market_id_raw = (
+                raw_market.get("market_id")
+                if raw_market.get("market_id") is not None
+                else raw_market.get("id")
             )
-            continue
+            market_id = _safe_int(market_id_raw)
+            if market_id is None:
+                logger.warning("Skipping biggest_movers market with nonnumeric id: %r", market_id_raw)
+                continue
 
-        start_obs, now_obs = resolved
-        start_pct = rendered_percent(start_obs.probability)
-        now_pct = rendered_percent(now_obs.probability)
-        if start_pct is None or now_pct is None:
-            trap_counts["missing_window_start_observation"] += 1
-            continue
-        if now_pct <= 0 or now_pct >= 100:
-            trap_counts["settled_or_closed"] += 1
-            continue
+            resolved, reject_reason = _resolve_candidate_pair(
+                raw_market, defn, now_utc, MIN_MOVE_POINTS
+            )
+            if resolved is None:
+                trap_counts[reject_reason or "missing_window_start_observation"] = (
+                    trap_counts.get(reject_reason or "missing_window_start_observation", 0) + 1
+                )
+                continue
 
-        raw_pp = round((now_obs.probability - start_obs.probability) * 100.0, 6)
-        pct_delta = int(now_pct - start_pct)
-        if abs(raw_pp) < MIN_MOVE_POINTS or abs(pct_delta) < MIN_MOVE_POINTS:
-            trap_counts["below_min_move"] += 1
+            start_obs, now_obs = resolved
+            start_pct = rendered_percent(start_obs.probability)
+            now_pct = rendered_percent(now_obs.probability)
+            if start_pct is None or now_pct is None:
+                trap_counts["missing_window_start_observation"] += 1
+                continue
+            if now_pct <= 0 or now_pct >= 100:
+                trap_counts["settled_or_closed"] += 1
+                continue
+
+            raw_pp = round((now_obs.probability - start_obs.probability) * 100.0, 6)
+            pct_delta = int(now_pct - start_pct)
+            if abs(raw_pp) < MIN_MOVE_POINTS or abs(pct_delta) < MIN_MOVE_POINTS:
+                trap_counts["below_min_move"] += 1
+                continue
+
+            raw_name = str(raw_market.get("name") or raw_market.get("title") or "").strip()
+            raw_label = _row_display_label(raw_market)
+            clean_label = _clean_short_sentence(raw_label)
+            clean_name = _clean_short_sentence(raw_name)
+            if clean_label is None or clean_name is None:
+                continue
+
+            league_val = str(
+                raw_market.get("league")
+                or raw_market.get("llm_league")
+                or raw_market.get("sport_key")
+                or ""
+            ).strip()
+            raw_event_id = raw_market.get("event_id")
+            event_id_val = _safe_int(raw_event_id)
+            liquidity_val = float(
+                raw_market.get("liquidity")
+                or raw_market.get("volume_24h")
+                or raw_market.get("volume")
+                or 0.0
+            )
+
+            enriched = dict(raw_market)
+            enriched.update(
+                {
+                    "id": market_id,
+                    "market_id": market_id,
+                    "name": clean_name,
+                    "title": clean_label,
+                    "clean_label": clean_label,
+                    "league": league_val,
+                    "event_id": event_id_val,
+                    "liquidity_score": liquidity_val,
+                    "start_probability": round(start_obs.probability, 6),
+                    "now_probability": round(now_obs.probability, 6),
+                    "start_percent": int(start_pct),
+                    "now_percent": int(now_pct),
+                    "delta_points": pct_delta,
+                    "raw_delta_pp": raw_pp,
+                    "basis": str(now_obs.basis),
+                    "sources": list(now_obs.sources),
+                    "family_key": deadline_family_key(raw_market),
+                }
+            )
+            qualified_raw.append(enriched)
+        except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError):
+            logger.warning("Skipping malformed biggest_movers candidate row", exc_info=True)
             continue
-
-        league_val = str(
-            raw_market.get("league")
-            or raw_market.get("llm_league")
-            or raw_market.get("sport_key")
-            or ""
-        ).strip()
-        event_id_val = int(raw_market["event_id"]) if raw_market.get("event_id") is not None else None
-        liquidity_val = float(raw_market.get("liquidity") or raw_market.get("volume_24h") or raw_market.get("volume") or 0.0)
-
-        enriched = dict(raw_market)
-        enriched.update(
-            {
-                "id": market_id,
-                "market_id": market_id,
-                "name": str(raw_market.get("name") or raw_market.get("title") or "").strip(),
-                "title": str(raw_market.get("title") or raw_market.get("name") or "").strip(),
-                "league": league_val,
-                "event_id": event_id_val,
-                "liquidity_score": liquidity_val,
-                "start_probability": round(start_obs.probability, 6),
-                "now_probability": round(now_obs.probability, 6),
-                "start_percent": int(start_pct),
-                "now_percent": int(now_pct),
-                "delta_points": pct_delta,
-                "raw_delta_pp": raw_pp,
-                "basis": now_obs.basis or start_obs.basis or "blend",
-                "sources": list(now_obs.sources or start_obs.sources),
-                "family_key": deadline_family_key(raw_market),
-            }
-        )
-        qualified_raw.append(enriched)
 
     # Collapse multi-deadline families & duplicate markets: keep largest supported dated move.
     by_family: dict[str, dict[str, Any]] = {}
@@ -978,12 +1043,23 @@ def select_biggest_movers(
     selected, select_status = _select_diverse_rows(ranked, min_rows=MIN_ROWS, max_rows=MAX_ROWS)
 
     if isinstance(linked_events, Mapping):
-        events_by_id = {int(k): v for k, v in linked_events.items()}
-        events_list = list(linked_events.values())
+        events_by_id = {}
+        events_list = []
+        for k, v in linked_events.items():
+            if not isinstance(v, Mapping):
+                continue
+            eid_parsed = _safe_int(k)
+            if eid_parsed is None:
+                eid_parsed = _safe_int(v.get("id"))
+            if eid_parsed is not None:
+                events_by_id[eid_parsed] = v
+            events_list.append(v)
     else:
-        events_list = list(linked_events)
+        events_list = [ev for ev in linked_events if isinstance(ev, Mapping)]
         events_by_id = {
-            int(ev["id"]): ev for ev in events_list if isinstance(ev, Mapping) and ev.get("id") is not None
+            eid_parsed: ev
+            for ev in events_list
+            if (eid_parsed := _safe_int(ev.get("id"))) is not None
         }
 
     if diagnostics is not None:
@@ -1012,76 +1088,91 @@ def select_biggest_movers(
     rows: list[dict[str, Any]] = []
     members: list[dict[str, Any]] = []
     for item in selected:
-        mid = int(item["market_id"])
-        reason = derive_mover_reason(
-            item,
-            window_start=window_start,
-            now=now_utc,
-            linked_events_by_id=events_by_id,
-            linked_events_list=events_list,
-            related_markets_list=related_markets,
-        )
-        raw_label = _row_display_label(item)
-        label = _clean_short_sentence(raw_label) or str(item["name"])
-        delta_pts = int(item["delta_points"])
-        direction = "up" if delta_pts > 0 else "down"
-        dest = market_destination(mid)
+        try:
+            mid = _safe_int(item.get("market_id"))
+            if mid is None:
+                continue
+            reason = derive_mover_reason(
+                item,
+                window_start=window_start,
+                now=now_utc,
+                linked_events_by_id=events_by_id,
+                linked_events_list=events_list,
+                related_markets_list=related_markets,
+            )
+            raw_label = item.get("clean_label") or _row_display_label(item)
+            label = _clean_short_sentence(str(raw_label))
+            clean_name = _clean_short_sentence(str(item.get("name") or ""))
+            if label is None or clean_name is None:
+                continue
+            label = _assert_clean_reader_copy(label)
+            clean_name = _assert_clean_reader_copy(clean_name)
 
-        row_entry: dict[str, Any] = {
-            "id": mid,
-            "market_id": mid,
-            "type": "futures",
-            "label": label,
-            "name": str(item["name"]),
-            "outcome_name": str(item.get("outcome_name") or ""),
-            "probability": float(item["now_probability"]),
-            "rendered_percent": int(item["now_percent"]),
-            "start_probability": float(item["start_probability"]),
-            "start_percent": int(item["start_percent"]),
-            "delta_points": delta_pts,
-            "raw_delta_pp": round(float(item["raw_delta_pp"]), 2),
-            "direction": direction,
-            "window_key": defn.window_key,
-            "window_label": defn.window_label,
-            "basis": str(item["basis"]),
-            "sources": list(item["sources"]),
-            "event_id": item.get("event_id"),
-            "league": str(item.get("league") or ""),
-            "category": str(item.get("category") or "general"),
-            "destination": dest,
-        }
-        if reason is not None:
-            row_entry["reason"] = _assert_clean_reader_copy(reason)
+            delta_pts = int(item["delta_points"])
+            direction = "up" if delta_pts > 0 else "down"
+            dest = market_destination(mid)
 
-        rows.append(row_entry)
-        members.append(
-            {
+            row_entry: dict[str, Any] = {
                 "id": mid,
+                "market_id": mid,
                 "type": "futures",
-                "card": {
-                    "id": mid,
-                    "name": str(item["name"]),
-                    "title": label,
-                    "outcome_name": str(item.get("outcome_name") or ""),
-                    "status": "open",
-                    "probability": float(item["now_probability"]),
-                    "rendered_percent": int(item["now_percent"]),
-                    "start_probability": float(item["start_probability"]),
-                    "start_percent": int(item["start_percent"]),
-                    "delta_points": delta_pts,
-                    "direction": direction,
-                    "window_key": defn.window_key,
-                    "window_label": defn.window_label,
-                    "basis": str(item["basis"]),
-                    "sources": list(item["sources"]),
-                    "reason": row_entry.get("reason"),
-                    "event_id": item.get("event_id"),
-                    "league": str(item.get("league") or ""),
-                    "category": str(item.get("category") or "general"),
-                    "destination": dest,
-                },
+                "label": label,
+                "name": clean_name,
+                "outcome_name": str(item.get("outcome_name") or ""),
+                "probability": float(item["now_probability"]),
+                "rendered_percent": int(item["now_percent"]),
+                "start_probability": float(item["start_probability"]),
+                "start_percent": int(item["start_percent"]),
+                "delta_points": delta_pts,
+                "raw_delta_pp": round(float(item["raw_delta_pp"]), 2),
+                "direction": direction,
+                "window_key": defn.window_key,
+                "window_label": defn.window_label,
+                "basis": str(item["basis"]),
+                "sources": list(item["sources"]),
+                "event_id": item.get("event_id"),
+                "league": str(item.get("league") or ""),
+                "category": str(item.get("category") or "general"),
+                "destination": dest,
             }
-        )
+            if reason is not None:
+                row_entry["reason"] = _assert_clean_reader_copy(reason)
+
+            rows.append(row_entry)
+            members.append(
+                {
+                    "id": mid,
+                    "type": "futures",
+                    "card": {
+                        "id": mid,
+                        "name": clean_name,
+                        "title": label,
+                        "outcome_name": str(item.get("outcome_name") or ""),
+                        "status": "open",
+                        "probability": float(item["now_probability"]),
+                        "rendered_percent": int(item["now_percent"]),
+                        "start_probability": float(item["start_probability"]),
+                        "start_percent": int(item["start_percent"]),
+                        "delta_points": delta_pts,
+                        "direction": direction,
+                        "window_key": defn.window_key,
+                        "window_label": defn.window_label,
+                        "basis": str(item["basis"]),
+                        "sources": list(item["sources"]),
+                        "reason": row_entry.get("reason"),
+                        "event_id": item.get("event_id"),
+                        "league": str(item.get("league") or ""),
+                        "category": str(item.get("category") or "general"),
+                        "destination": dest,
+                    },
+                }
+            )
+        except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError):
+            logger.warning("Skipping malformed selected biggest_movers row", exc_info=True)
+            continue
+
+    if len(rows) < MIN_ROWS:
+        return _rc().RoundupRefusal([("insufficient_biggest_movers", len(rows), MIN_ROWS)])
 
     subtitle = _assert_clean_reader_copy(f"Open markets with the biggest blended shifts {defn.window_label}.")
     count_line = _assert_clean_reader_copy(f"{len(rows)} markets in this collection")
@@ -1162,11 +1253,11 @@ def _snapshot_series_for_market(
     if not target_snaps:
         return str(getattr(target_outcome, "name", "") or ""), []
 
-    # Bucket snapshots by 15-minute UTC intervals so multi-source polls align cleanly.
+    # Only read snapshots belonging to this market's own outcomes (never cross-market pools).
     bucketed: dict[datetime, dict[str, dict[int, float]]] = defaultdict(lambda: defaultdict(dict))
     raw_valid_until: dict[datetime, Optional[datetime]] = {}
-    for oid, oid_snaps in snapshots_by_outcome.items():
-        for snap in oid_snaps:
+    for oid in outcome_by_id:
+        for snap in snapshots_by_outcome.get(oid, ()):
             cap = _parse_utc(getattr(snap, "captured_at", None))
             prob = _valid_probability(getattr(snap, "probability", None))
             book = str(getattr(snap, "bookmaker", "") or "").strip().lower()
@@ -1204,10 +1295,14 @@ def _snapshot_series_for_market(
 
         if not eligible_books:
             if raw_vigged_only:
+                raw_prob = next(
+                    (probs[target_id] for probs in books_map.values() if target_id in probs),
+                    None,
+                )
                 observations.append(
                     {
                         "observed_at": bucket_ts,
-                        "probability": books_map[next(iter(books_map))].get(target_id),
+                        "probability": raw_prob,
                         "basis": "raw_vigged",
                         "sources": sorted(books_map.keys()),
                         "is_vigged": True,
@@ -1244,56 +1339,201 @@ async def _load_db_inputs(
     defn: BiggestMoverWindowDefinition,
     now_utc: datetime,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], list[dict[str, Any]]]:
-    from sqlalchemy import or_, select
+    from sqlalchemy import and_, case, func, or_, select, union
     from sqlalchemy.orm import selectinload
 
-    from app.models.models import Event, FuturesMarket, FuturesOddsSnapshot
+    from app.models.models import Event, FuturesMarket, FuturesOddsSnapshot, FuturesOutcome
 
     window_start = now_utc - timedelta(hours=defn.window_hours)
     earliest = window_start - timedelta(hours=defn.start_tolerance_hours)
-
-    mkt_stmt = (
-        select(FuturesMarket)
-        .options(selectinload(FuturesMarket.outcomes))
-        .where(
-            FuturesMarket.status.in_(tuple(_OPEN_MARKET_STATUSES)),
-            FuturesMarket.settled_at.is_(None),
-            FuturesMarket.created_at <= window_start,
-            or_(FuturesMarket.resolution_date.is_(None), FuturesMarket.resolution_date > now_utc),
-        )
-        .order_by(
-            FuturesMarket.max_movement_24h.desc().nullslast(),
-            FuturesMarket.volume_24h.desc().nullslast(),
-            FuturesMarket.volume.desc().nullslast(),
-        )
-        .limit(120)
+    start_band_end = window_start + timedelta(hours=defn.start_tolerance_hours)
+    recent_cutoff = now_utc - timedelta(
+        seconds=max(NOW_OBSERVATION_MAX_AGE_SECONDS, defn.start_tolerance_hours * 3600)
     )
+
+    eligible_filter = (
+        FuturesMarket.status.in_(tuple(_OPEN_MARKET_STATUSES)),
+        FuturesMarket.settled_at.is_(None),
+        FuturesMarket.created_at <= window_start,
+        or_(FuturesMarket.resolution_date.is_(None), FuturesMarket.resolution_date > now_utc),
+    )
+
+    if defn.window_hours > 24:
+        # Weekly and monthly windows shortlist by observed move across that window's own endpoints
+        # rather than 24-hour movement, so quiet-today multi-day movers stay in scope.
+        per_outcome = (
+            select(
+                FuturesOutcome.market_id.label("market_id"),
+                func.abs(
+                    func.avg(
+                        case(
+                            (
+                                FuturesOddsSnapshot.captured_at >= recent_cutoff,
+                                FuturesOddsSnapshot.probability,
+                            ),
+                            else_=None,
+                        )
+                    )
+                    - func.avg(
+                        case(
+                            (
+                                or_(
+                                    and_(
+                                        FuturesOddsSnapshot.captured_at >= earliest,
+                                        FuturesOddsSnapshot.captured_at <= start_band_end,
+                                    ),
+                                    and_(
+                                        FuturesOddsSnapshot.captured_at <= window_start,
+                                        FuturesOddsSnapshot.valid_until >= window_start,
+                                    ),
+                                ),
+                                FuturesOddsSnapshot.probability,
+                            ),
+                            else_=None,
+                        )
+                    )
+                ).label("outcome_move"),
+            )
+            .join(FuturesOddsSnapshot, FuturesOddsSnapshot.outcome_id == FuturesOutcome.id)
+            .where(
+                FuturesOddsSnapshot.captured_at <= now_utc,
+                or_(
+                    and_(
+                        FuturesOddsSnapshot.captured_at >= earliest,
+                        FuturesOddsSnapshot.captured_at <= start_band_end,
+                    ),
+                    and_(
+                        FuturesOddsSnapshot.captured_at <= window_start,
+                        FuturesOddsSnapshot.valid_until >= window_start,
+                    ),
+                    FuturesOddsSnapshot.captured_at >= recent_cutoff,
+                ),
+            )
+            .group_by(FuturesOutcome.id, FuturesOutcome.market_id)
+            .subquery()
+        )
+        window_move_sq = (
+            select(
+                per_outcome.c.market_id.label("market_id"),
+                func.max(per_outcome.c.outcome_move).label("window_move"),
+            )
+            .group_by(per_outcome.c.market_id)
+            .subquery()
+        )
+        mkt_stmt = (
+            select(FuturesMarket)
+            .outerjoin(window_move_sq, window_move_sq.c.market_id == FuturesMarket.id)
+            .options(selectinload(FuturesMarket.outcomes))
+            .where(*eligible_filter)
+            .order_by(
+                window_move_sq.c.window_move.desc().nullslast(),
+                FuturesMarket.max_movement_24h.desc().nullslast(),
+                FuturesMarket.volume_24h.desc().nullslast(),
+                FuturesMarket.volume.desc().nullslast(),
+                FuturesMarket.id.asc(),
+            )
+            .limit(_MARKET_SHORTLIST_LIMIT)
+        )
+    else:
+        mkt_stmt = (
+            select(FuturesMarket)
+            .options(selectinload(FuturesMarket.outcomes))
+            .where(*eligible_filter)
+            .order_by(
+                FuturesMarket.max_movement_24h.desc().nullslast(),
+                FuturesMarket.volume_24h.desc().nullslast(),
+                FuturesMarket.volume.desc().nullslast(),
+                FuturesMarket.id.asc(),
+            )
+            .limit(_MARKET_SHORTLIST_LIMIT)
+        )
+
     markets = list((await db.execute(mkt_stmt)).scalars().all())
     if not markets:
         return [], {}, []
 
     outcome_ids = [
-        int(out.id)
+        oid
         for mkt in markets
         for out in (getattr(mkt, "outcomes", None) or ())
+        if (oid := _safe_int(getattr(out, "id", None))) is not None
     ]
     snaps_by_outcome: dict[int, list[Any]] = defaultdict(list)
     if outcome_ids:
-        snap_stmt = (
-            select(FuturesOddsSnapshot)
+        # Bound snapshot reads per outcome at each window anchor so dense early outcomes
+        # never crowd out later markets' start or current endpoints.
+        pre_start_sub = (
+            select(
+                FuturesOddsSnapshot.id.label("id"),
+                func.row_number()
+                .over(
+                    partition_by=FuturesOddsSnapshot.outcome_id,
+                    order_by=(FuturesOddsSnapshot.captured_at.desc(), FuturesOddsSnapshot.id.desc()),
+                )
+                .label("rn"),
+            )
             .where(
                 FuturesOddsSnapshot.outcome_id.in_(outcome_ids),
-                FuturesOddsSnapshot.captured_at <= now_utc,
+                FuturesOddsSnapshot.captured_at <= window_start,
                 or_(
                     FuturesOddsSnapshot.captured_at >= earliest,
-                    FuturesOddsSnapshot.valid_until >= earliest,
+                    FuturesOddsSnapshot.valid_until >= window_start,
                 ),
             )
-            .order_by(FuturesOddsSnapshot.outcome_id, FuturesOddsSnapshot.captured_at)
-            .limit(15_000)
+            .subquery()
+        )
+        post_start_sub = (
+            select(
+                FuturesOddsSnapshot.id.label("id"),
+                func.row_number()
+                .over(
+                    partition_by=FuturesOddsSnapshot.outcome_id,
+                    order_by=(FuturesOddsSnapshot.captured_at.asc(), FuturesOddsSnapshot.id.asc()),
+                )
+                .label("rn"),
+            )
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_(outcome_ids),
+                FuturesOddsSnapshot.captured_at >= window_start,
+                FuturesOddsSnapshot.captured_at <= now_utc,
+            )
+            .subquery()
+        )
+        recent_sub = (
+            select(
+                FuturesOddsSnapshot.id.label("id"),
+                func.row_number()
+                .over(
+                    partition_by=FuturesOddsSnapshot.outcome_id,
+                    order_by=(FuturesOddsSnapshot.captured_at.desc(), FuturesOddsSnapshot.id.desc()),
+                )
+                .label("rn"),
+            )
+            .where(
+                FuturesOddsSnapshot.outcome_id.in_(outcome_ids),
+                FuturesOddsSnapshot.captured_at >= recent_cutoff,
+                FuturesOddsSnapshot.captured_at <= now_utc,
+            )
+            .subquery()
+        )
+        bounded_ids_sq = union(
+            select(pre_start_sub.c.id).where(pre_start_sub.c.rn <= _PER_OUTCOME_ENDPOINT_SNAPSHOT_LIMIT),
+            select(post_start_sub.c.id).where(post_start_sub.c.rn <= _PER_OUTCOME_ENDPOINT_SNAPSHOT_LIMIT),
+            select(recent_sub.c.id).where(recent_sub.c.rn <= _PER_OUTCOME_ENDPOINT_SNAPSHOT_LIMIT),
+        ).subquery()
+        snap_stmt = (
+            select(FuturesOddsSnapshot)
+            .join(bounded_ids_sq, FuturesOddsSnapshot.id == bounded_ids_sq.c.id)
+            .order_by(
+                FuturesOddsSnapshot.outcome_id.asc(),
+                FuturesOddsSnapshot.captured_at.asc(),
+                FuturesOddsSnapshot.id.asc(),
+            )
         )
         for snap in (await db.execute(snap_stmt)).scalars().all():
-            snaps_by_outcome[int(snap.outcome_id)].append(snap)
+            snap_oid = _safe_int(getattr(snap, "outcome_id", None))
+            if snap_oid is not None:
+                snaps_by_outcome[snap_oid].append(snap)
 
     event_ids = sorted({int(m.event_id) for m in markets if m.event_id is not None})
     team_ids = sorted(
@@ -1374,47 +1614,63 @@ async def _load_db_inputs(
 
     candidate_dicts: list[dict[str, Any]] = []
     for mkt in markets:
-        outcomes = list(getattr(mkt, "outcomes", None) or ())
-        outcome_name, obs_series = _snapshot_series_for_market(mkt, outcomes, snaps_by_outcome)
-        ev = events_by_id.get(int(mkt.event_id)) if mkt.event_id is not None else None
-        candidate_dicts.append(
-            {
-                "id": int(mkt.id),
-                "name": mkt.name,
-                "category": mkt.category,
-                "league": mkt.llm_league,
-                "group_id": mkt.group_id,
-                "group_type": mkt.group_type,
-                "market_type": mkt.market_type,
-                "canonical_market_key": mkt.canonical_market_key,
-                "event_id": mkt.event_id,
-                "event_status": ev.get("status") if ev else None,
-                "status": mkt.status,
-                "settled_at": mkt.settled_at,
-                "prices_withheld": bool(
-                    getattr(mkt, "prices_withheld", False)
-                    or (isinstance(mkt.market_metadata, Mapping) and mkt.market_metadata.get("prices_withheld"))
-                ),
-                "resolution_date": mkt.resolution_date,
-                "created_at": mkt.created_at,
-                "market_metadata": mkt.market_metadata,
-                "volume": float(mkt.volume) if mkt.volume is not None else 0.0,
-                "volume_24h": float(mkt.volume_24h) if mkt.volume_24h is not None else 0.0,
-                "outcome_name": outcome_name,
-                "outcomes": [
-                    {
-                        "id": int(o.id),
-                        "name": o.name,
-                        "is_winner": o.is_winner,
-                        "resolution_source": o.resolution_source,
-                        "team_id": o.team_id,
-                    }
-                    for o in outcomes
-                ],
-                "team_id": next((int(o.team_id) for o in outcomes if getattr(o, "team_id", None) is not None), None),
-                "observations": obs_series,
-            }
-        )
+        try:
+            mkt_id = _safe_int(getattr(mkt, "id", None))
+            if mkt_id is None:
+                continue
+            outcomes = list(getattr(mkt, "outcomes", None) or ())
+            outcome_name, obs_series = _snapshot_series_for_market(mkt, outcomes, snaps_by_outcome)
+            ev_id = _safe_int(getattr(mkt, "event_id", None))
+            ev = events_by_id.get(ev_id) if ev_id is not None else None
+            candidate_dicts.append(
+                {
+                    "id": mkt_id,
+                    "name": mkt.name,
+                    "category": mkt.category,
+                    "league": mkt.llm_league,
+                    "group_id": mkt.group_id,
+                    "group_type": mkt.group_type,
+                    "market_type": mkt.market_type,
+                    "canonical_market_key": mkt.canonical_market_key,
+                    "event_id": ev_id,
+                    "event_status": ev.get("status") if ev else None,
+                    "status": mkt.status,
+                    "settled_at": mkt.settled_at,
+                    "prices_withheld": bool(
+                        getattr(mkt, "prices_withheld", False)
+                        or (isinstance(mkt.market_metadata, Mapping) and mkt.market_metadata.get("prices_withheld"))
+                    ),
+                    "resolution_date": mkt.resolution_date,
+                    "created_at": mkt.created_at,
+                    "market_metadata": mkt.market_metadata,
+                    "volume": float(mkt.volume) if mkt.volume is not None else 0.0,
+                    "volume_24h": float(mkt.volume_24h) if mkt.volume_24h is not None else 0.0,
+                    "outcome_name": outcome_name,
+                    "outcomes": [
+                        {
+                            "id": oid,
+                            "name": o.name,
+                            "is_winner": o.is_winner,
+                            "resolution_source": o.resolution_source,
+                            "team_id": _safe_int(getattr(o, "team_id", None)),
+                        }
+                        for o in outcomes
+                        if (oid := _safe_int(getattr(o, "id", None))) is not None
+                    ],
+                    "team_id": next(
+                        (
+                            tid
+                            for o in outcomes
+                            if (tid := _safe_int(getattr(o, "team_id", None))) is not None
+                        ),
+                        None,
+                    ),
+                    "observations": obs_series,
+                }
+            )
+        except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError):
+            logger.warning("Skipping malformed FuturesMarket row in _load_db_inputs", exc_info=True)
+            continue
 
     return candidate_dicts, events_by_id, related_markets
 

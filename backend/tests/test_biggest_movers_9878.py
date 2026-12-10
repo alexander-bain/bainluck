@@ -13,12 +13,21 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session
 
+from app.models.models import Event, FuturesMarket, FuturesOddsSnapshot, FuturesOutcome, Sport, Team
+from app.services.database import Base
 from app.utils import biggest_movers as bm
 from app.utils.grouping_licence_registry import is_kind_licensed
 from app.utils.grouping_licences import detect_served_card_violation
@@ -560,3 +569,393 @@ class TestZeroLlmLicenceGateAndCleanCopy:
         assert "\u2014" not in label
         assert "\u2013" not in label
         assert not bm._FORBIDDEN_READER_COPY_RE.search(label)
+
+
+class TestCheckerRegressionGuards:
+    def test_absent_basis_and_sources_cannot_match_or_fabricate_blend(self) -> None:
+        """Checker finding 1a: missing basis and missing sources never pass Trap 1."""
+        diag: dict[str, Any] = {}
+        markets = _diverse_baseline_markets()
+        markets.extend(
+            [
+                {
+                    "id": 9101,
+                    "name": "Missing Basis and Sources Move",
+                    "category": "politics",
+                    "league": "Federal",
+                    "status": "open",
+                    "settled_at": None,
+                    "created_at": LONG_LISTED,
+                    "resolution_date": FUTURE_CLOSE,
+                    "outcome_name": "Yes",
+                    "start_observation": {"observed_at": START_24H, "probability": 0.31},
+                    "now_observation": {
+                        "observed_at": NOW - timedelta(minutes=10),
+                        "probability": 0.46,
+                    },
+                },
+                {
+                    "id": 9102,
+                    "name": "Missing Sources Only Move",
+                    "category": "tech",
+                    "league": "Cloud",
+                    "status": "open",
+                    "settled_at": None,
+                    "created_at": LONG_LISTED,
+                    "resolution_date": FUTURE_CLOSE,
+                    "outcome_name": "Yes",
+                    "start_observation": {
+                        "observed_at": START_24H,
+                        "probability": 0.31,
+                        "basis": "blend",
+                    },
+                    "now_observation": {
+                        "observed_at": NOW - timedelta(minutes=10),
+                        "probability": 0.46,
+                        "basis": "blend",
+                    },
+                },
+                {
+                    "id": 9103,
+                    "name": "Missing Basis Only Move",
+                    "category": "economics",
+                    "league": "Macro",
+                    "status": "open",
+                    "settled_at": None,
+                    "created_at": LONG_LISTED,
+                    "resolution_date": FUTURE_CLOSE,
+                    "outcome_name": "Yes",
+                    "start_observation": {
+                        "observed_at": START_24H,
+                        "probability": 0.31,
+                        "sources": ["kalshi"],
+                    },
+                    "now_observation": {
+                        "observed_at": NOW - timedelta(minutes=10),
+                        "probability": 0.46,
+                        "sources": ["kalshi"],
+                    },
+                },
+            ]
+        )
+
+        res = bm.select_biggest_movers(markets, window_key="today", now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        kept_ids = {r["market_id"] for r in res.rows}
+        assert not ({9101, 9102, 9103} & kept_ids)
+        assert diag["trap_counts"]["basis_or_source_changed"] == 3
+
+    def test_snapshot_series_devigs_strictly_within_target_markets_own_outcomes(self) -> None:
+        """Checker finding 1b: unrelated market outcomes in shared snapshot pool do not pollute de-vig."""
+        mkt_a = SimpleNamespace(id=501, mutually_exclusive=True)
+        outcomes_a = [
+            SimpleNamespace(id=5011, name="Alpha Side", current_probability=0.50),
+            SimpleNamespace(id=5012, name="Beta Side", current_probability=0.50),
+        ]
+
+        t0 = START_24H
+        t1 = NOW - timedelta(minutes=15)
+        shared_pool = {
+            5011: [
+                SimpleNamespace(captured_at=t0, probability=0.52, bookmaker="book_alpha", valid_until=None),
+                SimpleNamespace(captured_at=t1, probability=0.52, bookmaker="book_alpha", valid_until=None),
+            ],
+            5012: [
+                SimpleNamespace(captured_at=t0, probability=0.52, bookmaker="book_alpha", valid_until=None),
+                SimpleNamespace(captured_at=t1, probability=0.52, bookmaker="book_alpha", valid_until=None),
+            ],
+            # Unrelated market B outcomes from the same bookmaker with sharp asymmetric shifts
+            6011: [
+                SimpleNamespace(captured_at=t0, probability=0.95, bookmaker="book_alpha", valid_until=None),
+                SimpleNamespace(captured_at=t1, probability=0.20, bookmaker="book_alpha", valid_until=None),
+            ],
+            6012: [
+                SimpleNamespace(captured_at=t0, probability=0.10, bookmaker="book_alpha", valid_until=None),
+                SimpleNamespace(captured_at=t1, probability=0.90, bookmaker="book_alpha", valid_until=None),
+            ],
+        }
+
+        outcome_name, obs = bm._snapshot_series_for_market(mkt_a, outcomes_a, shared_pool)
+        assert outcome_name == "Alpha Side"
+        assert len(obs) == 2
+        assert obs[0]["probability"] == pytest.approx(0.50)
+        assert obs[1]["probability"] == pytest.approx(0.50)
+        assert obs[0]["is_vigged"] is False
+
+        # When mkt_a lacks its second outcome on book_alpha, unrelated outcome 6012 must NOT
+        # satisfy full-column coverage.
+        partial_pool = {k: v for k, v in shared_pool.items() if k != 5012}
+        _, obs_partial = bm._snapshot_series_for_market(mkt_a, outcomes_a, partial_pool)
+        assert len(obs_partial) == 2
+        assert all(row["is_vigged"] is True for row in obs_partial)
+
+    @pytest.mark.parametrize(
+        ("window_key", "win_start"),
+        [
+            ("today", START_24H),
+            ("this_week", START_7D),
+            ("this_month", START_30D),
+        ],
+    )
+    def test_trap_5_rejects_smooth_15m_bump_40_44_48_44_40_in_all_windows(
+        self, window_key: str, win_start: datetime
+    ) -> None:
+        """Checker finding 5: 40 -> 44 -> 48 -> 44 -> 40 at 15m steps with peak at start is excluded in all 3 windows."""
+        diag: dict[str, Any] = {}
+        markets = _diverse_baseline_markets(start_at=win_start)
+        markets.append(
+            {
+                "id": 9201,
+                "name": "Gradual One-Hour Peak Harbor",
+                "category": "politics",
+                "league": "Civic",
+                "status": "open",
+                "settled_at": None,
+                "created_at": LONG_LISTED,
+                "resolution_date": FUTURE_CLOSE,
+                "outcome_name": "Yes",
+                "observations": [
+                    _obs(win_start - timedelta(minutes=30), 0.40),
+                    _obs(win_start - timedelta(minutes=15), 0.44),
+                    _obs(win_start, 0.48),
+                    _obs(win_start + timedelta(minutes=15), 0.44),
+                    _obs(win_start + timedelta(minutes=30), 0.40),
+                    _obs(NOW - timedelta(minutes=15), 0.40),
+                ],
+            }
+        )
+
+        res = bm.select_biggest_movers(markets, window_key=window_key, now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        assert 9201 not in {r["market_id"] for r in res.rows}
+        assert diag["trap_counts"]["transient_venue_correction"] == 1
+
+    def test_one_bad_row_isolated_for_nonnumeric_market_and_event_ids(self) -> None:
+        """Checker finding 7: nonnumeric market ID or linked event ID never crashes healthy rows."""
+        baseline = _diverse_baseline_markets()[:3]
+        baseline[1]["event_id"] = 9001
+
+        malformed_market = {
+            **_open_market(999, "Corrupt Id Market", 0.20, 0.50, league="Space"),
+            "id": "not-a-number",
+            "market_id": "not-a-number",
+        }
+        malformed_event_market = _open_market(
+            109,
+            "Event Id Bad String Market",
+            0.25,
+            0.40,
+            league="Civic",
+            extra={"event_id": "bad-ev-id"},
+        )
+
+        linked_events = [
+            {"id": "nonnumeric-event", "status": "completed", "updated_at": NOW - timedelta(hours=1)},
+            {
+                "id": 9001,
+                "status": "final",
+                "home_team_name": "Port City 88ers",
+                "away_team_name": "Harbor Blues",
+                "home_score": 4,
+                "away_score": 1,
+                "completed_at": NOW - timedelta(hours=2),
+            },
+        ]
+        related_markets = [
+            {"id": "bad-rel-id", "status": "settled", "settled_at": NOW - timedelta(hours=1), "event_id": 9001},
+        ]
+
+        res = bm.select_biggest_movers(
+            [*baseline, malformed_market, malformed_event_market],
+            window_key="today",
+            now=NOW,
+            linked_events=linked_events,
+            related_markets=related_markets,
+        )
+        assert isinstance(res, RoundupMembers)
+        row_ids = {r["market_id"] for r in res.rows}
+        assert {101, 102, 103} <= row_ids
+        pbl_row = next(r for r in res.rows if r["market_id"] == 102)
+        assert pbl_row["reason"] == "Port City 88ers beat Harbor Blues 4-1."
+
+    def test_reader_text_excludes_forbidden_question_em_dash_and_venue_names_everywhere(self) -> None:
+        """Checker finding 8: copy bans exclude question, em dash, and venue names from name, label, and reason."""
+        baseline = _diverse_baseline_markets()[:3]
+        baseline[0]["group_id"] = "grp:reel"
+        bad_question = _open_market(
+            9301,
+            "Will this question \u2014 trigger a drop?",
+            0.20,
+            0.65,
+            league="Media",
+        )
+        bad_venue = _open_market(
+            9302,
+            "Kalshi contract shifts higher on turnout",
+            0.20,
+            0.62,
+            league="Civic",
+        )
+        bad_related = {
+            "id": 9401,
+            "name": "Polymarket primary turnout market",
+            "status": "settled",
+            "settled_at": NOW - timedelta(hours=3),
+            "group_id": "grp:reel",
+            "winning_outcome": "Yes",
+        }
+
+        res = bm.select_biggest_movers(
+            [*baseline, bad_question, bad_venue],
+            window_key="today",
+            now=NOW,
+            related_markets=[bad_related],
+        )
+        assert isinstance(res, RoundupMembers)
+        returned_ids = {r["market_id"] for r in res.rows}
+        assert 9301 not in returned_ids
+        assert 9302 not in returned_ids
+        for row in res.rows:
+            for field in ("name", "label", "reason"):
+                val = str(row.get(field) or "")
+                assert not bm._FORBIDDEN_READER_COPY_RE.search(val), f"{field}: {val!r}"
+        reel_row = next(r for r in res.rows if r["market_id"] == 101)
+        assert "reason" not in reel_row
+
+    @pytest.mark.asyncio
+    async def test_weekly_and_monthly_shortlist_by_own_window_and_bound_snapshots_per_outcome(
+        self,
+    ) -> None:
+        """Checker finding 9: weekly/monthly shortlist ignores daily top-120 bottleneck and never truncates at 15k."""
+
+        @compiles(JSONB, "sqlite")
+        def _compile_jsonb_sqlite(_type, _compiler, **_kw):
+            return "JSON"
+
+        class _SyncBackedAsyncSession(AsyncSession):
+            def __init__(self, sync_session: Session) -> None:
+                self._sync = sync_session
+                self.queries = 0
+
+            async def execute(self, statement, *args, **kwargs):
+                self.queries += 1
+                statement.compile(dialect=postgresql.dialect())
+                return self._sync.execute(statement, *args, **kwargs)
+
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(
+            engine,
+            tables=[
+                Sport.__table__,
+                Team.__table__,
+                Event.__table__,
+                FuturesMarket.__table__,
+                FuturesOutcome.__table__,
+                FuturesOddsSnapshot.__table__,
+            ],
+        )
+
+        leagues = ["L_A", "L_B", "L_C", "L_D"]
+        with Session(engine) as sync_db:
+            # 125 daily-noisy markets with high max_movement_24h & high volume, but 0 net 7d/30d move.
+            for idx in range(1, 126):
+                mkt = FuturesMarket(
+                    id=idx,
+                    source="kalshi",
+                    external_id=f"EXT-{idx}",
+                    name=f"Daily Noise Market {idx}",
+                    category="sports",
+                    llm_league=f"Noise_{idx}",
+                    status="open",
+                    settled_at=None,
+                    created_at=LONG_LISTED,
+                    resolution_date=FUTURE_CLOSE,
+                    volume=50_000,
+                    volume_24h=25_000,
+                    max_movement_24h=0.25,
+                    mutually_exclusive=True,
+                )
+                sync_db.add(mkt)
+                out = FuturesOutcome(
+                    id=idx * 10 + 1,
+                    market_id=idx,
+                    external_id=f"OUT-{idx}",
+                    name="Yes",
+                    current_probability=0.50,
+                )
+                sync_db.add(out)
+                # Same start prob at 30d/7d and now -> 0 net weekly/monthly move,
+                # plus extra dense ticks on the very first outcome (over the old 80-row cap)
+                # to prove later outcomes still retain their endpoints.
+                snap_times = [START_30D, START_7D, NOW - timedelta(minutes=15)]
+                if idx == 1:
+                    snap_times.extend(
+                        [START_30D + timedelta(hours=h) for h in range(1, 120)]
+                    )
+                for cap_at in snap_times:
+                    sync_db.add(
+                        FuturesOddsSnapshot(
+                            outcome_id=out.id,
+                            bookmaker="kalshi",
+                            probability=0.50,
+                            captured_at=cap_at,
+                        )
+                    )
+
+            # 4 genuine multi-day movers OUTSIDE the top-120 daily shortlist (max_movement_24h=0, tiny volume).
+            for offset, (mid, league_name, p_start, p_now) in enumerate(
+                [
+                    (501, leagues[0], 0.20, 0.55),
+                    (502, leagues[1], 0.30, 0.62),
+                    (503, leagues[2], 0.70, 0.42),
+                    (504, leagues[3], 0.15, 0.38),
+                ],
+                start=1,
+            ):
+                mkt = FuturesMarket(
+                    id=mid,
+                    source="kalshi",
+                    external_id=f"REAL-{mid}",
+                    name=f"Genuine Multi-Day Mover {offset}",
+                    category="general",
+                    llm_league=league_name,
+                    status="open",
+                    settled_at=None,
+                    created_at=LONG_LISTED,
+                    resolution_date=FUTURE_CLOSE,
+                    volume=50,
+                    volume_24h=5,
+                    max_movement_24h=0.0,
+                    mutually_exclusive=True,
+                )
+                sync_db.add(mkt)
+                out = FuturesOutcome(
+                    id=mid * 10 + 1,
+                    market_id=mid,
+                    external_id=f"OUT-{mid}",
+                    name="Yes",
+                    current_probability=p_now,
+                )
+                sync_db.add(out)
+                for cap_at, prob in (
+                    (START_30D, p_start),
+                    (START_7D, p_start),
+                    (NOW - timedelta(minutes=15), p_now),
+                ):
+                    sync_db.add(
+                        FuturesOddsSnapshot(
+                            outcome_id=out.id,
+                            bookmaker="kalshi",
+                            probability=prob,
+                            captured_at=cap_at,
+                        )
+                    )
+            sync_db.commit()
+
+            for window_key in ("this_week", "this_month"):
+                db = _SyncBackedAsyncSession(sync_db)
+                res = await bm.produce_biggest_movers(window_key, db, now=NOW)
+                assert isinstance(res, RoundupMembers), f"{window_key} got {res!r}"
+                assert {501, 502, 503, 504}.issubset({r["market_id"] for r in res.rows})
+                assert db.queries <= 6
+        engine.dispose()
