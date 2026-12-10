@@ -414,8 +414,9 @@ async def run_grouping_exam_preparation(
             deferred.append(kind)
             faults["job_budget_exhausted"] += 1
         else:
+            budget = asyncio.timeout(min(remaining, kind_budget_s))
             try:
-                async with asyncio.timeout(min(remaining, kind_budget_s)):
+                async with budget:
                     async with aclosing(read_cases(kind, stamp, redis_client)) as cases:
                         async for selected, reasons in cases:
                             faults.update(reasons)
@@ -423,29 +424,39 @@ async def run_grouping_exam_preparation(
                             cards.extend(selected[:limit])
                             if len(cards) == EXAM_CARD_LIMIT:
                                 break
-            except TimeoutError:
-                deferred.append(kind)
-                faults["kind_budget_exhausted"] += 1
-            except Exception:
-                logger.warning(
-                    "Grouping exam selector failed for %s", kind, exc_info=True
-                )
-                faults["selector_failed"] += 1
+            except Exception as error:
+                if isinstance(error, TimeoutError) and budget.expired():
+                    deferred.append(kind)
+                    faults["kind_budget_exhausted"] += 1
+                else:
+                    logger.warning(
+                        "Grouping exam selector failed for %s", kind, exc_info=True
+                    )
+                    faults["selector_failed"] += 1
 
         reproduced = sum(card["reproduces"] for card in cards)
-        if cards and reproduced < len(cards):
+        if reproduced < len(cards):
             faults["unstable_members"] += len(cards) - reproduced
             errors.append(f"{kind}: unstable_members")
-        if cards and faults.keys() & {"selector_failed", "selector_case_failed"}:
+        selector_failed = bool(
+            faults.keys() & {"selector_failed", "selector_case_failed"}
+        )
+        if cards and selector_failed:
             errors.append(f"{kind}: selector_failed")
         if not cards:
-            reason = ", ".join(sorted(faults)) or "no_cards"
+            if not faults:
+                faults["no_cards"] = 1
+            reason = ", ".join(sorted(faults))
             logger.warning("Grouping exam %s produced no cards: %s", kind, reason)
-            if remaining > 0:
+            if selector_failed or "unstable_members" in faults:
                 errors.append(f"{kind}: {reason}")
-        kind_terminal = "failed" if len(errors) > errors_before else "complete"
-        if kind_terminal == "complete" and kind in deferred:
+
+        if len(errors) > errors_before:
+            kind_terminal = "failed"
+        elif not cards or kind in deferred:
             kind_terminal = "partial"
+        else:
+            kind_terminal = "complete"
         summaries[kind] = {
             "terminal": kind_terminal,
             "cards_made": len(cards),
@@ -463,11 +474,12 @@ async def run_grouping_exam_preparation(
         except Exception:
             logger.warning("Grouping exam preview write failed", exc_info=True)
             errors.append("preview_write_failed")
-    terminal = (
-        "failed"
-        if errors
-        else "partial" if deferred else "complete" if held else "no_work"
-    )
+    if errors:
+        terminal = "failed"
+    elif any(summary["terminal"] == "partial" for summary in summaries.values()):
+        terminal = "partial"
+    else:
+        terminal = "complete" if held else "no_work"
     logger.info(
         "Grouping exam preparation terminal=%s deck=%s kinds=%s",
         terminal,

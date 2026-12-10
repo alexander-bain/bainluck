@@ -25,7 +25,13 @@ from app.utils.grouping_exam import (
 )
 from app.utils.grouping_licence_registry import load_grouping_licences
 from app.utils.roundup_containers import load_roundup_definitions_from_dir
-from app.utils.task_verdict import FAILED, PARTIAL, verdict_for
+from app.utils.task_verdict import (
+    FAILED,
+    PARTIAL,
+    TaskFailedVerdictError,
+    raise_if_failed_verdict,
+    verdict_for,
+)
 
 # All exam and snapshot times in these fixtures use this fixed clock.
 NOW = datetime(2024, 12, 4, 12, tzinfo=timezone.utc)
@@ -130,7 +136,7 @@ async def test_reads_only_held_kinds_caps_cards_and_keeps_two_private_preview_ad
     assert latest["ranked_audit"][0]["kind"] == "field_band"
 
 
-async def test_zero_cards_is_red_even_when_another_kind_finishes(caplog):
+async def test_zero_cards_is_partial_even_when_another_kind_finishes(caplog):
     async def read_cases(kind, now, client):
         if kind == "subject_sequence":
             yield [], ("sequence.unpriced_game_n",)
@@ -144,12 +150,57 @@ async def test_zero_cards_is_red_even_when_another_kind_finishes(caplog):
             registry=_registry(field_band="HELD", subject_sequence="HELD"),
             read_cases=read_cases,
         )
-    assert verdict_for(prep.TASK_NAME, summary).verdict == FAILED
+    assert raise_if_failed_verdict(prep.TASK_NAME, summary).verdict == PARTIAL
     assert summary["cards_made"] == 1
     assert summary["kinds"]["subject_sequence"]["reproduce_rate"] is None
-    assert summary["kinds"]["subject_sequence"]["terminal"] == "failed"
+    assert summary["kinds"]["subject_sequence"]["terminal"] == "partial"
     assert "subject_sequence produced no cards: sequence.unpriced_game_n" in caplog.text
-    assert "Grouping exam preparation terminal=failed" in caplog.text
+    assert "Grouping exam preparation terminal=partial" in caplog.text
+
+
+@pytest.mark.parametrize("reason", ["week_not_published", "unsupported_selector", None])
+async def test_a_held_kind_without_candidates_is_partial(reason):
+    async def read_cases(kind, now, client):
+        if reason is not None:
+            yield [], (reason,)
+
+    store = PreviewStore()
+    summary = await prep.run_grouping_exam_preparation(
+        redis_client=store,
+        as_of=NOW,
+        registry=_registry(week_prop_leaders="HELD"),
+        read_cases=read_cases,
+    )
+    assert summary["terminal"] == "partial"
+    assert summary["errors"] == []
+    assert raise_if_failed_verdict(prep.TASK_NAME, summary).verdict == PARTIAL
+    [kind] = summary["kinds"].values()
+    assert kind["terminal"] == "partial"
+    assert kind["rule_failures"] == {reason or "no_cards": 1}
+    deck = store[CONTAINER_PREVIEWS_DECK_KEY_PREFIX + prep.EXAM_PREVIEW_LATEST]
+    assert deck["ranked_audit"] == [{"kind": "week_prop_leaders", **kind}]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [RuntimeError, TimeoutError, "selector_case_failed", "unstable_members"],
+)
+async def test_an_empty_kind_with_a_failed_selector_or_case_raises(fault):
+    async def read_cases(kind, now, client):
+        if isinstance(fault, type):
+            raise fault("The fixture selector failed")
+        yield [], (fault,)
+
+    summary = await prep.run_grouping_exam_preparation(
+        redis_client=PreviewStore(),
+        as_of=NOW,
+        registry=_registry(week_prop_leaders="HELD"),
+        read_cases=read_cases,
+    )
+    assert summary["terminal"] == "failed"
+    assert summary["kinds"]["week_prop_leaders"]["terminal"] == "failed"
+    with pytest.raises(TaskFailedVerdictError, match="week_prop_leaders"):
+        raise_if_failed_verdict(prep.TASK_NAME, summary)
 
 
 async def test_kind_budget_keeps_completed_pairs_and_closes_the_selector():
