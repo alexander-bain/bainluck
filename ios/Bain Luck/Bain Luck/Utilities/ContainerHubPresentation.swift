@@ -222,7 +222,7 @@ nonisolated struct ContainerHubPresentation: Sendable {
         case .unpublished: return response.reason == "building" ? "This collection is being updated. Try again shortly." : "This collection isn't available yet."
         case .withdrawn: return "This collection is no longer available."
         case .empty: return "There are no \(noun) in this collection right now."
-        case .unavailable: return "This collection isn't available right now."
+        case .unavailable: return "Nothing on this list right now."
         case .published:
             if isPartial { return "Some \(noun) aren't available right now." }
             if hasMachinerySections { return nil }
