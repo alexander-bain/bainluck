@@ -4,16 +4,24 @@ import SwiftUI
 /// Drawings 4 & 5 and `frontend/app/guess/showdown/page.tsx`.
 struct ShowdownView14973: View {
     @StateObject private var vm: ShowdownViewModel14973
+    @StateObject private var cardRatingController: DailyGameCardRatingController15018
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private let ratingDay: String
     private let onBack: (() -> Void)?
 
     init(
         viewModel: ShowdownViewModel14973? = nil,
+        cardRatingController: DailyGameCardRatingController15018? = nil,
+        ratingDay: String? = nil,
         onBack: (() -> Void)? = nil
     ) {
         _vm = StateObject(wrappedValue: viewModel ?? ShowdownViewModel14973())
+        _cardRatingController = StateObject(
+            wrappedValue: cardRatingController ?? DailyGameCardRatingController15018()
+        )
+        self.ratingDay = ratingDay ?? DailyGameBadge625A.pacificDayString()
         self.onBack = onBack
     }
 
@@ -357,6 +365,14 @@ struct ShowdownView14973: View {
                     vm.advanceAfterReveal()
                 }
                 .accessibilityIdentifier("showdown14973.nextCard")
+
+                if card.isServedCardId {
+                    DailyGameCardRatingBar15018(
+                        controller: cardRatingController,
+                        day: ratingDay,
+                        cardId: card.id
+                    )
+                }
             }
         }
         .padding(16)
