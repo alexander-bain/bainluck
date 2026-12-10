@@ -1132,13 +1132,13 @@ async def retry_pending_deletions(now: Optional[datetime] = None) -> dict[str, A
                         user.email_preferences, user.deletion_retry_at, current
                     )
                     if current - started_at >= DELETION_RETRY_MAX_AGE:
-                        # Drop the stored grant and erase our rows after 24h so an unreachable
-                        # or misconfigured provider cannot hold an account half-deleted forever.
+                        # Call 279 bound: drop the stored grant and erase our rows after 24h
+                        # so an unreachable provider cannot hold an account half-deleted forever.
+                        # Count expiries separately from `finished` so terminal never reports complete.
                         user.apple_grants = None
                         await erase_account_rows(user, db)
                         await db.commit()
                         expired_erased += 1
-                        finished += 1
                         logger.error(
                             "Provider account deletion exceeded 24h retry bound (%s); "
                             "erased local account rows and dropped stored grant",
@@ -1172,8 +1172,11 @@ async def retry_pending_deletions(now: Optional[datetime] = None) -> dict[str, A
                     except Exception:
                         try:
                             await db.rollback()
-                        except Exception:
-                            pass
+                        except Exception as rb_exc:
+                            logger.error(
+                                "Provider account deletion rollback failed (%s)",
+                                type(rb_exc).__name__,
+                            )
 
     async with get_task_session() as db:
         remaining = (
@@ -1202,7 +1205,7 @@ async def retry_pending_deletions(now: Optional[datetime] = None) -> dict[str, A
             expired_erased,
         )
 
-    if failed == 0 and stuck_over_1h == 0:
+    if failed == 0 and stuck_over_1h == 0 and expired_erased == 0:
         terminal = "complete"
     elif finished > 0:
         terminal = "partial"

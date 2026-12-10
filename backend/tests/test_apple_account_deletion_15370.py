@@ -417,11 +417,14 @@ async def test_pending_deletion_logs_error_past_1h_and_forces_local_erasure_past
         summary_24h = await routes.retry_pending_deletions(now=after_24h)
 
     assert summary_24h["pending"] == 0
-    assert summary_24h["finished"] == 1
+    assert summary_24h["finished"] == 0
     assert summary_24h["failed"] == 0
     assert summary_24h["expired_erased"] == 1
     assert summary_24h["stuck_over_1h"] == 0
-    assert summary_24h["terminal"] == "complete"
+    assert summary_24h["terminal"] == "failed"
+    verdict_24h = verdict_for("retry_provider_account_deletions", summary_24h)
+    assert verdict_24h.verdict == FAILED
+    assert verdict_24h.is_green is False
     assert any(
         r.levelno == logging.ERROR and "24h retry bound" in r.getMessage()
         for r in caplog.records
@@ -491,10 +494,10 @@ async def test_retry_pending_deletions_isolates_failed_24h_recovery_per_account(
         summary = await routes.retry_pending_deletions(now=now)
 
     assert summary["due"] == 2
-    assert summary["finished"] == 1
+    assert summary["finished"] == 0
     assert summary["expired_erased"] == 1
     assert summary["failed"] == 1
-    assert summary["terminal"] == "partial"
+    assert summary["terminal"] == "failed"
     assert any(
         r.levelno == logging.ERROR and "recovery failed" in r.getMessage()
         for r in caplog.records
