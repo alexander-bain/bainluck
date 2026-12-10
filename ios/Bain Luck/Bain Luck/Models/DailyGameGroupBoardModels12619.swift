@@ -132,6 +132,19 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
         let day: String?
     }
 
+    struct EarlierBoard: Identifiable {
+        let group: String
+        let day: String
+        var id: String { "\(day)|\(group)" }
+    }
+
+    static func earlierBoard(for group: String?, day: String?, currentDay: String) -> EarlierBoard? {
+        guard let group, isValidGroupCode(group), let day, !day.isEmpty, day != currentDay else {
+            return nil
+        }
+        return EarlierBoard(group: group, day: day)
+    }
+
     /// Extracts a group code (and optional sender name `n` / `day`) from a pasted `/guess` link,
     /// full challenge share text, scheme-less URL, or raw 8–24 char alphanumeric group code (`#15024`).
     static func parseJoinInput(_ raw: String) -> ParsedGroupJoinInput15024? {
