@@ -309,6 +309,21 @@ nonisolated enum ShowdownRules14919 {
         return cardsRemain ? min(99, max(1, rounded)) : rounded
     }
 
+    static func tableNames(_ typedNames: [String]) -> [String] {
+        var taken: Set<String> = [pureLuck.lowercased()]
+        return typedNames.enumerated().map { index, typed in
+            let name = seatName(typed, seat: index)
+            var label = name
+            var suffix = 2
+            while !taken.insert(label.lowercased()).inserted {
+                let ending = " (\(suffix))"
+                label = String(name.prefix(maxNameLength - ending.count)) + ending
+                suffix += 1
+            }
+            return label
+        }
+    }
+
     static func seatName(_ typed: String, seat: Int) -> String {
         let trimmedOuter = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         let clipped = String(trimmedOuter.prefix(maxNameLength))
