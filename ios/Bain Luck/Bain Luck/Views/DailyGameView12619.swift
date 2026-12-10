@@ -2214,18 +2214,9 @@ struct DailyGameView12619: View {
                     if answerMatches.count == 1 {
                         return answerMatches[0].entryId
                     }
-                    if answerMatches.count > 1,
-                       let signedInName = (playerName ?? activeBoardDisplayNickname(for: resolvedCode))?
-                           .trimmingCharacters(in: .whitespacesAndNewlines),
-                       !signedInName.isEmpty,
-                       let namedMatch = answerMatches.first(where: {
-                           $0.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
-                               .caseInsensitiveCompare(signedInName) == .orderedSame
-                       }) {
-                        return namedMatch.entryId
-                    }
                 }
             }
+            return nil
         }
         guard case .loaded(let board) = groupBoardVM.state,
               code == nil || board.groupCode == code else {
@@ -2239,8 +2230,8 @@ struct DailyGameView12619: View {
     }
 
     private var currentPlayerPublicBoardEntryId: Int? {
-        if let restored = vm.restoredAccountGame {
-            return restored.boardEntryId
+        if let restoredId = vm.restoredAccountGame?.boardEntryId, restoredId > 0 {
+            return restoredId
         }
         if let stored = currentPlayerGroupEntryId() {
             return stored

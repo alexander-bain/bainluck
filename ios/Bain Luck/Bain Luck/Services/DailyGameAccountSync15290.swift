@@ -431,32 +431,25 @@ final class DailyGameAccountSyncStore15290: @unchecked Sendable {
         lock.unlock()
     }
 
-    func hasSyncedBoardEntryId(_ entryId: Int?, dayPT: String, userId: String) -> Bool {
-        guard !userId.isEmpty, !dayPT.isEmpty, let entryId, entryId > 0 else { return false }
+    func hasConfirmedServerBoardEntryId(dayPT: String, userId: String) -> Bool {
+        guard !userId.isEmpty, !dayPT.isEmpty else { return false }
         let key = syncedBoardEntryKey(userId: userId, dayPT: dayPT)
         lock.lock()
-        let stored = (defaults.array(forKey: key) as? [Int]) ?? []
         let single = defaults.integer(forKey: key)
         lock.unlock()
-        return stored.contains(entryId) || (single > 0 && single == entryId)
+        return single > 0
     }
 
-    func recordSyncedBoardEntryIds(
-        payloadId: Int?,
-        serverId: Int?,
+    /// Records only the server-confirmed `board_entry_id` (never an unconfirmed local payload id),
+    /// so backfills against an older server stay armed for retry while confirmed server ids stop resends.
+    func recordConfirmedServerBoardEntryId(
+        _ serverId: Int?,
         dayPT: String,
         userId: String
     ) {
-        guard !userId.isEmpty, !dayPT.isEmpty else { return }
-        let idsToAdd = [payloadId, serverId].compactMap { $0 }.filter { $0 > 0 }
-        guard !idsToAdd.isEmpty else { return }
-        let key = syncedBoardEntryKey(userId: userId, dayPT: dayPT)
+        guard !userId.isEmpty, !dayPT.isEmpty, let serverId, serverId > 0 else { return }
         lock.lock()
-        var current = (defaults.array(forKey: key) as? [Int]) ?? []
-        for id in idsToAdd where !current.contains(id) {
-            current.append(id)
-        }
-        defaults.set(current, forKey: key)
+        defaults.set(serverId, forKey: syncedBoardEntryKey(userId: userId, dayPT: dayPT))
         lock.unlock()
     }
 }
@@ -532,7 +525,7 @@ final class DailyGameAccountSyncController15290: ObservableObject {
         }
         let incomingEntryId = payload.boardEntryId.flatMap { $0 > 0 ? $0 : nil }
         let needsEntryIdBackfill = incomingEntryId != nil
-            && !store.hasSyncedBoardEntryId(incomingEntryId, dayPT: payload.dayPt, userId: uid)
+            && !store.hasConfirmedServerBoardEntryId(dayPT: payload.dayPt, userId: uid)
         if store.hasCarriedIn(dayPT: payload.dayPt, userId: uid),
            store.loadPending(userId: uid).isEmpty,
            !needsEntryIdBackfill {
@@ -552,9 +545,8 @@ final class DailyGameAccountSyncController15290: ObservableObject {
                 if !response.game.clientGameId.isEmpty {
                     storeRef.clearPending(clientGameId: payload.clientGameId, userId: uid)
                     storeRef.markCarriedIn(dayPT: payload.dayPt, userId: uid)
-                    storeRef.recordSyncedBoardEntryIds(
-                        payloadId: payload.boardEntryId,
-                        serverId: response.game.boardEntryId,
+                    storeRef.recordConfirmedServerBoardEntryId(
+                        response.game.boardEntryId,
                         dayPT: payload.dayPt,
                         userId: uid
                     )
@@ -584,7 +576,7 @@ final class DailyGameAccountSyncController15290: ObservableObject {
         }
         let incomingEntryId = payload.boardEntryId.flatMap { $0 > 0 ? $0 : nil }
         let needsEntryIdBackfill = incomingEntryId != nil
-            && !store.hasSyncedBoardEntryId(incomingEntryId, dayPT: payload.dayPt, userId: uid)
+            && !store.hasConfirmedServerBoardEntryId(dayPT: payload.dayPt, userId: uid)
         if store.hasCarriedIn(dayPT: payload.dayPt, userId: uid), !needsEntryIdBackfill {
             state = .saved
             return
@@ -605,9 +597,8 @@ final class DailyGameAccountSyncController15290: ObservableObject {
                 }) {
                     storeRef.clearPending(clientGameId: payload.clientGameId, userId: uid)
                     storeRef.markCarriedIn(dayPT: payload.dayPt, userId: uid)
-                    storeRef.recordSyncedBoardEntryIds(
-                        payloadId: payload.boardEntryId,
-                        serverId: item.game.boardEntryId,
+                    storeRef.recordConfirmedServerBoardEntryId(
+                        item.game.boardEntryId,
                         dayPT: payload.dayPt,
                         userId: uid
                     )
@@ -641,9 +632,8 @@ final class DailyGameAccountSyncController15290: ObservableObject {
                     if !response.game.clientGameId.isEmpty {
                         storeRef.clearPending(clientGameId: item.clientGameId, userId: uid)
                         storeRef.markCarriedIn(dayPT: item.dayPt, userId: uid)
-                        storeRef.recordSyncedBoardEntryIds(
-                            payloadId: item.boardEntryId,
-                            serverId: response.game.boardEntryId,
+                        storeRef.recordConfirmedServerBoardEntryId(
+                            response.game.boardEntryId,
                             dayPT: item.dayPt,
                             userId: uid
                         )

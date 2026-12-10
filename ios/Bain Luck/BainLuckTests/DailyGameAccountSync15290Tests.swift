@@ -804,6 +804,23 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
         await vmNoId.refreshForPlayDoor(accountUserID: "fixture-account", date: date, api: api)
         XCTAssertEqual(vmNoId.phase, .finished)
 
+        let pubResponseNoMe = DailyGamePublicBoardResponse12619(
+            day: day,
+            editionCode: "4M",
+            totalCount: 2,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [
+                DailyGamePublicBoardEntry12619(entryId: 902, rank: 1, nickname: "Calm Beacon", points: 165, totalTimeSeconds: 42),
+                DailyGamePublicBoardEntry12619(entryId: 901, rank: 2, nickname: "Quiet Harbor", points: 152, totalTimeSeconds: 47),
+            ],
+            me: nil,
+            pureLuck: DailyGamePublicBoardPureLuck12619(rank: 3, points: 100)
+        )
+        let pubVM2 = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in pubResponseNoMe })
+        await pubVM2.load(day: day, page: 1, entryId: nil)
+
         let groupStore2 = DailyGameGroupStore12619(defaults: defaults2)
         groupStore2.saveSenderNickname("Mara", forGroupCode: "grp15493")
         let syncController2 = DailyGameAccountSyncController15290(store: DailyGameAccountSyncStore15290(defaults: defaults2))
@@ -817,7 +834,7 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
                     playerName: "Mara",
                     groupBoardVM: groupVM,
                     groupStore: groupStore2,
-                    publicBoardVM: pubVM,
+                    publicBoardVM: pubVM2,
                     accountSyncController: syncController2
                 )
             }
@@ -974,10 +991,12 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
             store: store,
             saveHandler: { payload in
                 let call = counter.next()
-                // Simulate server keeping existing boardEntryId 500 even when payload carries 901
+                // Call 1 (initial id-less save) & Call 2 (older server before backfill): server returns boardEntryId = nil.
+                // Call 3 (server confirms existing boardEntryId 500): stops subsequent resends.
+                let confirmedId: Int? = call <= 2 ? nil : 500
                 return DailyGameSyncSaveResponse15290(
                     status: "saved",
-                    game: Self.makeSyncedGameStub(from: payload, boardEntryIdOverride: .some(call == 1 ? nil : 500))
+                    game: Self.makeSyncedGameStub(from: payload, boardEntryIdOverride: .some(confirmedId))
                 )
             }
         )
@@ -1007,6 +1026,7 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
             groupCode: "grp1",
             source: "live"
         )
+        // Call 2: server still returns nil -> backfill must stay armed and retry on Call 3!
         controller.saveFinishedDaily(payload: withEntryId901, isSignedIn: true, userId: "user-1")
         for _ in 0..<30 where controller.state == .saving {
             try await Task.sleep(nanoseconds: 20_000_000)
@@ -1014,10 +1034,18 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
         XCTAssertEqual(controller.state, .saved)
         XCTAssertEqual(counter.value(), 2)
 
-        // Subsequent calls with 901 or server's 500 must not re-send in a loop.
+        // Call 3: retries because call 2's server reply did not confirm any boardEntryId; server confirms 500.
+        controller.saveFinishedDaily(payload: withEntryId901, isSignedIn: true, userId: "user-1")
+        for _ in 0..<30 where controller.state == .saving {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(controller.state, .saved)
+        XCTAssertEqual(counter.value(), 3)
+
+        // Subsequent calls after server confirmed 500 must not re-send in a loop.
         controller.saveFinishedDaily(payload: withEntryId901, isSignedIn: true, userId: "user-1")
         try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(counter.value(), 2)
+        XCTAssertEqual(counter.value(), 3)
 
         let withServerEntryId500 = DailyGameAccountSyncBuilder15290.buildDailyPayload(
             pack: edition.pack,
@@ -1030,7 +1058,7 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
         )
         controller.saveFinishedDaily(payload: withServerEntryId500, isSignedIn: true, userId: "user-1")
         try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(counter.value(), 2)
+        XCTAssertEqual(counter.value(), 3)
     }
     #endif
 }
