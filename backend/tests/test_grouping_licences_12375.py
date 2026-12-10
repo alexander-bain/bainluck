@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
+from app.utils.grouping_licence_registry import DEFAULT_LICENCES_PATH
 from app.utils.grouping_licences import (
     DEFAULT_CONTAINERS_DIR,
-    DEFAULT_LICENCES_PATH,
     DEFAULT_SAME_DEADLINE_DATASET_PATH,
     build_default_same_deadline_board_exam_cases,
     build_lakers_next_3_games_proposal,

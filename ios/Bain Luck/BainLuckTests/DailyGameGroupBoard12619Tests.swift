@@ -426,7 +426,7 @@ final class DailyGameGroupBoard12619Tests: XCTestCase {
         enabledNav.selectedTab = .discover
 
         XCTAssertTrue(
-            enabledNav.handleURL(try XCTUnwrap(URL(string: "https://bainluck.com/guess?group=crew8f2a99&day=2026-12-04")))
+            enabledNav.handleURL(try XCTUnwrap(URL(string: "https://bainluck.com/guess?group=crew8f2a99")))
         )
         XCTAssertEqual(enabledNav.selectedTab, .play)
         XCTAssertEqual(enabledNav.activeDailyGameGroupCode, "crew8f2a99")
