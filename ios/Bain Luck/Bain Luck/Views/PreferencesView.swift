@@ -1176,7 +1176,7 @@ struct PreferencesView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This will permanently delete your account and all your data including predictions, favorites, and preferences. This action cannot be undone.")
+                Text(AccountDeletionCopy15370.deleteConfirmMessage)
             }
         }
     }

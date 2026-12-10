@@ -614,6 +614,8 @@ class TestEnforcementScope:
             "prewarm_live_feed_shapes",
             # #14875: Discover LLM metadata enrichment.
             "enrich_discover_llm",
+            # #15370: bounded retry sweep for deferred provider deletions.
+            "retry_provider_account_deletions",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

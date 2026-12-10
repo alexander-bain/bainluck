@@ -337,7 +337,9 @@ final class AuthManager: ObservableObject {
 
     /// Testable core for account deletion: fetches a fresh Apple
     /// `authorization_code` when `useApple == true`, posts to the server, and
-    /// clears local identity ONLY when the server confirms `"deleted"`.
+    /// rotates the local session identity and signs out when the server confirms
+    /// `"deleted"` or `"deletion_pending"` (Call 286). Fails closed on every
+    /// other response so transient/auth errors keep the session intact.
     internal func performDeleteAccount(
         useApple: Bool = false,
         manualIfMissing: Bool = false,
@@ -366,18 +368,31 @@ final class AuthManager: ObservableObject {
             }
         }
 
-        let response: [String: String]
-        if let submitDeletion {
-            response = try await submitDeletion(code, manualIfMissing)
-        } else {
-            response = try await APIClient.shared.deleteAccount(
-                authorizationCode: code,
-                manualIfMissing: manualIfMissing
-            )
-        }
+        let pendingError: Error?
+        do {
+            let response: [String: String]
+            if let submitDeletion {
+                response = try await submitDeletion(code, manualIfMissing)
+            } else {
+                response = try await APIClient.shared.deleteAccount(
+                    authorizationCode: code,
+                    manualIfMissing: manualIfMissing
+                )
+            }
 
-        guard response["status"] == "deleted" else {
-            throw APIError.httpError(statusCode: 503, body: response["status"])
+            if response["status"] == "deleted" {
+                pendingError = nil
+            } else if response["status"] == "deletion_pending" {
+                pendingError = APIError.httpError(statusCode: 503, body: "deletion_pending")
+            } else {
+                throw APIError.httpError(statusCode: 503, body: response["status"])
+            }
+        } catch {
+            if case .pending = AccountDeletionFlow15370.classify(error: error) {
+                pendingError = error
+            } else {
+                throw error
+            }
         }
 
         if let rotateSession {
@@ -389,6 +404,10 @@ final class AuthManager: ObservableObject {
             onSignedOut()
         } else {
             signOut()
+        }
+        if let pendingError {
+            logger.info("Account deletion started (pending), session identity rotated, and signed out")
+            throw pendingError
         }
         logger.info("Account deleted, session identity rotated, and signed out")
     }

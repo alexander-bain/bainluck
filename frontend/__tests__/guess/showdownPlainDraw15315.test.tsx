@@ -353,7 +353,7 @@ describe("#15315 Step 4 / Ruling 742 — Showdown plain draw for Pure Luck", () 
       const rows = Array.from(host.querySelectorAll('[data-testid="showdown-board"] tbody tr'));
       const row = rows.find((tr) => tr.firstElementChild?.textContent === "Player 1");
       const firstChanceCell = row?.querySelector('[data-testid^="showdown-second-"]')?.previousElementSibling;
-      expect(firstChanceCell?.textContent).toBe("24%up 4");
+      expect(firstChanceCell?.textContent).toBe("24% +4");
     } finally {
       odds.mockImplementation(actualMod.placeChancesByCards);
     }

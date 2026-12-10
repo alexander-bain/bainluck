@@ -351,7 +351,7 @@ struct ContainerHubView: View {
                             .foregroundStyle(hubTextPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Button("Back to Discover") { dismiss() }
+                    Button("Back") { dismiss() }
                         .buttonStyle(.borderedProminent)
                 }
                 if let pagerCount = presentation.pagerCountLabel {
@@ -535,7 +535,7 @@ struct ContainerHubView: View {
             if retry {
                 Button("Try Again") { Task { await vm.load() } }.buttonStyle(.borderedProminent)
             } else {
-                Button("Back to Discover") { dismiss() }.buttonStyle(.borderedProminent)
+                Button("Back") { dismiss() }.buttonStyle(.borderedProminent)
             }
         }
         .padding(24)
