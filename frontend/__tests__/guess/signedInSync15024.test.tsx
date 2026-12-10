@@ -660,6 +660,10 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
     await flushUi(6);
 
     expect(host.querySelector('[data-testid="start-today"]')?.textContent).toBe("See today's game");
+    const link = host.querySelector<HTMLAnchorElement>('[data-testid="start-today"]')!;
+    // The bare game URL sends a browser without a local game back to the door.
+    expect(new URL(link.href).pathname).toBe("/guess");
+    expect(new URL(link.href).searchParams.get("day")).toBe(DAY_TEST.id);
     expect(host.querySelector('[data-testid="start-way-rodeo"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="start-way-showdown"]')).not.toBeNull();
   });
