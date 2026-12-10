@@ -398,8 +398,8 @@ class TestEveryPlayerKeepsHisOwnLine:
 
     @pytest.mark.asyncio
     async def test_the_two_sides_of_one_market_are_not_folded_together(self):
-        """A binary O/U market emits one Over-axis row without counting its two sides
-        as two venues (#3594 / #15366 row 2)."""
+        """A cross-SOURCE dedup must not become a cross-side one: the Over row and
+        the Under row are two rows on the page and one venue, not two venues."""
         event = _make_event()
         market = _make_market(
             id=1, name="Brandon Marsh: Total Bases O/U 2.5", event_id=event.id
@@ -411,10 +411,8 @@ class TestEveryPlayerKeepsHisOwnLine:
         response = await get_game_markets(event.id, _db_for(event, [market], outcomes))
 
         props = response["player_props"]
-        assert len(props) == 1
-        assert props[0]["outcome_name"] == "Over"
-        assert props[0]["_inverted"] is False
-        assert props[0].get("source_count") in (None, 1), (
+        assert len(props) == 2
+        assert {p["outcome_name"] for p in props} == {"Over", "Under"}
+        assert all(p.get("source_count") in (None, 1) for p in props), (
             "one venue's two sides were counted as two venues"
         )
-        assert props[0]["source_mark"]["state"] == "single"

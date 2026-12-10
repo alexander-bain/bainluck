@@ -1,11 +1,13 @@
-"""Guard tests for #15366 Row 2: game-markets player_props dedup & 3-Pointers Made typing.
+"""Guard tests for #15366 Row 2: 3-Pointers Made prop typing and two-sided leg preservation.
 
-1. A binary O/U market that already carries its non-inverted Over row must not
-   emit its inverted Under twin a second time in ``player_props[]`` (e.g.
-   7 Polymarket NBA markets returning 7 rows, not 14).
-2. ``3-Pointers Made`` O/U props type their ``player``, ``stat``, and ``line``
-   instead of failing with ``typing_refusal="untyped_stat"``.
-3. Under-only O/U markets (no Over sibling) still survive with ``_inverted=True``.
+1. ``3-Pointers Made`` O/U props type their ``player``, ``stat``, and ``line``
+   via ``NBA_EXTRA_STATS`` / ``NBA_EXTRA_LABELS`` instead of failing with
+   ``typing_refusal="untyped_stat"``.
+2. Both Over and inverted Under rows of a two-sided binary O/U market stay in
+   ``player_props[]`` (and ``props_script``) so website pairing and favoured-side
+   grading continue to receive both legs.
+3. Under-only ``3-Pointers Made`` O/U markets also type cleanly with
+   ``_inverted=True``.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -13,7 +15,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.routes.events import _game_markets_cache, get_game_markets
+from app.routes.events import _game_markets_cache, _prop_player_and_stat, get_game_markets
+from app.utils.game_prop_sources import (
+    NBA_EXTRA_LABELS,
+    NBA_EXTRA_STATS,
+    annotate_prop_fields,
+)
 
 
 def _make_result(scalar=None, rows=None, all_rows=None):
@@ -83,25 +90,55 @@ def _db_for(event, markets, outcomes):
             _make_result(all_rows=[]),  # polymarket parent groups
             _make_result(rows=[]),  # unlinked fallback
             _make_result(rows=outcomes),
-            _make_result(all_rows=[]),  # load_latest_observed_at
+            _make_result(rows=[]),  # odds_snapshots
+            _make_result(rows=[]),  # box score cache fallback
+            _make_result(all_rows=[]),  # resolved outcomes
         ]
     )
     return db
 
 
 @pytest.fixture(autouse=True)
-def clear_game_markets_cache():
+def _clear_game_markets_cache():
     _game_markets_cache.clear()
     yield
     _game_markets_cache.clear()
 
 
+def test_nba_extra_stats_and_labels_define_three_pointers_made():
+    assert NBA_EXTRA_STATS["3-pointers made"] == "three_pointers_made"
+    assert NBA_EXTRA_LABELS["three_pointers_made"] == "3-Pointers Made"
+
+    row = {
+        "_market_id": 75552905,
+        "market_name": "Jayson Tatum: 3-Pointers Made O/U 4.5",
+        "outcome_name": "Over",
+        "over_probability": 0.42,
+        "threshold": 4.5,
+        "_inverted": False,
+        "source": "polymarket",
+    }
+    annotate_prop_fields(
+        [row],
+        markets={75552905: _make_market(market_id=75552905, name=row["market_name"], event_id=15360441)},
+        player_and_stat=_prop_player_and_stat,
+        home_team="Boston Celtics",
+        away_team="New York Knicks",
+    )
+    assert "typing_refusal" not in row
+    assert row["player"] == {"key": "jayson tatum", "name": "Jayson Tatum"}
+    assert row["stat"] == {"key": "three_pointers_made", "label": "3-Pointers Made"}
+    assert row["line"] == {"kind": "count_at_least", "value": 5, "label": "5+"}
+    assert row["side"] == "over"
+    assert row["period"] == "full_game"
+
+
 @pytest.mark.asyncio
-async def test_binary_ou_props_emit_one_row_per_market_and_type_three_pointers_made():
-    """7 Polymarket NBA O/U markets (Over + Under each) -> 7 typed rows, zero Under twins."""
-    event = _make_event()
+async def test_three_pointers_made_props_type_while_keeping_both_sides():
+    """3-Pointers Made O/U props type cleanly while both Over and Under rows stay in reply."""
+    event = _make_event(event_id=15360441)
     specs = [
-        (75546868, "Derrick White: Points O/U 24.5", 0.085),
+        (75546868, "Jayson Tatum: Points O/U 27.5", 0.085),
         (75546869, "Payton Pritchard: Points O/U 19.5", 0.095),
         (75552903, "Payton Pritchard: Points O/U 24.5", 0.085),
         (75552904, "Jayson Tatum: Assists O/U 11.5", 0.095),
@@ -125,24 +162,26 @@ async def test_binary_ou_props_emit_one_row_per_market_and_type_three_pointers_m
     response = await get_game_markets(event.id, _db_for(event, markets, outcomes))
     props = response["player_props"]
 
-    assert len(props) == 7
+    assert len(props) == 14
     assert {p["market_name"] for p in props} == {title for _, title, _ in specs}
-    assert all(p.get("_inverted") is False for p in props)
-    assert all(p.get("outcome_name") == "Over" for p in props)
     assert all("typing_refusal" not in p for p in props)
     assert all(p.get("player") is not None and p.get("line") is not None for p in props)
 
-    tatum_3pt = next(p for p in props if p["_market_id"] == 75552905)
-    assert tatum_3pt["player"] == {"key": "jayson tatum", "name": "Jayson Tatum"}
-    assert tatum_3pt["stat"] == {"key": "three_pointers_made", "label": "3-Pointers Made"}
-    assert tatum_3pt["line"] == {"kind": "count_at_least", "value": 5, "label": "5+"}
-    assert tatum_3pt["side"] == "over"
-    assert tatum_3pt["period"] == "full_game"
+    tatum_rows = [p for p in props if p["_market_id"] == 75552905]
+    assert len(tatum_rows) == 2
+    assert {r["outcome_name"] for r in tatum_rows} == {"Over", "Under"}
+    assert {bool(r["_inverted"]) for r in tatum_rows} == {False, True}
+    for row in tatum_rows:
+        assert row["side"] == "over"
+        assert row["player"] == {"key": "jayson tatum", "name": "Jayson Tatum"}
+        assert row["stat"] == {"key": "three_pointers_made", "label": "3-Pointers Made"}
+        assert row["line"] == {"kind": "count_at_least", "value": 5, "label": "5+"}
+        assert row["period"] == "full_game"
 
 
 @pytest.mark.asyncio
-async def test_under_only_ou_market_survives_when_no_over_twin_exists():
-    """An Under-only O/U market without an Over sibling keeps its inverted row."""
+async def test_under_only_three_pointers_made_ou_market_types_cleanly():
+    """An Under-only 3-Pointers Made O/U market keeps its inverted row and types cleanly."""
     event = _make_event(event_id=15360442)
     markets = [
         _make_market(
@@ -165,26 +204,3 @@ async def test_under_only_ou_market_survives_when_no_over_twin_exists():
     assert row["player"] == {"key": "jayson tatum", "name": "Jayson Tatum"}
     assert row["stat"] == {"key": "three_pointers_made", "label": "3-Pointers Made"}
     assert row["line"] == {"kind": "count_at_least", "value": 5, "label": "5+"}
-
-
-@pytest.mark.asyncio
-async def test_different_thresholds_and_markets_both_survive():
-    """Two O/U markets for the same player+stat at different thresholds both survive."""
-    event = _make_event(event_id=15360443)
-    markets = [
-        _make_market(market_id=89001, name="Payton Pritchard: Points O/U 19.5", event_id=event.id),
-        _make_market(market_id=89002, name="Payton Pritchard: Points O/U 24.5", event_id=event.id),
-    ]
-    outcomes = [
-        _make_outcome(outcome_id=890011, market_id=89001, name="Over", probability=0.35),
-        _make_outcome(outcome_id=890012, market_id=89001, name="Under", probability=0.65),
-        _make_outcome(outcome_id=890021, market_id=89002, name="Over", probability=0.15),
-        _make_outcome(outcome_id=890022, market_id=89002, name="Under", probability=0.85),
-    ]
-
-    response = await get_game_markets(event.id, _db_for(event, markets, outcomes))
-    props = response["player_props"]
-
-    assert len(props) == 2
-    assert sorted(p["threshold"] for p in props) == [19.5, 24.5]
-    assert all(p["_inverted"] is False for p in props)

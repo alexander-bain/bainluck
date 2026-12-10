@@ -31322,31 +31322,6 @@ async def _build_game_markets(
                 merged_props.append(best)
         player_props = merged_props
 
-    # #15366 row 2: a binary O/U prop market (with a numeric threshold) already
-    # carrying its non-inverted Over row on the Over axis does not emit its
-    # inverted Under twin a second time. Under-only markets (no Over sibling)
-    # and threshold-less Yes/No markets (#4390) stay intact.
-    _over_ou_prop_keys = {
-        (p.get("_market_id"), p.get("threshold"))
-        for p in player_props
-        if p.get("_market_id") is not None
-        and p.get("threshold") is not None
-        and not p.get("_inverted")
-        and (p.get("outcome_name") or "").strip().lower().startswith("over")
-    }
-    if _over_ou_prop_keys:
-        player_props = [
-            p
-            for p in player_props
-            if not (
-                p.get("_inverted")
-                and p.get("_market_id") is not None
-                and p.get("threshold") is not None
-                and (p.get("outcome_name") or "").strip().lower().startswith("under")
-                and (p.get("_market_id"), p.get("threshold")) in _over_ou_prop_keys
-            )
-        ]
-
     # 9c. Enforce monotonicity on player props — within each player+stat group,
     # P(Over X) must decrease as X increases. Drops violating thresholds.
     if len(player_props) > 1:
