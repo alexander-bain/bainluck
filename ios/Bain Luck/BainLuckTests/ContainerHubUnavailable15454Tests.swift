@@ -112,7 +112,7 @@ final class ContainerHubUnavailable15454Tests: XCTestCase {
         expectingSubstring expected: String
     ) throws -> [String] {
         DailyGameAXTreeCall227.ensureAutomationEnabled()
-        let host = UIHostingController(rootView: view)
+        let host = hostForMeasurement(view, at: .large)
         host.overrideUserInterfaceStyle = .light
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
