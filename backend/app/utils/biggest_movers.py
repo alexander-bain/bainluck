@@ -14,6 +14,7 @@ gate on ``biggest_movers_licensed()``, so readers see nothing until licensed.
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import math
@@ -22,7 +23,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 from app.utils.container_presentation import (
     container_public_href,
@@ -36,11 +37,17 @@ from app.utils.lopsided_group_guard import (
     repair_lopsided_group,
 )
 from app.utils.odds_math import devig_consensus
-from app.utils.roundup_containers import (
-    RoundupMembers,
-    RoundupProducer,
-    RoundupRefusal,
-)
+
+if TYPE_CHECKING:
+    from app.utils.roundup_containers import (
+        RoundupMembers,
+        RoundupProducer,
+        RoundupRefusal,
+    )
+
+
+def _rc() -> Any:
+    return importlib.import_module("app.utils.roundup_containers")
 
 logger = logging.getLogger(__name__)
 
@@ -994,7 +1001,7 @@ def select_biggest_movers(
         )
 
     if selected is None:
-        return RoundupRefusal([(select_status, len(ranked), MIN_ROWS)])
+        return _rc().RoundupRefusal([(select_status, len(ranked), MIN_ROWS)])
 
     dest_href = container_public_href(defn.slug)
     _assert_clean_reader_copy(defn.title)
@@ -1079,7 +1086,7 @@ def select_biggest_movers(
     subtitle = _assert_clean_reader_copy(f"Open markets with the biggest blended shifts {defn.window_label}.")
     count_line = _assert_clean_reader_copy(f"{len(rows)} markets in this collection")
 
-    return RoundupMembers(
+    return _rc().RoundupMembers(
         members=members,
         rows=rows,
         footer=defn.footer,
@@ -1442,7 +1449,7 @@ async def produce_biggest_movers(
             diagnostics=diagnostics,
         )
     if db is None or not hasattr(db, "execute"):
-        return RoundupRefusal([("unsupported_db_session", 0, MIN_ROWS)])
+        return _rc().RoundupRefusal([("unsupported_db_session", 0, MIN_ROWS)])
 
     markets, events_by_id, related_markets = await _load_db_inputs(db, defn, now_utc)
     return select_biggest_movers(
@@ -1459,7 +1466,7 @@ def _make_producer(defn: BiggestMoverWindowDefinition) -> RoundupProducer:
     async def _produce(db: Any) -> RoundupMembers | RoundupRefusal:
         return await produce_biggest_movers(defn.window_key, db)
 
-    return RoundupProducer(
+    return _rc().RoundupProducer(
         slug=defn.slug,
         name=defn.title,
         kind="roundup",
@@ -1506,6 +1513,10 @@ def build_biggest_movers_producer(
 BIGGEST_MOVERS_TODAY_PRODUCER = _make_producer(BIGGEST_MOVERS_BY_WINDOW["today"])
 BIGGEST_MOVERS_THIS_WEEK_PRODUCER = _make_producer(BIGGEST_MOVERS_BY_WINDOW["this_week"])
 BIGGEST_MOVERS_THIS_MONTH_PRODUCER = _make_producer(BIGGEST_MOVERS_BY_WINDOW["this_month"])
+
+_rc().register_roundup_producer(BIGGEST_MOVERS_TODAY_PRODUCER)
+_rc().register_roundup_producer(BIGGEST_MOVERS_THIS_WEEK_PRODUCER)
+_rc().register_roundup_producer(BIGGEST_MOVERS_THIS_MONTH_PRODUCER)
 
 __all__ = [
     "BIGGEST_MOVERS_BY_SLUG",

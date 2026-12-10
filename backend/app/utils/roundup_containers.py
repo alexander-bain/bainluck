@@ -7274,6 +7274,10 @@ def _register_builtin_producers() -> None:
         named_producer = getattr(mod, attr_name, None)
         if named_producer is not None:
             register_roundup_producer(named_producer)
+        elif not getattr(getattr(mod, "__spec__", None), "_initializing", False):
+            raise RuntimeError(
+                f"Built-in roundup producer {attr_name!r} missing from {mod_name!r} for slug {_slug!r}"
+            )
 
     register_roundup_definitions_from_dir(CONTAINERS_DATA_DIR, replace=False)
 

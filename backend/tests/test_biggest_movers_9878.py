@@ -9,6 +9,8 @@ on Discover & /api/containers/<slug>), and clean reader copy/URLs.
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,7 @@ from fastapi import HTTPException
 from app.utils import biggest_movers as bm
 from app.utils.grouping_licence_registry import is_kind_licensed
 from app.utils.grouping_licences import detect_served_card_violation
+from app.utils import roundup_containers as rc
 from app.utils.roundup_containers import (
     ROUNDUP_PRODUCERS,
     RoundupMembers,
@@ -178,6 +181,33 @@ class TestBiggestMoversDefinitionsAndLicences:
 
         assert is_kind_licensed("biggest_movers") is False
         assert bm.biggest_movers_licensed() is False
+
+    def test_importing_biggest_movers_first_registers_all_three_producers_and_missing_attr_raises(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Breaking the cycle keeps registration order-independent; missing builtin attrs fail loudly."""
+        code = (
+            "import app.utils.biggest_movers; "
+            "from app.utils.roundup_containers import ROUNDUP_PRODUCERS; "
+            "expected = {'biggest-movers-today', 'biggest-movers-this-week', 'biggest-movers-this-month'}; "
+            "assert expected <= set(ROUNDUP_PRODUCERS), sorted(set(ROUNDUP_PRODUCERS) & expected)"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == 0, result.stderr
+
+        monkeypatch.setitem(
+            rc._BUILTIN_SLUG_TO_MODULE_ATTR,
+            "missing-biggest-movers-attr",
+            ("app.utils.biggest_movers", "NONEXISTENT_PRODUCER_ATTR"),
+        )
+        with pytest.raises(RuntimeError, match="NONEXISTENT_PRODUCER_ATTR"):
+            _register_builtin_producers()
 
 
 class TestFiveExclusionTraps:
