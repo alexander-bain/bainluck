@@ -21,7 +21,7 @@ export const BACK_TOMORROW_CHECKLIST_COPY = {
   signIn: {
     id: "sign-in",
     title: "Sign in",
-    line: "Unlocks the Rodeo and Showdown, and keeps your scores day to day.",
+    line: "Keeps your scores day to day.",
     button: "Sign in",
   },
   getApp: {

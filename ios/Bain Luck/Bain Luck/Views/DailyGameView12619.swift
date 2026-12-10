@@ -1,3 +1,4 @@
+import Combine
 import Network
 import SwiftUI
 import UserNotifications
@@ -57,6 +58,7 @@ struct DailyGameView12619: View {
     @State private var reminderPermissionNote: String?
     @State private var notificationsAuthorizedState = false
     @State private var morningReminderEnabledState = false
+    @State private var confirmLeaveOlderDaily = false
     @State private var showChecklistSignInChoices = false
     @State private var lastLoadedBoardKey: String?
     @State private var canReloadExistingBoard = false
@@ -268,12 +270,47 @@ struct DailyGameView12619: View {
                         }
                         await publicBoardVM.load(
                             day: currentBoardDayPT,
-                            page: publicBoardVM.currentPage,
+                            page: currentPublicBoardPage,
                             entryId: currentPlayerPublicBoardEntryId
                         )
                     }
                 }
             }
+        }
+        .safeAreaInset(edge: .top) {
+            if vm.newerDailyAvailable {
+                VStack(spacing: 0) {
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("This is an earlier Daily.")
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                playTodaysDailyBannerButton
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            HStack(spacing: 12) {
+                                Text("This is an earlier Daily.")
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                playTodaysDailyBannerButton
+                            }
+                        }
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.surface)
+                    Divider()
+                }
+            }
+        }
+        .confirmationDialog("Leave this unfinished game?", isPresented: $confirmLeaveOlderDaily) {
+            Button("Leave and play today", role: .destructive) { Task { await vm.load() } }
+            Button("Keep playing", role: .cancel) {}
         }
         .navigationTitle(DailyGameCopy12619.navigationTitle)
         #if os(iOS)
@@ -307,6 +344,11 @@ struct DailyGameView12619: View {
                 Task { await refreshNotificationAuthorizationState() }
             }
         }
+        .onReceive(MinuteClock.shared.$now) { date in
+            guard !vm.newerDailyAvailable, !vm.answers.isEmpty, vm.phase != .finished,
+                  let day = vm.pack?.id, day != DailyGameBadge625A.pacificDayString(for: date) else { return }
+            Task { await vm.reloadIfPacificDayChanged(date: date) }
+        }
         .onChange(of: isSignedIn) { _, signedIn in
             if signedIn {
                 showChecklistSignInChoices = false
@@ -328,7 +370,11 @@ struct DailyGameView12619: View {
             guard played else { return }
             let streak = vm.currentStreak
             Task {
-                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
+                if vm.newerDailyAvailable {
+                    await DailyGameMorningReminder14725.shared.syncFromDeviceState()
+                } else {
+                    await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
+                }
             }
         }
         .onChange(of: vm.phase) { oldPhase, newPhase in
@@ -337,7 +383,7 @@ struct DailyGameView12619: View {
                 showInPlayGraphsCall218 = false
             case .finished:
                 showInPlayGraphsCall218 = false
-                if !vm.isPracticeReplay, let pack = vm.pack, isSignedIn {
+                if !vm.isPracticeReplay, vm.restoredAccountGame == nil, let pack = vm.pack, isSignedIn {
                     let uid = resolvedAccountUserId
                     accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
                     let payload = buildFinishedSyncPayload(pack: pack, source: oldPhase == .loading ? "device" : "live")
@@ -366,7 +412,7 @@ struct DailyGameView12619: View {
         .onChange(of: isSignedIn) { _, signedIn in
             guard signedIn else { return }
             vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
-            guard vm.phase == .finished, !vm.isPracticeReplay, let pack = vm.pack else { return }
+            guard vm.phase == .finished, !vm.isPracticeReplay, vm.restoredAccountGame == nil, let pack = vm.pack else { return }
             let uid = resolvedAccountUserId
             accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
             let payload = buildFinishedSyncPayload(pack: pack, source: "device")
@@ -424,6 +470,18 @@ struct DailyGameView12619: View {
         }
     }
 
+    private var playTodaysDailyBannerButton: some View {
+        Button("Play today’s Daily") {
+            if vm.phase == .finished {
+                Task { await vm.load() }
+            } else {
+                confirmLeaveOlderDaily = true
+            }
+        }
+        .fontWeight(.semibold)
+        .foregroundStyle(DS.blueReadable)
+    }
+
     /// Top-aligned scrolling page wrapper so shorter reveal/summary phases stay directly
     /// under the navigation title instead of floating mid-screen (`#14709`).
     private func dailyGameScrollPage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -456,7 +514,7 @@ struct DailyGameView12619: View {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     titleBlock
-                    if vm.isPlayedToday {
+                    if vm.hasPlayedCurrentPacificDay {
                         playedTodayBadgeView
                     }
                 }
@@ -464,7 +522,7 @@ struct DailyGameView12619: View {
                 HStack(alignment: .center, spacing: 10) {
                     titleBlock
                     Spacer()
-                    if vm.isPlayedToday {
+                    if vm.hasPlayedCurrentPacificDay {
                         playedTodayBadgeView
                     }
                 }
@@ -1697,7 +1755,7 @@ struct DailyGameView12619: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("dailyGame15290.result.notSavedRetry")
                 } else if postResultBoardContextLine == nil,
-                          !(isSignedIn && accountSyncController.state == .saved) {
+                          !(isSignedIn && (accountSyncController.state == .saved || vm.restoredAccountGame != nil)) {
                     Text(DailyGameCopy12619.keptOnPhoneNote)
                         .font(.caption)
                         .foregroundStyle(DS.textSecondaryReadable)
@@ -1835,7 +1893,7 @@ struct DailyGameView12619: View {
                     Task {
                         await publicBoardVM.load(
                             day: currentBoardDayPT,
-                            page: publicBoardVM.currentPage,
+                            page: currentPublicBoardPage,
                             entryId: currentPlayerPublicBoardEntryId
                         )
                     }
@@ -1845,7 +1903,7 @@ struct DailyGameView12619: View {
             .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)") {
                 await publicBoardVM.loadIfNeeded(
                     day: currentBoardDayPT,
-                    page: publicBoardVM.currentPage,
+                    page: currentPublicBoardPage,
                     entryId: currentPlayerPublicBoardEntryId
                 )
             }
@@ -2063,6 +2121,10 @@ struct DailyGameView12619: View {
         if let groupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) {
             return groupCode
         }
+        if let group = vm.restoredAccountGame?.metaJson?.groupCode,
+           DailyGameGroupBoardLogic12619.isValidGroupCode(group) {
+            return group
+        }
         return keptGroupCodeState ?? groupStore.keptGroupCode
     }
 
@@ -2085,6 +2147,11 @@ struct DailyGameView12619: View {
             ?? groupStore.boardName
     }
 
+    private var currentPublicBoardPage: Int {
+        guard case .loaded(let board) = publicBoardVM.state, board.day == currentBoardDayPT else { return 1 }
+        return publicBoardVM.currentPage
+    }
+
     private func currentPlayerGroupEntryId(for groupCode: String? = nil, dayPT: String? = nil) -> Int? {
         let code = groupCode ?? activeGroupBoardCode
         let targetDay = dayPT ?? currentBoardDayPT ?? effectiveGroupDay
@@ -2104,6 +2171,9 @@ struct DailyGameView12619: View {
     }
 
     private var currentPlayerPublicBoardEntryId: Int? {
+        if let restored = vm.restoredAccountGame {
+            return restored.boardEntryId
+        }
         if let stored = currentPlayerGroupEntryId() {
             return stored
         }
@@ -2153,7 +2223,7 @@ struct DailyGameView12619: View {
                         Task {
                             await publicBoardVM.load(
                                 day: currentBoardDayPT,
-                                page: publicBoardVM.currentPage,
+                                page: currentPublicBoardPage,
                                 entryId: nil
                             )
                         }
@@ -2202,7 +2272,7 @@ struct DailyGameView12619: View {
                         Task {
                             await publicBoardVM.load(
                                 day: currentBoardDayPT,
-                                page: publicBoardVM.currentPage,
+                                page: currentPublicBoardPage,
                                 entryId: nil
                             )
                         }
@@ -2231,6 +2301,7 @@ struct DailyGameView12619: View {
 
     private func boardAddScoreTitle(for groupCode: String) -> String? {
         guard let dayPT = currentBoardDayPT,
+              vm.restoredAccountGame?.metaJson?.groupCode != groupCode,
               !groupStore.hasSubmitted(groupCode: groupCode, dayPT: dayPT) else {
             return nil
         }
@@ -2718,7 +2789,7 @@ struct DailyGameView12619: View {
                 notificationsAuthorized: notificationsAuthorizedState,
                 vm: vm,
                 isSignedIn: isSignedIn,
-                playedToday: vm.isPlayedToday,
+                playedToday: vm.hasPlayedCurrentPacificDay,
                 onRequestReminder: onRequestReminder,
                 morningReminder: morningReminder
             )
@@ -2946,6 +3017,7 @@ struct DailyGameView12619: View {
 
     @MainActor
     func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
+        guard vm.restoredAccountGame == nil else { return }
         guard !vm.isPracticeReplay, !isPostingFinishedScore else { return }
         isPostingFinishedScore = true
         defer { isPostingFinishedScore = false }
@@ -2999,7 +3071,7 @@ struct DailyGameView12619: View {
         if wasAlreadySent {
             await publicBoardVM.loadIfNeeded(
                 day: dayPT,
-                page: publicBoardVM.currentPage,
+                page: currentPublicBoardPage,
                 entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
             )
         } else {
@@ -3388,7 +3460,7 @@ struct DailyGameView12619: View {
             let accepted = await Self.performReminderOptIn14725(
                 vm: vm,
                 isSignedIn: isSignedIn,
-                playedToday: vm.isPlayedToday,
+                playedToday: vm.hasPlayedCurrentPacificDay,
                 onRequestReminder: onRequestReminder,
                 morningReminder: morningReminder,
                 onSchedulingFailure: { schedulingFailed = true }
@@ -3574,10 +3646,8 @@ struct DailyGameTabHost12619: View {
                 Task { await reloadIfPacificDayChanged() }
             }
         }
-        .onChange(of: authManager.isAuthenticated) { _, signedIn in
-            if signedIn {
-                syncFinishedDailyAccountState15290(source: "device")
-            }
+        .onChange(of: authManager.user?.id) { _, _ in
+            Task { await reloadIfPacificDayChanged() }
         }
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }
@@ -3616,7 +3686,7 @@ struct DailyGameTabHost12619: View {
 
     @MainActor
     private func reloadIfPacificDayChanged() async {
-        await vm.reloadIfPacificDayChanged()
+        await vm.refreshForPlayDoor(accountUserID: authManager.user.map { String($0.id) })
         vm.flushPendingBackTomorrowIfNeeded(isSignedIn: authManager.isAuthenticated)
         syncFinishedDailyAccountState15290(source: "device")
         await syncBadgeState(playedToday: vm.isPlayedToday)
@@ -3626,6 +3696,7 @@ struct DailyGameTabHost12619: View {
     private func syncFinishedDailyAccountState15290(source: String) {
         guard authManager.isAuthenticated,
               vm.phase == .finished,
+              vm.restoredAccountGame == nil,
               !vm.isPracticeReplay,
               let pack = vm.pack,
               let userId = authManager.user.map({ String($0.id) }) else {
@@ -3648,6 +3719,10 @@ struct DailyGameTabHost12619: View {
 
     @MainActor
     private func syncBadgeState(playedToday: Bool) async {
+        if vm.newerDailyAvailable {
+            await navCoordinator.refreshDailyGamePlayedToday625A()
+            return
+        }
         navCoordinator.isDailyGamePlayedToday625A = playedToday
         await DailyGameBadge625A.syncAppIconBadge(
             isPlayedToday: playedToday,

@@ -32,7 +32,9 @@ from uuid import UUID
 from app.utils.container_presentation import (
     MEMBER_MARKET,
     container_destination,
+    container_public_href,
     market_destination,
+    normalize_container_web_href,
 )
 
 __all__ = [
@@ -994,10 +996,9 @@ def compose_roundup_feed_item(
     footer = members.footer or producer.footer
     effective_title = members.title or producer.name
     effective_kicker = members.kicker or producer.kicker
-    effective_href = (
-        members.destination_href
-        or producer.destination_href
-        or f"/collections/{producer.slug}"
+    effective_href = normalize_container_web_href(
+        members.destination_href or producer.destination_href,
+        producer.slug,
     )
     base_score = (
         float(members.feed_item.get("score", producer.score) or 0.0)
@@ -3475,7 +3476,7 @@ def summarize_more_set_card(
     out: dict[str, Any] = {
         "slug": slug,
         "name": name,
-        "href": f"/collections/{slug}",
+        "href": container_public_href(slug),
         "destination": container_destination(slug),
         "category": category,
         "dek": dek,
@@ -3842,8 +3843,11 @@ def _project_public_set_summary(
     raw_cat = producer.category if producer is not None else data.get("category")
     category = str(raw_cat).strip().lower() if isinstance(raw_cat, str) and raw_cat.strip() else None
 
-    raw_href = collection_ref.get("href") or f"/collections/{slug}"
-    href = str(raw_href).strip() or f"/collections/{slug}"
+    raw_href = collection_ref.get("href")
+    href = normalize_container_web_href(
+        str(raw_href) if raw_href is not None else None,
+        slug,
+    )
 
     from app.utils.discover_image_policy import filter_refused_image_url
 

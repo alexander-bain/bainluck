@@ -90,7 +90,7 @@ def test_typeahead_headings_require_live_members_and_omit_counts(has_member):
         return
     assert reason is None and card["has_members"] is True
     assert "game_count" not in card and "question_count" not in card
-    assert card["destination"]["web"] == "/collections/nfl-2026-week-10"
+    assert card["destination"]["web"] == "/containers/nfl-2026-week-10"
 
 
 async def test_a_title_query_finds_a_collection_without_returned_games(
@@ -159,7 +159,7 @@ async def test_computed_sets_match_their_title_and_slug(
     )
     assert not failed
     assert len(cards) == 1
-    assert cards[0]["destination"]["web"] == "/collections/roundup-cfp-picture"
+    assert cards[0]["destination"]["web"] == "/containers/roundup-cfp-picture"
     page = await roundups.serve_roundup(producer.slug, [])
     assert cards[0]["revision"] == page["revision"]
     assert cards[0]["question_count"] == page["member_count"]

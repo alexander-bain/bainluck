@@ -22,6 +22,7 @@ export interface RodeoSaved {
   current?: RodeoCardInProgress;
   plays: RodeoPlay[];
   best: number;
+  run?: number;
 }
 
 const EMPTY: RodeoSaved = { plays: [], best: 0 };
@@ -67,11 +68,20 @@ export function loadRodeo(): RodeoSaved {
   try {
     const raw = window.localStorage.getItem(RODEO_SLOT);
     if (!raw) return EMPTY;
-    const parsed = JSON.parse(raw) as { plays?: unknown; best?: unknown; current?: unknown };
+    const parsed = JSON.parse(raw) as { plays?: unknown; best?: unknown; run?: unknown; current?: unknown };
     const plays = Array.isArray(parsed.plays) ? parsed.plays.filter(isPlay) : [];
     const best = typeof parsed.best === "number" && parsed.best >= 0 ? Math.floor(parsed.best) : 0;
+    const run =
+      typeof parsed.run === "number" && Number.isSafeInteger(parsed.run) && parsed.run >= 0 && parsed.run <= best
+        ? parsed.run
+        : undefined;
     const current = isCurrent(parsed.current) ? parsed.current : undefined;
-    return { plays: plays.slice(-RODEO_KEPT_PLAYS), best, ...(current ? { current } : {}) };
+    return {
+      plays: plays.slice(-RODEO_KEPT_PLAYS),
+      best,
+      ...(run !== undefined ? { run } : {}),
+      ...(current ? { current } : {}),
+    };
   } catch {
     return EMPTY;
   }
@@ -82,7 +92,12 @@ export function saveRodeo(saved: RodeoSaved): void {
   try {
     window.localStorage.setItem(
       RODEO_SLOT,
-      JSON.stringify({ plays: saved.plays.slice(-RODEO_KEPT_PLAYS), best: saved.best, current: saved.current }),
+      JSON.stringify({
+        plays: saved.plays.slice(-RODEO_KEPT_PLAYS),
+        best: saved.best,
+        ...(saved.run !== undefined ? { run: saved.run } : {}),
+        ...(saved.current ? { current: saved.current } : {}),
+      }),
     );
   } catch {
     // The game goes on without it.

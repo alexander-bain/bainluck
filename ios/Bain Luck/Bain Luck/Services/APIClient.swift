@@ -2232,6 +2232,14 @@ actor APIClient {
         return response.day == day && response.stage == "first_session"
     }
 
+    /// Reads the signed-in player's saved Daily game and streak for `dayPT` (`#15290`).
+    func fetchAccountDaily15290(dayPT: String) async throws -> DailyGameAccountRead15290 {
+        try await fetch(
+            "/api/guess/me/games",
+            query: ["day": dayPT, "game_kind": "daily", "include_answers": "true"]
+        )
+    }
+
     /// Saves a finished Daily game for the signed-in player (`POST /api/guess/me/games`, `#15290`).
     func saveGuessDailyGame15290(
         _ payload: DailyGameSyncSavePayload15290

@@ -79,6 +79,64 @@ nonisolated struct DailyGameSyncCarryInResponse15290: Decodable, Equatable, Send
     let results: [DailyGameCarryInResultItem15290]
 }
 
+/// The account GET includes the original guesses; POST acknowledgements may omit them.
+nonisolated struct DailyGameAccountRead15290: Decodable, Sendable {
+    struct Game: Decodable, Sendable {
+        struct Answer: Decodable, Sendable {
+            let cardIndex: Int
+            let cardId: String
+            let guessValue: Int
+        }
+
+        struct Meta: Decodable, Sendable {
+            let groupCode: String?
+            let rawGuessOverrides: [String: Int]?
+        }
+
+        let dayPt: String
+        let clientGameId: String
+        let editionCode: String?
+        let boardEntryId: Int?
+        let stepTimes: [Double]
+        let answers: [Answer]
+        let metaJson: Meta?
+
+        func completion(for pack: DailyGamePack12619) -> DailyGameReturnPing12619.CompletionSnapshot? {
+            guard dayPt == pack.id,
+                  editionCode == nil || editionCode == pack.code,
+                  answers.count == pack.cards.count else {
+                return nil
+            }
+            var guesses = [Int?](repeating: nil, count: pack.cards.count)
+            for row in answers {
+                let index = row.cardIndex
+                guard pack.cards.indices.contains(index), guesses[index] == nil else {
+                    return nil
+                }
+                let cardId = pack.cards[index].id.trimmingCharacters(in: .whitespacesAndNewlines)
+                let storedId = cardId.isEmpty ? "card-\(index)" : String(cardId.prefix(80))
+                guard row.cardId == storedId else {
+                    return nil
+                }
+                let guess = metaJson?.rawGuessOverrides?[String(index)] ?? row.guessValue
+                guard DailyGameScoring12619.isValidGuess(pack.cards[index], guess: guess) else {
+                    return nil
+                }
+                guesses[index] = guess
+            }
+            return .init(
+                dayPT: dayPt,
+                answers: guesses,
+                timedOutIndices: [],
+                stepTimes: stepTimes.map { Int(exactly: $0.rounded()) ?? 0 }
+            )
+        }
+    }
+
+    let dailyGame: Game?
+    let dailyStreak: Int
+}
+
 // MARK: - Payload Builder
 
 nonisolated enum DailyGameAccountSyncBuilder15290 {

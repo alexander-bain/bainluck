@@ -62,7 +62,7 @@ jest.mock("@/hooks", () => ({
 
 jest.mock("next/link", () => ({
   __esModule: true,
-  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
+  default: ({ href, children, prefetch: _prefetch, ...rest }: { href: string; children: React.ReactNode; prefetch?: boolean }) => (
     <a href={href} {...rest}>
       {children}
     </a>
@@ -84,9 +84,12 @@ const NEW_PAGE_FILES = [
   "app/guess/rodeo/layout.tsx",
   "app/guess/rodeo/page.tsx",
   "app/guess/start/layout.tsx",
+  "app/guess/start/KnownForRodeoEntrance.tsx",
   "app/guess/start/StartPageClient.tsx",
   "app/guess/showdown/layout.tsx",
   "app/guess/showdown/page.tsx",
+  "app/guess/known-for-rodeo/page.tsx",
+  "app/guess/known-for-rodeo/KnownForRodeo.tsx",
 ];
 const NEW_LIB_FILES = ["lib/guess/rodeo.ts", "lib/guess/rodeoBank.ts", "lib/guess/rodeoStorage.ts", "lib/guess/showdown.ts"];
 const NOT_BETTING = "Nothing to bet, nothing to buy. Just a fun quiz.";
@@ -269,13 +272,14 @@ describe("the two new pages keep /guess's promises", () => {
     // pages are read by `shareUnfurl.test.ts`; this reads the declaration, so
     // the fault shows without a build.
     const parent = (await import("@/app/guess/layout")).metadata;
-    const pages: Array<[string, string]> = [
-      ["/guess/rodeo", "rodeo"],
-      ["/guess/start", "start"],
-      ["/guess/showdown", "showdown"],
-    ];
-    for (const [route, folder] of pages) {
-      const metadata = (await import(`@/app/guess/${folder}/layout`)).metadata;
+    const pages = [
+      ["/guess/rodeo", "rodeo", "layout"],
+      ["/guess/start", "start", "layout"],
+      ["/guess/showdown", "showdown", "layout"],
+      ["/guess/known-for-rodeo", "known-for-rodeo", "page"],
+    ] as const;
+    for (const [route, folder, entry] of pages) {
+      const metadata = (await import(`@/app/guess/${folder}/${entry}`)).metadata;
       const og = metadata.openGraph as { url?: string; title?: string; images?: Array<{ url: string }> };
       const twitter = metadata.twitter as { card?: string; images?: string[] };
       expect({ route, url: og?.url }).toEqual({ route, url: route });
@@ -303,7 +307,12 @@ describe("the two new pages keep /guess's promises", () => {
   });
 
   it("call the three GA4 hooks above their first return, in page.tsx itself (`ga4HookCompliance` reads that file)", () => {
-    for (const file of ["app/guess/rodeo/page.tsx", "app/guess/start/StartPageClient.tsx", "app/guess/showdown/page.tsx"]) {
+    for (const file of [
+      "app/guess/rodeo/page.tsx",
+      "app/guess/start/StartPageClient.tsx",
+      "app/guess/showdown/page.tsx",
+      "app/guess/known-for-rodeo/KnownForRodeo.tsx",
+    ]) {
       const code = stripComments(read(file));
       const body = code.slice(code.indexOf("export default function"));
       const firstReturn = body.indexOf("return");

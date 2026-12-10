@@ -185,7 +185,7 @@ async def test_warm_local_cache_projects_sets_and_limits_count(monkeypatch):
             assert sets[0]["kicker"] == "ODD · ELON MUSK"
             assert sets[0]["category"] == "culture"
             assert sets[0]["market_count"] == 3
-            assert sets[0]["href"] == "/collections/machinery-elon-musk-side-quests"
+            assert sets[0]["href"] == "/containers/elon-musk-side-quests"
             assert sets[0]["image_url"] == "https://example.com/elon.jpg"
             assert db.statements == []
 
