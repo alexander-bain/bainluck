@@ -284,7 +284,8 @@ describe("#15315 Step 4 / Ruling 742 — Showdown plain draw for Pure Luck", () 
     await tap("showdown-next");
     await tap("showdown-step-down-1");
     const current = host.querySelector('[data-testid="showdown-card"] h2')!.textContent;
-    const luck = host.querySelector('[data-testid="showdown-luck-guess"]')!.textContent;
+    expect(host.querySelector('[data-testid="showdown-luck-picking"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="showdown-luck-guess"]')).toBeNull();
     const board = host.querySelector('[data-testid="showdown-board"]')!.textContent;
     async function reopen() {
       await act(async () => {
@@ -303,11 +304,15 @@ describe("#15315 Step 4 / Ruling 742 — Showdown plain draw for Pure Luck", () 
     expect(host.querySelector('[data-testid="showdown-count"]')?.textContent).toContain("2 of 10");
     expect(host.querySelector('[data-testid="showdown-card"] h2')?.textContent).toBe(current);
     expect(host.querySelector('[data-testid="showdown-guess-1"]')?.textContent).toBe("49%");
-    expect(host.querySelector('[data-testid="showdown-luck-guess"]')?.textContent).toBe(luck);
+    expect(host.querySelector('[data-testid="showdown-luck-picking"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="showdown-luck-guess"]')).toBeNull();
     expect(host.querySelector('[data-testid="showdown-board"]')?.textContent).toBe(board);
     await tap("showdown-show");
+    const revealBoard = host.querySelector('[data-testid="showdown-board"]')?.textContent ?? "";
+    expect(revealBoard).toMatch(/\d+%off by \d+/);
     await reopen();
     expect(host.querySelector('[data-testid="showdown-answer"]')?.textContent).toBe("50%");
+    expect(host.querySelector('[data-testid="showdown-board"]')?.textContent).toBe(revealBoard);
     for (let i = 2; i <= 10; i += 1) {
       await tap("showdown-next");
       if (i < 10) await tap("showdown-show");
