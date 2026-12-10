@@ -220,6 +220,21 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
         XCTAssertEqual(restored.backTomorrowChoice, .maybe)
     }
 
+    func testSecondDaysResultCannotRecordAnotherFirstSessionPrediction() throws {
+        let suite = "ReturnPrompt.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil })
+        let edition = try decodeEdition()
+        tracker.recordPlayedToday(dayPT: "2026-12-02")
+        let vm = DailyGameViewModel12619(
+            tracker: tracker, anonymousBackTomorrowRecorder: { _ in }, runClockLoop: false
+        )
+        vm.seedForTesting(edition, phase: .finished)
+        vm.selectBackTomorrow(.yes)
+        XCTAssertNil(vm.backTomorrowChoice, "A second-day finish cannot start a fresh return forecast")
+    }
+
     func testZeroCoinsCurrencyCopyAndFeatureSwitchFailsClosed() throws {
         XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
         XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
