@@ -17,15 +17,10 @@ import type { GuessFirstScreenExample } from "@/lib/guess/examples";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const VIEWPORT_WIDTH = 390;
-const VIEWPORT_HEIGHT = 664;
-const HEADER_BOTTOM = 73;
-const TAB_BAR_TOP = VIEWPORT_HEIGHT - 57 - 3; // 604px inside KnownForRodeoEntrance MENU_SCROLL
-
-const MADE_UP_EXAMPLES: GuessFirstScreenExample[] = [
+const LONG_THREE_LINE_EXAMPLES: GuessFirstScreenExample[] = [
   { emoji: "⚽", percent: 64, clause: "Maple Ridge wins the regional cup this spring" },
-  { emoji: "💻", percent: 58, clause: "Cedar Lab ships its open release before July" },
-  { emoji: "🎬", percent: 41, clause: "Harbor Film takes the festival prize in autumn" },
+  { emoji: "📊", percent: 58, clause: "Cedar Valley sees lower winter fuel prices in 2027" },
+  { emoji: "🎬", percent: 41, clause: "Harbor Film wins Best Feature at the 2027 Pacific Gala" },
 ];
 
 const SPACING_PX: Record<string, number> = {
@@ -69,9 +64,6 @@ function resolveVerticalPadding(tokens: string[]): number {
       topBottom = SPACING_PX[token.slice(3)];
     }
   }
-  // Allow max-md:py-* override on phone viewports (<768px)
-  const allTokens = (elTokens: string[]) => elTokens;
-  void allTokens;
   if (topBottom === undefined) {
     throw new Error(`Missing vertical padding class in "${tokens.join(" ")}"`);
   }
@@ -90,25 +82,43 @@ function resolveStickyVerticalPadding(el: Element): number {
   return py;
 }
 
-function makeRect(top: number, height: number): DOMRect {
+function isHiddenAtViewportHeight(el: Element, viewportHeight: number): boolean {
+  const classes = (el.getAttribute("class") ?? "").split(/\s+/);
+  return classes.some((token) => {
+    const match = token.match(/^\[@media\(max-height:(\d+)px\)\]:hidden$/);
+    return match ? viewportHeight <= Number(match[1]) : false;
+  });
+}
+
+function makeRect(top: number, height: number, width: number): DOMRect {
   return {
     x: 0,
     y: top,
     top,
     left: 0,
-    width: VIEWPORT_WIDTH,
+    width,
     height,
-    right: VIEWPORT_WIDTH,
+    right: width,
     bottom: top + height,
     toJSON: () => ({}),
   } as DOMRect;
 }
 
 /**
- * Evaluates the vertical box stack of `/guess/start` at 390x664 using the actual
- * Tailwind spacing/typeface classes on the rendered nodes, mirroring headless Chromium.
+ * Evaluates the vertical box stack of `/guess/start` at a given phone viewport
+ * (`375x553`, `375x629`, `390x664`) using the actual Tailwind classes on the
+ * rendered DOM, with a third-line row clause (`rowLines = [2, 2, 3]`).
  */
-function measureStartPhone390x664(rootEl: HTMLElement) {
+function measureStartPhoneViewport(
+  rootEl: HTMLElement,
+  {
+    width,
+    height,
+    rowLines,
+  }: { width: number; height: number; rowLines: [number, number, number] },
+) {
+  const headerBottom = 73;
+  const tabBarTop = height - 57 - 3;
   const hero = rootEl.querySelector<HTMLElement>("[data-known-for-menu] > div > div > div")!;
   const h1 = hero.querySelector<HTMLElement>("h1")!;
   const identity = rootEl.querySelector<HTMLElement>('[data-testid="first-screen-identity"]')!;
@@ -123,7 +133,7 @@ function measureStartPhone390x664(rootEl: HTMLElement) {
   const freeNote = rootEl.querySelector<HTMLElement>('[data-testid="start-free-note"]')!;
   const stack = rootEl.querySelector<HTMLElement>('[data-known-for-menu] > div > div')!;
 
-  let y = HEADER_BOTTOM;
+  let y = headerBottom;
   y += resolveSpacing(baseTokens(hero), "pt-");
 
   const h1Tokens = baseTokens(h1);
@@ -137,63 +147,65 @@ function measureStartPhone390x664(rootEl: HTMLElement) {
   const idTokens = baseTokens(identity);
   y += resolveSpacing(idTokens, "mt-");
   const idGap = resolveSpacing(idTokens, "gap-");
-  const idHeight = 2 * 28 + 25 + 2 * idGap; // 2x text-lg + 1x text-xl
-  y += idHeight;
+  y += 2 * 28 + 25 + 2 * idGap;
 
   const taglineTokens = baseTokens(tagline);
   y += resolveSpacing(taglineTokens, "mt-");
-  const taglineHeight = taglineTokens.includes("leading-tight") ? 67.5 : 74.3;
-  y += taglineHeight;
+  y += taglineTokens.includes("leading-tight") ? 67.5 : 74.3;
 
   const cardTokens = baseTokens(card);
   y += resolveSpacing(cardTokens, "mt-");
   const cardTop = y;
   const cardPadY = resolveVerticalPadding(cardTokens);
   y += cardPadY;
-  const cardHeadingHeight = baseTokens(cardHeading).includes("text-sm") ? 17.5 : 24;
-  y += cardHeadingHeight;
+  y += baseTokens(cardHeading).includes("text-sm") ? 17.5 : 24;
 
   const listTokens = baseTokens(cardList);
   y += resolveSpacing(listTokens, "mt-");
   const rowGap = resolveSpacing(listTokens, "space-y-");
-  const rowBottoms: number[] = [];
-  rows.forEach((row, idx) => {
+  const visibleRows: HTMLElement[] = [];
+  const visibleEntries = rows
+    .map((row, idx) => ({ row, lines: rowLines[idx] }))
+    .filter(({ row }) => !isHiddenAtViewportHeight(row, height));
+
+  visibleEntries.forEach(({ row, lines }, visibleIdx) => {
     const clause = row.querySelector<HTMLElement>("span.flex-1")!;
-    const rowHeight = baseTokens(clause).includes("leading-tight") ? 40 : 44;
+    const lineHeight = baseTokens(clause).includes("leading-tight") ? 20 : 22;
+    const rowHeight = Math.max(40, lines * lineHeight);
     const rowTop = y;
     const rowBottom = rowTop + rowHeight;
-    row.getBoundingClientRect = () => makeRect(rowTop, rowHeight);
-    rowBottoms.push(rowBottom);
-    y = rowBottom + (idx < rows.length - 1 ? rowGap : 0);
+    row.getBoundingClientRect = () => makeRect(rowTop, rowHeight, width);
+    visibleRows.push(row);
+    y = rowBottom + (visibleIdx < visibleEntries.length - 1 ? rowGap : 0);
   });
   y += cardPadY;
-  card.getBoundingClientRect = () => makeRect(cardTop, y - cardTop);
+  card.getBoundingClientRect = () => makeRect(cardTop, y - cardTop, width);
 
   y += resolveSpacing(baseTokens(notBetting), "mt-");
   const notBettingHeight = baseTokens(notBetting).includes("text-sm") ? 17.5 : 24;
   const notBettingTop = y;
-  notBetting.getBoundingClientRect = () => makeRect(notBettingTop, notBettingHeight);
+  notBetting.getBoundingClientRect = () => makeRect(notBettingTop, notBettingHeight, width);
   y += notBettingHeight;
 
   const stackGap = resolveSpacing(baseTokens(stack), "space-y-");
   const naturalCtaTop = y + stackGap;
   const stickyPadY = resolveStickyVerticalPadding(stickyWrap);
   const stickyHeight = 56 + 2 * stickyPadY;
-  // Sticky stays at bottom of MENU_SCROLL (TAB_BAR_TOP) when natural bottom > TAB_BAR_TOP.
   const freeNoteGap = stackGap;
   const freeNoteHeight = 20;
-  const contentBottom = naturalCtaTop + stickyHeight + freeNoteGap + freeNoteHeight + 32; // + pb-8
-  const stickyTop = contentBottom > TAB_BAR_TOP ? Math.min(naturalCtaTop, TAB_BAR_TOP - stickyHeight) : naturalCtaTop;
+  const contentBottom = naturalCtaTop + stickyHeight + freeNoteGap + freeNoteHeight + 32;
+  const stickyTop = contentBottom > tabBarTop ? Math.min(naturalCtaTop, tabBarTop - stickyHeight) : naturalCtaTop;
   const buttonTop = stickyTop + stickyPadY;
 
-  stickyWrap.getBoundingClientRect = () => makeRect(stickyTop, stickyHeight);
-  playBtn.getBoundingClientRect = () => makeRect(buttonTop, 56);
+  stickyWrap.getBoundingClientRect = () => makeRect(stickyTop, stickyHeight, width);
+  playBtn.getBoundingClientRect = () => makeRect(buttonTop, 56, width);
 
   const freeNoteTop = naturalCtaTop + stickyHeight + freeNoteGap;
-  freeNote.getBoundingClientRect = () => makeRect(freeNoteTop, freeNoteHeight);
+  freeNote.getBoundingClientRect = () => makeRect(freeNoteTop, freeNoteHeight, width);
 
   return {
-    rows,
+    tabBarTop,
+    visibleRows,
     card,
     notBetting,
     stickyWrap,
@@ -202,13 +214,11 @@ function measureStartPhone390x664(rootEl: HTMLElement) {
   };
 }
 
-describe("#15462 Play start example card fits cleanly at 390x664", () => {
+describe("#15462 Play start example card fits cleanly across phone sizes", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
   beforeEach(() => {
-    Object.defineProperty(window, "innerWidth", { value: VIEWPORT_WIDTH, configurable: true });
-    Object.defineProperty(window, "innerHeight", { value: VIEWPORT_HEIGHT, configurable: true });
     container = document.createElement("div");
     document.body.appendChild(container);
   });
@@ -224,24 +234,38 @@ describe("#15462 Play start example card fits cleanly at 390x664", () => {
     root = null;
   });
 
-  it("keeps all three example rows and the card bottom strictly above the Play button top at 390x664", async () => {
-    root = createRoot(container!);
-    await act(async () => {
-      root!.render(<StartPageClient examples={MADE_UP_EXAMPLES} knownForAvailable />);
-    });
+  it.each([
+    { width: 375, height: 553, expectedVisibleRows: 2, checkFreeNote: false },
+    { width: 375, height: 629, expectedVisibleRows: 3, checkFreeNote: false },
+    { width: 390, height: 664, expectedVisibleRows: 3, checkFreeNote: true },
+  ])(
+    "keeps every visible row and card bottom above the Play button at $width x $height with a 3-line third row",
+    async ({ width, height, expectedVisibleRows, checkFreeNote }) => {
+      Object.defineProperty(window, "innerWidth", { value: width, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
 
-    const { rows, card, notBetting, stickyWrap, playBtn, freeNote } = measureStartPhone390x664(container!);
-    const buttonTop = playBtn.getBoundingClientRect().top;
-    const stickyTop = stickyWrap.getBoundingClientRect().top;
+      root = createRoot(container!);
+      await act(async () => {
+        root!.render(<StartPageClient examples={LONG_THREE_LINE_EXAMPLES} knownForAvailable />);
+      });
 
-    for (const row of rows) {
-      expect(row.getBoundingClientRect().bottom).toBeLessThanOrEqual(buttonTop);
-      expect(row.getBoundingClientRect().bottom).toBeLessThanOrEqual(stickyTop);
-    }
-    expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(stickyTop);
-    expect(notBetting.getBoundingClientRect().bottom).toBeLessThanOrEqual(stickyTop);
-    expect(freeNote.getBoundingClientRect().bottom).toBeLessThanOrEqual(TAB_BAR_TOP);
-  });
+      const { tabBarTop, visibleRows, card, notBetting, stickyWrap, playBtn, freeNote } =
+        measureStartPhoneViewport(container!, { width, height, rowLines: [2, 2, 3] });
+      const buttonTop = playBtn.getBoundingClientRect().top;
+      const stickyTop = stickyWrap.getBoundingClientRect().top;
+
+      expect(visibleRows).toHaveLength(expectedVisibleRows);
+      for (const row of visibleRows) {
+        expect(row.getBoundingClientRect().bottom).toBeLessThanOrEqual(buttonTop);
+        expect(row.getBoundingClientRect().bottom).toBeLessThanOrEqual(stickyTop);
+      }
+      expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(stickyTop);
+      expect(notBetting.getBoundingClientRect().bottom).toBeLessThanOrEqual(stickyTop);
+      if (checkFreeNote) {
+        expect(freeNote.getBoundingClientRect().bottom).toBeLessThanOrEqual(tabBarTop);
+      }
+    },
+  );
 
   it("would fail if the third row bottom sat below the sticky button top", async () => {
     const oldBottomOfThirdRow = 543.3;
