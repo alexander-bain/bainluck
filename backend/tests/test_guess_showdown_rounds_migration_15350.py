@@ -95,7 +95,7 @@ def test_guess_showdown_models_and_alembic_single_head():
     cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["guess_showdown_rounds_15350"]
+    assert len(heads) == 1
     history_revs = {rev.revision for rev in script.walk_revisions(base="base", head=heads[0])}
     assert "guess_showdown_rounds_15350" in history_revs
     assert "guess_card_rate_too_hard_691a" in history_revs
