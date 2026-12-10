@@ -19,7 +19,7 @@ from app.models.models import (
     GuessReturnUserForecast,
 )
 from app.utils.guess_return_forecast import run_morning_return_forecast_grade
-from app.utils.task_verdict import COMPLETE, FAILED, UNKNOWN, verdict_for
+from app.utils.task_verdict import COMPLETE, FAILED, PARTIAL, UNKNOWN, verdict_for
 
 START = datetime(2025, 6, 15, 12, 0, tzinfo=timezone.utc)
 
@@ -80,7 +80,20 @@ def test_publication_coverage_alarm_on_missed_90pct_target_and_enforced_verdict(
     v_below = verdict_for("probability_publication_coverage", below_t1h)
     assert v_below.verdict == FAILED and v_below.authoritative is True
 
-    # Both missed 90% coverage AND storage growth above 2 GiB/month -> both distinct reasons.
+    # Growth alone -> degraded / PARTIAL (never green, never failed, so coverage alarm stays visible).
+    growth_only = cov.coverage_summary(
+        {"events_with_line": 20, "with_row_by_t_minus_1h": 19, "with_row_by_start": 19},
+        1000,
+        cov.MONTHLY_ALARM_BYTES + 1,
+    )
+    assert growth_only["status"] == "degraded"
+    assert growth_only["coverage_alarm"] is False
+    assert growth_only["growth_alarm"] is True
+    assert growth_only["alarm_reasons"] == ["monthly_growth_above_limit"]
+    v_growth = verdict_for("probability_publication_coverage", growth_only)
+    assert v_growth.verdict == PARTIAL and v_growth.is_green is False
+
+    # Both missed 90% coverage AND storage growth above 2 GiB/month -> both distinct reasons + FAILED.
     both = cov.coverage_summary(
         {"events_with_line": 20, "with_row_by_t_minus_1h": 19, "with_row_by_start": 10},
         1000,
@@ -93,6 +106,7 @@ def test_publication_coverage_alarm_on_missed_90pct_target_and_enforced_verdict(
         "coverage_below_target",
         "monthly_growth_above_limit",
     ]
+    assert verdict_for("probability_publication_coverage", both).verdict == FAILED
 
     # Dark disabled -> non-green UNKNOWN.
     v_disabled = verdict_for("probability_publication_coverage", {"status": "disabled"})
