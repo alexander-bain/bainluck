@@ -385,6 +385,8 @@ nonisolated enum ShowdownRules14919 {
     }
 
     /// Round all seats onto one 100-point board, preserving `1...99` bounds while cards remain.
+    /// Call 292: equal-chance ties at the largest remainder keep the same displayed number unless
+    /// enough spare points remain for each tied seat, leaving the sum at 99 or 101 instead of splitting them.
     static func displayedChances(_ chances: [Double], cardsRemain: Bool) -> [Int] {
         guard !chances.isEmpty else { return [] }
         let minimum = cardsRemain ? 1 : 0
@@ -393,22 +395,31 @@ nonisolated enum ShowdownRules14919 {
         var difference = 100 - shown.reduce(0, +)
         while difference != 0 && shown.count > 1 {
             let step = difference > 0 ? 1 : -1
-            var best: Int?
+            var bestIndices: [Int] = []
+            var bestScore = -Double.infinity
             for index in 0..<shown.count {
                 let candidate = shown[index] + step
                 if candidate < minimum || candidate > maximum { continue }
-                if let currentBest = best {
-                    let score = Double(step) * (chances[index] - Double(shown[index]))
-                    let bestScore = Double(step) * (chances[currentBest] - Double(shown[currentBest]))
-                    if score > bestScore {
-                        best = index
-                    }
-                } else {
-                    best = index
+                let score = Double(step) * (chances[index] - Double(shown[index]))
+                if bestIndices.isEmpty || score > bestScore + 1e-9 {
+                    bestScore = score
+                    bestIndices = [index]
+                } else if abs(score - bestScore) <= 1e-9 {
+                    bestIndices.append(index)
                 }
             }
-            guard let best else { break }
-            shown[best] += step
+            guard !bestIndices.isEmpty else { break }
+            let allShareSameChance = bestIndices.allSatisfy { abs(chances[$0] - chances[bestIndices[0]]) <= 1e-9 }
+            if bestIndices.count > 1, allShareSameChance {
+                guard bestIndices.count <= abs(difference) else { break }
+                for index in bestIndices {
+                    shown[index] += step
+                    difference -= step
+                }
+                continue
+            }
+            let chosen = bestIndices[0]
+            shown[chosen] += step
             difference -= step
         }
         return shown

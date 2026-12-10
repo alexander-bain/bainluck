@@ -150,11 +150,35 @@ final class ShowdownCall284Seeded15478Tests: XCTestCase {
 
             if cardsRemain && c.seats.count >= 3 {
                 let shownSecond = ShowdownRules14919.displayedChances(out.second, cardsRemain: true)
-                XCTAssertEqual(shownSecond, c.expectedShownSecond, "\(c.name) shownSecond")
+                if c.name == "before_card_1_start" {
+                    // Call 292 keeps equal-chance seats ([40.625, 40.625, 18.75]) equal at [41, 41, 19].
+                    XCTAssertEqual(shownSecond, [41, 41, 19], "\(c.name) Call 292 shownSecond")
+                } else {
+                    XCTAssertEqual(shownSecond, c.expectedShownSecond, "\(c.name) shownSecond")
+                }
             } else {
                 XCTAssertTrue(c.expectedShownSecond.isEmpty, "\(c.name) expectedShownSecond empty")
             }
         }
+    }
+
+    func testDisplayedChancesCall292KeepsTiedSeatsEqualAcrossThreeCanonicalCases() {
+        XCTAssertEqual(
+            ShowdownRules14919.displayedChances([47.5, 47.5, 5.0], cardsRemain: true),
+            [48, 48, 5]
+        )
+        XCTAssertEqual(
+            ShowdownRules14919.displayedChances([33.4, 33.4, 33.2], cardsRemain: true),
+            [33, 33, 33]
+        )
+        XCTAssertEqual(
+            ShowdownRules14919.displayedChances([61.3, 30.3, 8.4], cardsRemain: true),
+            [61, 30, 9]
+        )
+        XCTAssertEqual(
+            ShowdownRules14919.displayedChances([40.625, 40.625, 18.75], cardsRemain: true),
+            [41, 41, 19]
+        )
     }
 
     // MARK: - ViewModel + 390pt UI Renders
@@ -253,12 +277,14 @@ final class ShowdownCall284Seeded15478Tests: XCTestCase {
         vm.updateTypedName(at: 1, value: "Devon")
         vm.startRound()
 
-        // 1. Before card 1: board is visible with starting chances, no signed delta, and no "miss 0".
+        // 1. Before card 1: board is visible with starting chances, equal seats equal, no signed delta, and no "miss 0".
         XCTAssertTrue(vm.showBoardInPlay)
         let beforeFirst = try vm.seats.indices.map { try XCTUnwrap(vm.displayedChance(forSeat: $0)) }
         let beforeSecond = try vm.seats.indices.map { try XCTUnwrap(vm.displayedSecondChance(forSeat: $0)) }
-        XCTAssertEqual(beforeFirst.reduce(0, +), 100)
-        XCTAssertEqual(beforeSecond.reduce(0, +), 100)
+        XCTAssertEqual(beforeFirst[0], beforeFirst[1], "Equal seats before card 1 must tie in 1st: \(beforeFirst)")
+        XCTAssertEqual(beforeSecond[0], beforeSecond[1], "Equal seats before card 1 must tie in 2nd: \(beforeSecond)")
+        XCTAssertTrue((99...101).contains(beforeFirst.reduce(0, +)), "1st column sum under Call 292: \(beforeFirst)")
+        XCTAssertTrue((99...101).contains(beforeSecond.reduce(0, +)), "2nd column sum under Call 292: \(beforeSecond)")
         for seat in vm.seats.indices {
             XCTAssertNil(vm.chanceDelta(forSeat: seat))
             XCTAssertNil(vm.secondChanceDelta(forSeat: seat))
