@@ -56,7 +56,6 @@ import os
 import time
 from typing import Optional
 
-from app.utils.container_nfl import STAGE_POSTSEASON, STAGE_PRESEASON, STAGE_REGULAR
 from app.utils.container_nfl_leaders import compose_week_leader_card
 from app.utils.container_nfl_leaders_cache import (
     WEEK_LEADERS_DISCOVER_KEY,
@@ -73,6 +72,7 @@ from app.utils.container_presentation import (
     edition_for_slug,
 )
 from app.utils.container_read_cache import CachedRead, decode_entry, encode_entry
+from app.utils.nfl_week_identity import STAGE_POSTSEASON, STAGE_PRESEASON, STAGE_REGULAR
 
 logger = logging.getLogger(__name__)
 

@@ -31,7 +31,6 @@ from zoneinfo import ZoneInfo
 
 from app.utils.container_presentation import normalize_container_web_href
 from app.utils.grouping_licence_registry import (
-    DEFAULT_LICENCES_PATH as DEFAULT_LICENCES_PATH,
     LICENCES_SCHEMA_VERSION as LICENCES_SCHEMA_VERSION,
     UNLICENSED_PROPOSED_KINDS as UNLICENSED_PROPOSED_KINDS,
     VALID_LICENCE_STATUSES as VALID_LICENCE_STATUSES,
