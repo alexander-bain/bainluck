@@ -103,19 +103,14 @@ struct MyStuffView: View {
     }
     #endif
 
-    /// Whether the gear that leads to Preferences — and so to Delete Account —
-    /// is offered. Being signed in is the whole test.
+    /// Whether the gear that leads to Preferences is offered.
     ///
-    /// This used to also require `onboardingCompleted`, and on iPhone the gear
-    /// is the ONLY route to Preferences (there is no Preferences tab; iPad has
-    /// a sidebar item instead). So a freshly created account that had not
-    /// finished onboarding could not reach account deletion at all — which is
-    /// what App Review found on 2026-05-25 under Guideline 5.1.1(v) (#678).
-    /// `onboardingCompleted` is taken as a parameter deliberately: it is the
-    /// thing that must NOT matter, and a caller passing either value gets the
-    /// same answer.
+    /// Signed-in players reach Preferences (and Delete Account, #678) regardless of
+    /// `onboardingCompleted`; signed-out guests also reach Preferences here (`#15394`) so they can
+    /// turn off device-local settings like Daily reminder, while account-only actions (Delete Account,
+    /// Morning Digest, teams) remain hidden in `PreferencesView` when nobody is signed in.
     static func showsSettingsEntry(isAuthenticated: Bool, onboardingCompleted: Bool) -> Bool {
-        isAuthenticated
+        true
     }
 
     static let signInMaxWidth: CGFloat = 560
@@ -519,13 +514,10 @@ struct MyStuffView: View {
             .navigationBarTitleDisplayMode(myStuffTitleDisplayMode)
             #endif
             .toolbar {
-                // Gated on being SIGNED IN and nothing else. It used to also
-                // require `onboardingCompleted`, which on iPhone hid the only
-                // route to Preferences — and so the only route to Delete
-                // Account — from exactly the account App Review creates: a
-                // brand-new sign-in that has not finished onboarding. That is
-                // the "no option to initiate account deletion was found" of
-                // the May 25 rejection (Guideline 5.1.1(v), #678).
+                // Offered regardless of auth or onboardingCompleted: signed-in accounts
+                // (even before onboarding completes) can reach Delete Account (#678), and
+                // guests can reach device-local settings such as Daily reminder off (#15394)
+                // while account-only rows stay hidden inside PreferencesView.
                 if Self.showsSettingsEntry(
                     isAuthenticated: authManager.isAuthenticated,
                     onboardingCompleted: authManager.user?.onboardingCompleted == true

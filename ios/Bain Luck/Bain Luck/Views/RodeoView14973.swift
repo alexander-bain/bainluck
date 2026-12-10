@@ -500,8 +500,8 @@ private struct RodeoWindowTrack14973: View {
     let answer: Int
     let guess: Int
 
-    private var low: Int { max(0, answer - RodeoRules14919.window) }
-    private var high: Int { min(100, answer + RodeoRules14919.window) }
+    private var low: Int { max(1, answer - RodeoRules14919.window) }
+    private var high: Int { min(99, answer + RodeoRules14919.window) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
