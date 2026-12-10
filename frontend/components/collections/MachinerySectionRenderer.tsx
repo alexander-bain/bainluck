@@ -1037,14 +1037,14 @@ function LeaderBarsRows({
         const clampedPct = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
         const rank = typeof raw.rank === "number" && raw.rank > 0 ? raw.rank : idx + 1;
         const tied = Boolean(raw.tied);
-        const rankLabel = tied ? `T${rank}` : `#${rank}`;
+        const rankLabel = `#${rank}`;
         const eventId = Number(raw.event_id ?? 0);
 
         const content = (
           <>
             <span
               data-testid="leader-bar-rank"
-              className="w-7 shrink-0 text-xs font-bold tabular-nums text-text-muted"
+              className="w-7 shrink-0 text-xs font-bold tabular-nums text-text-secondary"
             >
               {rankLabel}
             </span>
@@ -1068,7 +1068,7 @@ function LeaderBarsRows({
                     </span>
                   ) : null}
                   {tied ? (
-                    <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                    <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-xs font-semibold text-text-secondary">
                       Tied
                     </span>
                   ) : null}

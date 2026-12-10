@@ -262,8 +262,9 @@ describe("#15398 Slice 1 — NFL week leader_bars container & Discover card", ()
     expect(html).toContain("Mara Quill");
     expect(html).toContain("Iona Vale");
     expect(html).toContain("Theo Moss");
-    expect(html).toContain("T1");
+    expect(html).toContain("#1");
     expect(html).toContain("Tied");
+    expect(html).not.toContain("T1");
     expect(html).toContain("#3");
     expect(html).toContain("#5");
     expect(html).toContain('href="/events/101"');
@@ -293,7 +294,9 @@ describe("#15398 Slice 1 — NFL week leader_bars container & Discover card", ()
     expect(cardHtml).toContain('data-machinery-card-form="leader_bars"');
     expect(cardHtml).toContain("Mara Quill");
     expect(cardHtml).toContain("Theo Moss");
-    expect(cardHtml).toContain("T1");
+    expect(cardHtml).toContain("#1");
+    expect(cardHtml).toContain("Tied");
+    expect(cardHtml).not.toContain("T1");
     expect(cardHtml).toContain("43%");
     expect(cardHtml).toContain("See all 5 players");
     expect(cardHtml).toContain('href="/containers/nfl-2025-week-14"');

@@ -238,7 +238,7 @@ const sectionTitles: Record<string, string> = {
   week_passing_touchdowns: "3 or more touchdown passes",
   week_rushing_yards: "100 or more rushing yards",
   week_receiving_yards: "100 or more receiving yards",
-  week_touchdowns: "Touchdown scorers",
+  week_touchdowns: "Score a touchdown",
 };
 
 function parseWeekLeaderItems(rawItems: unknown[]): { items: WeekLeaderItem[]; dropped: boolean } {
