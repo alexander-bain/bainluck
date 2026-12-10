@@ -353,7 +353,7 @@ def test_ruling_760a_board_name_report_stays_private_with_zero_public_issue_or_d
         screenshot_base64=None,
         app_state={
             "kind": "guess_board_name_report",
-            "day": "2026-12-10",
+            "day": "2026-07-01",
             "board": "public",
             "entry_id": 88,
             "user_name": MARA_NAME,
