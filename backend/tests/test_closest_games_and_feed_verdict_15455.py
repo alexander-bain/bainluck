@@ -529,12 +529,8 @@ async def test_15454_discover_and_container_share_one_verdict_both_directions(
     stale-resurrected card; when it succeeds, Discover serves it and the container returns 200.
     """
     saved_producers = dict(ROUNDUP_PRODUCERS)
-    now_dt = datetime.now(timezone.utc)
-    w_start, w_end = sports_day_window(now_dt)
-    remaining_s = max(120.0, (w_end - now_dt).total_seconds())
-    tipoff = w_start + (now_dt - w_start) + timedelta(seconds=remaining_s * 0.5)
-    if tipoff >= w_end:
-        tipoff = w_end - timedelta(minutes=1)
+    now_dt = datetime(2025, 11, 4, 22, 0, tzinfo=timezone.utc)
+    tipoff = now_dt + timedelta(hours=2)
     observed = now_dt - timedelta(minutes=2)
 
     four_close_games = [
@@ -561,6 +557,7 @@ async def test_15454_discover_and_container_share_one_verdict_both_directions(
     closest_prod = build_window_events_closest_producer(
         CLOSEST_GAMES_TONIGHT_DEFINITION,
         enabled=lambda: True,
+        now_fn=lambda: now_dt,
         load_cards=_load_cards,
     )
 
