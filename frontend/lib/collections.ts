@@ -94,6 +94,7 @@ export interface CollectionMoreSet {
 }
 export interface CollectionHub {
   slug: string;
+  storedSlug?: string;
   revision: number | null;
   state: CollectionState;
   title: string | null;
@@ -274,7 +275,8 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
   const isRoundup = header?.kind === "roundup";
   const title = (state === "published" || state === "empty") && matchesContainerSlug(header?.slug, slug) && text(header?.name) ? header.name : null;
   const shortName = (state === "published" || state === "empty") && matchesContainerSlug(header?.slug, slug) && text(header?.short_name) ? header.short_name.trim() : null;
-  const base: CollectionHub = { slug: canonicalSlug, revision: positive(row.revision) ? row.revision : null, state, title, shortName,
+  const storedSlug = typeof row.slug === "string" ? row.slug : canonicalSlug;
+  const base: CollectionHub = { slug: canonicalSlug, storedSlug, revision: positive(row.revision) ? row.revision : null, state, title, shortName,
     edition: editionLabel(row.edition, canonicalSlug), sections: [], children: [], members: [], related: {}, note: null, theme: null,
     dek: null, family: null };
   if (state !== "published") {
