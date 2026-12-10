@@ -598,6 +598,267 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
             }
         }
     }
+
+    func testSaveFinishedDailyResendsWhenBoardEntryIdArrivesAfterInitialIdlessSave() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        final class PayloadsRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var received: [DailyGameSyncSavePayload15290] = []
+            func append(_ p: DailyGameSyncSavePayload15290) { lock.lock(); received.append(p); lock.unlock() }
+            func all() -> [DailyGameSyncSavePayload15290] { lock.lock(); defer { lock.unlock() }; return received }
+        }
+
+        let edition = try makeEditionIncludingDuoAndCount()
+        let store = DailyGameAccountSyncStore15290(defaults: defaults)
+        let recorder = PayloadsRecorder()
+        let controller = DailyGameAccountSyncController15290(
+            store: store,
+            saveHandler: { payload in
+                recorder.append(payload)
+                return DailyGameSyncSaveResponse15290(status: "saved", game: Self.makeSyncedGameStub(from: payload))
+            }
+        )
+
+        let idless = DailyGameAccountSyncBuilder15290.buildDailyPayload(
+            pack: edition.pack,
+            dayPT: "2026-12-04",
+            answers: sampleAnswers,
+            stepTimes: sampleStepTimes,
+            boardEntryId: nil,
+            groupCode: nil,
+            source: "live"
+        )
+        controller.saveFinishedDaily(payload: idless, isSignedIn: true, userId: "user-42")
+        for _ in 0..<30 where controller.state == .saving {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(controller.state, .saved)
+        XCTAssertEqual(recorder.all().count, 1)
+        XCTAssertNil(recorder.all().first?.boardEntryId)
+
+        // Repeating the id-less save stays a no-op.
+        controller.saveFinishedDaily(payload: idless, isSignedIn: true, userId: "user-42")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(recorder.all().count, 1)
+
+        // Once the board assigns entry_id, the controller must re-send with that id.
+        let withEntryId = DailyGameAccountSyncBuilder15290.buildDailyPayload(
+            pack: edition.pack,
+            dayPT: "2026-12-04",
+            answers: sampleAnswers,
+            stepTimes: sampleStepTimes,
+            boardEntryId: 901,
+            groupCode: "grp15493",
+            source: "live"
+        )
+        controller.saveFinishedDaily(payload: withEntryId, isSignedIn: true, userId: "user-42")
+        for _ in 0..<30 where controller.state == .saving {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(controller.state, .saved)
+        XCTAssertEqual(recorder.all().count, 2)
+        XCTAssertEqual(recorder.all().last?.boardEntryId, 901)
+        XCTAssertEqual(recorder.all().last?.metaJson.groupCode, "grp15493")
+
+        // Sending the exact same entry_id again deduplicates cleanly.
+        controller.saveFinishedDaily(payload: withEntryId, isSignedIn: true, userId: "user-42")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(recorder.all().count, 2)
+    }
+
+    func testRestoredAccountGameOwnsItsGroupAndPublicRowsAt390pt() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let edition = try makeEditionIncludingDuoAndCount()
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let day = edition.pack.id
+        let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "\(day)T20:00:00Z"))
+        let ownSubmissionAnswers = DailyGameScoring12619.submissionAnswers(pack: edition.pack, answers: sampleAnswers)
+        var rivalAnswers = ownSubmissionAnswers
+        rivalAnswers[0] = (rivalAnswers[0] == 0 ? 1 : 0)
+
+        // 1. Account restore with board_entry_id = 901 and own-name invite sender in groupStore.
+        let vm = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false, todayDayPT: "2026-12-04")
+        let sample = DailyGameAccountSyncBuilder15290.buildDailyPayload(
+            pack: edition.pack,
+            answers: sampleAnswers,
+            stepTimes: sampleStepTimes,
+            boardEntryId: 901,
+            groupCode: "grp15493",
+            source: "live"
+        )
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        var webGame = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(sample)) as? [String: Any])
+        webGame["client_game_id"] = "web-daily-\(day)"
+        WebFinishOrigin.reply = try JSONSerialization.data(withJSONObject: ["daily_game": webGame, "daily_streak": 2])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WebFinishOrigin.self]
+        let api = APIClient(session: URLSession(configuration: configuration))
+        await api.setAuthTokenProvider { "fixture-session" }
+        await vm.refreshForPlayDoor(accountUserID: "fixture-account", date: date, api: api)
+        XCTAssertEqual(vm.phase, .finished)
+
+        let groupStore = DailyGameGroupStore12619(defaults: defaults)
+        groupStore.saveSenderNickname("Mara", forGroupCode: "grp15493")
+        let groupResponse = DailyGameGroupBoardResponse12619(
+            day: day,
+            editionCode: "4M",
+            groupCode: "grp15493",
+            entries: [
+                DailyGameGroupBoardEntry12619(entryId: 902, nickname: "Devon", answers: rivalAnswers, points: 165, totalTimeSeconds: 42),
+                DailyGameGroupBoardEntry12619(entryId: 901, nickname: "Mara", answers: ownSubmissionAnswers, points: 152, totalTimeSeconds: 47),
+            ]
+        )
+        let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupResponse }, submitter: { _, _ in groupResponse })
+        await groupVM.load(groupCode: "grp15493", day: day)
+
+        let mePublic = DailyGamePublicBoardEntry12619(entryId: 901, rank: 2, nickname: "Quiet Harbor", points: 152, totalTimeSeconds: 47)
+        let publicResponse = DailyGamePublicBoardResponse12619(
+            day: day,
+            editionCode: "4M",
+            totalCount: 2,
+            page: 1,
+            pageSize: 20,
+            totalPages: 1,
+            entries: [
+                DailyGamePublicBoardEntry12619(entryId: 902, rank: 1, nickname: "Calm Beacon", points: 165, totalTimeSeconds: 42),
+                mePublic,
+            ],
+            me: mePublic,
+            pureLuck: DailyGamePublicBoardPureLuck12619(rank: 3, points: 100)
+        )
+        let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in publicResponse })
+        await pubVM.load(day: day, page: 1, entryId: 901)
+
+        let syncStore = DailyGameAccountSyncStore15290(defaults: defaults)
+        let syncController = DailyGameAccountSyncController15290(store: syncStore)
+        syncController.seedForTesting(state: .saved)
+
+        let view = NavigationStack {
+            DailyGameView12619(
+                vm: vm,
+                isSignedIn: true,
+                accountUserId: "fixture-account",
+                playerName: "Mara",
+                groupBoardVM: groupVM,
+                groupStore: groupStore,
+                publicBoardVM: pubVM,
+                accountSyncController: syncController
+            )
+        }
+        .environment(\.followManager295A, FollowManager295A(defaults: defaults))
+        .environment(\.colorScheme, .light)
+
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 1950)
+        let host = hostForMeasurement(view, at: .large)
+        host.overrideUserInterfaceStyle = .light
+        host.view.frame = bounds
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        window.makeKeyAndVisible()
+
+        for _ in 0..<8 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        let strings = DailyGameAXTreeCall227.strings(in: host)
+        let flat = strings.joined(separator: " ")
+        XCTAssertTrue(flat.contains("Mara (You)"), "Restored player's group row must show (You): \(flat)")
+        XCTAssertFalse(flat.contains("See how you and Mara did."), "Must never say 'See how you and <own name> did.': \(flat)")
+        XCTAssertTrue(flat.contains(DailyGameCopy12619.postResultBoardSoloContext), "Expected solo board context line when sender matches own row: \(flat)")
+        XCTAssertFalse(flat.contains("sent the link"), "Restored player's own row must not carry sender badge: \(flat)")
+        XCTAssertEqual(strings.filter { $0 == "Report name" }.count, 2, "Report must appear only on Devon + Calm Beacon (not Mara or Quiet Harbor): \(strings)")
+        XCTAssertTrue(flat.contains("Quiet Harbor"), "Expected Public Board assigned name: \(flat)")
+
+        if let envDir = ProcessInfo.processInfo.environment["BUILDER_C_EXPORT_15493_DIR"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_BUILDER_C_EXPORT_15493_DIR"],
+           !envDir.isEmpty {
+            let outDir = URL(fileURLWithPath: envDir, isDirectory: true)
+            try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+            let fmt = UIGraphicsImageRendererFormat(for: UITraitCollection(traitsFrom: [
+                UITraitCollection(displayScale: 2.0),
+                UITraitCollection(userInterfaceStyle: .light)
+            ]))
+            fmt.opaque = true
+            let image = UIGraphicsImageRenderer(bounds: window.bounds, format: fmt).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(window.bounds)
+                if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
+                    window.layer.render(in: ctx.cgContext)
+                }
+            }
+            try XCTUnwrap(image.pngData()).write(to: outDir.appendingPathComponent("15493-after-390.png"))
+        }
+        window.isHidden = true
+        window.rootViewController = nil
+
+        // 2. Fallback: restored game has board_entry_id == nil, recovered uniquely by answers on the group board.
+        let (defaults2, suite2) = makeDefaults()
+        defer { defaults2.removePersistentDomain(forName: suite2) }
+        let tracker2 = DailyGameReturnPing12619(defaults: defaults2, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let vmNoId = DailyGameViewModel12619(loader: { edition }, tracker: tracker2, runClockLoop: false, todayDayPT: "2026-12-04")
+        var idlessWebGame = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(DailyGameAccountSyncBuilder15290.buildDailyPayload(
+            pack: edition.pack,
+            answers: sampleAnswers,
+            stepTimes: sampleStepTimes,
+            boardEntryId: nil,
+            groupCode: "grp15493",
+            source: "live"
+        ))) as? [String: Any])
+        idlessWebGame["client_game_id"] = "web-daily-\(day)"
+        WebFinishOrigin.reply = try JSONSerialization.data(withJSONObject: ["daily_game": idlessWebGame, "daily_streak": 2])
+        await vmNoId.refreshForPlayDoor(accountUserID: "fixture-account", date: date, api: api)
+        XCTAssertEqual(vmNoId.phase, .finished)
+
+        let groupStore2 = DailyGameGroupStore12619(defaults: defaults2)
+        groupStore2.saveSenderNickname("Mara", forGroupCode: "grp15493")
+        let syncController2 = DailyGameAccountSyncController15290(store: DailyGameAccountSyncStore15290(defaults: defaults2))
+        syncController2.seedForTesting(state: .saved)
+        let host2 = hostForMeasurement(
+            NavigationStack {
+                DailyGameView12619(
+                    vm: vmNoId,
+                    isSignedIn: true,
+                    accountUserId: "fixture-account",
+                    playerName: "Mara",
+                    groupBoardVM: groupVM,
+                    groupStore: groupStore2,
+                    publicBoardVM: pubVM,
+                    accountSyncController: syncController2
+                )
+            }
+            .environment(\.followManager295A, FollowManager295A(defaults: defaults2))
+            .environment(\.colorScheme, .light),
+            at: .large
+        )
+        host2.view.frame = bounds
+        let win2 = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        win2.frame = bounds
+        win2.rootViewController = host2
+        win2.isHidden = false
+        win2.makeKeyAndVisible()
+        defer { win2.isHidden = true; win2.rootViewController = nil }
+        for _ in 0..<8 {
+            host2.view.setNeedsLayout()
+            host2.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        }
+        let strings2 = DailyGameAXTreeCall227.strings(in: host2)
+        let flat2 = strings2.joined(separator: " ")
+        XCTAssertTrue(flat2.contains("Mara (You)"), "Recovered row without board_entry_id must still show (You): \(flat2)")
+        XCTAssertFalse(flat2.contains("See how you and Mara did."), "Recovered row must not say 'See how you and Mara did.': \(flat2)")
+        XCTAssertEqual(strings2.filter { $0 == "Report name" }.count, 2, "Recovered row must suppress Report on Mara + Quiet Harbor: \(strings2)")
+    }
     #endif
 }
 

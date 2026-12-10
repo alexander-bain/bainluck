@@ -359,6 +359,7 @@ final class DailyGameAccountSyncStore15290: @unchecked Sendable {
     private enum KeyPrefix {
         static let pendingQueue = "bl_15290_pending_daily_sync:"
         static let carriedIn = "bl_15290_carried_in_day:"
+        static let syncedBoardEntryId = "bl_15290_synced_entry_id:"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -371,6 +372,10 @@ final class DailyGameAccountSyncStore15290: @unchecked Sendable {
 
     private func carryInKey(userId: String, dayPT: String) -> String {
         "\(KeyPrefix.carriedIn)\(userId):\(dayPT)"
+    }
+
+    private func syncedBoardEntryKey(userId: String, dayPT: String) -> String {
+        "\(KeyPrefix.syncedBoardEntryId)\(userId):\(dayPT)"
     }
 
     func loadPending(userId: String) -> [DailyGameSyncSavePayload15290] {
@@ -423,6 +428,21 @@ final class DailyGameAccountSyncStore15290: @unchecked Sendable {
         guard !userId.isEmpty, !dayPT.isEmpty else { return }
         lock.lock()
         defaults.set(true, forKey: carryInKey(userId: userId, dayPT: dayPT))
+        lock.unlock()
+    }
+
+    func syncedBoardEntryId(dayPT: String, userId: String) -> Int? {
+        guard !userId.isEmpty, !dayPT.isEmpty else { return nil }
+        lock.lock()
+        let val = defaults.integer(forKey: syncedBoardEntryKey(userId: userId, dayPT: dayPT))
+        lock.unlock()
+        return val > 0 ? val : nil
+    }
+
+    func recordSyncedBoardEntryId(_ entryId: Int?, dayPT: String, userId: String) {
+        guard !userId.isEmpty, !dayPT.isEmpty, let entryId, entryId > 0 else { return }
+        lock.lock()
+        defaults.set(entryId, forKey: syncedBoardEntryKey(userId: userId, dayPT: dayPT))
         lock.unlock()
     }
 }
@@ -496,8 +516,12 @@ final class DailyGameAccountSyncController15290: ObservableObject {
             state = .idle
             return
         }
+        let incomingEntryId = payload.boardEntryId.flatMap { $0 > 0 ? $0 : nil }
+        let alreadySyncedId = store.syncedBoardEntryId(dayPT: payload.dayPt, userId: uid)
+        let needsEntryIdBackfill = incomingEntryId != nil && alreadySyncedId != incomingEntryId
         if store.hasCarriedIn(dayPT: payload.dayPt, userId: uid),
-           store.loadPending(userId: uid).isEmpty {
+           store.loadPending(userId: uid).isEmpty,
+           !needsEntryIdBackfill {
             state = .saved
             return
         }
@@ -514,6 +538,11 @@ final class DailyGameAccountSyncController15290: ObservableObject {
                 if !response.game.clientGameId.isEmpty {
                     storeRef.clearPending(clientGameId: payload.clientGameId, userId: uid)
                     storeRef.markCarriedIn(dayPT: payload.dayPt, userId: uid)
+                    storeRef.recordSyncedBoardEntryId(
+                        response.game.boardEntryId ?? payload.boardEntryId,
+                        dayPT: payload.dayPt,
+                        userId: uid
+                    )
                     self.state = .saved
                 } else {
                     self.state = .failed
@@ -538,7 +567,10 @@ final class DailyGameAccountSyncController15290: ObservableObject {
             flushPendingIfNeeded(isSignedIn: true, userId: uid)
             return
         }
-        if store.hasCarriedIn(dayPT: payload.dayPt, userId: uid) {
+        let incomingEntryId = payload.boardEntryId.flatMap { $0 > 0 ? $0 : nil }
+        let needsEntryIdBackfill = incomingEntryId != nil
+            && store.syncedBoardEntryId(dayPT: payload.dayPt, userId: uid) != incomingEntryId
+        if store.hasCarriedIn(dayPT: payload.dayPt, userId: uid), !needsEntryIdBackfill {
             state = .saved
             return
         }
@@ -552,13 +584,17 @@ final class DailyGameAccountSyncController15290: ObservableObject {
             do {
                 let response = try await handler([payload])
                 guard !Task.isCancelled else { return }
-                let acknowledged = response.results.contains {
+                if let item = response.results.first(where: {
                     $0.clientGameId == payload.clientGameId
                         && ($0.status == "saved" || $0.status == "already_saved" || $0.status == "kept_existing_daily")
-                }
-                if acknowledged {
+                }) {
                     storeRef.clearPending(clientGameId: payload.clientGameId, userId: uid)
                     storeRef.markCarriedIn(dayPT: payload.dayPt, userId: uid)
+                    storeRef.recordSyncedBoardEntryId(
+                        item.game.boardEntryId ?? payload.boardEntryId,
+                        dayPT: payload.dayPt,
+                        userId: uid
+                    )
                     self.state = .saved
                 } else {
                     self.state = .failed
@@ -589,6 +625,11 @@ final class DailyGameAccountSyncController15290: ObservableObject {
                     if !response.game.clientGameId.isEmpty {
                         storeRef.clearPending(clientGameId: item.clientGameId, userId: uid)
                         storeRef.markCarriedIn(dayPT: item.dayPt, userId: uid)
+                        storeRef.recordSyncedBoardEntryId(
+                            response.game.boardEntryId ?? item.boardEntryId,
+                            dayPT: item.dayPt,
+                            userId: uid
+                        )
                     } else {
                         anyFailed = true
                     }
