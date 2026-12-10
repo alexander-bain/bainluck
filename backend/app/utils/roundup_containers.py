@@ -7061,6 +7061,10 @@ _KIND_TO_MODULE_BUILDER: dict[str, tuple[str, str]] = {
         "app.utils.discover_fun_scout",
         "build_fun_scout_set_producer",
     ),
+    "biggest_movers": (
+        "app.utils.biggest_movers",
+        "build_biggest_movers_producer",
+    ),
 }
 
 
@@ -7167,6 +7171,18 @@ _BUILTIN_SLUG_TO_MODULE_ATTR: dict[str, tuple[str, str]] = {
     "mlb-2026-alwc-bos-nyy": (
         "app.utils.series_hub",
         "MLB_2026_ALWC_BOS_NYY_PRODUCER",
+    ),
+    "biggest-movers-today": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_TODAY_PRODUCER",
+    ),
+    "biggest-movers-this-week": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_THIS_WEEK_PRODUCER",
+    ),
+    "biggest-movers-this-month": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_THIS_MONTH_PRODUCER",
     ),
 }
 

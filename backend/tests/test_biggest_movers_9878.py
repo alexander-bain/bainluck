@@ -1,0 +1,532 @@
+"""Tests for #9878 Biggest Movers (Slice 1).
+
+Covers all five failure-mode traps, the 5pp floor, deadline-family collapsing,
+Call 217 lopsided-group & event diversity, 3-5 row bounds, deterministic own-data
+reason derivation, zero LLM calls on the read path, licence gating (HELD default
+on Discover & /api/containers/<slug>), and clean reader copy/URLs.
+"""
+
+from __future__ import annotations
+
+import ast
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+
+from app.utils import biggest_movers as bm
+from app.utils.grouping_licence_registry import is_kind_licensed
+from app.utils.grouping_licences import detect_served_card_violation
+from app.utils.roundup_containers import (
+    ROUNDUP_PRODUCERS,
+    RoundupMembers,
+    RoundupRefusal,
+    _register_builtin_producers,
+    compose_roundup_container,
+    compose_roundup_feed_item,
+    evaluate_roundup_producer,
+    serve_roundup,
+)
+
+NOW = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+START_24H = NOW - timedelta(hours=24)
+START_7D = NOW - timedelta(days=7)
+START_30D = NOW - timedelta(days=30)
+LONG_LISTED = NOW - timedelta(days=45)
+FUTURE_CLOSE = NOW + timedelta(days=60)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bm, "_now", lambda: NOW)
+
+
+def _obs(
+    at: datetime,
+    prob: float,
+    *,
+    basis: str = "blend",
+    sources: tuple[str, ...] = ("kalshi", "polymarket"),
+    is_vigged: bool = False,
+    de_vigged: bool = True,
+    valid_until: datetime | None = None,
+    reverted_within_1h: bool = False,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "observed_at": at,
+        "probability": prob,
+        "basis": basis,
+        "sources": list(sources),
+        "is_vigged": is_vigged,
+        "de_vigged": de_vigged,
+    }
+    if valid_until is not None:
+        out["valid_until"] = valid_until
+    if reverted_within_1h:
+        out["reverted_within_1h"] = True
+    return out
+
+
+def _open_market(
+    market_id: int,
+    name: str,
+    start_prob: float,
+    now_prob: float,
+    *,
+    league: str,
+    category: str = "sports",
+    event_id: int | None = None,
+    created_at: datetime = LONG_LISTED,
+    resolution_date: datetime = FUTURE_CLOSE,
+    start_at: datetime = START_24H,
+    now_at: datetime | None = None,
+    basis: str = "blend",
+    sources: tuple[str, ...] = ("kalshi", "polymarket"),
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "id": market_id,
+        "name": name,
+        "category": category,
+        "league": league,
+        "event_id": event_id,
+        "status": "open",
+        "settled_at": None,
+        "prices_withheld": False,
+        "created_at": created_at,
+        "resolution_date": resolution_date,
+        "outcome_name": "Yes",
+        "start_observation": _obs(start_at, start_prob, basis=basis, sources=sources),
+        "now_observation": _obs(now_at or (NOW - timedelta(minutes=10)), now_prob, basis=basis, sources=sources),
+    }
+    if extra:
+        row.update(extra)
+    return row
+
+
+def _diverse_baseline_markets(start_at: datetime = START_24H) -> list[dict[str, Any]]:
+    """Four clean diverse markets using made-up entities & distinct leagues."""
+    return [
+        _open_market(
+            101,
+            "Mara Quill wins the Silver Reel Award",
+            0.22,
+            0.35,
+            league="Awards",
+            category="entertainment",
+            start_at=start_at,
+        ),
+        _open_market(
+            102,
+            "Port City 88ers reach the Pro Cup Final",
+            0.41,
+            0.52,
+            league="PBL",
+            category="sports",
+            event_id=9001,
+            start_at=start_at,
+        ),
+        _open_market(
+            103,
+            "Riverhawks finish top of the Ice Table",
+            0.33,
+            0.24,
+            league="PIHL",
+            category="sports",
+            event_id=9002,
+            start_at=start_at,
+        ),
+        _open_market(
+            104,
+            "North Bay rainfall tops 4 inches in December",
+            0.58,
+            0.66,
+            league="Weather",
+            category="weather",
+            start_at=start_at,
+        ),
+    ]
+
+
+class TestBiggestMoversDefinitionsAndLicences:
+    def test_definitions_and_producers_registered_as_held_kind(self) -> None:
+        _register_builtin_producers()
+        assert bm.BIGGEST_MOVERS_KIND == "biggest_movers"
+        assert bm.BIGGEST_MOVERS_RELATIONS == ("movement", "same_window")
+        assert bm.BIGGEST_MOVERS_FORM_ID == "leader_bars"
+        assert bm.MIN_MOVE_POINTS == 5
+        assert bm.MIN_ROWS == 3
+        assert bm.MAX_ROWS == 5
+        assert set(bm.BIGGEST_MOVERS_BY_WINDOW.keys()) == {"today", "this_week", "this_month"}
+
+        for slug in (
+            "biggest-movers-today",
+            "biggest-movers-this-week",
+            "biggest-movers-this-month",
+        ):
+            assert slug in ROUNDUP_PRODUCERS
+            prod = ROUNDUP_PRODUCERS[slug]
+            assert prod.kind == "roundup"
+            assert prod.membership == "biggest_movers"
+            assert prod.relations == ("movement", "same_window")
+            assert prod.level == "member"
+            assert "machinery" not in (prod.destination_href or "")
+            assert prod.enabled is not None and prod.enabled() is False
+
+        assert is_kind_licensed("biggest_movers") is False
+        assert bm.biggest_movers_licensed() is False
+
+
+class TestFiveExclusionTraps:
+    def test_trap_1_excludes_raw_vigged_and_changed_basis_or_source_set(self) -> None:
+        """#1844 / #4257: mismatched basis, dropped source, or raw vigged odds must be excluded."""
+        diag: dict[str, Any] = {}
+        markets = _diverse_baseline_markets()
+        markets.extend(
+            [
+                # Vigged sportsbook start vs de-vigged blend now (#1844 pattern)
+                {
+                    **_open_market(201, "Raw Vigged Trap City wins title", 0.30, 0.50, league="Apex"),
+                    "start_observation": _obs(
+                        START_24H, 0.30, basis="raw_vigged", sources=("book_alpha",), is_vigged=True, de_vigged=False
+                    ),
+                    "now_observation": _obs(
+                        NOW - timedelta(minutes=10), 0.50, basis="blend", sources=("book_alpha", "kalshi")
+                    ),
+                },
+                # Basis changed from multi-venue blend to single venue
+                {
+                    **_open_market(202, "Single Source Fallback Corp ships widget", 0.25, 0.60, league="Tech"),
+                    "start_observation": _obs(START_24H, 0.25, basis="blend", sources=("kalshi", "polymarket")),
+                    "now_observation": _obs(
+                        NOW - timedelta(minutes=10), 0.60, basis="single_kalshi", sources=("kalshi",)
+                    ),
+                },
+                # Different single venue from start to now
+                {
+                    **_open_market(203, "Venue Swap Harbor opens ferry", 0.20, 0.55, league="Civic"),
+                    "start_observation": _obs(START_24H, 0.20, basis="single_kalshi", sources=("kalshi",)),
+                    "now_observation": _obs(
+                        NOW - timedelta(minutes=10), 0.55, basis="single_polymarket", sources=("polymarket",)
+                    ),
+                },
+            ]
+        )
+
+        res = bm.select_biggest_movers(markets, window_key="today", now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        selected_ids = {r["market_id"] for r in res.rows}
+        assert {201, 202, 203}.isdisjoint(selected_ids)
+        assert diag["trap_counts"]["basis_or_source_changed"] == 3
+
+    def test_trap_2_excludes_settled_closed_and_open_kalshi_with_verdict(self) -> None:
+        """#1540: closed, resolved, past-resolution-date, or Kalshi open-with-verdict markets excluded."""
+        diag: dict[str, Any] = {}
+        markets = _diverse_baseline_markets()
+        markets.extend(
+            [
+                _open_market(
+                    211, "Resolved Derby Entry", 0.40, 0.99, league="Derby", extra={"status": "resolved", "settled_at": NOW - timedelta(hours=2)}
+                ),
+                _open_market(
+                    212, "Past Close Scheduled Event", 0.35, 0.90, league="Track", resolution_date=NOW - timedelta(minutes=30)
+                ),
+                # Kalshi open row still carrying winner/resolution_source verdict (#1540)
+                _open_market(
+                    213,
+                    "Kalshi Verdict Carrying Market",
+                    0.45,
+                    0.99,
+                    league="Chess",
+                    extra={
+                        "status": "open",
+                        "outcomes": [{"id": 1, "name": "Yes", "is_winner": True, "resolution_source": "kalshi_settled"}],
+                    },
+                ),
+                _open_market(
+                    214,
+                    "Metadata Determined Market",
+                    0.30,
+                    0.85,
+                    league="Sailing",
+                    extra={"status": "open", "market_metadata": {"determined": True, "result": "yes"}},
+                ),
+                # Effectively decided dead/certain legs (rendered 0% or 100%)
+                _open_market(215, "Effectively Zero Dead Leg", 0.23, 0.0005, league="Rowing"),
+                _open_market(216, "Effectively Certain Leg", 0.82, 0.998, league="Golf"),
+            ]
+        )
+
+        res = bm.select_biggest_movers(markets, window_key="today", now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        selected_ids = {r["market_id"] for r in res.rows}
+        assert {211, 212, 213, 214, 215, 216}.isdisjoint(selected_ids)
+        assert diag["trap_counts"]["settled_or_closed"] == 6
+
+    def test_trap_3_excludes_missing_observation_near_window_start(self) -> None:
+        """Missing point near start of window (e.g. gap beyond +/-6h tolerance for today) is excluded."""
+        diag: dict[str, Any] = {}
+        markets = _diverse_baseline_markets()
+        markets.append(
+            {
+                "id": 221,
+                "name": "Gapped Observation Market",
+                "category": "tech",
+                "league": "Compute",
+                "status": "open",
+                "settled_at": None,
+                "prices_withheld": False,
+                "created_at": LONG_LISTED,
+                "resolution_date": FUTURE_CLOSE,
+                "outcome_name": "Yes",
+                "observations": [
+                    # 4 days before window start, no valid_until covering 24h ago
+                    _obs(NOW - timedelta(days=5), 0.15),
+                    _obs(NOW - timedelta(hours=2), 0.65),
+                ],
+            }
+        )
+
+        res = bm.select_biggest_movers(markets, window_key="today", now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        assert 221 not in {r["market_id"] for r in res.rows}
+        assert diag["trap_counts"]["missing_window_start_observation"] == 1
+
+    def test_trap_4_excludes_market_first_listed_inside_window(self) -> None:
+        """Markets created after window_start cannot count as window movers."""
+        diag: dict[str, Any] = {}
+        markets = _diverse_baseline_markets(start_at=START_7D)
+        markets.append(
+            _open_market(
+                231,
+                "Freshly Listed Market",
+                0.20,
+                0.65,
+                league="FreshLeague",
+                created_at=NOW - timedelta(days=2),
+                start_at=NOW - timedelta(days=2),
+            )
+        )
+
+        res = bm.select_biggest_movers(markets, window_key="this_week", now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        assert 231 not in {r["market_id"] for r in res.rows}
+        assert diag["trap_counts"]["listed_inside_window"] == 1
+
+    def test_trap_5_excludes_transient_venue_correction_within_one_hour(self) -> None:
+        """#10621: transient spike that corrects back within 1 hour is rejected."""
+        diag: dict[str, Any] = {}
+        markets = _diverse_baseline_markets()
+        markets.append(
+            {
+                "id": 241,
+                "name": "Transient Glitch Harborside",
+                "category": "politics",
+                "league": "Local",
+                "status": "open",
+                "settled_at": None,
+                "prices_withheld": False,
+                "created_at": LONG_LISTED,
+                "resolution_date": FUTURE_CLOSE,
+                "outcome_name": "Yes",
+                "observations": [
+                    _obs(START_24H - timedelta(hours=1), 0.35),
+                    # Bad tick at window start jumps +30pp, then venue corrects back in 25 min
+                    _obs(START_24H, 0.65),
+                    _obs(START_24H + timedelta(minutes=25), 0.35),
+                    _obs(NOW - timedelta(minutes=15), 0.36),
+                ],
+            }
+        )
+
+        res = bm.select_biggest_movers(markets, window_key="today", now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        assert 241 not in {r["market_id"] for r in res.rows}
+        assert diag["trap_counts"]["transient_venue_correction"] == 1
+
+
+class TestSizeDeadlineVarietyAndReasons:
+    def test_five_point_floor_and_three_to_five_row_bounds(self) -> None:
+        """Moves <5pp are excluded; <3 qualifiers refuses; >5 trims to 5."""
+        markets = _diverse_baseline_markets()
+        markets.append(
+            _open_market(301, "Small Move Harbor", 0.40, 0.449, league="Nautical")
+        )
+        # 4 baseline qualify; 301 excluded; 302 & 303 bring pool to 6 -> capped at 5
+        markets.append(_open_market(302, "Tidal Surge Index", 0.20, 0.38, league="Science"))
+        markets.append(_open_market(303, "Pinewood Derby Final", 0.60, 0.42, league="Racing"))
+
+        diag: dict[str, Any] = {}
+        res = bm.select_biggest_movers(markets, window_key="today", now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        assert diag["trap_counts"]["below_min_move"] == 1
+        assert len(res.rows) == 5
+        assert 301 not in {r["market_id"] for r in res.rows}
+        assert all(abs(r["delta_points"]) >= 5 for r in res.rows)
+
+        too_few = bm.select_biggest_movers(markets[:2], window_key="today", now=NOW)
+        assert isinstance(too_few, RoundupRefusal)
+
+    def test_collapses_deadlines_and_prevents_one_league_or_event_filling_list(self) -> None:
+        """Multi-deadline families keep biggest move; one league/event never fills the list."""
+        diag: dict[str, Any] = {}
+        markets = [
+            # Multi-deadline family: same subject before Mar vs before Sep 2027
+            _open_market(401, "NovaSat launches before March 2027?", 0.30, 0.42, league="Space"),
+            _open_market(402, "NovaSat launches before September 2027?", 0.35, 0.59, league="Space"),
+            # One league ("PBL") with 4 candidates and shared event_id on 2 of them
+            _open_market(403, "Team A wins title", 0.20, 0.40, league="PBL", event_id=777),
+            _open_market(404, "Team B wins title", 0.25, 0.44, league="PBL", event_id=777),
+            _open_market(405, "Team C makes finals", 0.30, 0.46, league="PBL", event_id=778),
+            _open_market(406, "Team D wins opener", 0.35, 0.49, league="PBL", event_id=779),
+            # Diverse alternatives
+            _open_market(407, "Riverhawks finish top of Ice Table", 0.40, 0.28, league="PIHL", event_id=880),
+            _open_market(408, "Central Basin snowfall hits 12 inches", 0.22, 0.33, league="Weather"),
+            _open_market(409, "Golden Mask Best Picture winner", 0.15, 0.24, league="Awards"),
+        ]
+
+        res = bm.select_biggest_movers(markets, window_key="today", now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        ids = [r["market_id"] for r in res.rows]
+        # Deadline family collapsed: only 402 (+24pp) kept, not 401 (+12pp)
+        assert 402 in ids and 401 not in ids
+        assert diag["trap_counts"]["collapsed_deadline_duplicate"] == 1
+        # Event 777 appears at most once; PBL cannot hold > len // 2
+        event_ids = [r["event_id"] for r in res.rows if r.get("event_id") is not None]
+        assert len(event_ids) == len(set(event_ids))
+        pbl_count = sum(1 for r in res.rows if r["league"] == "PBL")
+        assert pbl_count <= len(res.rows) // 2
+
+        # If ONLY one league exists, refuse rather than letting it fill the list
+        one_league_only = [
+            _open_market(451, "Club One", 0.20, 0.35, league="PBL"),
+            _open_market(452, "Club Two", 0.25, 0.40, league="PBL"),
+            _open_market(453, "Club Three", 0.30, 0.45, league="PBL"),
+        ]
+        refused = bm.select_biggest_movers(one_league_only, window_key="today", now=NOW)
+        assert isinstance(refused, RoundupRefusal)
+
+    def test_deterministic_own_data_reasons_and_omission(self) -> None:
+        """Reasons cite only finished linked game or settled related market inside window."""
+        markets = _diverse_baseline_markets()
+        # 102 has event_id=9001; give 101 a related settled market; 103 an old game outside window; 104 nothing.
+        markets[0]["group_id"] = "grp:silver-reel"
+        linked_events = [
+            {
+                "id": 9001,
+                "status": "completed",
+                "away_team_name": "Port City 88ers",
+                "home_team_name": "Bayview Anchors",
+                "away_score": 108,
+                "home_score": 99,
+                "completed_at": NOW - timedelta(hours=6),
+            },
+            {
+                "id": 9002,
+                "status": "completed",
+                "away_team_name": "Riverhawks",
+                "home_team_name": "Glacier Bears",
+                "away_score": 4,
+                "home_score": 1,
+                # Finished 3 days ago -> outside "today" window
+                "completed_at": NOW - timedelta(days=3),
+            },
+        ]
+        related_markets = [
+            {
+                "id": 999,
+                "name": "Critics Guild Lead Award",
+                "status": "resolved",
+                "settled_at": NOW - timedelta(hours=4),
+                "group_id": "grp:silver-reel",
+                "winning_outcome": "Mara Quill",
+            }
+        ]
+
+        res = bm.select_biggest_movers(
+            markets,
+            window_key="today",
+            now=NOW,
+            linked_events=linked_events,
+            related_markets=related_markets,
+        )
+        assert isinstance(res, RoundupMembers)
+        by_id = {r["market_id"]: r for r in res.rows}
+        assert by_id[102]["reason"] == "Port City 88ers beat Bayview Anchors 108-99."
+        assert by_id[101]["reason"] == "Related market Critics Guild Lead Award settled Mara Quill."
+        assert "reason" not in by_id[103]
+        assert "reason" not in by_id[104]
+
+
+class TestZeroLlmLicenceGateAndCleanCopy:
+    def test_biggest_movers_module_has_zero_llm_imports_or_calls(self) -> None:
+        source_path = Path(bm.__file__).resolve()
+        tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
+        banned_fragments = ("openai", "llm_", "model_router", "anthropic")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not any(b in alias.name.lower() for b in banned_fragments), alias.name
+            elif isinstance(node, ast.ImportFrom):
+                mod = (node.module or "").lower()
+                assert not any(b in mod for b in banned_fragments), mod
+
+    @pytest.mark.asyncio
+    async def test_held_licence_hides_from_discover_and_container_route_and_clean_when_licensed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _register_builtin_producers()
+        prod = ROUNDUP_PRODUCERS["biggest-movers-today"]
+        fixture_db = {"markets": _diverse_baseline_markets()}
+
+        # Default HELD: evaluate_roundup_producer yields nothing; serve_roundup 404s.
+        card, cont = await evaluate_roundup_producer(prod, fixture_db)
+        assert card is None and cont is None
+        with pytest.raises(HTTPException) as exc:
+            await serve_roundup("biggest-movers-today", fixture_db)
+        assert exc.value.status_code == 404
+
+        # Simulated licensed evaluation: valid card & container with clean copy & URLs.
+        monkeypatch.setattr(bm, "is_kind_licensed", lambda kind: kind == "biggest_movers")
+        assert prod.enabled() is True
+        members = await bm.produce_biggest_movers("today", fixture_db, now=NOW)
+        assert isinstance(members, RoundupMembers)
+        feed_item = compose_roundup_feed_item(prod, members)
+        container = compose_roundup_container(prod, members)
+        assert feed_item is not None and container is not None
+
+        assert feed_item["data"]["collection_ref"]["href"] == "/containers/biggest-movers-today"
+        assert "machinery" not in feed_item["data"]["collection_ref"]["href"]
+        assert detect_served_card_violation(feed_item) is None
+
+        # Verify reader copy rules across card and container.
+        for text in (
+            feed_item["data"]["title"],
+            members.count_line or "",
+            container["subtitle"] or "",
+            members.footer or "",
+        ):
+            assert not bm._FORBIDDEN_READER_COPY_RE.search(text), text
+        assert "collection" in (members.count_line or "").lower()
+
+    @pytest.mark.asyncio
+    async def test_no_llm_call_executed_during_produce(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        llm_spy = AsyncMock(side_effect=AssertionError("LLM must never run on Biggest Movers read path"))
+        monkeypatch.setattr("app.services.llm_models.get_openai_client", llm_spy, raising=False)
+        res = await bm.produce_biggest_movers(
+            "this_month", {"markets": _diverse_baseline_markets(start_at=START_30D)}, now=NOW
+        )
+        assert isinstance(res, RoundupMembers)
+        llm_spy.assert_not_awaited()
+
+    def test_row_display_label_non_yes_outcome_has_no_em_dash_or_forbidden_copy(self) -> None:
+        label = bm._row_display_label(
+            {"name": "Pro Cup Winner", "outcome_name": "Port City 88ers"}
+        )
+        assert label == "Port City 88ers: Pro Cup Winner"
+        assert "\u2014" not in label
+        assert "\u2013" not in label
+        assert not bm._FORBIDDEN_READER_COPY_RE.search(label)
