@@ -295,3 +295,29 @@ async def test_delete_and_retry_worker_recover_when_provider_recovers(monkeypatc
                 assert resp.json() == {"status": "deleted"}
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_direct_delete_account_omitted_body_handles_fastapi_sentinel(monkeypatch):
+    from firebase_admin import auth as fb_auth
+
+    _, factory, _ = _make_sqlite_sessions()
+    with factory() as s:
+        u = User(
+            firebase_uid="uid-direct-1",
+            email="d@example.invalid",
+            apple_linked=False,
+            created_at=datetime.now(timezone.utc),
+        )
+        s.add(u)
+        s.commit()
+
+        monkeypatch.setattr("app.services.firebase_auth._init_firebase", lambda: True)
+        fb_del = MagicMock()
+        monkeypatch.setattr(fb_auth, "delete_user", fb_del)
+
+        out = await routes.delete_account(user=u, db=_SyncSessionAsyncAdapter(s))
+        assert out == {"status": "deleted"}
+        fb_del.assert_called_once_with("uid-direct-1")
+        assert s.scalar(select(User).where(User.firebase_uid == "uid-direct-1")) is None
+

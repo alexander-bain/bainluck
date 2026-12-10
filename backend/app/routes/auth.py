@@ -995,9 +995,11 @@ async def delete_account(
 
     # Older DELETE /me clients cannot show a second authorization sheet. When no
     # token was retained, Apple's documented fallback still requires erasure.
-    legacy_help = body is None and not user.apple_grants and user.apple_linked is not False
+    # Direct Python callers omit `body` and receive FastAPI's `Body(...)` marker.
+    req_body = body if isinstance(body, DeletionRequest) else None
+    legacy_help = req_body is None and not user.apple_grants and user.apple_linked is not False
     if user.deletion_retry_at is None:
-        req = body or DeletionRequest(manual_if_missing=True)
+        req = req_body or DeletionRequest(manual_if_missing=True)
         if not user.apple_grants and (user.apple_linked is not False or req.authorization_code):
             if req.authorization_code:
                 audience = os.getenv("APPLE_BUNDLE_ID", "com.bainluck.Bain-Luck")

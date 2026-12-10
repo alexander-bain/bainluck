@@ -8891,7 +8891,9 @@ def retry_provider_account_deletions():
 celery_app.conf.beat_schedule = {
     "retry-provider-account-deletions": {
         "task": "app.tasks.retry_provider_account_deletions",
-        "schedule": 300.0,
+        # 5-minute cadence avoiding the 10:31-10:44 UTC settlement-sweep window
+        # and keeping the background interval floor unchanged (#15370).
+        "schedule": crontab(minute="2,7,12,17,22,27,47,52,57"),
         "options": {"queue": "background", "expires": 290},
     },
     "activitykit-runtime": {
