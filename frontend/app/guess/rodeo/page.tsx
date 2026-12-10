@@ -29,6 +29,7 @@ import {
   HANDICAP_CARDS,
   insightLines,
   isSafe,
+  MIN_CARDS_FOR_A_LEAN,
   MIN_CARDS_FOR_A_LINE,
   missOf,
   oneDecimal,
@@ -218,11 +219,19 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
   const revealing = lastMiss !== null;
   const safe = revealing && isSafe(lastMiss);
 
+  const playsRef = useRef(plays);
+  playsRef.current = plays;
+
   useEffect(() => {
     if (!dealt || revealing) return;
     function remember() {
       // A locked card is already known to both games through its scored play.
-      if (loadRodeo().plays.some((play) => play.cardId === card.id)) return;
+      if (
+        playsRef.current.some((play) => play.cardId === card.id) ||
+        loadRodeo().plays.some((play) => play.cardId === card.id)
+      ) {
+        return;
+      }
       const seen = loadShowdownSeen();
       if (!seen.includes(card.id)) saveShowdownSeen([...seen, card.id]);
     }
@@ -246,12 +255,12 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     const nextRunPlays = [...runPlays, play];
     const nextRun = cardSafe ? run + 1 : run;
     const nextBest = Math.max(best, nextRun);
+    playsRef.current = nextPlays;
     setPlays(nextPlays);
     setRunPlays(nextRunPlays);
     setRun(nextRun);
     setBest(nextBest);
     setPhase("reveal");
-    saveRodeo({ plays: nextPlays, best: nextBest, run: cardSafe ? nextRun : 0 });
     trackGuessRodeoCardLock({
       topic: card.topic,
       miss,
@@ -466,8 +475,8 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
                 </ul>
               ) : (
                 <p className="text-base text-text-secondary" data-testid="rodeo-no-insight">
-                  {recent.length < MIN_CARDS_FOR_A_LINE
-                    ? `After ${MIN_CARDS_FOR_A_LINE} cards this card can start saying what you do well and what costs you.`
+                  {plays.length < MIN_CARDS_FOR_A_LEAN
+                    ? `Tips can start after ${MIN_CARDS_FOR_A_LINE} similar cards.`
                     : "Nothing stands out yet. Keep playing and this card says so when something does."}
                 </p>
               )}
