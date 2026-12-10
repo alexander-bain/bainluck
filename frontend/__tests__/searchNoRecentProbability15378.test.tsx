@@ -31,7 +31,7 @@ function makeNoRecentMarket(overrides: Partial<FuturesMarket> = {}): FuturesMark
     top_outcomes: [],
     outcome_count: 10,
     created_at: null,
-    updated_at: "2026-12-08T12:00:00Z",
+    updated_at: "2026-07-01T12:00:00Z",
     prices_withheld: 4,
     no_recent_probability: true,
     ...overrides,
