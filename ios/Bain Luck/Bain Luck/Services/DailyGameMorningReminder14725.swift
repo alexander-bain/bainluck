@@ -175,6 +175,7 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
             let task = Task {
                 _ = await previous?.value
                 guard lock.withLock({ scheduleGeneration == generation && syncSequence == sequence }) else {
+                    // A newer sync or switch change owns the schedule.
                     if !isEnabled { cancelRequestsHandler([Self.notificationIdentifier]) }
                     return false
                 }
@@ -236,6 +237,9 @@ final class DailyGameMorningReminder14725: @unchecked Sendable {
             }
             return true
         } catch {
+            if playedToday || !isEnabled {
+                cancelRequestsHandler([Self.notificationIdentifier])
+            }
             return false
         }
     }
