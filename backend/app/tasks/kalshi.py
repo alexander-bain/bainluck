@@ -1393,12 +1393,15 @@ def _is_open_future_or_recent_close_event(
     event: Any,
     *,
     now: datetime,
+    resolved_tickers: Optional[set[str]] = None,
     recent_close_window: timedelta = _RECENT_CLOSE_WINDOW,
 ) -> bool:
-    """True when an event is open with a future close or all markets closed <= 7d ago (#15432).
+    """True when an event is open with a future close or unresolved & closed <= 7d ago (#15432).
 
-    Returns False for events carrying no nested markets or whose markets all closed
-    more than ``recent_close_window`` ago.
+    A recently-closed event (all markets closed within ``recent_close_window``, none
+    with a future close) only counts while our DB row is NOT yet resolved
+    (``event.event_ticker not in resolved_tickers``); an event with any market
+    closing in the future always counts.
     """
     markets = list(getattr(event, "markets", None) or ())
     if not markets:
@@ -1414,6 +1417,8 @@ def _is_open_future_or_recent_close_event(
             closes.append(close_dt)
         elif not all_terminal([getattr(market, "status", None)]):
             return True
+    if resolved_tickers and getattr(event, "event_ticker", None) in resolved_tickers:
+        return False
     return len(closes) == len(markets) and all(dt >= recent_cutoff for dt in closes)
 
 
@@ -1421,15 +1426,18 @@ def _prioritize_open_future_events(
     existing_events: list[Any],
     *,
     now: datetime,
+    resolved_tickers: Optional[set[str]] = None,
 ) -> list[Any]:
-    """Keep open-future / 7d-closed events ahead of older closed rows (#15432).
+    """Keep open-future / unresolved 7d-closed events ahead of older or resolved rows (#15432).
 
     Preserves the existing least-recently-polled order within each partition.
     """
     priority: list[Any] = []
     rest: list[Any] = []
     for event in existing_events:
-        if _is_open_future_or_recent_close_event(event, now=now):
+        if _is_open_future_or_recent_close_event(
+            event, now=now, resolved_tickers=resolved_tickers
+        ):
             priority.append(event)
         else:
             rest.append(event)
@@ -2418,7 +2426,7 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                 existing_events, last_polled
             )
             existing_events = _prioritize_open_future_events(
-                existing_events, now=now
+                existing_events, now=now, resolved_tickers=resolved_tickers
             )
             events = _floor_series_first(new_events + existing_events)
             events = _settled_rows_last(events, resolved_tickers)
@@ -3341,7 +3349,9 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                 _unreached_open_future_events = [
                     ev
                     for ev in _unreached_existing_events
-                    if _is_open_future_or_recent_close_event(ev, now=now)
+                    if _is_open_future_or_recent_close_event(
+                        ev, now=now, resolved_tickers=resolved_tickers
+                    )
                 ]
                 _unreached_open_future = len(_unreached_open_future_events)
                 _unreached_open_future_wait = _summarize_skipped_ages(

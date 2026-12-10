@@ -49,6 +49,16 @@ def test_is_open_future_or_recent_close_event():
     assert kt._is_open_future_or_recent_close_event(
         _mk_event("KX-7D", [-3.0, -6.5], status="settled"), now=ANCHOR_NOW
     )
+    assert not kt._is_open_future_or_recent_close_event(
+        _mk_event("KX-7D-RESOLVED", [-3.0, -6.5], status="settled"),
+        now=ANCHOR_NOW,
+        resolved_tickers={"KX-7D-RESOLVED"},
+    )
+    assert kt._is_open_future_or_recent_close_event(
+        _mk_event("KX-FUT-RESOLVED", [2.0], status="active"),
+        now=ANCHOR_NOW,
+        resolved_tickers={"KX-FUT-RESOLVED"},
+    )
     assert kt._is_open_future_or_recent_close_event(
         _mk_event("KX-MIXED-FUT", [-20.0, 1.0]), now=ANCHOR_NOW
     )
@@ -233,3 +243,80 @@ def test_kalshi_scan_report_and_freshness_watchdog_states(monkeypatch):
     assert r_fresh["unreached_open_future"] == 0
     assert r_fresh["estimated_full_pass_hours"] == 2.5
     assert ("kalshi_open_future_unreached", "kalshi") in cleared
+
+
+def test_resolved_recently_closed_events_after_settled_last_do_not_trigger_starved_watchdog(
+    monkeypatch,
+):
+    alerts: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        wd, "_alert", lambda cls, prov, msg: alerts.append((cls, prov, msg)) or True
+    )
+    monkeypatch.setattr(wd, "_clear_alert_cooldown", lambda _cls, _prov: None)
+
+    ev_open_a = _mk_event("KXPROBE-OPEN-A", [2.0], status="active")
+    ev_open_b = _mk_event("KXPROBE-OPEN-B", [5.0], status="active")
+    ev_done_yest = _mk_event("KXPROBE-DONE-YESTERDAY", [-1.0], status="settled")
+    ev_done_old = _mk_event("KXPROBE-DONE-OLD", [-14.0], status="settled")
+
+    fetched = [ev_done_yest, ev_open_b, ev_done_old, ev_open_a]
+    existing_tickers = {ev.event_ticker for ev in fetched}
+    resolved_tickers = {"KXPROBE-DONE-YESTERDAY", "KXPROBE-DONE-OLD"}
+    last_polled = {
+        "KXPROBE-DONE-YESTERDAY": ANCHOR_NOW - timedelta(days=5),
+        "KXPROBE-DONE-OLD": ANCHOR_NOW - timedelta(days=4),
+        "KXPROBE-OPEN-A": ANCHOR_NOW - timedelta(days=3),
+        "KXPROBE-OPEN-B": ANCHOR_NOW - timedelta(days=2),
+    }
+
+    new_events, existing_events = kt._partition_new_events_first(
+        fetched, existing_tickers
+    )
+    existing_events = kt._least_recently_polled_first(existing_events, last_polled)
+    existing_events = kt._prioritize_open_future_events(
+        existing_events, now=ANCHOR_NOW, resolved_tickers=resolved_tickers
+    )
+    ordered = kt._floor_series_first(new_events + existing_events)
+    ordered = kt._settled_rows_last(ordered, resolved_tickers)
+
+    assert [ev.event_ticker for ev in ordered] == [
+        "KXPROBE-OPEN-A",
+        "KXPROBE-OPEN-B",
+        "KXPROBE-DONE-YESTERDAY",
+        "KXPROBE-DONE-OLD",
+    ]
+
+    # Cut loop cleanly after reaching the two open events.
+    processed = {"KXPROBE-OPEN-A", "KXPROBE-OPEN-B"}
+    unreached_existing = [
+        ev for ev in existing_events if ev.event_ticker not in processed
+    ]
+    unreached_open = [
+        ev
+        for ev in unreached_existing
+        if kt._is_open_future_or_recent_close_event(
+            ev, now=ANCHOR_NOW, resolved_tickers=resolved_tickers
+        )
+    ]
+    assert unreached_open == []
+
+    report = KalshiScanReport(
+        started_at=(ANCHOR_NOW - timedelta(minutes=15)).isoformat(),
+        finished_at=(ANCHOR_NOW - timedelta(minutes=10)).isoformat(),
+        stop_reason="exhausted",
+        wrapped=False,
+        events_fetched=len(fetched),
+        main_scan_events=len(fetched),
+        events_existing=len(existing_events),
+        events_processed=len(processed),
+        events_unreached=len(unreached_existing),
+        unreached_existing=len(unreached_existing),
+        unreached_open_future=len(unreached_open),
+        estimated_full_pass_hours=kt._estimate_full_pass_hours(
+            len(existing_events), len(processed)
+        ),
+    ).to_dict()
+    verdict = wd._run_kalshi_scan_coverage_watchdog(report, now=ANCHOR_NOW)
+    assert verdict["status"] == "fresh"
+    assert verdict["unreached_open_future"] == 0
+    assert alerts == []
