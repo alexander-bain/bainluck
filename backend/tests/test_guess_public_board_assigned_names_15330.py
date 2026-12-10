@@ -29,7 +29,9 @@ def test_public_board_name_lists_are_clean_disjoint_and_never_pure_luck():
 
     for word in [*adjectives, *nouns]:
         assert word.isascii() and word.isalpha() and word == word.title(), word
-        assert word.casefold() not in {"pure", "luck"}, word
+        assert word.casefold() not in {"pure", "luck", "clover"}, word
+
+    assert "Willow" in nouns
 
     # Pair count stays power-of-two so odd sha256 stride is always coprime.
     assert math.gcd(3, len(adjectives) * len(nouns)) == 1
