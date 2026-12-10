@@ -23,6 +23,7 @@ import inspect
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -139,6 +140,7 @@ def rig(monkeypatch):
         "fail": set(),
         "built": [],
         "compact": {},
+        "members": {},
     }
 
     @asynccontextmanager
@@ -152,9 +154,14 @@ def rig(monkeypatch):
     async def _read_published(session, slug, *, include_headers, inline_schema=False):
         assert include_headers
         st, rev = state["published"][slug]
-        return corrections.PublishedRead(state=st, revision=rev, container_id=1, slug=slug)
+        return corrections.PublishedRead(
+            state=st, revision=rev, container_id=1, slug=slug,
+            members=state["members"].get(slug, []),
+        )
 
-    async def _build_entry(session, published, include_children, *, compact=False):
+    async def _build_entry(
+        session, published, include_children, *, compact=False, week_leaders=None
+    ):
         assert include_children is True
         if published.slug in state["fail"]:
             raise RuntimeError("boom")
@@ -192,6 +199,93 @@ async def test_a_cold_hub_is_built_under_the_routes_own_key(rig):
     assert 0 < rig["redis"].ttls[key] <= 300
     assert rig["compact"]["nfl-2026-week-4"] is True
     assert container_read_cache_key("nfl-2026-week-4", 34, True) not in rig["redis"].store
+
+
+@pytest.mark.parametrize(
+    ("condition", "missing_reason"),
+    [
+        ("read_failed", "snapshot_read_failed"),
+        ("write_failed", "snapshot_write_failed"),
+        ("no_inputs", "game_inputs_unavailable"),
+        ("discover_write_failed", None),
+        ("last_good", None),
+        ("valid_omission", None),
+    ],
+)
+async def test_a_warmer_pass_reports_missing_leaders_and_failed_discover_writes(
+    rig, monkeypatch, caplog, condition, missing_reason
+):
+    from app.tasks import container_week_leaders
+    from app.utils.container_nfl_leaders_cache import (
+        WEEK_LEADERS_DISCOVER_KEY,
+        WeekLeaders,
+        unavailable_week_leaders,
+        week_leaders_key,
+    )
+
+    slug = "nfl-2026-week-4"
+    rig["members"][slug] = [{"type": "event", "id": 81, "container_id": 1}]
+    redis = rig["redis"]
+    key = week_leaders_key(slug, 34)
+    original_get, original_set = redis.get, redis.set
+
+    def read(cache_key):
+        if cache_key == key and condition == "read_failed":
+            raise OSError("mocked cache read")
+        return original_get(cache_key)
+
+    def write(cache_key, value, *, ex=None):
+        if cache_key == key and condition in ("write_failed", "last_good"):
+            raise OSError("mocked cache write")
+        if cache_key == WEEK_LEADERS_DISCOVER_KEY and condition == "discover_write_failed":
+            return False
+        return original_set(cache_key, value, ex)
+
+    now = time.time()
+    prepared = unavailable_week_leaders({81}, now + 80)
+    if condition != "no_inputs":
+        prepared = WeekLeaders(
+            now + 80,
+            [],
+            {
+                **prepared.summary,
+                "status": "ready",
+                "evaluated_game_count": 1,
+                "unavailable_game_ids": [],
+            },
+            [],
+        )
+    if condition == "last_good":
+        redis.store[key] = WeekLeaders(now + 20, [], prepared.summary, []).encode()
+
+    discover_failed = condition == "discover_write_failed"
+    if discover_failed:
+        monkeypatch.setattr(warmer, "_discover_week_slug", lambda collections: slug)
+        monkeypatch.setattr(
+            warmer, "compose_week_leader_card", lambda *args, **kwargs: {"slug": slug}
+        )
+    monkeypatch.setattr(redis, "get", read)
+    monkeypatch.setattr(redis, "set", write)
+    monkeypatch.setattr(warmer, "week_prop_leaders_licensed", lambda: True)
+    monkeypatch.setattr(
+        container_week_leaders, "prepare_week_leaders", AsyncMock(return_value=prepared)
+    )
+    monkeypatch.setattr(route, "_prepare_week_market_preview", AsyncMock(return_value=None))
+
+    with caplog.at_level("INFO", logger=warmer.__name__):
+        result = await warmer._warm_container_hubs()
+
+    expected = int(missing_reason is not None)
+    assert result["week_leaders_missing"] == expected
+    assert result["built"] == rig["slugs"]
+    assert f"week_leaders_missing={expected}" in caplog.text
+    assert f"week_leaders_discover_write_failures={int(discover_failed)}" in caplog.text
+    warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+    assert len(warnings) == expected + discover_failed
+    if missing_reason is not None:
+        assert f"{slug}: {missing_reason}" in warnings[0].getMessage()
+    if discover_failed:
+        assert f"{slug}: discover_cache_write_failed" in warnings[0].getMessage()
 
 
 async def test_a_non_nfl_hub_keeps_its_public_default_key(rig):

@@ -168,7 +168,10 @@ def _discover_week_slug(collections: list[dict]) -> str | None:
     return min(choices)[-1] if choices else None
 
 
-async def _publish_discover_week_card(client, published, leaders: WeekLeaders | None) -> None:
+async def _publish_discover_week_card(
+    client, published, leaders: WeekLeaders | None
+) -> bool:
+    """Return whether writing a prepared Discover card failed."""
     from app.utils.grouping_licences import detect_served_card_violation
 
     now = time.time()
@@ -194,19 +197,42 @@ async def _publish_discover_week_card(client, published, leaders: WeekLeaders | 
     ttl = max(1, math.ceil(leaders.valid_until - now)) if card is not None else 1
     try:
         async with asyncio.timeout(0.1):
-            await asyncio.to_thread(
+            saved = await asyncio.to_thread(
                 client.set, WEEK_LEADERS_DISCOVER_KEY, json.dumps(card), ex=ttl,
             )
+        if saved is False:
+            raise RuntimeError("Redis refused the week leader Discover card")
     except Exception:
         logger.debug("Week prop leaders Discover cache write failed", exc_info=True)
+        if card is not None:
+            logger.warning(
+                "NFL week leaders Discover publish failed for %s: "
+                "discover_cache_write_failed",
+                published.slug,
+            )
+            return True
+    return False
 
 
-async def _warm_week_leaders(client, published, remaining_s: float) -> WeekLeaders | None:
+def _week_snapshot_result(
+    snapshot: WeekLeaders | None, missing_reason: str
+) -> tuple[WeekLeaders | None, str | None]:
+    """A completed evaluation with omitted lists is a prepared snapshot."""
+    if snapshot is None or snapshot.summary["status"] == "unavailable":
+        return snapshot, missing_reason
+    return snapshot, None
+
+
+async def _warm_week_leaders(
+    client, published, remaining_s: float
+) -> tuple[WeekLeaders | None, str | None]:
     from app.tasks.container_week_leaders import prepare_week_leaders
 
     game_ids = week_game_ids(published.members, published.container_id)
     if not game_ids:
-        return None
+        return None, None
+    if remaining_s <= 0:
+        return None, "pass_budget_exhausted"
     key = week_leaders_key(published.slug, published.revision)
     started = time.monotonic()
     try:
@@ -214,39 +240,51 @@ async def _warm_week_leaders(client, published, remaining_s: float) -> WeekLeade
             raw = await asyncio.to_thread(client.get, key)
     except Exception:
         logger.debug("NFL week leader snapshot cache read failed", exc_info=True)
-        return None
+        return None, "snapshot_read_failed"
     now = time.time()
     current = decode_week_leaders(raw, now)
     if current is not None and current.valid_until - now > BEAT_PERIOD_S:
-        return current
+        return _week_snapshot_result(current, "game_inputs_unavailable")
 
     # Leave space for the cache write. The per-game read owns its earlier
     # deadline so it can return games that finished while another timed out.
     budget_s = remaining_s - (time.monotonic() - started) - 0.1
     if budget_s <= 0:
-        return current
-    fresh = await prepare_week_leaders(game_ids, client, budget_s=budget_s)
+        return _week_snapshot_result(current, "pass_budget_exhausted")
+    try:
+        fresh = await prepare_week_leaders(game_ids, client, budget_s=budget_s)
+    except Exception:
+        logger.debug("NFL week leader snapshot build failed", exc_info=True)
+        fallback = (
+            current
+            if current is not None and current.valid_until > time.time()
+            else None
+        )
+        return _week_snapshot_result(fallback, "snapshot_build_failed")
     now = time.time()
     if (
         fresh.summary["status"] == "unavailable"
         and current is not None
         and current.valid_until > now
     ):
-        return current
+        return _week_snapshot_result(current, "game_inputs_unavailable")
     ttl = math.ceil(fresh.valid_until - now)
     if ttl <= 0:
-        return None
+        return None, "snapshot_expired"
     try:
         async with asyncio.timeout(0.1):
-            await asyncio.to_thread(client.set, key, fresh.encode(), ex=ttl)
+            saved = await asyncio.to_thread(client.set, key, fresh.encode(), ex=ttl)
+        if saved is False:
+            raise RuntimeError("Redis refused the week leader snapshot")
     except Exception:
         logger.debug("NFL week leader snapshot cache write failed", exc_info=True)
-        return (
+        fallback = (
             current
             if current is not None and current.valid_until > time.time()
             else None
         )
-    return fresh
+        return _week_snapshot_result(fallback, "snapshot_write_failed")
+    return _week_snapshot_result(fresh, "game_inputs_unavailable")
 
 
 async def _warm_container_hubs() -> dict:
@@ -263,7 +301,14 @@ async def _warm_container_hubs() -> dict:
     )
     from app.utils.container_week_preview import prepared_week_preview_key
 
-    summary: dict = {"status": "ok", "hubs": 0, "built": [], "skipped": [], "failed": []}
+    summary: dict = {
+        "status": "ok",
+        "hubs": 0,
+        "built": [],
+        "skipped": [],
+        "failed": [],
+        "week_leaders_missing": 0,
+    }
     if not container_hub_warmer_enabled() or not container_read_cache_enabled():
         summary["status"] = "disabled"
         return summary
@@ -286,6 +331,8 @@ async def _warm_container_hubs() -> dict:
             candidates.pop(replace_index)
         candidates = [preferred, *(candidate for candidate in candidates if candidate != preferred)]
     summary["hubs"] = len(candidates)
+    leader_results: dict[str, tuple[WeekLeaders | None, str | None]] = {}
+    discover_write_failed = False
 
     for slug, compact in candidates:
         if time.monotonic() - started > PASS_BUDGET_S:
@@ -302,10 +349,16 @@ async def _warm_container_hubs() -> dict:
                 key = container_read_cache_key(slug, published.revision, True, compact)
                 week_leaders = None
                 remaining_s = PASS_BUDGET_S - (time.monotonic() - started)
-                if leaders_licensed and compact and remaining_s > 0:
-                    week_leaders = await _warm_week_leaders(client, published, remaining_s)
+                if leaders_licensed and compact:
+                    week_leaders, reason = await _warm_week_leaders(
+                        client, published, remaining_s
+                    )
+                    if week_leaders is not None or reason is not None:
+                        leader_results[slug] = (week_leaders, reason)
                     if slug == discover_week:
-                        await _publish_discover_week_card(client, published, week_leaders)
+                        discover_write_failed = await _publish_discover_week_card(
+                            client, published, week_leaders
+                        )
                 if not needs_rebuild(_read_shared(client, key), time.time()):
                     summary["skipped"].append(slug)
                     continue
@@ -334,5 +387,23 @@ async def _warm_container_hubs() -> dict:
             logger.warning("container hub warmer: build failed for %s", slug, exc_info=True)
             summary["failed"].append(slug)
             summary["status"] = "partial"
+    finished_at = time.time()
+    for slug, (snapshot, reason) in leader_results.items():
+        if (
+            reason is None
+            and snapshot is not None
+            and snapshot.valid_until <= finished_at
+        ):
+            reason = "snapshot_expired"
+        if reason is not None:
+            summary["week_leaders_missing"] += 1
+            logger.warning("NFL week leaders unavailable for %s: %s", slug, reason)
     summary["elapsed_s"] = round(time.monotonic() - started, 2)
+    if leaders_licensed:
+        logger.info(
+            "Container hub warmer finished with week_leaders_missing=%d "
+            "week_leaders_discover_write_failures=%d",
+            summary["week_leaders_missing"],
+            discover_write_failed,
+        )
     return summary
