@@ -282,6 +282,7 @@ describe("#15020 website thumb-down one-tap reasons", () => {
     act(() => {
       root!.unmount();
     });
+    window.localStorage.clear();
     globalThis.fetch = (async () => mockJsonResponse(503, {})) as typeof fetch;
     root = createRoot(container!);
     await act(async () => {
