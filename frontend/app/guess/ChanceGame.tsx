@@ -1855,7 +1855,7 @@ export default function ChanceGame({
   }, [pack.id, dailyCheckIn]);
 
   useEffect(() => {
-    if (isLegacyPack) return;
+    if (isLegacyPack || !isToday) return;
     let cancelled = false;
     const localSel = readFirstSessionSelections(pack.id);
     setReturnSelfForecast(localSel.selfForecast);
@@ -1887,7 +1887,7 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [pack.id, isLegacyPack, auth?.isAuthenticated, auth?.getToken]);
+  }, [pack.id, isToday, isLegacyPack, auth?.isAuthenticated, auth?.getToken]);
 
   useEffect(() => {
     recordFunnelStep("G", "arrived");
@@ -1910,7 +1910,7 @@ export default function ChanceGame({
   );
 
   useEffect(() => {
-    if (isLegacyPack) return;
+    if (isLegacyPack || !isToday) return;
     if (resolvedPackRef.current !== pack.id) {
       resolvedPackRef.current = pack.id;
       setSettledOnHomeThisVisit(false);
@@ -1918,17 +1918,21 @@ export default function ChanceGame({
     } else if (localReturnState.stage === "first_session") {
       updateFirstSessionReturnPct(pack.id, liveReturnForecast.pct);
     }
-  }, [isLegacyPack, pack.id, liveReturnForecast.pct, localReturnState.stage]);
+  }, [isLegacyPack, isToday, pack.id, liveReturnForecast.pct, localReturnState.stage]);
 
   const effectiveReturnStage: ReturnForecastStage =
-    localReturnState.stage === "done"
+    !isToday
       ? "done"
-      : returnConfig.mode === "account"
-        ? (returnConfig.stage ?? "first_session")
-        : localReturnState.stage;
+      : returnConfig.mode === "account" && returnConfig.stage === "first_return"
+        ? "first_return"
+        : localReturnState.stage === "done"
+          ? "done"
+          : returnConfig.mode === "account"
+            ? (returnConfig.stage ?? "first_session")
+            : localReturnState.stage;
 
   useEffect(() => {
-    if (isLegacyPack) return;
+    if (isLegacyPack || !isToday) return;
     if (effectiveReturnStage !== "first_session") return;
     const stages: Array<"started" | "easy_finished" | "all_finished"> = [];
     if (doneCardsCount >= 1) stages.push("started");
@@ -1943,6 +1947,7 @@ export default function ChanceGame({
     }
   }, [
     isLegacyPack,
+    isToday,
     pack.id,
     pack.perRound,
     total,
@@ -3045,12 +3050,13 @@ export default function ChanceGame({
       syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${boardEntryIdRef.current ?? 0}`;
       void refreshAccountStreak();
     }
+    if (!isToday) return;
     const rfRes = await flushPendingReturnForecastSelection(pack.id, {
       isAuthenticated: true,
       getToken: auth.getToken,
     });
     setReturnForecastSyncPending(rfRes.pending);
-  }, [isLegacyPack, auth, authUserKey, pack.id, refreshAccountStreak]);
+  }, [isLegacyPack, isToday, auth, authUserKey, pack.id, refreshAccountStreak]);
 
   useEffect(() => {
     if (isLegacyPack || !auth?.isAuthenticated || !authUserKey || typeof window === "undefined") return;

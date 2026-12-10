@@ -25,6 +25,7 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
+import * as returnForecastLib from "@/lib/guess/returnForecast";
 import {
   TOO_FEW_PLAYERS_LINE,
   evaluateReturnForecast,
@@ -188,6 +189,103 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     }
     host.remove();
     jest.useRealTimers();
+  });
+
+  it("leaves today's return forecast untouched when yesterday's result is opened", async () => {
+    installFetchMock("first_return");
+    const yesterday = { ...DAILY_PACK, id: "2026-12-03" };
+    const savedForecast = JSON.stringify({ firstDay: yesterday.id, pct: 38, gradedDay: null });
+    localStorage.setItem("guess-return-forecast-v1", savedForecast);
+    saveGame({
+      packId: yesterday.id,
+      phase: "results",
+      index: yesterday.cards.length - 1,
+      turn: 0,
+      here: [emptyEntry(yesterday, "You", "here")],
+      link: [],
+    });
+    await act(async () => {
+      root?.render(<ChanceGame pack={yesterday} isToday={false} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
+    expect((globalThis.fetch as jest.Mock).mock.calls.some(([url]) => String(url).includes("/return-forecast"))).toBe(
+      false,
+    );
+    expect(localStorage.getItem("guess-return-forecast-v1")).toBe(savedForecast);
+    expect(host.querySelector('[data-testid="return-settlement"], [data-testid="return-forecast-card"]')).toBeNull();
+  });
+
+  it("shows the signed-in player's return grade after another browser player has already been graded", async () => {
+    localStorage.setItem(
+      "guess-return-forecast-v1",
+      JSON.stringify({
+        firstDay: "2026-11-01",
+        pct: 50,
+        gradedDay: "2026-11-02",
+      }),
+    );
+    installFetchMock("first_return");
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="return-settlement"]')?.textContent).toContain(
+      "We said 38%. You came back.",
+    );
+  });
+
+  it("does not send grade_shown while the tab is hidden and sends it once when visible for account first_return", async () => {
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    let visibility: DocumentVisibilityState = "hidden";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+    const activitySpy = jest
+      .spyOn(returnForecastLib, "recordReturnForecastPlayActivity")
+      .mockResolvedValue(undefined);
+    try {
+      installFetchMock("first_return");
+      await act(async () => {
+        root?.render(<ChanceGame pack={DAILY_PACK} />);
+      });
+      await flushUi();
+      expect(host.querySelector('[data-testid="return-settlement"]')?.textContent).toContain(
+        "We said 38%. You came back.",
+      );
+      const gradeShownCalls = () =>
+        activitySpy.mock.calls.filter(([day, stage]) => day === DAILY_PACK.id && stage === "grade_shown");
+      expect(gradeShownCalls()).toHaveLength(0);
+
+      visibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flushUi();
+      expect(gradeShownCalls()).toHaveLength(1);
+
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flushUi();
+      expect(gradeShownCalls()).toHaveLength(1);
+    } finally {
+      activitySpy.mockRestore();
+      if (originalVisibility) {
+        Object.defineProperty(document, "visibilityState", originalVisibility);
+      } else {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+    }
+  });
+
+  it("repeats the percentage shown on day one at both ends of the scale", () => {
+    for (const pct of [0, 100]) {
+      localStorage.clear();
+      resolveLocalReturnStage("2026-12-03", pct);
+      expect(resolveLocalReturnStage("2026-12-04", null).line).toBe(`We said ${pct}%. You came back.`);
+    }
   });
 
   it("keeps the return line until a player reaches a screen that shows it", async () => {
