@@ -539,38 +539,45 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       {!lone && repeatsPageHeadline && section.note && (
         <p data-section-note={section.cls} className="text-sm text-text-secondary">{section.note}</p>
       )}
-      {(allowMachineryBlocks || isLeaderBars) && section.visualBlock ? (
-        <div className="space-y-2">
-          {visibleSectionMembers.length > 0 ? (
-            <PricedSectionShell
-              owner={`section-${section.key}`}
-              members={visibleSectionMembers}
-              report={reportPriceVisibility}
-            >
-              <MachinerySectionRenderer
-                visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
-                members={visibleSectionMembers.map(priced)}
-              />
-            </PricedSectionShell>
-          ) : (
+      {(allowMachineryBlocks || isLeaderBars) && section.visualBlock ? (() => {
+        const machineryContent = visibleSectionMembers.length > 0 ? (
+          <PricedSectionShell
+            owner={`section-${section.key}`}
+            members={visibleSectionMembers}
+            report={reportPriceVisibility}
+          >
             <MachinerySectionRenderer
-              visualBlock={section.visualBlock}
-              members={[]}
+              visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
+              members={visibleSectionMembers.map(priced)}
             />
-          )}
-          {isLeaderBars &&
-            shown?.weekLeaders &&
-            shown.weekLeaders.evaluated_game_count !== null &&
-            shown.weekLeaders.evaluated_game_count < shown.weekLeaders.game_count && (
-              <p
-                data-testid="week-leaders-partial-note"
-                className="text-sm text-text-secondary"
-              >
-                From {shown.weekLeaders.evaluated_game_count} of {shown.weekLeaders.game_count} games
-              </p>
-            )}
-        </div>
-      ) : section.layout === "party" && control(108620) && control(108621) ? (
+          </PricedSectionShell>
+        ) : (
+          <MachinerySectionRenderer
+            visualBlock={section.visualBlock}
+            members={[]}
+          />
+        );
+        const partialLeaders =
+          isLeaderBars &&
+          shown?.weekLeaders &&
+          shown.weekLeaders.evaluated_game_count !== null &&
+          shown.weekLeaders.evaluated_game_count < shown.weekLeaders.game_count
+            ? shown.weekLeaders
+            : null;
+        return partialLeaders ? (
+          <div className="space-y-2">
+            {machineryContent}
+            <p
+              data-testid="week-leaders-partial-note"
+              className="text-sm text-text-secondary"
+            >
+              From {partialLeaders.evaluated_game_count} of {partialLeaders.game_count} games
+            </p>
+          </div>
+        ) : (
+          machineryContent
+        );
+      })() : section.layout === "party" && control(108620) && control(108621) ? (
         midterms && atlasEnabled ? (
           <MidtermsAtlasChamberControl senate={control(108620)} house={control(108621)} />
         ) : (
