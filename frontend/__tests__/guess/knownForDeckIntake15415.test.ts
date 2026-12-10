@@ -28,7 +28,7 @@ describe("#15415 Known For Rodeo deck intake script & served deck shape", () => 
       fs.writeFileSync(
         path.join(srcDir, "index.json"),
         JSON.stringify({
-          captured: "2026-12-09",
+          captured: "2025-11-15",
           count: 1,
           files: ["deck/people-0001-madeup.json"],
         }),
@@ -37,7 +37,7 @@ describe("#15415 Known For Rodeo deck intake script & served deck shape", () => 
       fs.writeFileSync(
         path.join(srcDir, "deck", "people-0001-madeup.json"),
         JSON.stringify({
-          captured: "2026-12-09",
+          captured: "2025-11-15",
           people: [
             {
               id: 901,
@@ -65,7 +65,7 @@ describe("#15415 Known For Rodeo deck intake script & served deck shape", () => 
       const idx = JSON.parse(fs.readFileSync(path.join(outDir, "index.json"), "utf8")) as KnownForDeckIndex;
       expect(idx).toEqual({
         version: 1,
-        captured: "2026-12-09",
+        captured: "2025-11-15",
         totalPeople: 1,
         chunkSize: 100,
         chunks: [{ file: "people-0001-madeup.json", count: 1 }],
@@ -75,7 +75,7 @@ describe("#15415 Known For Rodeo deck intake script & served deck shape", () => 
         fs.readFileSync(path.join(outDir, "people-0001-madeup.json"), "utf8"),
       ) as KnownForDeckChunk;
       expect(chunk).toEqual({
-        captured: "2026-12-09",
+        captured: "2025-11-15",
         people: [
           {
             id: 901,
