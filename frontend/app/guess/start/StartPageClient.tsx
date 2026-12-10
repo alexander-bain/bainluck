@@ -108,7 +108,7 @@ export default function StartPageClient({
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
 
   const content = (
-    <div className="mx-auto max-w-md space-y-4">
+    <div className="mx-auto max-w-md space-y-2 sm:space-y-4">
       <FirstScreenHero
         examples={examples}
         taglineTestId="start-tagline"
@@ -117,7 +117,7 @@ export default function StartPageClient({
 
       {/* Play's own scroller already ends above the tab bar and consent banner when active. */}
       <div
-        className={knownForAvailable ? `${FIRST_SCREEN_STICKY_CTA_CLASS} max-md:bottom-0` : FIRST_SCREEN_STICKY_CTA_CLASS}
+        className={knownForAvailable ? `${FIRST_SCREEN_STICKY_CTA_CLASS} max-md:bottom-0 max-md:py-1` : `${FIRST_SCREEN_STICKY_CTA_CLASS} max-md:py-1`}
         data-testid="start-today-sticky"
       >
           <Link
@@ -129,7 +129,7 @@ export default function StartPageClient({
             {playedToday ? "See today's game" : "Play today's game"}
           </Link>
         </div>
-        <p className="text-center text-base text-text-secondary">Free. No account. A new set every day.</p>
+        <p className="text-center text-sm text-text-secondary sm:text-base" data-testid="start-free-note">Free. No account. A new set every day.</p>
 
         {auth !== null && auth.isAuthAvailable && !auth.isLoading && !auth.isAuthenticated && hasFinishedAny ? (
           <div className="space-y-3 text-center" data-testid="start-existing-account">
