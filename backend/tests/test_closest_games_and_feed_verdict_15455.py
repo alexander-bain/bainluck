@@ -286,13 +286,14 @@ def test_15455_twelve_eligible_five_close_counts_all_twelve_in_footer() -> None:
     assert res.footer == "The 4 closest of 12 games tonight"
 
 
-@pytest.mark.asyncio
-async def test_15455_producer_db_twelve_eligible_five_close_counts_all_twelve_in_footer(
+async def _run_closest_db_slate(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """DB precheck path: 12 eligible games in DB with 5 at or under 65% only hydrates
-    the 5 close games, selects 4 closest first, and preserves 'of 12' in the footer.
-    """
+    *,
+    now: datetime,
+    specs: list[tuple[int, int, float]],
+    include_unblended_event: bool = False,
+) -> tuple[Any, list[list[int]]]:
+    """Run ``produce_window_events_closest`` on an in-memory SQLite slate via the DB precheck path."""
     from sqlalchemy import create_engine, select
     from sqlalchemy.dialects.postgresql import ARRAY, JSONB
     from sqlalchemy.ext.compiler import compiles
@@ -315,7 +316,6 @@ async def test_15455_producer_db_twelve_eligible_five_close_counts_all_twelve_in
     monkeypatch.setattr(events_route, "_team_cache", {})
     monkeypatch.setattr(events_route, "_team_cache_time", 0.0)
 
-    now = datetime(2025, 11, 4, 22, 0, tzinfo=timezone.utc)
     tipoff = now + timedelta(hours=2)
     hero_read_at = now - timedelta(minutes=2)
 
@@ -332,21 +332,6 @@ async def test_15455_producer_db_twelve_eligible_five_close_counts_all_twelve_in
             },
         },
     }
-
-    specs = [
-        (501, 41, 0.52),
-        (502, 42, 0.55),
-        (503, 41, 0.58),
-        (504, 42, 0.62),
-        (505, 41, 0.65),
-        (506, 42, 0.66),
-        (507, 41, 0.71),
-        (508, 42, 0.75),
-        (509, 41, 0.80),
-        (510, 42, 0.85),
-        (511, 41, 0.90),
-        (512, 42, 0.94),
-    ]
 
     with Session(eng, expire_on_commit=False) as s:
         s.add(Sport(id=41, key="basketball_nba", name="NBA", group="Basketball"))
@@ -384,18 +369,18 @@ async def test_15455_producer_db_twelve_eligible_five_close_counts_all_twelve_in
                     win_probability_sources=sources,
                 )
             )
-        # Ineligible unblended game in the same window must not count toward 12:
-        s.add(
-            Event(
-                id=599,
-                sport_id=41,
-                home_team_name="NoBlendH",
-                away_team_name="NoBlendA",
-                commence_time=tipoff + timedelta(minutes=20),
-                status="scheduled",
-                win_probability_sources={},
+        if include_unblended_event:
+            s.add(
+                Event(
+                    id=599,
+                    sport_id=41,
+                    home_team_name="NoBlendH",
+                    away_team_name="NoBlendA",
+                    commence_time=tipoff + timedelta(minutes=30),
+                    status="scheduled",
+                    win_probability_sources={},
+                )
             )
-        )
         s.commit()
 
         class _SqliteAsyncAdapter:
@@ -436,11 +421,104 @@ async def test_15455_producer_db_twelve_eligible_five_close_counts_all_twelve_in
         )
 
         outcome = await produce_window_events_closest(defn, fake_db, now=now)
-        assert not isinstance(outcome, RoundupRefusal)
-        assert hydrate_calls == [[501, 502, 503, 504, 505]]
-        assert [r["event_id"] for r in outcome.rows] == [501, 502, 503, 504]
-        assert [r["probability"] for r in outcome.rows] == pytest.approx([0.52, 0.55, 0.58, 0.62])
-        assert outcome.footer == "The 4 closest of 12 games tonight"
+        return outcome, hydrate_calls
+
+
+@pytest.mark.asyncio
+async def test_15455_producer_db_twelve_eligible_five_close_counts_all_twelve_in_footer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DB precheck path: 12 eligible games in DB with 5 at or under 65% only hydrates
+    the 5 close games, selects 4 closest first, and preserves 'of 12' in the footer.
+    """
+    now = datetime(2025, 11, 4, 22, 0, tzinfo=timezone.utc)
+    specs = [
+        (501, 41, 0.52),
+        (502, 42, 0.55),
+        (503, 41, 0.58),
+        (504, 42, 0.62),
+        (505, 41, 0.65),
+        (506, 42, 0.66),
+        (507, 41, 0.71),
+        (508, 42, 0.75),
+        (509, 41, 0.80),
+        (510, 42, 0.85),
+        (511, 41, 0.90),
+        (512, 42, 0.94),
+    ]
+    outcome, hydrate_calls = await _run_closest_db_slate(
+        monkeypatch, now=now, specs=specs, include_unblended_event=True
+    )
+    assert not isinstance(outcome, RoundupRefusal)
+    assert hydrate_calls == [[501, 502, 503, 504, 505]]
+    assert [r["event_id"] for r in outcome.rows] == [501, 502, 503, 504]
+    assert [r["probability"] for r in outcome.rows] == pytest.approx([0.52, 0.55, 0.58, 0.62])
+    assert outcome.footer == "The 4 closest of 12 games tonight"
+
+
+@pytest.mark.asyncio
+async def test_15455_producer_db_narrowed_league_counts_all_nine_in_league_footer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fable's narrowed-league check: 9 NBA games (5 at or under 65%, 4 above 65%) plus
+    3 NHL games (1 close, 2 above 65%) narrows to NBA and formats 'of 9 NBA games tonight'
+    in BOTH the DB producer path and the full-card selector path.
+    """
+    now = datetime(2025, 11, 4, 22, 0, tzinfo=timezone.utc)
+    # Sport 41 = basketball_nba (9 games: 5 close <= 0.65, 4 lopsided > 0.65)
+    # Sport 42 = icehockey_nhl (3 games: 1 close <= 0.65 at 0.51 triggers 3 NBA + 1 NHL -> narrows to NBA; 2 lopsided > 0.65)
+    specs = [
+        (601, 41, 0.52),
+        (602, 41, 0.55),
+        (603, 41, 0.58),
+        (604, 41, 0.62),
+        (605, 41, 0.65),
+        (606, 41, 0.68),
+        (607, 41, 0.74),
+        (608, 41, 0.81),
+        (609, 41, 0.90),
+        (610, 42, 0.51),
+        (611, 42, 0.72),
+        (612, 42, 0.86),
+    ]
+    outcome, hydrate_calls = await _run_closest_db_slate(
+        monkeypatch, now=now, specs=specs, include_unblended_event=True
+    )
+    assert not isinstance(outcome, RoundupRefusal)
+    assert hydrate_calls == [[601, 602, 603, 604, 605, 610]]
+    assert outcome.title == "The closest NBA games tonight"
+    assert [r["event_id"] for r in outcome.rows] == [601, 602, 603, 604]
+    assert [r["probability"] for r in outcome.rows] == pytest.approx([0.52, 0.55, 0.58, 0.62])
+    assert outcome.footer == "The 4 closest of 9 NBA games tonight"
+
+    # Match the full-card selector path identically:
+    w_start, w_end = sports_day_window(now)
+    observed = now - timedelta(minutes=2)
+    selector_cards = [
+        _game_card(
+            eid,
+            home=f"Home{eid}",
+            away=f"Away{eid}",
+            sport="basketball_nba" if sp_id == 41 else "icehockey_nhl",
+            home_prob=prob,
+            commence_time=now + timedelta(hours=2, minutes=idx),
+            observed_at=observed,
+        )
+        for idx, (eid, sp_id, prob) in enumerate(specs)
+    ]
+    sel = select_closest_window_events(
+        selector_cards,
+        now=now,
+        window_start=w_start,
+        window_end=w_end,
+        count=4,
+        minimum=4,
+        footer_template="The 4 closest of {n} games tonight",
+    )
+    assert not isinstance(sel, RoundupRefusal)
+    assert sel.title == outcome.title
+    assert [r["event_id"] for r in sel.rows] == [r["event_id"] for r in outcome.rows]
+    assert sel.footer == outcome.footer == "The 4 closest of 9 NBA games tonight"
 
 
 @pytest.mark.asyncio

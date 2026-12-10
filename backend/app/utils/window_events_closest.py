@@ -353,6 +353,7 @@ def select_closest_window_events(
     footer_template: str = "The 4 closest of {n} games tonight",
     extra_eligible_count: int = 0,
     extra_window_eligible_count: Optional[int] = None,
+    extra_window_eligible_by_league: Optional[Mapping[str, int]] = None,
     max_leader_probability: Optional[float] = MAX_CLOSEST_LEADER_PROBABILITY,
 ) -> RoundupMembers | RoundupRefusal:
     """Pure selector for ``window_events_closest``.
@@ -498,7 +499,14 @@ def select_closest_window_events(
         for g in shown
     ]
     if repaired_label is not None and repaired_league is not None:
-        league_eligible = window_eligible_by_league.get(repaired_league, 0)
+        extra_for_league = (
+            max(0, int(extra_window_eligible_by_league.get(repaired_league, 0)))
+            if extra_window_eligible_by_league
+            else 0
+        )
+        league_eligible = (
+            window_eligible_by_league.get(repaired_league, 0) + extra_for_league
+        )
         title = f"The closest {repaired_label} games tonight"
         section_title = f"The {len(shown)} closest {repaired_label} games"
         if league_eligible > len(shown):
@@ -710,6 +718,7 @@ async def produce_window_events_closest(
     footer_template = str(definition.get("footer") or "")
     extra_eligible_count = 0
     extra_window_eligible_count: Optional[int] = None
+    extra_window_eligible_by_league: Optional[dict[str, int]] = None
 
     if load_cards is not None:
         ordered_cards = list(await load_cards(db, window_start, window_end))
@@ -824,6 +833,8 @@ async def produce_window_events_closest(
             non_draw_ranked: list[tuple[float, str, int]] = []
             draw_ids: list[int] = []
             total_blended_eligible = 0
+            skipped_above_cap_by_league: dict[str, int] = {}
+            sport_key_by_id: dict[int, str] = {}
             for ev_id, ev, sport_key, commence_iso in pre_eligible:
                 folded = folded_map.get(ev_id)
                 blend_view = (
@@ -846,8 +857,15 @@ async def produce_window_events_closest(
                 ):
                     continue
                 total_blended_eligible += 1
+                norm_sk = str(sport_key or "").strip().lower()
+                if norm_sk:
+                    sport_key_by_id[ev_id] = norm_sk
                 leader_prob = max(hp, ap)
                 if leader_prob > max_leader_probability + 1e-9:
+                    if norm_sk:
+                        skipped_above_cap_by_league[norm_sk] = (
+                            skipped_above_cap_by_league.get(norm_sk, 0) + 1
+                        )
                     continue
                 if sport_key and sport_prices_a_draw(sport_key):
                     draw_ids.append(ev_id)
@@ -881,6 +899,13 @@ async def produce_window_events_closest(
             )
             extra_eligible_count = len(backup_non_draw_ids)
             extra_window_eligible_count = len(backup_non_draw_ids) + skipped_above_cap
+            extra_window_eligible_by_league = dict(skipped_above_cap_by_league)
+            for ev_id in backup_non_draw_ids:
+                sk = sport_key_by_id.get(ev_id)
+                if sk:
+                    extra_window_eligible_by_league[sk] = (
+                        extra_window_eligible_by_league.get(sk, 0) + 1
+                    )
 
         ordered_cards, refusal = await _hydrate_ordered_cards(
             db, ids_to_hydrate, events_by_id, folded_map
@@ -906,6 +931,7 @@ async def produce_window_events_closest(
                 ordered_cards.extend(extra_cards or ())
                 extra_eligible_count = 0
                 extra_window_eligible_count = skipped_above_cap
+                extra_window_eligible_by_league = dict(skipped_above_cap_by_league)
 
     return select_closest_window_events(
         ordered_cards,
@@ -918,6 +944,7 @@ async def produce_window_events_closest(
         footer_template=footer_template,
         extra_eligible_count=extra_eligible_count,
         extra_window_eligible_count=extra_window_eligible_count,
+        extra_window_eligible_by_league=extra_window_eligible_by_league,
         max_leader_probability=max_leader_probability,
     )
 
