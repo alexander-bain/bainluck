@@ -2139,7 +2139,7 @@ actor APIClient {
     private nonisolated struct ReturnForecastActivityBody14893: Encodable, Sendable {
         let dayPt: String
         let stage: String
-        let selfForecast: String
+        let selfForecast: String?
     }
 
     private nonisolated struct ReturnForecastActivityResponse14893: Decodable, Sendable {
@@ -2174,6 +2174,31 @@ actor APIClient {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let response = try decoder.decode(ReturnForecastActivityResponse14893.self, from: data)
         return buildReturnForecastSelectionResult15268(from: response)
+    }
+
+    private nonisolated struct FirstReturnResponse15395: Decodable, Sendable {
+        struct Grade: Decodable, Sendable { let line: String }
+        let mode: String
+        let stage: String
+        let day: String
+        let yesterday: Grade?
+    }
+
+    /// Reads the signed-in account's first-return forecast grade line for `day` (`GET /api/guess/return-forecast`).
+    func firstReturnLine(day: String) async throws -> String? {
+        let forecast: FirstReturnResponse15395 = try await fetch("/api/guess/return-forecast")
+        guard forecast.mode == "account", forecast.stage == "first_return", forecast.day == day,
+              let line = forecast.yesterday?.line, !line.isEmpty else { return nil }
+        return line
+    }
+
+    /// Marks the signed-in account's one-time first-return grade as shown once rendered in the foreground.
+    func markFirstReturnGradeShown(day: String) async throws {
+        let body = ReturnForecastActivityBody14893(dayPt: day, stage: "grade_shown", selfForecast: nil)
+        let _: ReturnForecastActivityResponse14893 = try await postEncodable(
+            "/api/guess/return-forecast/activity",
+            body: body
+        )
     }
 
     /// Sends signed-in `"Back tomorrow?"` `self_forecast` selection matching

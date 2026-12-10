@@ -459,6 +459,30 @@ final class DailyGame12619Tests: XCTestCase {
         return Harness12619(host: host, window: window, bounds: bounds)
     }
 
+    func testMorningReminderOnAnOpenPlayDoorPushesTheDailyGame() async throws {
+        let coordinator = NavigationCoordinator()
+        coordinator.dailyGameEnabledForTabRouting = true
+        coordinator.selectedTab = .play
+        let root = DailyGameTabHost12619()
+            .environmentObject(coordinator)
+            .environmentObject(AuthManager(restoreOnInit: false))
+        let harness = mountHarness(root, scheme: .light)
+        defer { harness.tearDown() }
+        func stack(_ vc: UIViewController) -> UINavigationController? {
+            if let nav = vc as? UINavigationController { return nav }
+            return vc.children.lazy.compactMap(stack).first
+        }
+        let nav = try XCTUnwrap(stack(harness.host))
+        XCTAssertEqual(nav.viewControllers.count, 1)
+        NotificationManager.routeDestinationOnIOS(
+            .dailyGame, navCoordinator: coordinator, closePresentations: { $0() }
+        )
+        let enteredDaily = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in nav.viewControllers.count == 2 }, object: nil
+        )
+        await fulfillment(of: [enteredDaily], timeout: 3)
+    }
+
     private func renderOutDir() -> URL? {
         guard let dir = ProcessInfo.processInfo.environment["DAILY_GAME_12619_RENDER_DIR"],
               !dir.isEmpty else {
