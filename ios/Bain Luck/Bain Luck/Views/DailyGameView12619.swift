@@ -3396,6 +3396,11 @@ struct DailyGameTabHost12619: View {
                     isPlayedToday: vm.hasCompletedTodayOnDevice(),
                     hasFinishedAnyGame: vm.hasFinishedAnyGameOnDevice(),
                     isSignedIn: authManager.isAuthenticated,
+                    returningSummary: authManager.isAuthenticated
+                        ? vm.returningPlayDoorSummary(
+                            playerGivenName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName)
+                        )
+                        : nil,
                     isSigningIn: authManager.isSigningIn,
                     authErrorMessage: authManager.error,
                     onClearAuthError: { authManager.error = nil },

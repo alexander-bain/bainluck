@@ -60,6 +60,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     let isPlayedToday: Bool
     let hasFinishedAnyGame: Bool
     let isSignedIn: Bool
+    let returningSummary: PlayDoorWelcomeBackSummary15310?
     let isSigningIn: Bool
     let authErrorMessage: String?
     let onClearAuthError: () -> Void
@@ -85,6 +86,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         isPlayedToday: Bool,
         hasFinishedAnyGame: Bool = false,
         isSignedIn: Bool,
+        returningSummary: PlayDoorWelcomeBackSummary15310? = nil,
         isSigningIn: Bool = false,
         authErrorMessage: String? = nil,
         onClearAuthError: @escaping () -> Void = {},
@@ -99,6 +101,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.isPlayedToday = isPlayedToday
         self.hasFinishedAnyGame = hasFinishedAnyGame
         self.isSignedIn = isSignedIn
+        self.returningSummary = returningSummary
         self.isSigningIn = isSigningIn
         self.authErrorMessage = authErrorMessage
         self.onClearAuthError = onClearAuthError
@@ -226,55 +229,135 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
 
     // MARK: - Sections
 
+    private var showsWelcomeBack: Bool {
+        isSignedIn && hasFinishedAnyGame && returningSummary != nil
+    }
+
     private var heroHeader: some View {
         VStack(spacing: 14) {
-            Text(PlayDoorCopy14973.title)
-                .font(.largeTitle.weight(.black))
-                .foregroundStyle(DS.textPrimary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if !isPlayedToday {
-                VStack(alignment: .leading, spacing: 6) {
-                    crossedOutIntroRow(
-                        visibleText: PlayDoorCopy14973.notGamblingVisible,
-                        accessibilityText: PlayDoorCopy14973.notGamblingAccessibility,
-                        identifier: "playDoor14973.notGambling"
-                    )
-                    crossedOutIntroRow(
-                        visibleText: PlayDoorCopy14973.notPredictionMarketVisible,
-                        accessibilityText: PlayDoorCopy14973.notPredictionMarketAccessibility,
-                        identifier: "playDoor14973.notPredictionMarket"
-                    )
-                    checkedIntroRow(
-                        text: PlayDoorCopy14973.freeDailyGuessingGame,
-                        identifier: "playDoor14973.freeDailyGuessingGame"
-                    )
-                }
-                .padding(.horizontal, 8)
-
-                Text(PlayDoorCopy14973.subtitle)
-                    .font(.body)
-                    .fontWeight(.regular)
+            if showsWelcomeBack, let summary = returningSummary {
+                welcomeBackHeader(summary)
+            } else {
+                Text(PlayDoorCopy14973.title)
+                    .font(.largeTitle.weight(.black))
                     .foregroundStyle(DS.textPrimary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 272)
-                    .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 14 : 0)
 
-                if validatedExamples.count == 3 {
-                    examplesCard(validatedExamples)
+                if !isPlayedToday {
+                    VStack(alignment: .leading, spacing: 6) {
+                        crossedOutIntroRow(
+                            visibleText: PlayDoorCopy14973.notGamblingVisible,
+                            accessibilityText: PlayDoorCopy14973.notGamblingAccessibility,
+                            identifier: "playDoor14973.notGambling"
+                        )
+                        crossedOutIntroRow(
+                            visibleText: PlayDoorCopy14973.notPredictionMarketVisible,
+                            accessibilityText: PlayDoorCopy14973.notPredictionMarketAccessibility,
+                            identifier: "playDoor14973.notPredictionMarket"
+                        )
+                        checkedIntroRow(
+                            text: PlayDoorCopy14973.freeDailyGuessingGame,
+                            identifier: "playDoor14973.freeDailyGuessingGame"
+                        )
+                    }
+                    .padding(.horizontal, 8)
+
+                    Text(PlayDoorCopy14973.subtitle)
+                        .font(.body)
+                        .fontWeight(.regular)
+                        .foregroundStyle(DS.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 272)
+                        .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 14 : 0)
+
+                    if validatedExamples.count == 3 {
+                        examplesCard(validatedExamples)
+                    }
                 }
-            }
 
-            Text(PlayDoorCopy14973.quizNote)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(DS.textPrimary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+                Text(PlayDoorCopy14973.quizNote)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(DS.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, isPlayedToday ? 2 : 12)
+    }
+
+    private func welcomeBackHeader(_ summary: PlayDoorWelcomeBackSummary15310) -> some View {
+        VStack(spacing: 12) {
+            Text(PlayDoorCopy14973.welcomeBackHeading(givenName: summary.givenName))
+                .font(.title.weight(.black))
+                .foregroundStyle(DS.textPrimary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("playDoor14973.welcomeBackHeading")
+
+            Text(isPlayedToday ? PlayDoorCopy14973.welcomeBackTodayDone : PlayDoorCopy14973.welcomeBackTodayReady)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    welcomeBackStatBox(
+                        label: PlayDoorCopy14973.welcomeBackGamesPlayedLabel,
+                        value: "\(summary.gamesPlayed)",
+                        identifier: "playDoor14973.welcomeBack.gamesPlayed"
+                    )
+                    welcomeBackStatBox(
+                        label: PlayDoorCopy14973.welcomeBackDaysInARowLabel,
+                        value: "\(summary.streakDays)",
+                        identifier: "playDoor14973.welcomeBack.streak"
+                    )
+                }
+                VStack(spacing: 10) {
+                    welcomeBackStatBox(
+                        label: PlayDoorCopy14973.welcomeBackGamesPlayedLabel,
+                        value: "\(summary.gamesPlayed)",
+                        identifier: "playDoor14973.welcomeBack.gamesPlayed"
+                    )
+                    welcomeBackStatBox(
+                        label: PlayDoorCopy14973.welcomeBackDaysInARowLabel,
+                        value: "\(summary.streakDays)",
+                        identifier: "playDoor14973.welcomeBack.streak"
+                    )
+                }
+            }
+            .accessibilityIdentifier("playDoor14973.welcomeBackStats")
+        }
+    }
+
+    private func welcomeBackStatBox(
+        label: String,
+        value: String,
+        identifier: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label.uppercased())
+                .font(.caption.weight(.heavy))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(value)
+                .font(.title2.weight(.black).monospacedDigit())
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
     }
 
     /// Call 247 (#15230, amended): drawn danger strikethrough thickness (~1/10 of text height, 3 pt at ordinary size).
@@ -464,12 +547,14 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                         inlinePlayButtonMaxY = newMaxY
                     }
 
-                Text(PlayDoorCopy14973.freeNoAccountNote)
-                    .font(.subheadline)
-                    .foregroundStyle(DS.textSecondaryReadable)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity)
+                if !showsWelcomeBack {
+                    Text(PlayDoorCopy14973.freeNoAccountNote)
+                        .font(.subheadline)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                }
             }
         }
         .padding(16)
