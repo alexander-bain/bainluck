@@ -253,7 +253,7 @@ describe("#15369 Rows 2 & 3 (Decision 748: A): Rodeo and Showdown open signed ou
     expect(host.querySelector('[data-testid="results-way-showdown"]')?.getAttribute("href")).toBe("/guess/showdown");
     expect(host.querySelector('[data-testid="results-sign-in-play-line"]')).toBeNull();
     expect(host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent).toBe(
-      "Add today's answers to your profile.",
+      "Add today's answers to your profile. Free.",
     );
     expect(host.textContent).not.toContain("Sign in to play");
     expect(host.textContent).toContain("Free.");

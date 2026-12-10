@@ -474,7 +474,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     const signInBtn = container!.querySelector<HTMLButtonElement>('[data-testid="results-sign-in-button"]')!;
     expect(container!.querySelector('[data-testid="results-sign-in-play-line"]')).toBeNull();
     expect(ask.textContent).not.toContain("Sign in to play");
-    expect(profileLine.textContent).toBe("Add today's answers to your profile.");
+    expect(profileLine.textContent).toBe("Add today's answers to your profile. Free.");
     expect(profileLine.className).toContain("font-bold");
     expect((profileLine.compareDocumentPosition(signInBtn) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
     expect(ask.textContent?.match(/Free\./g)?.length ?? 0).toBe(1);

@@ -61,7 +61,7 @@ export default function ResultsMoreWaysPanel({
       {showAsk && auth && (
         <div className="space-y-2 border-t border-surface-border pt-3" data-testid="results-sign-in-ask">
           <p className="text-sm font-bold text-text-primary" data-testid="results-sign-in-profile-line">
-            Add today&apos;s answers to your profile.
+            Add today&apos;s answers to your profile. Free.
           </p>
           {!choicesOpen ? (
             <button
@@ -109,7 +109,6 @@ export default function ResultsMoreWaysPanel({
               ) : null}
             </div>
           )}
-          <p className="text-center text-sm text-text-secondary">Free.</p>
         </div>
       )}
     </section>
