@@ -1,0 +1,48 @@
+{
+  "combined": {
+    "demoted_link_rows": 777,
+    "markets_losing_last_sure_link": 253,
+    "markets_with_demotions": 743
+  },
+  "input_sha256": {
+    "check/round_2/entity_link_screen_rules.json": "e278f86385c2301ca7e47f2f2d8ee9591109861eb396be545104b6cc0150b25f",
+    "market_entities_r2.jsonl.gz": "2d89c9bf00602f9c822ddd207134de247662dcc7a19739c8c4d0c237faa4ff9a",
+    "markets_r2.jsonl.gz": "e023af335af2765e61f93f204584741ab3a77ec798d410aec22798b53fa2a8a5"
+  },
+  "link_rows": 50250,
+  "market_count": 29040,
+  "reviewed_revision": "f39338e479ddf7c855331d62b1144cca063fe262",
+  "schema_version": 1,
+  "sure_link_coverage": {
+    "after": {
+      "markets_with_a_sure_link": 21563,
+      "share_percent": 74.2528
+    },
+    "after_whole_links": {
+      "markets_with_a_sure_link": 21650,
+      "share_percent": 74.5523
+    },
+    "before": {
+      "markets_with_a_sure_link": 21816,
+      "share_percent": 75.124
+    }
+  },
+  "sure_link_rows_after": 41638,
+  "sure_link_rows_before": 42415,
+  "title_group_screen": {
+    "additional_demoted_link_rows": 87,
+    "already_demoted_link_rows": 135,
+    "markets_losing_last_sure_link": 87,
+    "markets_with_additional_demotions": 87,
+    "matched_link_rows": 222,
+    "matched_markets": 192,
+    "spelling_entity_pairs": 7,
+    "title_groups": 9
+  },
+  "whole_link_screen": {
+    "demoted_link_rows": 690,
+    "markets_losing_last_sure_link": 166,
+    "markets_with_demotions": 686,
+    "spelling_entity_pairs": 13
+  }
+}

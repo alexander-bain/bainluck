@@ -36,6 +36,18 @@ Run in this order, all reads first, as a dry run:
 3. **Competitions and event concepts.** Match on `alias_norm` ("NFL", "UEFA Champions League").
 4. **Everything else** is created, and only when the seed link is `sure`.
 
+## Screen the reviewed Round 2 links offline
+
+From this directory, run `python3 scripts_r2/screen_entity_links.py` for the reviewed snapshot receipt.
+The [fix list](check/round_2/entity_link_screen_rules.json) pins the compressed archives and the two Checker comments.
+It matches 13 exact spelling and item pairs and nine title prefixes within their own pairs.
+The prefixes preserve the number in each named index.
+Each title group checks its archived size and middle market ID.
+
+`screen_links` returns the market-link rows with the affected sure links demoted to unsure.
+The saved [dry-run receipt](check/round_2/entity_link_screen_receipt.json) reports both screens, their overlap and unique-market coverage.
+Any later load uses the screened sure links and their eligible aliases. The load waits for 1.1 and the owner's line.
+
 ## The load itself, if approved
 
 - One script, `backend/scripts/load_cu_entity_seed.py`, `--dry-run` by default, run as a one-off and never inside a web request. It reads the two `.gz` files, writes aliases with `add_alias` (`ON CONFLICT DO NOTHING`, the same `normalize_alias`), commits per batch, and prints matched, created, aliases added and skipped-as-ambiguous. It leaves a marker row the way `seed_entity_registry.py` does, because one-off stdout is not reachable from the sandbox.

@@ -1,0 +1,247 @@
+{
+  "schema_version": 1,
+  "reviewed_revision": "f39338e479ddf7c855331d62b1144cca063fe262",
+  "checker_comments": {
+    "whole_links": "https://github.com/alexander-bain/bainluck/issues/13897#issuecomment-7595610259",
+    "title_groups": "https://github.com/alexander-bain/bainluck/issues/13897#issuecomment-7596692735"
+  },
+  "input_sha256": {
+    "markets_r2.jsonl.gz": "e023af335af2765e61f93f204584741ab3a77ec798d410aec22798b53fa2a8a5",
+    "market_entities_r2.jsonl.gz": "2d89c9bf00602f9c822ddd207134de247662dcc7a19739c8c4d0c237faa4ff9a"
+  },
+  "whole_links": [
+    {
+      "surface": "Democratic Party",
+      "wikidata_id": "Q29552",
+      "market_count": 156,
+      "evidence_market_ids": [
+        108512
+      ]
+    },
+    {
+      "surface": "Michigan",
+      "wikidata_id": "Q1166",
+      "market_count": 140,
+      "evidence_market_ids": [
+        12573253,
+        73202985
+      ]
+    },
+    {
+      "surface": "Grammy",
+      "wikidata_id": "Q4923294",
+      "market_count": 101,
+      "evidence_market_ids": [
+        52755801,
+        71652270,
+        71652320
+      ]
+    },
+    {
+      "surface": "Rain",
+      "wikidata_id": "Q503737",
+      "market_count": 45,
+      "evidence_market_ids": [
+        12572896,
+        73190162,
+        73190184
+      ]
+    },
+    {
+      "surface": "EWY",
+      "wikidata_id": "Q5419096",
+      "market_count": 40,
+      "evidence_market_ids": [
+        72357003,
+        74835401,
+        75585583
+      ]
+    },
+    {
+      "surface": "DXY",
+      "wikidata_id": "Q5206764",
+      "market_count": 34,
+      "evidence_market_ids": [
+        8630057,
+        74995836,
+        75586080
+      ]
+    },
+    {
+      "surface": "Chicago",
+      "wikidata_id": "Q1297",
+      "market_count": 32,
+      "evidence_market_ids": [
+        73202851
+      ]
+    },
+    {
+      "surface": "Rocket Lab USA",
+      "wikidata_id": "Q140193026",
+      "market_count": 32,
+      "evidence_market_ids": [
+        72357012,
+        74357965,
+        75585721
+      ]
+    },
+    {
+      "surface": "NG",
+      "wikidata_id": "Q1033",
+      "market_count": 31,
+      "evidence_market_ids": [
+        72356999,
+        74921626,
+        75528042
+      ]
+    },
+    {
+      "surface": "PRI",
+      "wikidata_id": "Q1183",
+      "market_count": 30,
+      "evidence_market_ids": [
+        108550,
+        65044740,
+        73175743
+      ]
+    },
+    {
+      "surface": "Best Makeup",
+      "wikidata_id": "Q137779249",
+      "market_count": 17,
+      "evidence_market_ids": [
+        6330236,
+        65820489,
+        65852679
+      ]
+    },
+    {
+      "surface": "PGA Tour",
+      "wikidata_id": "Q910409",
+      "market_count": 17,
+      "evidence_market_ids": [
+        5
+      ]
+    },
+    {
+      "surface": "Obama",
+      "wikidata_id": "Q41773",
+      "market_count": 15,
+      "evidence_market_ids": [
+        113228,
+        73043356,
+        73062392
+      ]
+    }
+  ],
+  "title_groups": [
+    {
+      "surface": "United States",
+      "wikidata_id": "Q30",
+      "title_prefix": [
+        "usa",
+        "500",
+        "up",
+        "or"
+      ],
+      "market_count": 31,
+      "representative_market_id": 75551913
+    },
+    {
+      "surface": "United States",
+      "wikidata_id": "Q30",
+      "title_prefix": [
+        "will",
+        "rocket",
+        "lab",
+        "usa"
+      ],
+      "market_count": 30,
+      "representative_market_id": 74368619
+    },
+    {
+      "surface": "Grammy",
+      "wikidata_id": "Q4923294",
+      "title_prefix": [
+        "grammy",
+        "winner",
+        "best",
+        "contemporary"
+      ],
+      "market_count": 7,
+      "representative_market_id": 71652270
+    },
+    {
+      "surface": "Grammy",
+      "wikidata_id": "Q4923294",
+      "title_prefix": [
+        "grammy",
+        "winner",
+        "best",
+        "traditional"
+      ],
+      "market_count": 6,
+      "representative_market_id": 71652313
+    },
+    {
+      "surface": "Japan",
+      "wikidata_id": "Q17",
+      "title_prefix": [
+        "japan",
+        "225",
+        "up",
+        "or"
+      ],
+      "market_count": 26,
+      "representative_market_id": 75425836
+    },
+    {
+      "surface": "EWY",
+      "wikidata_id": "Q5419096",
+      "title_prefix": [
+        "will",
+        "south",
+        "korea",
+        "etf"
+      ],
+      "market_count": 36,
+      "representative_market_id": 74835401
+    },
+    {
+      "surface": "DXY",
+      "wikidata_id": "Q5206764",
+      "title_prefix": [
+        "will",
+        "us",
+        "dollar",
+        "index"
+      ],
+      "market_count": 29,
+      "representative_market_id": 74995836
+    },
+    {
+      "surface": "Rocket Lab USA",
+      "wikidata_id": "Q140193026",
+      "title_prefix": [
+        "will",
+        "rocket",
+        "lab",
+        "usa"
+      ],
+      "market_count": 30,
+      "representative_market_id": 74368619
+    },
+    {
+      "surface": "NG",
+      "wikidata_id": "Q1033",
+      "title_prefix": [
+        "will",
+        "natural",
+        "gas",
+        "ng"
+      ],
+      "market_count": 27,
+      "representative_market_id": 74921626
+    }
+  ]
+}
