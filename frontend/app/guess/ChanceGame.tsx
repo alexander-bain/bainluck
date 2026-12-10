@@ -1230,7 +1230,7 @@ function PublicBoardPanel({
   const isSoloBoard = Boolean(readyBoard && readyBoard.total_count === 1 && readyBoard.entries.length === 1);
   const confirmHere = adminModeration?.confirmTarget?.board === "public" ? adminModeration.confirmTarget : null;
   const reportConfirmHere = boardReport?.confirmTarget?.board === "public" ? boardReport.confirmTarget : null;
-  const effectivePrimaryId = primaryEntryId ?? readyBoard?.me?.entry_id ?? null;
+  const effectivePrimaryId = readyBoard?.me?.entry_id ?? primaryEntryId ?? null;
   const effectiveMyEntryIds = useMemo(() => {
     const ids = new Set(myEntryIds);
     if (typeof readyBoard?.me?.entry_id === "number" && readyBoard.me.entry_id > 0) {
@@ -1238,7 +1238,6 @@ function PublicBoardPanel({
     }
     return ids;
   }, [myEntryIds, readyBoard?.me?.entry_id]);
-  const multiHere = herePlayerCount > 1 || effectiveMyEntryIds.size > 1;
   const myRankedEntries = useMemo(() => {
     if (!readyBoard) return [];
     const seen = new Map<number, (typeof readyBoard.entries)[number]>();
@@ -1252,6 +1251,7 @@ function PublicBoardPanel({
     }
     return Array.from(seen.values()).sort((a, b) => a.rank - b.rank || a.nickname.localeCompare(b.nickname));
   }, [readyBoard, effectiveMyEntryIds]);
+  const multiHere = herePlayerCount > 1 || myRankedEntries.length > 1;
   const placeSummary = useMemo(() => {
     if (!readyBoard || isSoloBoard) return null;
     if (multiHere && myRankedEntries.length > 0) {
@@ -2151,11 +2151,12 @@ export default function ChanceGame({
         setBoardNickname(local.boardNickname ?? null);
         setBoardEntryId(local.boardEntryId ?? null);
         setBoardEntryKey(local.boardEntryKey ?? null);
-        if (local.boardEntryId && local.boardNickname) {
+        if (local.boardEntryId) {
+          const nickKey = local.boardNickname?.trim().toLowerCase();
           setSavedEntryIds((prev) => ({
             ...prev,
             you: local.boardEntryId as number,
-            [local.boardNickname!.trim().toLowerCase()]: local.boardEntryId as number,
+            ...(nickKey ? { [nickKey]: local.boardEntryId as number } : {}),
           }));
         }
         setLinkSenderName(urlSender ?? local.linkSenderName ?? null);
@@ -2234,26 +2235,66 @@ export default function ChanceGame({
   const step = stepOf(pack, Math.min(game.index, total - 1));
   const isUnnamedSolo = !isLegacyPack && game.here.length === 1 && game.here[0]?.name === "You";
   const hiddenIdSet = useMemo(() => new Set(hiddenEntries.map((e) => e.entry_id)), [hiddenEntries]);
+  const entriesShareAllGuesses = useCallback(
+    (a: PlayerEntry | undefined, b: PlayerEntry): boolean =>
+      Boolean(
+        a &&
+          a.guesses.length > 0 &&
+          a.guesses.length === b.guesses.length &&
+          a.guesses.every((g, idx) => typeof g === "number" && g === b.guesses[idx]),
+      ),
+    [],
+  );
   const legacyMatchedOwnServerIds = useMemo(() => {
     const ids = new Set<number>();
     for (const l of game.link) {
       if (l.from !== "link" || l.name.trim().toLowerCase() !== "you") continue;
       for (const s of storedEntries) {
-        if (
-          typeof s.entryId === "number" &&
-          s.entryId > 0 &&
-          s.guesses.length === l.guesses.length &&
-          s.guesses.every((g, idx) => g === l.guesses[idx])
-        ) {
+        if (typeof s.entryId === "number" && s.entryId > 0 && entriesShareAllGuesses(l, s)) {
           ids.add(s.entryId);
         }
       }
     }
     return ids;
-  }, [game.link, storedEntries]);
+  }, [game.link, storedEntries, entriesShareAllGuesses]);
+  const { accountMatchedOwnServerIds, accountMatchedOwnNames } = useMemo(() => {
+    const ids = new Set<number>();
+    const names = new Set<string>();
+    const primary = game.here[0];
+    if (!primary) return { accountMatchedOwnServerIds: ids, accountMatchedOwnNames: names };
+    const knownPrimaryId =
+      primary.entryId ?? (isUnnamedSolo && typeof boardEntryId === "number" && boardEntryId > 0 ? boardEntryId : null);
+    const storedHasKnownPrimaryId =
+      typeof knownPrimaryId === "number" &&
+      knownPrimaryId > 0 &&
+      storedEntries.some((s) => s.entryId === knownPrimaryId);
+    // Only fall back to exact-answer matching when the restored ID is absent from this group board,
+    // and require a unique match so another player with identical guesses is never absorbed.
+    const shouldRecoverByGuesses =
+      (!knownPrimaryId || !storedHasKnownPrimaryId) &&
+      (hydratedFromAccount || (isUnnamedSolo && !boardNickname));
+    const exactGuessMatches = shouldRecoverByGuesses
+      ? storedEntries.filter((s) => entriesShareAllGuesses(primary, s))
+      : [];
+    const uniqueGuessMatch = exactGuessMatches.length === 1 ? exactGuessMatches[0] : null;
+
+    for (const s of storedEntries) {
+      const idMatch = typeof s.entryId === "number" && typeof knownPrimaryId === "number" && s.entryId === knownPrimaryId;
+      const nickMatch =
+        isUnnamedSolo && Boolean(boardNickname) && s.name.trim().toLowerCase() === boardNickname!.trim().toLowerCase();
+      const guessMatch = uniqueGuessMatch !== null && s === uniqueGuessMatch;
+      if (idMatch || nickMatch || guessMatch) {
+        if (typeof s.entryId === "number" && s.entryId > 0) ids.add(s.entryId);
+        const cleanName = s.name.trim().toLowerCase();
+        if (cleanName) names.add(cleanName);
+      }
+    }
+    return { accountMatchedOwnServerIds: ids, accountMatchedOwnNames: names };
+  }, [game.here, storedEntries, hydratedFromAccount, isUnnamedSolo, boardEntryId, boardNickname, entriesShareAllGuesses]);
   const ownEntryIdSet = useMemo(() => {
     const ids = new Set<number>(ownBoardEntryIds);
     for (const id of legacyMatchedOwnServerIds) ids.add(id);
+    for (const id of accountMatchedOwnServerIds) ids.add(id);
     if (typeof boardEntryId === "number" && boardEntryId > 0) ids.add(boardEntryId);
     for (const p of game.here) {
       const key = p.name.trim().toLowerCase();
@@ -2261,9 +2302,9 @@ export default function ChanceGame({
       if (typeof id === "number" && id > 0) ids.add(id);
     }
     return ids;
-  }, [ownBoardEntryIds, legacyMatchedOwnServerIds, boardEntryId, game.here, savedEntryIds]);
+  }, [ownBoardEntryIds, legacyMatchedOwnServerIds, accountMatchedOwnServerIds, boardEntryId, game.here, savedEntryIds]);
   const people = useMemo(() => {
-    const hereIds = new Set<number>();
+    const hereIds = new Set<number>(accountMatchedOwnServerIds);
     for (const p of game.here) {
       if (typeof p.entryId === "number" && p.entryId > 0) hereIds.add(p.entryId);
     }
@@ -2285,10 +2326,15 @@ export default function ChanceGame({
         return false;
       }
       if (l.from === "link" && l.name.trim().toLowerCase() === "you") {
-        const sameGuessesOnServer = filteredStored.some(
-          (s) => s.guesses.length === l.guesses.length && s.guesses.every((g, idx) => g === l.guesses[idx]),
-        );
+        const sameGuessesOnServer = filteredStored.some((s) => entriesShareAllGuesses(s, l));
         if (sameGuessesOnServer) return false;
+      }
+      if (
+        (hydratedFromAccount || isUnnamedSolo) &&
+        accountMatchedOwnNames.has(l.name.trim().toLowerCase()) &&
+        entriesShareAllGuesses(game.here[0], l)
+      ) {
+        return false;
       }
       return true;
     });
@@ -2299,7 +2345,21 @@ export default function ChanceGame({
       const eid = p.entryId ?? savedEntryIds[p.name.trim().toLowerCase()];
       return !(typeof eid === "number" && hiddenIdSet.has(eid));
     });
-  }, [game.here, storedEntries, game.link, isUnnamedSolo, boardEntryId, boardNickname, adminToken, hiddenIdSet, savedEntryIds]);
+  }, [
+    game.here,
+    storedEntries,
+    game.link,
+    isUnnamedSolo,
+    boardEntryId,
+    boardNickname,
+    hydratedFromAccount,
+    accountMatchedOwnServerIds,
+    accountMatchedOwnNames,
+    entriesShareAllGuesses,
+    adminToken,
+    hiddenIdSet,
+    savedEntryIds,
+  ]);
   const coinOn = people.length <= 2;
   const board = useMemo(() => (coinOn ? [...people, coin] : people), [coinOn, people, coin]);
   const done = game.phase === "play" || game.phase === "home" ? game.index : game.phase === "results" ? total : game.index + 1;
@@ -2872,8 +2932,13 @@ export default function ChanceGame({
     if (!firstEntry) return null;
     const first = firstEntry.name.trim().toLowerCase();
     if (first === "you" && boardEntryId) return boardEntryId;
-    return firstEntry.entryId ?? savedEntryIds[first] ?? null;
-  }, [game.here, savedEntryIds, boardEntryId]);
+    const direct = firstEntry.entryId ?? savedEntryIds[first] ?? null;
+    if (direct) return direct;
+    const firstMatchedAccountId = accountMatchedOwnServerIds.values().next().value;
+    return typeof firstMatchedAccountId === "number" && firstMatchedAccountId > 0
+      ? firstMatchedAccountId
+      : null;
+  }, [game.here, savedEntryIds, boardEntryId, accountMatchedOwnServerIds]);
 
   const myEntryIds = ownEntryIdSet;
 
@@ -3172,7 +3237,10 @@ export default function ChanceGame({
     if (!accountHydrateDone || hydratedFromAccount || game.phase !== "results") return;
     const primary = game.here[0];
     if (!primary) return;
-    if (!pendingJoinBoard && saveStatus !== "saved" && saveStatus !== "error" && saveStatus !== "conflict") {
+    if (
+      saveStatus === "saving" ||
+      (!pendingJoinBoard && saveStatus !== "saved" && saveStatus !== "error" && saveStatus !== "conflict")
+    ) {
       return;
     }
     if (loadPendingGuessSaves(authUserKey).some((item) => item.game_kind === "daily" && item.day_pt === pack.id)) {
@@ -4261,8 +4329,25 @@ export default function ChanceGame({
       }`
     : "";
 
+    const cleanUrlInviteSender = inviteSenderFromUrl?.trim().toLowerCase() ?? null;
+    const urlSenderMatchesAccountName = Boolean(
+      cleanUrlInviteSender &&
+        auth?.user?.displayName &&
+        cleanUrlInviteSender === cleanDailyNickname(auth.user.displayName).toLowerCase(),
+    );
+    const safeUrlInviteSender =
+      inviteSenderFromUrl &&
+      cleanUrlInviteSender &&
+      Boolean(groupCode) &&
+      !boardLoading &&
+      !accountMatchedOwnNames.has(cleanUrlInviteSender) &&
+      !(boardNickname && cleanUrlInviteSender === boardNickname.trim().toLowerCase()) &&
+      !urlSenderMatchesAccountName &&
+      !(hydratedFromAccount && !boardError)
+        ? inviteSenderFromUrl
+        : null;
     const inviteSenderName =
-      people.filter((p) => p.from !== "here").map((p) => p.name)[0] ?? inviteSenderFromUrl;
+      people.filter((p) => p.from !== "here").map((p) => p.name)[0] ?? safeUrlInviteSender;
     const handleSendChallenge = async () => {
       setManualChallengeLink(undefined);
       let method: "native_share" | "copy" | null = null;
