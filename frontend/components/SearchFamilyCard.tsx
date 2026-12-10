@@ -234,6 +234,10 @@ function AnswerRow({
           )}
         </div>
         )
+      ) : market.no_recent_probability ? (
+        <span className="text-xs text-text-muted flex-shrink-0 ml-auto">
+          No recent probability
+        </span>
       ) : (
         <span className="text-xs text-text-muted flex-shrink-0 ml-auto">
           {market.outcome_count} outcome{market.outcome_count !== 1 ? "s" : ""}
