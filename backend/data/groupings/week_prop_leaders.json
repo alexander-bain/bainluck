@@ -1,0 +1,37 @@
+{
+  "kind": "week_prop_leaders",
+  "scope": "nfl_week",
+  "relations": [
+    "same_event",
+    "same_measure",
+    "same_window"
+  ],
+  "form_id": "leader_bars",
+  "definitions": [
+    {
+      "stat": "passing_touchdowns",
+      "at_least": 3,
+      "section_class": "week_passing_touchdowns",
+      "title": "3 or more touchdown passes",
+      "discover": true
+    },
+    {
+      "stat": "rushing_yards",
+      "at_least": 100,
+      "section_class": "week_rushing_yards",
+      "title": "100 or more rushing yards"
+    },
+    {
+      "stat": "receiving_yards",
+      "at_least": 100,
+      "section_class": "week_receiving_yards",
+      "title": "100 or more receiving yards"
+    },
+    {
+      "stat": "touchdowns",
+      "at_least": 1,
+      "section_class": "week_touchdowns",
+      "title": "Score a touchdown"
+    }
+  ]
+}

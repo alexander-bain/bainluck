@@ -3872,6 +3872,9 @@ class LiveBlendRefresher:
             # like a quiet market (gotcha #53).
             "published": 0,
             "publish_errors": 0,
+            "publish_errors_not_sent": 0,
+            "publish_errors_keep_failed": 0,
+            "publish_errors_unanswered": 0,
             # #10090 — committed frames sent without `source_snapshot`
             # (no exact singleton revision, or a map that is not strict JSON).
             "source_snapshot_omitted": 0,
@@ -8078,6 +8081,7 @@ class LiveBlendRefresher:
         sent = 0
         retention_answered = False
         accounted = 0
+        chunk_on_wire = 0
         exact_trace = getattr(self.receipts, "exact_trace", None)
         try:
             import asyncio
@@ -8102,6 +8106,7 @@ class LiveBlendRefresher:
                                 event_revisions.append(frame.get("rev"))
                             except Exception:
                                 accounted += 1
+                                self.stats["publish_errors_not_sent"] += 1
                                 self.stats["publish_errors"] += 1
                                 logger.warning(
                                     "live_blend_refresh[%s]: frame failed for event %s",
@@ -8113,18 +8118,22 @@ class LiveBlendRefresher:
                             continue
                         # Same direct pool protocol as committed MARKET signals.
                         # Pipeline.execute can retry an ambiguous transport write.
-                        await connection.send_packed_command(
-                            connection.pack_commands(commands)
-                        )
+                        packed = connection.pack_commands(commands)
+                        chunk_on_wire = len(commands)
+                        await connection.send_packed_command(packed)
                         for event_id, revision in zip(event_ids, event_revisions):
                             try:
                                 reply = await connection.read_response()
                             except ResponseError as exc:
+                                chunk_on_wire -= 1
                                 if str(exc) == "normal price replay retention failed after PUBLISH":
                                     # Lua already published and Redis answered. Keep
                                     # the healthy connection, but do not pay the
                                     # durable intent without replay custody.
                                     retention_answered = True
+                                    self.stats["publish_errors_keep_failed"] += 1
+                                else:
+                                    self.stats["publish_errors_unanswered"] += 1
                                 if exact_trace is not None:
                                     with contextlib.suppress(Exception):
                                         exact_trace.publication(event_id, revision, "REDIS_ERROR")
@@ -8139,6 +8148,7 @@ class LiveBlendRefresher:
                                 continue
                             if type(reply) is not int or reply < 0:
                                 raise ValueError("invalid Redis PUBLISH acknowledgment")
+                            chunk_on_wire -= 1
                             accounted += 1
                             sent += 1
                             if isinstance(revision, dict) and type(revision.get(str(event_id))) is int:
@@ -8158,7 +8168,12 @@ class LiveBlendRefresher:
                 if sent == 0 and not retention_answered:
                     self._redis = None
         except Exception:
-            self.stats["publish_errors"] += len(frames) - accounted
+            unaccounted = len(frames) - accounted
+            unanswered_count = min(unaccounted, chunk_on_wire)
+            not_sent_count = unaccounted - unanswered_count
+            self.stats["publish_errors_unanswered"] += unanswered_count
+            self.stats["publish_errors_not_sent"] += not_sent_count
+            self.stats["publish_errors"] += unaccounted
             self._redis = None
             logger.warning(
                 "live_blend_refresh[%s]: publication incomplete: acknowledged=%s queued=%s",

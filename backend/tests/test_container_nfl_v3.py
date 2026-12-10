@@ -46,7 +46,6 @@ from app.utils.container_nfl import (
     INCOMPLETE_DUPLICATE_ROWS,
     INCOMPLETE_MARKETS_TRUNCATED,
     INCOMPLETE_NO_EVENT_ROW,
-    STAGE_PRESEASON,
     UNAVAILABLE_NO_EVENT_ROW,
     UNAVAILABLE_SEASON_MISMATCH,
     UNAVAILABLE_SEASON_UNKNOWN,
@@ -60,6 +59,7 @@ from app.utils.container_nfl import (
     schedule_season,
     select_week_contests,
 )
+from app.utils.nfl_week_identity import STAGE_PRESEASON
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REAL_SCHEDULE = FIXTURES / "statpal_nfl_season_schedule_20260903.json"

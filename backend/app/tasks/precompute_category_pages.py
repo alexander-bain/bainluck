@@ -3072,6 +3072,11 @@ def _publish_machinery_feed_from_prewarm_base(
 
     from app.routes.containers import containers_read_enabled
     from app.utils.container_machinery import container_machinery_enabled
+    from app.utils.container_nfl_leaders_cache import (
+        WEEK_LEADERS_DISCOVER_KEY,
+        decode_week_leader_card,
+        week_prop_leaders_licensed,
+    )
     from app.utils.machinery_auto_promote import filter_machinery_groupings_by_gate
     from app.utils.machinery_proposal_feedback import (
         MACHINERY_KILLED_SLUGS_KEY,
@@ -3099,7 +3104,8 @@ def _publish_machinery_feed_from_prewarm_base(
         if _is_machinery_producer_slug(p.slug)
         and (p.enabled is None or p.enabled())
     ]
-    if not candidate_machinery:
+    leaders_licensed = week_prop_leaders_licensed()
+    if not candidate_machinery and not leaders_licensed:
         return {"outcome": "empty"}
 
     extra_keys = (
@@ -3107,6 +3113,8 @@ def _publish_machinery_feed_from_prewarm_base(
         if killed_slugs is not None
         else (MACHINERY_KILLED_SLUGS_KEY, MACHINERY_KILLED_STATE_KEY)
     )
+    if leaders_licensed:
+        extra_keys += (WEEK_LEADERS_DISCOVER_KEY,)
     redis_read_ok = True
     try:
         parsed_by_slug, extras_raw = _load_machinery_snapshots(
@@ -3147,7 +3155,7 @@ def _publish_machinery_feed_from_prewarm_base(
     preview_producers = [
         p for p in all_machinery if getattr(p, "stage", "public") == "preview"
     ]
-    if not producers and not preview_producers:
+    if not producers and not preview_producers and not leaders_licensed:
         return {"outcome": "empty"}
     produced: list[dict] = []
     clean_empty_slugs: list[str] = []
@@ -3236,6 +3244,13 @@ def _publish_machinery_feed_from_prewarm_base(
             "need": len(producers),
         }
 
+    if leaders_licensed and killed_state_ok:
+        week_card = decode_week_leader_card(
+            extras_raw.get(WEEK_LEADERS_DISCOVER_KEY), now_ts
+        )
+        if week_card is not None:
+            produced.append(week_card)
+
     # Call 239 (#15196): single fail-closed promotion gate before splicing onto public Discover.
     produced, _gate_decisions = filter_machinery_groupings_by_gate(
         produced,
@@ -3271,6 +3286,7 @@ def _publish_machinery_feed_from_prewarm_base(
         )
     _redis_setex_batch(rc, write_entries)
 
+    public_kind_count = len(producers) + int(leaders_licensed)
     if clean_empty_slugs:
         clean_empty_desc = ", ".join(
             f"{slug}({clean_empty_reasons.get(slug, 'unspecified')})"
@@ -3280,7 +3296,7 @@ def _publish_machinery_feed_from_prewarm_base(
             "Pre-warmed machinery Discover %s (%d/%d groupings active, %d cleanly empty: %s, live=%s, ttl=%ds/%ds)",
             label,
             len(produced),
-            len(producers),
+            public_kind_count,
             len(clean_empty_slugs),
             clean_empty_desc,
             bundle["live"],
@@ -3292,7 +3308,7 @@ def _publish_machinery_feed_from_prewarm_base(
             "Pre-warmed machinery Discover %s (%d/%d groupings, live=%s, ttl=%ds/%ds)",
             label,
             len(produced),
-            len(producers),
+            public_kind_count,
             bundle["live"],
             m_ttl,
             m_stale_ttl,

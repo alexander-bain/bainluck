@@ -331,13 +331,26 @@ describe("a miss carries its unit, and the front door says what a handicap is", 
 describe("the lines under the handicap", () => {
   const play = (topic: RodeoTopic, answer: number, guess: number): RodeoPlay => ({ cardId: `t-${topic}-${answer}-${guess}`, topic, answer, guess });
 
-  it("promises a line only when it can keep the promise", async () => {
-    // Before enough cards: says how many it takes, and "can", not "will".
+  it("promises a line only when it can keep the promise, matches the app wording, and lock leaves saving to the effect", async () => {
     await mount(<RodeoPage />);
     await tap(host, "rodeo-lock");
-    expect(byTestId(host, "rodeo-no-insight")?.textContent).toBe(
-      `After ${MIN_CARDS_FOR_A_LINE} cards this card can start saying what you do well and what costs you.`,
+    const earlyLine = byTestId(host, "rodeo-no-insight")?.textContent;
+    expect(earlyLine).toBe(`Tips can start after ${MIN_CARDS_FOR_A_LINE} similar cards.`);
+    const swiftCopy = fs.readFileSync(
+      path.join(__dirname, "../../../ios/Bain Luck/Bain Luck/Utilities/RodeoCopy14973.swift"),
+      "utf8",
     );
+    expect(swiftCopy).toContain('Tips can start after \\(RodeoRules14919.minCardsForALine) similar cards.');
+
+    // Still shows the early line at four plays when no tip can exist yet (< MIN_CARDS_FOR_A_LEAN).
+    const fourPlays: RodeoPlay[] = [30, 40, 50, 60].map((answer) => play("Sports", answer, answer));
+    await mount(<RodeoPage />, () => saveRodeo({ plays: fourPlays, best: 4 }));
+    expect(byTestId(host, "rodeo-no-insight")?.textContent).toBe(earlyLine);
+
+    const pageSource = read("app/guess/rodeo/page.tsx");
+    const lockMatch = pageSource.match(/const lock = useCallback\(\(\) => \{[\s\S]*?\n  \}, \[/);
+    expect(lockMatch).not.toBeNull();
+    expect(lockMatch![0]).not.toContain("saveRodeo(");
   });
 
   it("with enough cards and nothing worth a sentence, says that, and does not repeat the promise", async () => {

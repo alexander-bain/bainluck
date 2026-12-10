@@ -243,7 +243,7 @@ class TestKnownEventOptionSyncAndLoudWarnings:
         )
 
         monkeypatch.setattr(kt, "get_task_session", _cm)
-        monkeypatch.setattr(kt, "_load_option_sync_skips", lambda _ids: set())
+        monkeypatch.setattr(kt, "_load_option_sync_checked_at", lambda _ids: {})
         marked: list[int] = []
         monkeypatch.setattr(kt, "_mark_option_sync_checked", lambda ids: marked.extend(ids))
         monkeypatch.setattr(kt, "_sync_added_options_for_event", _fake_sync_event)

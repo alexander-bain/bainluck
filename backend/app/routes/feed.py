@@ -4584,6 +4584,9 @@ def _public_feed_response(handler):
         payload = await handler(response, request, *args, **kwargs)
         if _is_feed_prewarm(request):
             return payload  # The warmer republishes this as an internal cache entry.
+        from app.utils.container_nfl_leaders_cache import filter_week_leader_cards
+
+        payload = filter_week_leader_cards(payload, time.time())
         return _finish_trade_backed_feed(payload, refresh=not kwargs.get("debug"))
 
     return wrapped
@@ -4828,11 +4831,19 @@ async def get_feed(
                 project_registered_futures_cards,
                 project_super_bowl_card,
             )
+            from app.utils.roundup_containers import (
+                filter_available_read_time_roundups,
+            )
 
             items = await project_registered_futures_cards(payload["items"])
             if (mode or "").lower() == "sports":
                 wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
                 items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
+            items = await filter_available_read_time_roundups(
+                items,
+                db,
+                now=_request_now,
+            )
             if items is not payload["items"]:
                 payload = {**payload, "items": items}
         return payload

@@ -78,6 +78,7 @@ struct DailyGameView12619: View {
     @State private var crownOfferAppliedInSession = false
     @State private var crownOfferError: String?
     @State private var showPrePlayPublicBoard = false
+    @State private var pastedEarlierBoard: DailyGameGroupBoardLogic12619.EarlierBoard?
     @State private var gameOnScreen = false
     @State private var showPrePlayBoardSheet = false
     @State private var showInPlayGraphsCall218 = false
@@ -269,7 +270,7 @@ struct DailyGameView12619: View {
                         }
                         await publicBoardVM.load(
                             day: currentBoardDayPT,
-                            page: publicBoardVM.currentPage,
+                            page: currentPublicBoardPage,
                             entryId: currentPlayerPublicBoardEntryId
                         )
                     }
@@ -315,6 +316,9 @@ struct DailyGameView12619: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .sheet(item: $pastedEarlierBoard) { board in
+            EarlierGroupBoardSheet(board: board)
+        }
         .sheet(isPresented: $showPrePlayBoardSheet) {
             prePlayPublicBoardSheet
         }
@@ -1889,7 +1893,7 @@ struct DailyGameView12619: View {
                     Task {
                         await publicBoardVM.load(
                             day: currentBoardDayPT,
-                            page: publicBoardVM.currentPage,
+                            page: currentPublicBoardPage,
                             entryId: currentPlayerPublicBoardEntryId
                         )
                     }
@@ -1899,7 +1903,7 @@ struct DailyGameView12619: View {
             .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)") {
                 await publicBoardVM.loadIfNeeded(
                     day: currentBoardDayPT,
-                    page: publicBoardVM.currentPage,
+                    page: currentPublicBoardPage,
                     entryId: currentPlayerPublicBoardEntryId
                 )
             }
@@ -2143,6 +2147,11 @@ struct DailyGameView12619: View {
             ?? groupStore.boardName
     }
 
+    private var currentPublicBoardPage: Int {
+        guard case .loaded(let board) = publicBoardVM.state, board.day == currentBoardDayPT else { return 1 }
+        return publicBoardVM.currentPage
+    }
+
     private func currentPlayerGroupEntryId(for groupCode: String? = nil, dayPT: String? = nil) -> Int? {
         let code = groupCode ?? activeGroupBoardCode
         let targetDay = dayPT ?? currentBoardDayPT ?? effectiveGroupDay
@@ -2214,7 +2223,7 @@ struct DailyGameView12619: View {
                         Task {
                             await publicBoardVM.load(
                                 day: currentBoardDayPT,
-                                page: publicBoardVM.currentPage,
+                                page: currentPublicBoardPage,
                                 entryId: nil
                             )
                         }
@@ -2263,7 +2272,7 @@ struct DailyGameView12619: View {
                         Task {
                             await publicBoardVM.load(
                                 day: currentBoardDayPT,
-                                page: publicBoardVM.currentPage,
+                                page: currentPublicBoardPage,
                                 entryId: nil
                             )
                         }
@@ -3062,7 +3071,7 @@ struct DailyGameView12619: View {
         if wasAlreadySent {
             await publicBoardVM.loadIfNeeded(
                 day: dayPT,
-                page: publicBoardVM.currentPage,
+                page: currentPublicBoardPage,
                 entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
             )
         } else {
@@ -3079,12 +3088,18 @@ struct DailyGameView12619: View {
         guard let parsed = DailyGameGroupBoardLogic12619.parseJoinInput(rawInput) else {
             return DailyGameCopy12619.boardJoinInvalidError
         }
+        let dayPT = vm.edition?.day ?? pack.id
+        if let earlier = DailyGameGroupBoardLogic12619.earlierBoard(
+            for: parsed.groupCode, day: parsed.day, currentDay: dayPT
+        ) {
+            pastedEarlierBoard = earlier
+            return nil
+        }
         groupStore.saveKeptGroupCode(parsed.groupCode)
         keptGroupCodeState = parsed.groupCode
         if let sender = parsed.senderNickname {
             groupStore.saveSenderNickname(sender, forGroupCode: parsed.groupCode)
         }
-        let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let result = await groupBoardVM.autoAddFinishedScore(
             dayPT: dayPT,
@@ -3637,6 +3652,9 @@ struct DailyGameTabHost12619: View {
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }
         }
+        .sheet(item: $navCoordinator.linkedEarlierBoard) { board in
+            EarlierGroupBoardSheet(board: board)
+        }
     }
 
     private func dailyGameContent(groupCode: String?) -> some View {
@@ -3777,3 +3795,44 @@ struct DailyGameShareSheet12619: View {
     }
 }
 #endif
+
+struct EarlierGroupBoardSheet: View {
+    let board: DailyGameGroupBoardLogic12619.EarlierBoard
+    @StateObject private var model: DailyGameGroupBoardViewModel12619
+    @Environment(\.dismiss) private var dismiss
+
+    @MainActor
+    init(
+        board: DailyGameGroupBoardLogic12619.EarlierBoard,
+        model: DailyGameGroupBoardViewModel12619? = nil
+    ) {
+        self.board = board
+        self._model = StateObject(wrappedValue: model ?? DailyGameGroupBoardViewModel12619())
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(DailyGameGroupBoardLogic12619.earlierBoardHeading(forDayPT: board.day))
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    DailyGameGroupBoardCard12619(
+                        vm: model, groupCode: board.group, day: board.day, isChecklistOpen: true
+                    )
+                }
+                .padding()
+            }
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .task(id: board.id) { await model.load(groupCode: board.group, day: board.day) }
+    }
+}

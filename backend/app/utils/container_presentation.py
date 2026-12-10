@@ -46,12 +46,7 @@ from zoneinfo import ZoneInfo
 from app.utils.container_game_winner import RELATED_LINK_LIMIT
 from app.utils.container_graph import CLASS_UNCLASSIFIED
 from app.utils.container_mlb_playoffs import MlbPostseason
-from app.utils.container_nfl import (
-    STAGE_POSTSEASON,
-    STAGE_PRESEASON,
-    STAGE_REGULAR,
-    NflWeek,
-)
+from app.utils.nfl_week_identity import parse_nfl_week_slug
 from app.utils.provider_event_collections import parse_collection_slug
 from app.utils.theme_definitions import parse_theme_slug
 
@@ -68,7 +63,6 @@ WITHHELD_UNKNOWN_TYPE = "unknown_member_type"  # a node type this reader cannot 
 MEMBER_EVENT = "event"
 MEMBER_MARKET = "market"
 
-_NFL_WEEK_RE = re.compile(r"^nfl-(\d{4})-(?:preseason-|postseason-)?week-(\d{1,2})$")
 _NFL_SEASON_RE = re.compile(r"^nfl-(\d{4})$")
 _MLB_POSTSEASON_RE = re.compile(r"^mlb-(\d{4})-postseason$")
 
@@ -86,22 +80,15 @@ def edition_for_slug(slug: str) -> Optional[dict]:
     if slug == "midterms-2026":
         return {"kind": "midterms", "league": "politics", "season": 2026}
 
-    match = _NFL_WEEK_RE.match(slug)
-    if match:
-        season, week = int(match.group(1)), int(match.group(2))
-        for stage in (STAGE_REGULAR, STAGE_PRESEASON, STAGE_POSTSEASON):
-            try:
-                if NflWeek(season=season, week=week, stage=stage).slug == slug:
-                    return {
-                        "kind": EDITION_NFL_WEEK,
-                        "league": "nfl",
-                        "season": season,
-                        "stage": stage,
-                        "week": week,
-                    }
-            except ValueError:
-                return None
-        return None
+    week = parse_nfl_week_slug(slug)
+    if week is not None:
+        return {
+            "kind": EDITION_NFL_WEEK,
+            "league": "nfl",
+            "season": week.season,
+            "stage": week.stage,
+            "week": week.week,
+        }
 
     match = _NFL_SEASON_RE.match(slug)
     if match:
