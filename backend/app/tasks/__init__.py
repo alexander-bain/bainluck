@@ -8876,7 +8876,24 @@ def probe_live_tennis_scores():
     return run_async(run_live_tennis_probe())
 
 
+@celery_app.task(
+    name="app.tasks.retry_provider_account_deletions",
+    soft_time_limit=220,
+    time_limit=240,
+)
+def retry_provider_account_deletions():
+    """Retry deferred Apple grant revocations and Firebase identity deletions (#15370)."""
+    from app.routes.auth import retry_pending_deletions
+
+    return run_async(retry_pending_deletions())
+
+
 celery_app.conf.beat_schedule = {
+    "retry-provider-account-deletions": {
+        "task": "app.tasks.retry_provider_account_deletions",
+        "schedule": 300.0,
+        "options": {"queue": "background", "expires": 290},
+    },
     "activitykit-runtime": {
         # #10542 step 5: 15 s beat so pinned Live Activities read ESPN and push
         # score changes within ~15 s instead of waiting behind the 60 s full-slate

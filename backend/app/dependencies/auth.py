@@ -104,3 +104,21 @@ async def get_optional_user(
 ) -> Optional[User]:
     """Optional authentication. Returns User if authenticated, None otherwise."""
     return await _resolve_user(credentials, db)
+
+
+async def get_deletion_uid(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
+) -> str:
+    """Verify the caller's token independently of the local User row (#15370).
+
+    A completed deletion must still answer idempotently when the row is gone,
+    without ever creating a user record.
+    """
+    claims = verify_id_token(credentials.credentials) if credentials else None
+    if not claims or not claims.get("uid"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return claims["uid"]
