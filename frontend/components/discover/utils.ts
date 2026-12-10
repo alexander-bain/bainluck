@@ -444,6 +444,14 @@ export function feedItemSuppressionReason(
       // deep chain must never blow the stack.
       if (depth > 3) return "empty_bundle";
       const d = item.data as FeedBundleData;
+      if (
+        d.kind === "roundup" &&
+        d.roundup?.machinery_card?.form_id === "leader_bars" &&
+        Array.isArray(d.roundup.machinery_card.rows) &&
+        d.roundup.machinery_card.rows.length > 0
+      ) {
+        return null;
+      }
       const members = d.items ?? [];
       const anyRenderable = members.some(
         (m) => feedItemSuppressionReason(m, now, depth + 1) === null,

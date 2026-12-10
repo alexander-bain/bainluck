@@ -33,6 +33,34 @@ export interface MachineryOutcomeVisual {
   art: MachinerySubjectArt;
 }
 
+export interface WeekLeaderItem {
+  player_key: string;
+  name: string;
+  team: string;
+  headshot_url: string | null;
+  event_id: number;
+  commence_time: string;
+  probability: number;
+  rendered_percent: number;
+  rank: number;
+  tied: boolean;
+}
+
+export interface WeekLeadersOmitted {
+  class: string;
+  reason: string;
+  qualifying_games: number | null;
+  qualifying_players: number | null;
+}
+
+export interface WeekLeadersStatus {
+  status: "ready" | "partial" | "unavailable";
+  game_count: number;
+  evaluated_game_count: number | null;
+  unavailable_game_ids: number[];
+  omitted: WeekLeadersOmitted[];
+}
+
 export interface MachineryVisualBlock {
   form_id:
     | "paired_stage_bars"
@@ -42,7 +70,8 @@ export interface MachineryVisualBlock {
     | "contender_spotlight"
     | "sibling_fields_grid"
     | "benchmark_strip"
-    | "probability_history_chart";
+    | "probability_history_chart"
+    | "leader_bars";
   initial_visible_limit?: number;
   item_noun?: string | null;
   hero_image_url?: string | null;
@@ -118,6 +147,7 @@ export interface CollectionHub {
   pin?: CollectionPin | null;
   pairedMetricSet?: import("@/lib/discover/visualForms").PairedMetricSet | null;
   relatedSummary?: { count: number; unclassifiedCount: number };
+  weekLeaders?: WeekLeadersStatus | null;
 }
 export interface CollectionReadingContext {
   slug: string;
@@ -205,7 +235,86 @@ function member(value: unknown, quiet = false): CollectionMember | null {
 const sectionTitles: Record<string, string> = {
   match_winner: "Games and winners", prop: "Player and game props", title: "Championship",
   advancement: "Advancement", side_question: "Other markets", doubles: "Doubles", unclassified: "More",
+  week_passing_touchdowns: "3 or more touchdown passes",
+  week_rushing_yards: "100 or more rushing yards",
+  week_receiving_yards: "100 or more receiving yards",
+  week_touchdowns: "Touchdown scorers",
 };
+
+function parseWeekLeaderItems(rawItems: unknown[]): { items: WeekLeaderItem[]; dropped: boolean } {
+  const items: WeekLeaderItem[] = [];
+  let dropped = false;
+  for (const raw of rawItems) {
+    const row = object(raw);
+    const prob = row?.probability;
+    const renderedPct = row?.rendered_percent;
+    if (
+      !row ||
+      !text(row.player_key) ||
+      !text(row.name) ||
+      typeof row.team !== "string" ||
+      (row.headshot_url != null && typeof row.headshot_url !== "string") ||
+      !positive(row.event_id) ||
+      typeof row.commence_time !== "string" ||
+      typeof prob !== "number" ||
+      !Number.isFinite(prob) ||
+      prob < 0 ||
+      prob > 1 ||
+      typeof renderedPct !== "number" ||
+      !Number.isFinite(renderedPct) ||
+      renderedPct < 0 ||
+      renderedPct > 100 ||
+      !positive(row.rank) ||
+      typeof row.tied !== "boolean"
+    ) {
+      dropped = true;
+      continue;
+    }
+    items.push({
+      player_key: row.player_key.trim(),
+      name: row.name.trim(),
+      team: row.team.trim(),
+      headshot_url: text(row.headshot_url) ? row.headshot_url.trim() : null,
+      event_id: row.event_id,
+      commence_time: row.commence_time,
+      probability: prob,
+      rendered_percent: renderedPct,
+      rank: row.rank,
+      tied: row.tied,
+    });
+  }
+  return { items, dropped };
+}
+
+function parseWeekLeadersStatus(rawValue: unknown): WeekLeadersStatus | null {
+  const row = object(rawValue);
+  if (!row) return null;
+  if (row.status !== "ready" && row.status !== "partial" && row.status !== "unavailable") return null;
+  if (!count(row.game_count)) return null;
+  if (row.evaluated_game_count !== null && !count(row.evaluated_game_count)) return null;
+  if (!Array.isArray(row.unavailable_game_ids) || !row.unavailable_game_ids.every((id) => positive(id))) return null;
+  if (!Array.isArray(row.omitted)) return null;
+  const omitted: WeekLeadersOmitted[] = [];
+  for (const rawEntry of row.omitted) {
+    const entry = object(rawEntry);
+    if (!entry || !text(entry.class) || !text(entry.reason)) return null;
+    if (entry.qualifying_games !== null && !count(entry.qualifying_games)) return null;
+    if (entry.qualifying_players !== null && !count(entry.qualifying_players)) return null;
+    omitted.push({
+      class: entry.class.trim(),
+      reason: entry.reason.trim(),
+      qualifying_games: entry.qualifying_games,
+      qualifying_players: entry.qualifying_players,
+    });
+  }
+  return {
+    status: row.status,
+    game_count: row.game_count,
+    evaluated_game_count: row.evaluated_game_count,
+    unavailable_game_ids: [...row.unavailable_game_ids],
+    omitted,
+  };
+}
 
 // #9925: the theme registry's own slugs — `ai` (continuing) and `oscars-<year>`
 // (an edition). Any other theme subject is not a collection this reader knows.
@@ -308,6 +417,35 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
   row.sections.forEach((value, index) => {
     const section = object(value);
     if (!section || !text(section.class) || !Array.isArray(section.members)) { partial = true; return; }
+    const vb = object(section.visual_block);
+    const isLeaderBars =
+      section.layout === "leader_bars" &&
+      vb?.form_id === "leader_bars" &&
+      Array.isArray(vb.items) &&
+      section.members.length === 0;
+    if (isLeaderBars) {
+      const { items: leaderItems, dropped } = parseWeekLeaderItems(vb.items as unknown[]);
+      if (dropped || (section.count != null && section.count !== (vb.items as unknown[]).length)) {
+        partial = true;
+      }
+      if (leaderItems.length > 0) {
+        sections.push({
+          key: `${index}:${section.class}`,
+          cls: section.class,
+          title: text(section.title) ? section.title.trim() : titles[section.class] ?? "Week leaders",
+          note: text(section.note) ? section.note.trim() : null,
+          layout: "leader_bars",
+          visualBlock: {
+            form_id: "leader_bars",
+            item_noun: text(vb.item_noun) ? vb.item_noun.trim() : "players",
+            initial_visible_limit: positive(vb.initial_visible_limit) ? vb.initial_visible_limit : 5,
+            items: leaderItems as unknown as Record<string, unknown>[],
+          },
+          members: [],
+        });
+      }
+      return;
+    }
     const accepted: CollectionMember[] = [];
     section.members.forEach((value) => {
       const card = member(value, family === "departure");
@@ -320,7 +458,7 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
       title: (slug === "midterms-2026" || isRoundup) && text(section.title) ? section.title : familyTitles?.[section.class as string]?.title ?? titles[section.class] ?? "More",
       note: (isRoundup && text(section.note) ? section.note : null) ?? familyTitles?.[section.class as string]?.note ?? null,
       layout: (slug === "midterms-2026" || isRoundup) && text(section.layout) ? section.layout : undefined,
-      visualBlock: isRoundup && object(section.visual_block) && text(object(section.visual_block)?.form_id)
+      visualBlock: isRoundup && vb && text(vb.form_id)
         ? (section.visual_block as unknown as MachineryVisualBlock)
         : undefined,
       members: accepted });
@@ -452,10 +590,15 @@ export function parseCollection(value: unknown, slug: string): CollectionHub {
   const admittedPairedSet = object(row.paired_metric_set) && Array.isArray(object(row.paired_metric_set)?.entries)
     ? (row.paired_metric_set as unknown as CollectionHub["pairedMetricSet"])
     : null;
+  const weekLeaders = parseWeekLeadersStatus(row.week_leaders);
+  const keptSections = sections
+    .map((section) => ({ ...section, members: section.members.filter((m) => !relatedKeys.has(m.key)) }))
+    .filter((s) => s.members.length > 0 || s.visualBlock?.form_id === "leader_bars");
   return { ...base, members, related, children, parent: admittedParent, moreSets: admittedMoreSets, theme, family, relatedSummary, dek: family ? familyDek[family] ?? null : null,
     subtitle: text(row.subtitle) ? row.subtitle : null, caption: admittedCaption, pin: admittedPin, pairedMetricSet: admittedPairedSet,
-    sections: sections.map((section) => ({ ...section, members: section.members.filter((m) => !relatedKeys.has(m.key)) })).filter((s) => s.members.length > 0),
-    note: partial ? (slug === "midterms-2026" || isRoundup ? "Some markets aren't available right now." : "Some games or markets aren't available right now.") : !members.length && !children.length ? "No markets are available right now." : null };
+    ...(weekLeaders ? { weekLeaders } : {}),
+    sections: keptSections,
+    note: partial ? (slug === "midterms-2026" || isRoundup ? "Some markets aren't available right now." : "Some games or markets aren't available right now.") : !members.length && !children.length && !keptSections.some((s) => s.visualBlock?.form_id === "leader_bars") ? "No markets are available right now." : null };
 }
 
 function relate(members: CollectionMember[]): Record<string, CollectionMember[]> {
@@ -595,8 +738,11 @@ function combine(earlier: CollectionHub, later: CollectionHub, nextCursor: strin
   const relatedKeys = new Set(Object.values(related).flat().map((m) => m.key));
   return {
     ...later,
+    ...(earlier.weekLeaders && !later.weekLeaders ? { weekLeaders: earlier.weekLeaders } : {}),
     members,
-    sections: sections.map((s) => ({ ...s, members: s.members.filter((m) => !relatedKeys.has(m.key)) })).filter((s) => s.members.length > 0),
+    sections: sections
+      .map((s) => ({ ...s, members: s.members.filter((m) => !relatedKeys.has(m.key)) }))
+      .filter((s) => s.members.length > 0 || s.visualBlock?.form_id === "leader_bars"),
     related,
     note,
     theme: { ...later.theme!, nextCursor },

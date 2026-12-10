@@ -992,6 +992,145 @@ function ProbabilityHistoryChartBlock({
   );
 }
 
+function LeaderBarsRows({
+  rows,
+  interactive,
+}: {
+  rows: Record<string, unknown>[];
+  interactive: boolean;
+}) {
+  const anyHeadshot = rows.some((raw) => {
+    const direct = typeof raw.headshot_url === "string" ? raw.headshot_url.trim() : "";
+    const artUrl = (raw.art as MachinerySubjectArt | undefined)?.url ?? "";
+    return Boolean(direct || artUrl.trim());
+  });
+
+  return (
+    <div
+      className={
+        interactive
+          ? "divide-y divide-surface-border rounded-card border border-surface-border bg-surface-card"
+          : "mt-3 divide-y divide-surface-border"
+      }
+    >
+      {rows.map((raw, idx) => {
+        const name = String(raw.name ?? "");
+        const playerKey = String(raw.player_key ?? raw.outcome_id ?? idx);
+        const existingArt = raw.art as MachinerySubjectArt | undefined;
+        const team = String(raw.team ?? existingArt?.detail ?? "");
+        const directUrl =
+          typeof raw.headshot_url === "string" && raw.headshot_url.trim()
+            ? raw.headshot_url.trim()
+            : existingArt?.url ?? null;
+        const avatarArt: MachinerySubjectArt = existingArt ?? {
+          url: directUrl,
+          kind: "person",
+          detail: team,
+          accent_color: "",
+          initials: initialsForSubject(name),
+        };
+        const rawProb = raw.probability == null ? NaN : Number(raw.probability);
+        const pct =
+          raw.rendered_percent != null
+            ? Number(raw.rendered_percent)
+            : renderedPercent(Number.isFinite(rawProb) ? rawProb : null) ?? 0;
+        const clampedPct = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
+        const rank = typeof raw.rank === "number" && raw.rank > 0 ? raw.rank : idx + 1;
+        const tied = Boolean(raw.tied);
+        const rankLabel = tied ? `T${rank}` : `#${rank}`;
+        const eventId = Number(raw.event_id ?? 0);
+
+        const content = (
+          <>
+            <span
+              data-testid="leader-bar-rank"
+              className="w-7 shrink-0 text-xs font-bold tabular-nums text-text-muted"
+            >
+              {rankLabel}
+            </span>
+            {anyHeadshot && (
+              <SubjectAvatar
+                art={avatarArt}
+                label={name}
+                sizeClass="h-8 w-8"
+                reserveSlotWhenMissing
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+                  <span className="break-words text-sm font-semibold leading-snug text-text-primary">
+                    {name}
+                  </span>
+                  {team ? (
+                    <span className="text-xs leading-snug text-text-secondary">
+                      {team}
+                    </span>
+                  ) : null}
+                  {tied ? (
+                    <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-text-muted">
+                      Tied
+                    </span>
+                  ) : null}
+                </div>
+                <span className="shrink-0 whitespace-nowrap text-sm font-bold tabular-nums text-text-primary">
+                  {clampedPct}%
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
+                {clampedPct > 0 ? (
+                  <div
+                    className="h-full rounded-full bg-accent-brand"
+                    style={{ width: `${Math.max(4, clampedPct)}%` }}
+                  />
+                ) : null}
+              </div>
+            </div>
+          </>
+        );
+
+        const rowClass = interactive
+          ? "flex items-center gap-2.5 px-3.5 py-2.5 transition-colors hover:bg-surface-elevated"
+          : "flex items-center gap-2.5 py-2";
+
+        if (interactive && eventId > 0) {
+          return (
+            <Link
+              key={`${playerKey}:${eventId}`}
+              href={`/events/${eventId}`}
+              data-testid="leader-bar-row"
+              className={rowClass}
+            >
+              {content}
+            </Link>
+          );
+        }
+
+        return (
+          <div key={`${playerKey}:${idx}`} data-testid="leader-bar-row" className={rowClass}>
+            {content}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function LeaderBarsBlock({
+  items,
+  limit = 5,
+}: {
+  items: Record<string, unknown>[];
+  limit?: number;
+}) {
+  const shown = items.slice(0, limit);
+  return (
+    <div data-machinery-form="leader_bars">
+      <LeaderBarsRows rows={shown} interactive />
+    </div>
+  );
+}
+
 export default function MachinerySectionRenderer({
   visualBlock,
   members,
@@ -1021,6 +1160,15 @@ export default function MachinerySectionRenderer({
       />
     </div>
   ) : null;
+  if (form_id === "leader_bars") {
+    const leaderLimit = Math.min(5, Math.max(1, Number(initial_visible_limit ?? 5)));
+    return (
+      <div>
+        {heroFigure}
+        <LeaderBarsBlock items={items} limit={leaderLimit} />
+      </div>
+    );
+  }
   if (form_id === "paired_stage_bars" && paired_metric_set) {
     return (
       <div data-machinery-form="paired_stage_bars">
@@ -1093,9 +1241,12 @@ export default function MachinerySectionRenderer({
 export function MachineryDiscoverCard({ card }: { card: MachineryCardContract }) {
   const isEventCard =
     card.form_id === "coin_flip_matchups" || card.form_id === "matchup_slate";
+  const isLeaderBarsCard = card.form_id === "leader_bars";
   const cardOutcomeRows = isEventCard
     ? card.rows
-    : [...card.rows, ...(card.unpriced_outcomes ?? [])].slice(0, 4);
+    : isLeaderBarsCard
+      ? card.rows.slice(0, 5)
+      : [...card.rows, ...(card.unpriced_outcomes ?? [])].slice(0, 4);
   const maxPct = cardOutcomeRows.reduce(
     (acc, r) => Math.max(acc, Number(r.rendered_percent ?? 0)),
     0,
@@ -1142,7 +1293,9 @@ export function MachineryDiscoverCard({ card }: { card: MachineryCardContract })
 
       {!card.image_url && card.mini_chart && <SingleHistoryChartCard chart={card.mini_chart} compact />}
 
-      {card.form_id === "duel_bar" && !isEventCard && card.rows.length >= 2 ? (
+      {isLeaderBarsCard ? (
+        <LeaderBarsRows rows={cardOutcomeRows} interactive={false} />
+      ) : card.form_id === "duel_bar" && !isEventCard && card.rows.length >= 2 ? (
         <div
           data-testid="machinery-discover-duel-bar"
           className="mt-3 rounded-lg border border-surface-border bg-surface-elevated/40 p-3"
