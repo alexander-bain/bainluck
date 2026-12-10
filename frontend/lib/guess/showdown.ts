@@ -18,7 +18,7 @@
 // game's `winChance.ts` is the considered one; if this version of Showdown is
 // the one kept, it moves onto that.
 
-import { COIN_NAME } from "./engine";
+import { COIN_NAME, seeded } from "./engine";
 import { dealUnplayedFirst } from "./rodeo";
 
 export const SHOWDOWN_CARDS = 10;
@@ -29,9 +29,34 @@ export const MAX_PLAYERS = 6;
 export const MAX_NAME_LENGTH = 12;
 
 /** What a person with no record yet is assumed to miss by, card to card. */
-const STARTING_MISSES = [4, 7, 9, 11, 13, 16, 19, 23, 28, 34];
+export const STARTING_MISSES: readonly number[] = [4, 7, 9, 11, 13, 16, 19, 23, 28, 34];
 /** How many cards of a player's own it takes to outweigh the starting guess (Call 275). */
 export const STARTING_WEIGHT = 18;
+
+/** Seed string for Showdown win-chance simulations, shared across platforms (Call 284). */
+export function showdownChanceSeed(roundKey: string, card: number): string {
+  return `showdown:${roundKey}:${card}`;
+}
+
+/** Deterministic round identifier built from the round's dealt card IDs with token fallback. */
+export function showdownRoundKey(cardIds: readonly string[], fallbackId = "round"): string {
+  return cardIds.length > 0 ? cardIds.join(",") : fallbackId;
+}
+
+/** Deterministic PRNG for a given Showdown round and card count (Call 284). */
+export function seededShowdownChanceRandom(roundKey: string, card: number): () => number {
+  return seeded(showdownChanceSeed(roundKey, card));
+}
+
+function defaultStateSeed(
+  kind: string,
+  seats: readonly Seat[],
+  remaining: number,
+  extra: readonly number[],
+): string {
+  const seatPart = seats.map((s) => `${s.isLuck ? "L" : "H"}:${s.misses.join(",")}`).join("|");
+  return `showdown:${kind}:${remaining}:${extra.join(",")}:${seatPart}`;
+}
 
 export interface Seat {
   name: string;
@@ -195,7 +220,7 @@ function simulateWinChances(
   rounds: number,
 ): number[] {
   const wins = seats.map(() => 0);
-  const pick = (list: number[]) => list[Math.min(list.length - 1, Math.floor(random() * list.length))];
+  const pick = (list: readonly number[]) => list[Math.min(list.length - 1, Math.floor(random() * list.length))];
   const totals = seats.map((s) => s.misses.reduce((sum, m) => sum + m, 0));
   const plays = remaining === 0 ? 1 : rounds;
   for (let round = 0; round < plays; round += 1) {
@@ -243,14 +268,15 @@ export function winChances(
   seats: Seat[],
   remaining: number,
   pool: number[],
-  random: () => number = Math.random,
+  random?: () => number,
   rounds = 4000,
 ): number[] {
+  const rng = random ?? seeded(defaultStateSeed("win", seats, remaining, pool));
   return simulateWinChances(
     seats,
     remaining,
-    () => (pool.length > 0 ? pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))] : 25),
-    random,
+    () => (pool.length > 0 ? pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))] : 25),
+    rng,
     rounds,
   );
 }
@@ -264,20 +290,21 @@ export function winChancesPlainDraw(
   seats: Seat[],
   remaining: number,
   answers: number[],
-  random: () => number = Math.random,
+  random?: () => number,
   rounds = 4000,
 ): number[] {
+  const rng = random ?? seeded(defaultStateSeed("plain", seats, remaining, answers));
   return simulateWinChances(
     seats,
     remaining,
     () => {
       const answer =
         answers.length > 0
-          ? answers[Math.min(answers.length - 1, Math.floor(random() * answers.length))]
+          ? answers[Math.min(answers.length - 1, Math.floor(rng() * answers.length))]
           : PURE_LUCK_GUESS;
-      return Math.abs(drawPureLuckGuess(random) - answer);
+      return Math.abs(drawPureLuckGuess(rng) - answer);
     },
-    random,
+    rng,
     rounds,
   );
 }
@@ -296,14 +323,15 @@ export function placeChancesByCards(
   seats: Seat[],
   remaining: number,
   answers: number[],
-  random: () => number = Math.random,
+  random?: () => number,
   rounds = 4000,
 ): PlaceChances {
   const first = seats.map(() => 0);
   const second = seats.map(() => 0);
   if (seats.length === 0) return { first, second };
 
-  const pick = (list: number[]) => list[Math.min(list.length - 1, Math.floor(random() * list.length))];
+  const rng = random ?? seeded(defaultStateSeed("cards", seats, remaining, answers));
+  const pick = (list: readonly number[]) => list[Math.min(list.length - 1, Math.floor(rng() * list.length))];
   const baseCards = cardsWonBySeat(seats);
   const baseTotals = seats.map((s) => totalMiss(s.misses));
   const plays = remaining === 0 ? 1 : rounds;
@@ -318,8 +346,8 @@ export function placeChancesByCards(
       for (let seat = 0; seat < seats.length; seat += 1) {
         const own = seats[seat].misses;
         const miss = seats[seat].isLuck
-          ? Math.abs(drawPureLuckGuess(random) - answer)
-          : own.length === 0 || random() < STARTING_WEIGHT / (STARTING_WEIGHT + own.length)
+          ? Math.abs(drawPureLuckGuess(rng) - answer)
+          : own.length === 0 || rng() < STARTING_WEIGHT / (STARTING_WEIGHT + own.length)
             ? pick(STARTING_MISSES)
             : pick(own);
         cardMisses[seat] = miss;

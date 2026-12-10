@@ -47,8 +47,10 @@ import {
   PURE_LUCK_GUESS,
   type Seat,
   seatName,
+  seededShowdownChanceRandom,
   SHOWDOWN_CARD_RULE_LINE,
   SHOWDOWN_CARDS,
+  showdownRoundKey,
   standingsByCards,
   unseenCount,
   winnersByCards,
@@ -79,8 +81,11 @@ const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 
 type Phase = "setup" | "guess" | "reveal" | "final";
 
-/** The estimate wobbles a point or two between plays of the same game; a change smaller than this is not said. */
-const MIN_CHANGE_SHOWN = 3;
+function formatSignedChange(delta: number): string {
+  if (delta > 0) return `+${delta}`;
+  if (delta < 0) return `${delta}`;
+  return "0";
+}
 
 function Board({
   title,
@@ -163,12 +168,18 @@ function Board({
                   <span className="block text-xs font-normal text-text-secondary">miss {row.totalMiss}</span>
                 </td>
                 {cardsRemain && (
-                  <td className="py-1.5 pl-1.5 text-right">
+                  <td className="py-1.5 pl-1.5 text-right whitespace-nowrap">
                     {percentages[row.seat]}%
-                    {beforePercentages && Math.abs(change) >= MIN_CHANGE_SHOWN && (
-                      <span className={`ml-1 block text-xs font-black ${change > 0 ? "text-text-primary" : "text-accent-danger"}`}>
-                        {change > 0 ? "up" : "down"} {Math.abs(change)}
-                      </span>
+                    {beforePercentages && (
+                      <>
+                        {" "}
+                        <span
+                          className="text-xs font-normal text-text-secondary"
+                          data-testid={`showdown-chance-change-${row.seat}`}
+                        >
+                          {formatSignedChange(change)}
+                        </span>
+                      </>
                     )}
                   </td>
                 )}
@@ -307,8 +318,18 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     setIndex(0);
     setGuesses(names.map(() => PURE_LUCK_GUESS));
     primaryGuessesRef.current = [];
-    roundIdRef.current = newClientGameToken("s");
-    const initial = placeChancesByCards(fresh, SHOWDOWN_CARDS, freshAnswers);
+    const nextRoundId = newClientGameToken("s");
+    roundIdRef.current = nextRoundId;
+    const roundKey = showdownRoundKey(
+      dealt.map((c) => c.id),
+      nextRoundId,
+    );
+    const initial = placeChancesByCards(
+      fresh,
+      SHOWDOWN_CARDS,
+      freshAnswers,
+      seededShowdownChanceRandom(roundKey, 0),
+    );
     setHistory([initial.first]);
     setSecondHistory([initial.second]);
     setPhase("guess");
@@ -324,7 +345,16 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
       misses: [...seat.misses, Math.abs((seat.isLuck ? luckGuess : guesses[i]) - card.answer)],
     }));
     setSeats(next);
-    const nextChances = placeChancesByCards(next, SHOWDOWN_CARDS - (index + 1), answers);
+    const roundKey = showdownRoundKey(
+      cards.map((c) => c.id),
+      roundIdRef.current,
+    );
+    const nextChances = placeChancesByCards(
+      next,
+      SHOWDOWN_CARDS - (index + 1),
+      answers,
+      seededShowdownChanceRandom(roundKey, index + 1),
+    );
     setHistory((h) => [...h, nextChances.first]);
     setSecondHistory((h) => [...h, nextChances.second]);
     setPhase("reveal");
@@ -540,9 +570,15 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                 </>
               )}
             </div>
-            {(phase === "reveal" || index > 0) && (
+            {(phase === "guess" || phase === "reveal") && (
               <Board
-                title={phase === "reveal" ? `After card ${index + 1}` : `Standings after ${index === 1 ? "1 card" : `${index} cards`}`}
+                title={
+                  phase === "reveal"
+                    ? `After card ${index + 1}`
+                    : index === 0
+                      ? "Before card 1"
+                      : `Standings after ${index === 1 ? "1 card" : `${index} cards`}`
+                }
                 seats={seats}
                 chances={chances}
                 secondChances={secondChances}
