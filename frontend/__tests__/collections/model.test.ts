@@ -50,7 +50,7 @@ describe("published collection presentation", () => {
     expect(hub.sections[1].members.map((m) => m.key)).toEqual(["market:71", "market:73"]);
   });
   test("canonical paths refuse path traversal and encoded segments", () => {
-    expect(collectionPath("nfl-2026-week-4")).toBe("/collections/nfl-2026-week-4");
+    expect(collectionPath("nfl-2026-week-4")).toBe("/containers/nfl-2026-week-4");
     for (const slug of ["../other", "nfl%2fother", "https://x", "", "NFL-2026"]) expect(collectionPath(slug)).toBeNull();
   });
   test("null child web accepts only the exact supplied container identity", () => {
@@ -58,7 +58,7 @@ describe("published collection presentation", () => {
       { slug: "nfl-2026-week-5", name: "NFL Week 5", publication_state: "published", destination: { kind: "container", slug: "nfl-2026-week-5", api: "/api/containers/nfl-2026-week-5", web: null } },
       { slug: "nfl-2026-week-6", name: "NFL Week 6", publication_state: "withdrawn", destination: {} },
     ] };
-    expect(parseCollection(raw, raw.slug).children.map((c) => c.href)).toEqual(["/collections/nfl-2026-week-5"]);
+    expect(parseCollection(raw, raw.slug).children.map((c) => c.href)).toEqual(["/containers/nfl-2026-week-5"]);
   });
   test("return context survives revision but never retains a removed anchor or withdrawal", () => {
     const context = { slug: "nfl-2026-week-4", memberKey: "market:70", offset: -120, expanded: ["event:7", "event:8"] };

@@ -4,16 +4,24 @@ import SwiftUI
 /// Drawings 4 & 5 and `frontend/app/guess/showdown/page.tsx`.
 struct ShowdownView14973: View {
     @StateObject private var vm: ShowdownViewModel14973
+    @StateObject private var cardRatingController: DailyGameCardRatingController15018
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private let ratingDay: String
     private let onBack: (() -> Void)?
 
     init(
         viewModel: ShowdownViewModel14973? = nil,
+        cardRatingController: DailyGameCardRatingController15018? = nil,
+        ratingDay: String? = nil,
         onBack: (() -> Void)? = nil
     ) {
         _vm = StateObject(wrappedValue: viewModel ?? ShowdownViewModel14973())
+        _cardRatingController = StateObject(
+            wrappedValue: cardRatingController ?? DailyGameCardRatingController15018()
+        )
+        self.ratingDay = ratingDay ?? DailyGameBadge625A.pacificDayString()
         self.onBack = onBack
     }
 
@@ -293,15 +301,13 @@ struct ShowdownView14973: View {
                     Divider()
                         .overlay(DS.border)
                     if seat.isLuck {
-                        HStack(alignment: .firstTextBaseline) {
+                        HStack(alignment: .center, spacing: 12) {
                             Text(seat.name)
                                 .font(.headline.weight(.bold))
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 12)
-                            Text("\(vm.currentLuckGuess)%")
-                                .font(.title2.weight(.heavy).monospacedDigit())
-                                .foregroundStyle(DS.textPrimary)
+                            PureLuckFaceView716A(pose: .picking, size: 28)
                                 .accessibilityIdentifier("showdown14973.luckGuess")
                         }
                     } else {
@@ -357,6 +363,14 @@ struct ShowdownView14973: View {
                     vm.advanceAfterReveal()
                 }
                 .accessibilityIdentifier("showdown14973.nextCard")
+
+                if card.isServedCardId {
+                    DailyGameCardRatingBar15018(
+                        controller: cardRatingController,
+                        day: ratingDay,
+                        cardId: card.id
+                    )
+                }
             }
         }
         .padding(16)
@@ -456,6 +470,10 @@ struct ShowdownView14973: View {
         .accessibilityIdentifier("showdown14973.final")
 
         standingsBoard(title: ShowdownCopy14973.standingsFinalTitle, said: nil, cardsRemain: false)
+
+        if let endChartModel = vm.endChartModel {
+            ShowdownWinChanceChart15315(model: endChartModel)
+        }
     }
 
     // MARK: - Standings Board

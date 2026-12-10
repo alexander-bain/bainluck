@@ -669,7 +669,39 @@ def _strip_js_comments(src: str) -> str:
 
 
 _QUOTED_PATH_RE = re.compile(r"""(['"`])([^'"`\n]+)\1""")
-_JOIN_CALL_RE = re.compile(r"""\bjoin\s*\(([^()]+)\)""")
+_CALL_START_RE = re.compile(r"""\b(?:join|resolve)\s*\(""")
+_VAR_BASE_RE = re.compile(r"""\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:path\.)?(?:join|resolve)\s*\(""")
+BACKEND_TO_FRONTEND_MANIFEST = ".github/ci-backend-to-frontend-tests.txt"
+
+
+def _iter_balanced_call_args(src: str, start_re: re.Pattern[str]) -> list[tuple[re.Match[str], str]]:
+    results: list[tuple[re.Match[str], str]] = []
+    for m in start_re.finditer(src):
+        idx = m.end()
+        depth = 1
+        n = len(src)
+        while idx < n and depth > 0:
+            ch = src[idx]
+            if ch in ("'", '"', "`"):
+                q = ch
+                idx += 1
+                while idx < n:
+                    c = src[idx]
+                    if c == "\\":
+                        idx += 2
+                        continue
+                    if c == q:
+                        break
+                    idx += 1
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    results.append((m, src[m.end():idx]))
+                    break
+            idx += 1
+    return results
 
 
 def _normalize_cross_tier_ref(raw: str, *, allow_bain_luck: bool) -> str | None:
@@ -687,6 +719,15 @@ def _normalize_cross_tier_ref(raw: str, *, allow_bain_luck: bool) -> str | None:
     return None
 
 
+def _extract_segments_ref(parts: list[str]) -> str | None:
+    for idx, part in enumerate(parts):
+        if part in ("backend", "ios") and idx + 1 < len(parts):
+            subparts = [p.strip("/") for p in parts[idx:] if p.strip("/")]
+            if len(subparts) >= 2:
+                return "/".join(subparts)
+    return None
+
+
 def _extract_frontend_cross_tier_refs(src: str) -> set[str]:
     stripped = _strip_js_comments(src)
     allow_bain_luck = bool(re.search(r"""['"`][^'"`\n]*\bios\b""", stripped))
@@ -695,14 +736,74 @@ def _extract_frontend_cross_tier_refs(src: str) -> set[str]:
         norm = _normalize_cross_tier_ref(raw, allow_bain_luck=allow_bain_luck)
         if norm:
             refs.add(norm)
-    for call_args in _JOIN_CALL_RE.findall(stripped):
+
+    base_vars: dict[str, str] = {}
+    for m, call_args in _iter_balanced_call_args(stripped, _VAR_BASE_RE):
         parts = [val for _, val in _QUOTED_PATH_RE.findall(call_args)]
-        for idx, part in enumerate(parts):
-            if part in ("backend", "ios") and idx + 1 < len(parts):
-                subparts = [p.strip("/") for p in parts[idx:] if p.strip("/")]
-                if len(subparts) >= 2:
-                    refs.add("/".join(subparts))
+        seg_ref = _extract_segments_ref(parts)
+        if seg_ref:
+            base_vars[m.group(1)] = seg_ref
+        elif "backend" in parts:
+            idx = parts.index("backend")
+            tail = [p.strip("/") for p in parts[idx:] if p.strip("/")]
+            if tail:
+                base_vars[m.group(1)] = "/".join(tail)
+
+    for _, call_args in _iter_balanced_call_args(stripped, _CALL_START_RE):
+        parts = [val for _, val in _QUOTED_PATH_RE.findall(call_args)]
+        seg_ref = _extract_segments_ref(parts)
+        if seg_ref:
+            refs.add(seg_ref)
+        first_ident = re.match(r"^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,", call_args)
+        if first_ident and first_ident.group(1) in base_vars and parts:
+            base = base_vars[first_ident.group(1)].rstrip("/")
+            subparts = [p.strip("/") for p in parts if p.strip("/")]
+            if subparts:
+                refs.add(f"{base}/{'/'.join(subparts)}")
     return refs
+
+
+def load_backend_to_frontend_manifest(root: Path) -> list[tuple[str, str]]:
+    """Parse `.github/ci-backend-to-frontend-tests.txt` (`<backend-path> -> <__tests__/...>`)."""
+    manifest = root / BACKEND_TO_FRONTEND_MANIFEST
+    if not manifest.is_file():
+        return []
+    entries: list[tuple[str, str]] = []
+    for raw in manifest.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or "->" not in line:
+            continue
+        be_path, fe_test = (part.strip() for part in line.split("->", 1))
+        if be_path and fe_test:
+            entries.append((be_path, fe_test))
+    return entries
+
+
+def select_manifest_backend_web_tests(root: Path, changed: list[str]) -> tuple[list[str], list[str]]:
+    """Return `(non_build_tests, build_tests)` matched via `.github/ci-backend-to-frontend-tests.txt`."""
+    targets = [p.strip() for p in changed if p.strip().startswith("backend/")]
+    if not targets:
+        return [], []
+    entries = load_backend_to_frontend_manifest(root)
+    if not entries:
+        return [], []
+
+    matched_non_build: set[str] = set()
+    matched_build: set[str] = set()
+    for be_path, fe_test in entries:
+        is_dir = be_path.endswith("/")
+        clean = be_path.rstrip("/")
+        hit = any(
+            (p.startswith(clean + "/") if is_dir else p == clean)
+            for p in targets
+        )
+        if not hit:
+            continue
+        if _frontend_test_needs_build(root, fe_test):
+            matched_build.add(fe_test)
+        else:
+            matched_non_build.add(fe_test)
+    return sorted(matched_non_build), sorted(matched_build)
 
 
 def iter_frontend_cross_tier_refs(root: Path) -> list[tuple[str, set[str]]]:
@@ -821,24 +922,31 @@ def main(argv: list[str] | None = None) -> int:
 
     has_frontend = any(p.startswith("frontend/") for p in changed)
     has_ios = any(p.startswith("ios/") for p in changed)
-    raw_frontend_readers = (
-        []
-        if (args.scope == "frontend" or has_frontend)
-        else select_frontend_path_readers(root, changed)
-    )
+    if args.scope == "frontend" or has_frontend:
+        manifest_non_build: list[str] = []
+        manifest_build: list[str] = []
+        raw_frontend_readers: list[str] = []
+    else:
+        manifest_non_build, manifest_build = select_manifest_backend_web_tests(root, changed)
+        raw_frontend_readers = select_frontend_path_readers(root, changed)
     # #14167 / #10708 already run `__tests__/ios/` when `has_ios` or `scope == 'native'`.
     deduped_readers = [
         p
         for p in raw_frontend_readers
         if not ((has_ios or args.scope == "native") and p.startswith("__tests__/ios/"))
     ]
-    # Tests reading compiled `.next` bundles/CSS cannot pass in `fast-gate` (no `npm run build`);
-    # route them to `frontend-build` where `.next/static/` is actually built.
-    frontend_build_reader_tests = [
-        p for p in deduped_readers if _frontend_test_needs_build(root, p)
-    ]
+    # #15349: run non-build backend-to-frontend manifest suites in their own small parallel job;
+    # keep `.next/static/` bundle readers routed to `frontend-build`.
+    backend_web_tests = sorted(set(manifest_non_build))
+    backend_web_set = set(backend_web_tests)
+    frontend_build_reader_tests = sorted(
+        set(manifest_build)
+        | {p for p in deduped_readers if _frontend_test_needs_build(root, p)}
+    )
     frontend_reader_tests = [
-        p for p in deduped_readers if not _frontend_test_needs_build(root, p)
+        p
+        for p in deduped_readers
+        if not _frontend_test_needs_build(root, p) and p not in backend_web_set
     ]
     needs_frontend_build = bool(frontend_build_reader_tests)
 
@@ -849,6 +957,7 @@ def main(argv: list[str] | None = None) -> int:
                     **analysis,
                     "has_frontend": has_frontend,
                     "has_ios": has_ios,
+                    "backend_web_tests": backend_web_tests,
                     "frontend_reader_tests": frontend_reader_tests,
                     "frontend_build_reader_tests": frontend_build_reader_tests,
                     "needs_frontend_build": needs_frontend_build,
@@ -864,6 +973,7 @@ def main(argv: list[str] | None = None) -> int:
         f"run_db_groups={str(bool(analysis['run_db_groups'])).lower()}\n"
         f"has_frontend={str(has_frontend).lower()}\n"
         f"has_ios={str(has_ios).lower()}\n"
+        f"backend_web_tests={json.dumps(backend_web_tests)}\n"
         f"frontend_reader_tests={json.dumps(frontend_reader_tests)}\n"
         f"needs_frontend_build={str(needs_frontend_build).lower()}\n"
     )

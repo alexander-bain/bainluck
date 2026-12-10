@@ -614,6 +614,10 @@ _PRIMARY_SPORTS_SERIES_TICKERS = [
 ]
 
 _SPORTS_SERIES_TICKERS = _PRIMARY_SPORTS_SERIES_TICKERS + [
+    # #15343: season/award single-event fields whose venue adds late finalists
+    # or All-Tournament candidates (e.g., KXHEISMAN-27, KXNBACUP1STTEAM-26).
+    # Small 1-event series with no _HEAVY_TOKENS so they fetch with nested markets.
+    "KXHEISMAN", "KXNBACUP1STTEAM",
     # #10090: EuroLeague winner games are absent from the main scan and
     # discovery refuses GAME payloads. Use the existing stripped rescue and
     # market backfill; daily turnover also requires always-fetch membership.
@@ -952,6 +956,7 @@ def stripped_market_series() -> set:
 # is the strongest form of the self-sealing bug on this list, not the weakest:
 # a daily series at least fails intermittently.
 _ALWAYS_FETCH_SERIES = {
+    "KXHEISMAN", "KXNBACUP1STTEAM",
     "KXNBAGAME", "KXNHLGAME", "KXMLBGAME", "KXNFLGAME",
     "KXEUROLEAGUEGAME",
     # #1898: daily turnover, exactly like its four siblings above. Without

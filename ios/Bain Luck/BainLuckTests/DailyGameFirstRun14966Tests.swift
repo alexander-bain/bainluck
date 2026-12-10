@@ -136,10 +136,9 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         )
         XCTAssertEqual(
             PlayDoorCopy14973.showdownLine,
-            "Ten sliders, one phone, no clock. The lowest average miss wins."
+            "Ten cards, one phone: closest guess takes each, most cards wins."
         )
-        XCTAssertEqual(DailyGameCopy12619.postResultSignInPlayFreeLine, "Sign in to play. Free.")
-        XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile.")
+        XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile. Free.")
         XCTAssertEqual(
             DailyGameCopy12619.pureLuckCard1Intro,
             "You're up against Pure Luck, which picks at random. Beat it."
@@ -637,13 +636,12 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Keep going: the Rodeo",
                     "Sliders, one after another. Stay within 20 points and the run goes on.",
                     "Play it with someone: Showdown",
-                    "Ten sliders, one phone, no clock.",
-                    "Sign in to play. Free.",
-                    "Add today's answers to your profile.",
+                    "Ten cards, one phone: closest guess takes each, most cards wins.",
+                    "Add today's answers to your profile. Free.",
                     "Sign in",
                     "Which of these were good?",
                 ],
-                forbidden: ["Make Bain Luck yours", "Discover", "teams"]
+                forbidden: ["Make Bain Luck yours", "Discover", "teams", "Sign in to play. Free."]
             )
             try Self.renderAndVerifyOCR(
                 view,
@@ -656,11 +654,10 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     expectedFinishedLine,
                     "Your score is on today's board.",
                     "Two more ways to play",
-                    "Sign in to play. Free.",
                     "Add today's answers",
                     "Sign in",
                 ],
-                forbidden: ["Make Bain Luck yours"]
+                forbidden: ["Make Bain Luck yours", "Sign in to play. Free."]
             )
         }
 
@@ -787,10 +784,9 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "sent the link",
                     "Devon (You)",
                     "Two more ways to play",
-                    "Sign in to play. Free.",
-                    "Add today's answers to your profile.",
+                    "Add today's answers to your profile. Free.",
                 ],
-                forbidden: ["Make Bain Luck yours"]
+                forbidden: ["Make Bain Luck yours", "Sign in to play. Free."]
             )
             try Self.renderAndVerifyOCR(
                 view,
@@ -882,6 +878,30 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         )
     }
 
+    func testFinisherCanRetryALikedCardWhoseVoteFailed() async throws {
+        let suite = "firstDailyLikedCard.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var attempts = 0
+        let controller = DailyGameCardRatingController15018(store: .init(defaults: defaults)) { request in
+            attempts += 1
+            if attempts == 1 { throw URLError(.notConnectedToInternet) }
+            return .init(status: "recorded", day: request.day, cardId: request.cardId,
+                         target: request.target, vote: request.vote.rawValue)
+        }
+        let edition = try Self.makeFinishedEdition()
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished)
+        let day = edition.day
+        let cardID = edition.pack.cards[0].id
+        await DailyGameView12619.handleLikedCardTap(vm: vm, cardRatingController: controller, day: day, cardId: cardID)?.value
+        XCTAssertFalse(vm.likedCardIds.contains(cardID))
+        XCTAssertEqual(controller.errorMessage(forDay: day, cardId: cardID), DailyGameCopy12619.cardRatingNotSaved)
+        await DailyGameView12619.handleLikedCardTap(vm: vm, cardRatingController: controller, day: day, cardId: cardID)?.value
+        XCTAssertTrue(vm.likedCardIds.contains(cardID))
+        XCTAssertEqual(controller.vote(forDay: day, cardId: cardID), .up)
+    }
+
     func testLikedCardTapSendsOneUpVoteAndSecondTapChangesLookOnly() async throws {
         let suiteName = "FirstRun14966.LikedCardVote.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -934,6 +954,43 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         XCTAssertFalse(vm.likedCardIds.contains("e1"))
         XCTAssertEqual(sentRequests.count, 1)
         XCTAssertEqual(controller.vote(forDay: "2026-12-07", cardId: "e1"), .up)
+    }
+
+    func testReturningToPlayUsesTheNewMarketExamplesWhenAvailable() async {
+        let store = PlayDoorExamplesStore14966()
+        let previous = ["A", "B", "C"].map { GuessFirstScreenExample14966(percent: 20, clause: $0) }
+        let fresh = ["D", "E", "F"].map { GuessFirstScreenExample14966(percent: 40, clause: $0) }
+        await store.prefetch { previous }
+        XCTAssertEqual(store.examples, previous)
+        // The same store receives the app's next foreground prefetch.
+        await store.prefetch { fresh }
+        XCTAssertEqual(store.examples, fresh)
+    }
+
+    func testFailedOrEmptyPrefetchKeepsFreshExamplesAndExpiresAtTenMinutesOrPacificMidnight() async throws {
+        var now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-09T19:00:00Z"))
+        let store = PlayDoorExamplesStore14966(nowProvider: { now })
+        let good = ["A", "B", "C"].map { GuessFirstScreenExample14966(percent: 25, clause: $0) }
+        await store.prefetch { good }
+        XCTAssertEqual(store.examples, good)
+
+        // A transient error or empty response within the freshness window must not wipe or re-stamp good examples.
+        now = now.addingTimeInterval(300)
+        await store.prefetch { throw URLError(.notConnectedToInternet) }
+        XCTAssertEqual(store.examples, good)
+        await store.prefetch { [] }
+        XCTAssertEqual(store.examples, good)
+
+        // Expiry still counts from the last good fetch, not the failed retry.
+        now = now.addingTimeInterval(301)
+        XCTAssertTrue(store.examples.isEmpty)
+
+        // A Pacific midnight crossing expires the cache even within 10 minutes.
+        now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-10T07:58:00Z")) // 11:58 PM PT
+        await store.prefetch { good }
+        XCTAssertEqual(store.examples, good)
+        now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-10T08:01:00Z")) // 12:01 AM PT
+        XCTAssertTrue(store.examples.isEmpty)
     }
 
     func testLateExamplesPrefetchDoesNotShiftCurrentAppearanceButNextAppearanceShowsSentence() async throws {

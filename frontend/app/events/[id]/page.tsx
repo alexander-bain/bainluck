@@ -135,7 +135,7 @@ const PropsSection = dynamic(() => import("@/components/event/PropsSection"), { 
 import type { PropMark } from "@/components/event/PropsSection";
 import { indexPropRowsByScriptKey, verifyScriptGrade } from "@/lib/propGrade";
 import { isChildTitleMark } from "@/lib/propFamily";
-import { groupPlayerPropsWithCoverage, type BoxScorePlayer } from "@/lib/playerPropsGrouping";
+import { countDrawnPlayerProps, groupPlayerPropsWithCoverage, type BoxScorePlayer } from "@/lib/playerPropsGrouping";
 import { dropScriptRowsTheFoldDraws, isKnownPregameForScript } from "@/lib/pregamePropsScript10340";
 import { countOf } from "@/lib/plural";
 import LoadingSpinner from "@/components/LoadingSpinner";
@@ -3742,10 +3742,27 @@ export default function EventPage({ params }: EventPageProps) {
               <DuringPlayerPropsMatrix key={event.id} data={duringPlayerProps} />
             </SectionErrorBoundary>}
 
-            {gameMarkets.player_props.length > 0 && <SectionErrorBoundary label="Player props" resetKey={gameMarkets}>
+            {gameMarkets.player_props.length > 0 && (() => {
+              const foldBoxScore = event.box_score_data as { players?: BoxScorePlayer[] } | null | undefined;
+              const drawnPropsCount = countDrawnPlayerProps({
+                playerProps: gameMarkets.player_props,
+                other: gameMarkets.other,
+                homeTeam: event.home_team,
+                awayTeam: event.away_team,
+                homeColor: effectiveHomePrimary,
+                awayColor: effectiveAwayPrimary,
+                boxScorePlayers:
+                  foldBoxScore?.players != null && foldBoxScore.players.length > 0
+                    ? foldBoxScore.players
+                    : null,
+              });
+              const headingPropsCount =
+                drawnPropsCount > 0 ? drawnPropsCount : gameMarkets.player_props.length;
+              return (
+            <SectionErrorBoundary label="Player props" resetKey={gameMarkets}>
             <details open={!duringPlayerProps} className="group bg-surface-card rounded-card shadow-card overflow-hidden p-4">
               <summary className="cursor-pointer select-none px-4 sm:px-5 py-3 text-[13px] font-semibold text-text-primary marker:content-none">
-                All {countOf(gameMarkets.player_props.length, "prop", "props")}
+                All {countOf(headingPropsCount, "prop", "props")}
                 <span className="ml-1.5 text-[11px] font-normal text-text-muted group-open:hidden">
                   show
                 </span>
@@ -3767,7 +3784,9 @@ export default function EventPage({ params }: EventPageProps) {
                 boxScore={event.box_score_data}
               />
             </details>
-            </SectionErrorBoundary>}
+            </SectionErrorBoundary>
+              );
+            })()}
             </div>
           )}
 

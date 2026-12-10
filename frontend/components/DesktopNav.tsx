@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import usePacificDay from "@/hooks/usePacificGuessDay";
 import { usePathname } from "next/navigation";
 import { useAnalyticsContext } from "@/components/Analytics";
 import BainLuckMark from "@/components/BainLuckMark";
@@ -14,6 +15,7 @@ import { useState, useRef, useEffect } from "react";
 
 export default function DesktopNav() {
   const pathname = usePathname();
+  const day = usePacificDay();
   const { track } = useAnalyticsContext();
   const [browseOpen, setBrowseOpen] = useState(false);
   const [showPlayDot, setShowPlayDot] = useState(false);
@@ -43,7 +45,7 @@ export default function DesktopNav() {
       window.removeEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayState);
       window.removeEventListener("storage", syncPlayState);
     };
-  }, [pathname]);
+  }, [pathname, day]);
 
   useEffect(() => {
     if (!browseOpen) return;

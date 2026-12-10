@@ -22,6 +22,7 @@
 
 import type { FeedCollectionData, FeedItem } from "@/lib/types";
 import type { TypeaheadSuggestion } from "@/lib/api";
+import { containerPath, isAcceptedContainerWebHref, publicContainerSlug } from "@/lib/collections";
 
 export interface DiscoverCollectionEntry {
   slug: string;
@@ -111,11 +112,11 @@ function admitCollectionHeading(value: unknown): Omit<DiscoverCollectionEntry, "
   const slug = card.slug;
   if (typeof slug !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return null;
 
-  const href = `/collections/${slug}`;
+  const href = containerPath(slug);
   const dest = card.destination;
-  if (!dest || dest.kind !== "container" || dest.slug !== slug || dest.web !== href) return null;
+  if (!href || !dest || dest.kind !== "container" || dest.slug !== slug || !isAcceptedContainerWebHref(slug, dest.web)) return null;
 
-  return { slug, name, href };
+  return { slug: publicContainerSlug(slug), name, href };
 }
 
 export interface AnchoredCollection {

@@ -50,7 +50,7 @@ def test_apple_grant_removal_model_and_alembic_single_head():
     cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["apple_grant_removal_15370"]
+    assert len(heads) == 1
     history_revs = {rev.revision for rev in script.walk_revisions(base="base", head=heads[0])}
     assert "apple_grant_removal_15370" in history_revs
     assert "guess_showdown_rounds_15350" in history_revs

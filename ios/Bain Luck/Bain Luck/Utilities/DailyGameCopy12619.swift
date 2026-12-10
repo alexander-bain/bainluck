@@ -389,8 +389,7 @@ enum DailyGameCopy12619 {
     }
     static let postResultMoreWaysHeading = "Two more ways to play"
     static let postResultRodeoLine = "Sliders, one after another. Stay within 20 points and the run goes on."
-    static let postResultSignInPlayFreeLine = "Sign in to play. Free."
-    static let postResultAddAnswersProfileLine = "Add today's answers to your profile."
+    static let postResultAddAnswersProfileLine = "Add today's answers to your profile. Free."
 
     // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
     static let boardReportButton = "Report"
@@ -398,7 +397,7 @@ enum DailyGameCopy12619 {
     static let boardReportConfirmAction = "Report name"
     static let boardReportCancel = "Cancel"
     static let boardReportSending = "Sending…"
-    static let boardReportConfirmed = "Reported. Thank you."
+    static let boardReportConfirmed = "Reported. Hidden on this phone."
     static let boardReportError = "Could not send that report right now."
     static let boardReportRetry = "Try again"
 

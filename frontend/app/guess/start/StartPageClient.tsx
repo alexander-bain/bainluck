@@ -24,7 +24,7 @@ import { fetchMyGuessGames } from "@/lib/guess/sync";
 
 import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
 
-import { useSignInGateState } from "../SignInGate";
+import usePacificDay from "@/hooks/usePacificGuessDay";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
 
 const PRIMARY =
@@ -33,8 +33,6 @@ const SIGN_IN_PRIMARY =
   "min-h-[48px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white disabled:opacity-60";
 const SIGN_IN_QUIET =
   "min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-5 text-base font-black text-text-primary disabled:opacity-60";
-const CHIP =
-  "shrink-0 rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary";
 const ROW =
   "block rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 
@@ -44,20 +42,16 @@ interface Way {
   title: string;
   line: string;
   testId: string;
-  /** The Rodeo and Showdown ask for sign-in (674: A). Today's game never does. */
-  asksSignIn: boolean;
 }
 
 const MORE_WAYS: Way[] = [
   {
     ...RODEO_WAY,
     testId: "start-way-rodeo",
-    asksSignIn: true,
   },
   {
     ...SHOWDOWN_WAY,
     testId: "start-way-showdown",
-    asksSignIn: true,
   },
   {
     door: "together",
@@ -65,7 +59,6 @@ const MORE_WAYS: Way[] = [
     title: "Today's game, together",
     line: "The same cards as everyone else today. Add each name when the game asks who is playing.",
     testId: "start-way-together",
-    asksSignIn: false,
   },
 ];
 
@@ -83,11 +76,12 @@ export default function StartPageClient({
   const [showSignInOptions, setShowSignInOptions] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const auth = useOptionalAuthContext();
-  const gate = useSignInGateState();
+  const day = usePacificDay();
 
   // Read after the first paint, so the server's page and the browser's first
   // page are the same page.
   useEffect(() => {
+    if (!day) return;
     const localPlayed = hasPlayedTodayGame();
     setPlayedToday(localPlayed);
     setHasFinishedAny(hasEverFinishedAnyDaily());
@@ -106,7 +100,7 @@ export default function StartPageClient({
     return () => {
       cancelled = true;
     };
-  }, [auth]);
+  }, [auth, day]);
 
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
 
@@ -121,7 +115,7 @@ export default function StartPageClient({
 
         <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="start-today-sticky">
           <Link
-            href={playedToday ? "/guess" : "/guess?from=start"}
+            href={playedToday ? `/guess?day=${pacificTodayPackId()}` : "/guess?from=start"}
             className={PRIMARY}
             onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
             data-testid="start-today"
@@ -131,7 +125,7 @@ export default function StartPageClient({
         </div>
         <p className="text-center text-base text-text-secondary">Free. No account. A new set every day.</p>
 
-        {gate === "ask" && auth !== null && hasFinishedAny ? (
+        {auth !== null && auth.isAuthAvailable && !auth.isLoading && !auth.isAuthenticated && hasFinishedAny ? (
           <div className="space-y-3 text-center" data-testid="start-existing-account">
             <button
               type="button"
@@ -201,14 +195,7 @@ export default function StartPageClient({
                 onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: playedToday })}
                 data-testid={way.testId}
               >
-                <span className="flex items-start justify-between gap-3">
-                  <span className="block text-lg font-black text-text-primary">{way.title}</span>
-                  {way.asksSignIn && gate === "ask" ? (
-                    <span className={CHIP} data-testid={`${way.testId}-sign-in`}>
-                      Sign in
-                    </span>
-                  ) : null}
-                </span>
+                <span className="block text-lg font-black text-text-primary">{way.title}</span>
                 <span className="mt-1 block text-base text-text-secondary">{way.line}</span>
               </Link>
             ))}

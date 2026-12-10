@@ -48,6 +48,56 @@ final class Showdown14973Tests: XCTestCase {
         { value }
     }
 
+    func testClosingShowdownKeepsTheDealGuessesAndRevealsUntilTheRoundEnds() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ShowdownSeenStore14973(defaults: defaults)
+        let first = ShowdownViewModel14973(
+            randomSource: fixedRNG(),
+            winChanceRounds: 5,
+            seenStore: store,
+            initialBank: makeBank()
+        )
+        first.addPlayer()
+        first.updateTypedName(at: 2, value: "Maya")
+        first.startRound()
+        first.setGuess(38, forSeat: 2)
+        first.revealCurrentCard()
+
+        func reopen() -> ShowdownViewModel14973 {
+            ShowdownViewModel14973(
+                cardsFetcher: { throw URLError(.notConnectedToInternet) },
+                randomSource: fixedRNG(),
+                winChanceRounds: 5,
+                seenStore: store
+            )
+        }
+
+        let revealed = reopen()
+        await revealed.loadIfNeeded()
+        XCTAssertEqual(revealed.phase, .reveal)
+        XCTAssertEqual(revealed.cards.map(\.id), first.cards.map(\.id))
+        XCTAssertEqual(revealed.history, first.history)
+        XCTAssertEqual(revealed.secondHistory, first.secondHistory)
+        XCTAssertEqual(revealed.saidGuessesBySeat, first.saidGuessesBySeat)
+        XCTAssertEqual(revealed.seats, first.seats)
+        guard revealed.phase == .reveal else { return }
+
+        revealed.advanceAfterReveal()
+        revealed.setGuess(73, forSeat: 1)
+        let midway = reopen()
+        XCTAssertEqual(midway.phase, .guess)
+        XCTAssertEqual(midway.currentIndex, 1)
+        XCTAssertEqual(midway.guessValue(forSeat: 1), 73)
+        XCTAssertEqual(midway.typedNames.last, "Maya")
+        for _ in 1..<ShowdownRules14919.cardsPerRound {
+            midway.revealCurrentCard()
+            midway.advanceAfterReveal()
+        }
+        XCTAssertEqual(midway.phase, .final)
+        XCTAssertEqual(reopen().phase, .loading, "Finishing clears the saved round.")
+    }
+
     // MARK: - Bank Loading & Error Recovery
 
     func testLoadBankTransitionsToSetupAndHandles503Retry() async {
@@ -116,7 +166,74 @@ final class Showdown14973Tests: XCTestCase {
         XCTAssertEqual(vm.phase, .failed(ShowdownCopy14973.notEnoughCardsMessage))
     }
 
+    func testChanceArrowsMatchThePercentagesPlayersActuallySaw() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var state: UInt64 = 13
+        let vm = ShowdownViewModel14973(
+            randomSource: {
+                state = (1_664_525 &* state &+ 1_013_904_223) & 0xffff_ffff
+                return Double(state) / 4_294_967_296
+            },
+            winChanceRounds: 43,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeBank()
+        )
+        vm.addPlayer()
+        vm.startRound()
+        vm.revealCurrentCard()
+        for index in 1..<9 {
+            let previous = vm.seats.indices.compactMap(vm.displayedChance(forSeat:))
+            let previousSecond = vm.seats.indices.compactMap(vm.displayedSecondChance(forSeat:))
+            vm.advanceAfterReveal()
+            vm.setGuess(30 + index * 2, forSeat: 0)
+            vm.setGuess(89 - index, forSeat: 1)
+            vm.revealCurrentCard()
+            for seat in vm.seats.indices {
+                let change = try XCTUnwrap(vm.displayedChance(forSeat: seat)) - previous[seat]
+                XCTAssertEqual(
+                    vm.chanceDelta(forSeat: seat),
+                    abs(change) >= ShowdownViewModel14973.minChanceChangeShown ? change : nil,
+                    "1st card \(index + 1), seat \(seat + 1)"
+                )
+                let secondChange = try XCTUnwrap(vm.displayedSecondChance(forSeat: seat)) - previousSecond[seat]
+                XCTAssertEqual(
+                    vm.secondChanceDelta(forSeat: seat),
+                    abs(secondChange) >= ShowdownViewModel14973.minChanceChangeShown ? secondChange : nil,
+                    "2nd card \(index + 1), seat \(seat + 1)"
+                )
+            }
+        }
+    }
+
     // MARK: - Setup Player Bounds & Naming
+
+    func testEveryHumanAndHouseSeatHasADistinctReadableName() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let vm = ShowdownViewModel14973(
+            randomSource: fixedRNG(),
+            winChanceRounds: 1,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeBank()
+        )
+        for _ in 0..<4 { vm.addPlayer() }
+        for (index, name) in ["Player 2", "  ", "Sam", "sam", "Pure Luck", "Rin"].enumerated() {
+            vm.updateTypedName(at: index, value: name)
+        }
+        vm.startRound()
+        let labels = vm.standingsRows.map(\.name)
+        XCTAssertEqual(labels.count, 7)
+        XCTAssertEqual(Set(labels.map { $0.lowercased() }).count, 7)
+        XCTAssertEqual(labels.first, "Player 2")
+        XCTAssertEqual(labels.last, "Pure Luck")
+        XCTAssertTrue(labels.contains("Rin"))
+        for _ in 0..<ShowdownRules14919.cardsPerRound {
+            vm.revealCurrentCard()
+            vm.advanceAfterReveal()
+        }
+        XCTAssertEqual(Set(vm.roundWinners.map { $0.lowercased() }).count, vm.roundWinners.count)
+    }
 
     func testSetupPlayerBoundsAndNameClamping() {
         let (defaults, suite) = makeIsolatedDefaults()
@@ -177,7 +294,7 @@ final class Showdown14973Tests: XCTestCase {
         XCTAssertEqual(vm.seats.map(\.name), ["Maya", "Player 2", "Pure Luck"])
         XCTAssertEqual(vm.cards.count, ShowdownRules14919.cardsPerRound)
         XCTAssertFalse(vm.showBoardInPlay)
-        XCTAssertEqual(vm.seenIds.count, 10)
+        XCTAssertEqual(store.loadSeenIds(), [vm.cards[0].id])
         XCTAssertTrue(vm.hasTenUnseenAfterRound)
 
         let round1Ids = Set(vm.cards.map(\.id))
@@ -185,6 +302,7 @@ final class Showdown14973Tests: XCTestCase {
         for cardIdx in 0..<ShowdownRules14919.cardsPerRound {
             XCTAssertEqual(vm.phase, .guess)
             XCTAssertEqual(vm.currentIndex, cardIdx)
+            XCTAssertEqual(store.loadSeenIds(), Array(vm.cards.prefix(cardIdx + 1)).map(\.id))
             let answer = vm.cards[cardIdx].answer
             // Seat 0 hits within 1%; Seat 1 misses wide; clamped within 1...99.
             vm.setGuess(max(1, min(99, answer + 1)), forSeat: 0)
@@ -211,6 +329,51 @@ final class Showdown14973Tests: XCTestCase {
         // Returning to setup preserves typed names without wiping bank.
         vm.returnToSetup()
         XCTAssertEqual(vm.phase, .setup)
+    }
+
+    func testTheDisplayedChancesTotalOneHundredAtTwoThreeAndSixPlayerTables() {
+        for count in [2, 3, 6] {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let vm = ShowdownViewModel14973(
+                randomSource: fixedRNG(),
+                winChanceRounds: 1,
+                seenStore: ShowdownSeenStore14973(defaults: defaults),
+                initialBank: makeBank()
+            )
+            while vm.typedNames.count < count { vm.addPlayer() }
+            vm.startRound()
+            vm.revealCurrentCard()
+            let shown = vm.seats.indices.compactMap(vm.displayedChance(forSeat:))
+            let shownSecond = vm.seats.indices.compactMap(vm.displayedSecondChance(forSeat:))
+            XCTAssertEqual(shown.count, count + 1)
+            XCTAssertEqual(shown.reduce(0, +), 100)
+            XCTAssertTrue(shown.allSatisfy { (1...99).contains($0) })
+            XCTAssertEqual(shownSecond.count, count + 1)
+            XCTAssertEqual(shownSecond.reduce(0, +), 100)
+            XCTAssertTrue(shownSecond.allSatisfy { (1...99).contains($0) })
+        }
+    }
+
+    func testEqualHumanSeatsGetIdenticalWinAndPlaceChances() {
+        var state: UInt64 = 55
+        let rng: () -> Double = {
+            state = (1_664_525 &* state &+ 1_013_904_223) & 0xffff_ffff
+            return Double(state) / 4_294_967_296
+        }
+        let seats = [
+            ShowdownSeat14919(name: "Player 1", misses: Array(repeating: 3, count: 9), isLuck: false),
+            ShowdownSeat14919(name: "Player 2", misses: Array(repeating: 3, count: 9), isLuck: false),
+            ShowdownSeat14919(name: ShowdownRules14919.pureLuck, misses: Array(repeating: 35, count: 9), isLuck: true),
+        ]
+        let probs = ShowdownRules14919.winChances(seats: seats, remaining: 1, pool: [0], random: rng, rounds: 4000)
+        XCTAssertEqual(probs[0], probs[1])
+        XCTAssertEqual(ShowdownRules14919.shownChance(percent: probs[0], cardsRemain: true), 50)
+        XCTAssertEqual(ShowdownRules14919.shownChance(percent: probs[1], cardsRemain: true), 50)
+
+        let places = ShowdownRules14919.placeChancesByCards(seats: seats, remaining: 1, answers: [50], random: rng, rounds: 4000)
+        XCTAssertEqual(places.first[0], places.first[1])
+        XCTAssertEqual(places.second[0], places.second[1])
     }
 
     func testChanceDeltaThresholdSuppressesMovesUnderThreePoints() {
@@ -335,10 +498,96 @@ final class Showdown14973Tests: XCTestCase {
             view: ShowdownView14973(viewModel: guessVM),
             fileName: "showdown-final-default-390.png",
             dynamicType: .large,
-            height: 900,
-            expectedWords: ["FINAL STANDINGS", "Same players", "Change players"],
+            height: 1180,
+            expectedWords: [
+                "FINAL STANDINGS",
+                "Same players",
+                "Change players",
+                "Chance of winning, card by card",
+                "Maya",
+                "Devon",
+                "Pure Luck",
+                "card 1",
+            ],
             forbiddenWords: ["stay on this device"]
         )
+        if let chartModel = guessVM.endChartModel {
+            try renderAndVerify(
+                view: ShowdownWinChanceChart15315(model: chartModel).padding(16),
+                fileName: "showdown-end-chart-default-390.png",
+                dynamicType: .large,
+                height: 360,
+                expectedWords: [
+                    "Chance of winning, card by card",
+                    "Our estimate after each card",
+                    "Maya",
+                    "Devon",
+                    "Pure Luck",
+                    "card 1",
+                    "card 5",
+                    "card 10",
+                ]
+            )
+        }
+    }
+
+    func testStep5EndChartBuildsTenPointsPerSeatAndHidesBeforeFinal() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let vm = ShowdownViewModel14973(
+            randomSource: fixedRNG(0.31),
+            winChanceRounds: 150,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeBank(count: 14)
+        )
+        vm.updateTypedName(at: 0, value: "Maya")
+        vm.updateTypedName(at: 1, value: "Devon")
+        vm.startRound()
+
+        XCTAssertNil(vm.endChartModel)
+
+        for cardIdx in 0..<ShowdownRules14919.cardsPerRound {
+            XCTAssertNil(vm.endChartModel)
+            let answer = vm.cards[cardIdx].answer
+            vm.setGuess(max(1, min(99, answer + 2)), forSeat: 0)
+            vm.setGuess(answer > 50 ? 10 : 90, forSeat: 1)
+            vm.revealCurrentCard()
+            XCTAssertNil(vm.endChartModel)
+            vm.advanceAfterReveal()
+        }
+
+        XCTAssertEqual(vm.phase, .final)
+        let chart = try XCTUnwrap(vm.endChartModel)
+        XCTAssertEqual(chart.cardCount, ShowdownRules14919.cardsPerRound)
+        XCTAssertEqual(chart.series.count, 3)
+        XCTAssertEqual(chart.series.map(\.seatIndex), vm.cardStandings.map(\.seat))
+
+        let expectedSnapshots = Array(vm.history.dropFirst())
+        XCTAssertEqual(expectedSnapshots.count, ShowdownRules14919.cardsPerRound)
+
+        for series in chart.series {
+            XCTAssertEqual(series.points.count, ShowdownRules14919.cardsPerRound)
+            XCTAssertEqual(series.points.map(\.cardNumber), Array(1...ShowdownRules14919.cardsPerRound))
+            for (idx, point) in series.points.enumerated() {
+                XCTAssertEqual(point.value, expectedSnapshots[idx][series.seatIndex], accuracy: 1e-9)
+            }
+        }
+
+        // Order follows cardStandings (Decision 743: A final standings), even when
+        // the winner on cards has a higher total miss than second place.
+        let syntheticSeats = [
+            ShowdownSeat14919(name: "Eli", misses: [5, 5, 5, 2], isLuck: false),
+            ShowdownSeat14919(name: "Tessa", misses: [1, 1, 1, 45], isLuck: false),
+            ShowdownSeat14919(name: ShowdownRules14919.pureLuck, misses: [20, 20, 20, 20], isLuck: true),
+        ]
+        let orderedChart = try XCTUnwrap(
+            ShowdownWinChanceChartModel15315.build(
+                seats: syntheticSeats,
+                history: [[33, 34, 33], [10, 80, 10]]
+            )
+        )
+        XCTAssertEqual(orderedChart.series.map(\.name), ["Tessa", "Eli", ShowdownRules14919.pureLuck])
     }
 
     func testStep2MinusOneAndPlusOneClampingAndBounds() {

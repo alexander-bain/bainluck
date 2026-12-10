@@ -26,7 +26,7 @@ import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
 import StartPage from "@/app/guess/start/StartPageClient";
 import { ALL_COPY_BANS, findBannedCopy } from "@/lib/copyBans";
-import { insightLines, MIN_CARDS_FOR_A_LEAN, type RodeoPlay, type RodeoTopic } from "@/lib/guess/rodeo";
+import { insightLines, MIN_CARDS_FOR_A_LEAN, MIN_CARDS_FOR_A_LINE, type RodeoPlay, type RodeoTopic } from "@/lib/guess/rodeo";
 import { pacificTodayPackId } from "@/lib/guess/storage";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
 import { saveRodeo } from "@/lib/guess/rodeoStorage";
@@ -294,8 +294,8 @@ describe("Showdown: ten new cards means ten new cards", () => {
     await tap(host, "showdown-start");
     const first = await playRound();
     expect(byTestId(host, "showdown-again")?.textContent).toBe("Same players, ten new cards");
-    // The board names its number: an average of what, said in the header.
-    expect(host.textContent).toContain("Average miss");
+    // The board names its number: cards won, said in the header (743: A).
+    expect(host.textContent).toContain("Cards");
 
     await tap(host, "showdown-again");
     const second = await playRound();
@@ -336,7 +336,7 @@ describe("the lines under the handicap", () => {
     await mount(<RodeoPage />);
     await tap(host, "rodeo-lock");
     expect(byTestId(host, "rodeo-no-insight")?.textContent).toBe(
-      `After ${MIN_CARDS_FOR_A_LEAN} cards this card can start saying what you do well and what costs you.`,
+      `After ${MIN_CARDS_FOR_A_LINE} cards this card can start saying what you do well and what costs you.`,
     );
   });
 

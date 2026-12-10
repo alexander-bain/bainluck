@@ -15379,7 +15379,14 @@ async def _score_events(
                 personalized_score = max(personalized_score, 35)
 
             is_low_affinity = any("sport_suppress" in r for r in p_result.reasons)
-            if my_teams_only or day_events is not None or sports_mode:
+            # #15300: live games in small/tier-4 leagues with thin_data or flat_line
+            # richness penalties can carry negative base_score (-5..-20); Call 266
+            # forbids score/rank from dropping games on sports_mode (and my_teams /
+            # day_events never gate on admission_score either).
+            skip_min_score_gate = (
+                my_teams_only or day_events is not None or sports_mode
+            )
+            if skip_min_score_gate:
                 min_score = 0
             elif is_low_affinity:
                 min_score = 55
@@ -15389,7 +15396,11 @@ async def _score_events(
                 min_score = 30
 
             admission_score = _discover_admission_score(base_score, p_result)
-            if price_refresh_events is None and admission_score < min_score:
+            if (
+                price_refresh_events is None
+                and not skip_min_score_gate
+                and admission_score < min_score
+            ):
                 continue
 
             _rank_score = max(

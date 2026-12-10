@@ -173,9 +173,36 @@ enum FuturesAtlasPresentation11666 {
         let primaryRows: [ContenderRow]
         let allRows: [ContenderRow]
         let remainingCount: Int
+        var isResolved: Bool = false
+
+        var hasAnyLiveNumber: Bool {
+            isResolved || allRows.contains { row in
+                switch row.displayValue {
+                case .chance, .probabilityBound, .won:
+                    return true
+                case .noRecentProbability, .lost, .out, .resultUnconfirmed:
+                    return false
+                }
+            }
+        }
+
+        var inPlayWithoutRecentPrice: [ContenderRow] {
+            allRows.filter { $0.displayValue.hasNoRecentProbability }
+        }
+
+        var outRows: [ContenderRow] {
+            allRows.filter { $0.displayValue == .out || $0.displayValue == .lost }
+        }
+
+        var leadsWithUnpricedInPlay: Bool {
+            !isResolved && !hasAnyLiveNumber && !inPlayWithoutRecentPrice.isEmpty
+        }
 
         var listedRows: [ContenderRow] {
-            allRows.filter { !$0.displayValue.hasNoRecentProbability }
+            if !isResolved && !hasAnyLiveNumber {
+                return []
+            }
+            return allRows.filter { !$0.displayValue.hasNoRecentProbability }
         }
 
         var foldedNames: [String] {
@@ -416,6 +443,7 @@ enum FuturesAtlasPresentation11666 {
     ) -> [ContenderRow] {
         let orderedOutcomes: [FuturesOutcome]
         let leaderOutcomeId: Int?
+        let isResolved = market.status == "resolved"
         switch shape {
         case .quantityLadder, .numericalScale:
             if let ordered = NumericalMarketScaleOrder228.orderedAll(
@@ -450,7 +478,9 @@ enum FuturesAtlasPresentation11666 {
             leaderOutcomeId = orderedOutcomes.first?.id
         case .twoWayDuel, .mutuallyExclusiveField, .participationField:
             let naturalSort: (FuturesOutcome, FuturesOutcome) -> Bool = { a, b in
-                if (a.isOut == true) != (b.isOut == true) { return a.isOut != true }
+                let aOut = isSettledOutOnOpenMarket(a, isResolved: isResolved)
+                let bOut = isSettledOutOnOpenMarket(b, isResolved: isResolved)
+                if aOut != bOut { return !aOut }
                 if (a.isWinner == true) != (b.isWinner == true) { return a.isWinner == true }
                 let lhs = a.probability ?? -1
                 let rhs = b.probability ?? -1
@@ -474,7 +504,9 @@ enum FuturesAtlasPresentation11666 {
                 orderedOutcomes = naturallyOrdered
             } else {
                 orderedOutcomes = market.outcomes.sorted { a, b in
-                    if (a.isOut == true) != (b.isOut == true) { return a.isOut != true }
+                    let aOut = isSettledOutOnOpenMarket(a, isResolved: isResolved)
+                    let bOut = isSettledOutOnOpenMarket(b, isResolved: isResolved)
+                    if aOut != bOut { return !aOut }
                     let ra = rankById[a.id] ?? Int.max
                     let rb = rankById[b.id] ?? Int.max
                     if ra != rb { return ra < rb }
@@ -482,8 +514,6 @@ enum FuturesAtlasPresentation11666 {
                 }
             }
         }
-
-        let isResolved = market.status == "resolved"
 
         return orderedOutcomes.enumerated().map { index, outcome in
             let openingText = FuturesReadableOpening8313.of(outcome).map { opening in
@@ -511,6 +541,13 @@ enum FuturesAtlasPresentation11666 {
         }
     }
 
+    /// Settled means settled (#15378): an open-market option whose venue grade is lost
+    /// reads as `.out`, never as a live `0%` row with an "As of" timestamp.
+    nonisolated static func isSettledOutOnOpenMarket(_ outcome: FuturesOutcome, isResolved: Bool) -> Bool {
+        if outcome.isOut == true { return true }
+        return !isResolved && outcome.isWinner == false && OutcomeVerdict.isAuthoritative(outcome.resolutionSource)
+    }
+
     nonisolated private static func resolveRowDisplayValue(
         outcome: FuturesOutcome,
         market: FuturesMarketDetail,
@@ -519,7 +556,7 @@ enum FuturesAtlasPresentation11666 {
         now: Date,
         timeZone: TimeZone
     ) -> RowDisplayValue {
-        if outcome.isOut == true { return .out }
+        if isSettledOutOnOpenMarket(outcome, isResolved: isResolved) { return .out }
         let rowValue = FuturesDetailRowValue.of(
             outcome,
             marketStatus: market.status,
@@ -682,6 +719,7 @@ enum FuturesAtlasPresentation11666 {
         allRows: [ContenderRow]
     ) -> BodyModel {
         let domainContext = domainContextLabel(for: market)
+        let isResolved = market.status == "resolved"
         switch shape {
         case .twoWayDuel:
             return BodyModel(
@@ -692,7 +730,8 @@ enum FuturesAtlasPresentation11666 {
                 subtitleBadge: nil,
                 primaryRows: Array(allRows.prefix(2)),
                 allRows: allRows,
-                remainingCount: 0
+                remainingCount: 0,
+                isResolved: isResolved
             )
         case .mutuallyExclusiveField:
             let primary = Array(allRows.prefix(3))
@@ -707,7 +746,8 @@ enum FuturesAtlasPresentation11666 {
                 subtitleBadge: nil,
                 primaryRows: primary,
                 allRows: allRows,
-                remainingCount: remaining
+                remainingCount: remaining,
+                isResolved: isResolved
             )
         case .participationField:
             let primary = Array(allRows.prefix(6))
@@ -721,7 +761,8 @@ enum FuturesAtlasPresentation11666 {
                 subtitleBadge: "Independent chances · do not add to 100%",
                 primaryRows: primary,
                 allRows: allRows,
-                remainingCount: remaining
+                remainingCount: remaining,
+                isResolved: isResolved
             )
         case .quantityLadder:
             return BodyModel(
@@ -732,7 +773,8 @@ enum FuturesAtlasPresentation11666 {
                 subtitleBadge: "Each threshold has its own probability · do not add to 100%",
                 primaryRows: allRows,
                 allRows: allRows,
-                remainingCount: 0
+                remainingCount: 0,
+                isResolved: isResolved
             )
         case .numericalScale:
             return BodyModel(
@@ -743,7 +785,8 @@ enum FuturesAtlasPresentation11666 {
                 subtitleBadge: nil,
                 primaryRows: allRows,
                 allRows: allRows,
-                remainingCount: 0
+                remainingCount: 0,
+                isResolved: isResolved
             )
         case .singleLegPredicate:
             return BodyModel(
@@ -754,7 +797,8 @@ enum FuturesAtlasPresentation11666 {
                 subtitleBadge: nil,
                 primaryRows: Array(allRows.prefix(1)),
                 allRows: allRows,
-                remainingCount: 0
+                remainingCount: 0,
+                isResolved: isResolved
             )
         }
     }
@@ -974,8 +1018,18 @@ enum FuturesAtlasPresentation11666 {
         body: BodyModel
     ) -> String? {
         let headlineRows = firstScreenHeadlineRows192A(for: body)
-        let listedCount = body.listedRows.count
-        guard listedCount > headlineRows.count else { return nil }
+        let totalListedCount: Int
+        let shownCount: Int
+        if body.leadsWithUnpricedInPlay {
+            let inPlayCount = body.inPlayWithoutRecentPrice.count
+            guard inPlayCount > firstScreenHeadlineLimit192A else { return nil }
+            totalListedCount = body.allRows.count
+            shownCount = min(firstScreenHeadlineLimit192A, inPlayCount)
+        } else {
+            totalListedCount = body.listedRows.count
+            shownCount = headlineRows.count
+            guard totalListedCount > shownCount else { return nil }
+        }
         let noun: String
         if isPropMarket192A(market) {
             noun = "props"
@@ -992,7 +1046,7 @@ enum FuturesAtlasPresentation11666 {
                 noun = "outcomes"
             }
         }
-        return "All \(listedCount) \(noun) ›"
+        return "All \(totalListedCount) \(noun) ›"
     }
 
     nonisolated private static let sportsChampionshipCategories192A: Set<String> = [
@@ -1098,6 +1152,12 @@ struct FuturesAtlasPageView11666: View {
             lockedOutcomeOrder: lockedOutcomeOrder
         )
         let headlineRows = FuturesAtlasPresentation11666.firstScreenHeadlineRows192A(for: presentation.body)
+        let unpricedInPlayRows: [FuturesAtlasPresentation11666.ContenderRow] = presentation.body.leadsWithUnpricedInPlay
+            ? Array(presentation.body.inPlayWithoutRecentPrice.prefix(FuturesAtlasPresentation11666.firstScreenHeadlineLimit192A))
+            : []
+        let outNames: [String] = presentation.body.leadsWithUnpricedInPlay
+            ? presentation.body.outRows.map(\.name)
+            : []
         let allFieldLabel = FuturesAtlasPresentation11666.allFieldLinkLabel192A(
             market: market,
             body: presentation.body
@@ -1113,7 +1173,9 @@ struct FuturesAtlasPageView11666: View {
                 timelineOutcomes: effectiveTimelineOutcomes,
                 onOpenDetails: { showDetailsSheet = true },
                 onOpenFullField: { showFullFieldSheet = true },
-                foldedNames: presentation.body.foldedNames
+                foldedNames: presentation.body.foldedNames,
+                unpricedInPlayRows: unpricedInPlayRows,
+                outNames: outNames
             )
             .contextualTipHero10876(type: "future", id: marketId, scrollSpace: FuturesDetailView.scrollSpace)
 
@@ -1209,6 +1271,7 @@ struct FuturesAtlasPageView11666: View {
                 rows: presentation.body.allRows,
                 selectedOutcomeId: presentation.header.selectedOutcomeId,
                 showsRank: !presentation.body.shape.isNumericallyOrdered,
+                leadsWithUnpricedInPlay: presentation.body.leadsWithUnpricedInPlay,
                 onSelectOutcome: { id in
                     selectedOutcomeId = id
                     showFullFieldSheet = false
@@ -1228,6 +1291,8 @@ struct FuturesAtlasHeadlineCard192A: View {
     let onOpenDetails: () -> Void
     let onOpenFullField: () -> Void
     var foldedNames: [String] = []
+    var unpricedInPlayRows: [FuturesAtlasPresentation11666.ContenderRow] = []
+    var outNames: [String] = []
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -1361,35 +1426,56 @@ struct FuturesAtlasHeadlineCard192A: View {
                 }
             }
 
-            VStack(spacing: 6) {
-                let pricedHeadlineCount = headlineRows.filter {
-                    if case .chance = $0.displayValue { return true }
-                    return false
-                }.count
-                if MarketChanceLabel14518.showsOutcomeColumnHeading(
-                    pricedOutcomeCount: pricedHeadlineCount,
-                    isResolved: header.isResolved
-                ) {
-                    HStack {
-                        Spacer(minLength: 0)
-                        Text(MarketChanceLabel14518.outcomeColumnHeading)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .lineLimit(1)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                }
-                ForEach(Array(headlineRows.enumerated()), id: \.element.id) { idx, row in
-                    contenderHeadlineRow(row, index: idx)
-                    if idx < headlineRows.count - 1 {
-                        Divider()
-                            .overlay(DS.border.opacity(0.6))
-                    }
-                }
-            }
-            .padding(.top, 2)
+            if !unpricedInPlayRows.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(EventAtlasStates11666.noRecentPrice)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("futures-no-recent-probability-heading")
 
-            NoRecentProbabilityOutcomes(names: foldedNames, hasListedOutcomes: !headlineRows.isEmpty)
+                    ForEach(Array(unpricedInPlayRows.enumerated()), id: \.element.id) { idx, row in
+                        unpricedInPlayRow(row, index: idx)
+                        if idx < unpricedInPlayRows.count - 1 {
+                            Divider()
+                                .overlay(DS.border.opacity(0.6))
+                        }
+                    }
+                }
+                .padding(.top, 2)
+
+                OutOutcomesDisclosure15378(names: outNames)
+            } else {
+                VStack(spacing: 6) {
+                    let pricedHeadlineCount = headlineRows.filter {
+                        if case .chance = $0.displayValue { return true }
+                        return false
+                    }.count
+                    if MarketChanceLabel14518.showsOutcomeColumnHeading(
+                        pricedOutcomeCount: pricedHeadlineCount,
+                        isResolved: header.isResolved
+                    ) {
+                        HStack {
+                            Spacer(minLength: 0)
+                            Text(MarketChanceLabel14518.outcomeColumnHeading)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .lineLimit(1)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                    }
+                    ForEach(Array(headlineRows.enumerated()), id: \.element.id) { idx, row in
+                        contenderHeadlineRow(row, index: idx)
+                        if idx < headlineRows.count - 1 {
+                            Divider()
+                                .overlay(DS.border.opacity(0.6))
+                        }
+                    }
+                }
+                .padding(.top, 2)
+
+                NoRecentProbabilityOutcomes(names: foldedNames, hasListedOutcomes: !headlineRows.isEmpty)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -1401,6 +1487,34 @@ struct FuturesAtlasHeadlineCard192A: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("futures-headline-card-192a")
+    }
+
+    @ViewBuilder
+    private func unpricedInPlayRow(
+        _ row: FuturesAtlasPresentation11666.ContenderRow,
+        index: Int
+    ) -> some View {
+        let color = contenderColor(for: row, index: index)
+        let timelineMeta = Self.matchingTimelineOutcome(
+            for: row.name,
+            outcomeId: row.id,
+            in: timelineOutcomes
+        )
+        HStack(spacing: 8) {
+            contenderMark(
+                name: row.name,
+                outcomeId: row.id,
+                logoURL: timelineMeta?.logoSmall,
+                servedAbbreviation: timelineMeta?.abbreviation,
+                color: color
+            )
+            Text(row.name)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
@@ -2312,6 +2426,7 @@ struct FuturesAtlasFullFieldSheetView11666: View {
     let rows: [FuturesAtlasPresentation11666.ContenderRow]
     let selectedOutcomeId: Int?
     var showsRank: Bool = true
+    var leadsWithUnpricedInPlay: Bool = false
     let onSelectOutcome: (Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -2326,8 +2441,10 @@ struct FuturesAtlasFullFieldSheetView11666: View {
 
     var body: some View {
         let matches = filteredRows
+        let inPlayUnpriced = matches.filter { $0.displayValue.hasNoRecentProbability }
+        let outUnpriced = matches.filter { $0.displayValue == .out || $0.displayValue == .lost }
         let listed = matches.filter { !$0.displayValue.hasNoRecentProbability }
-        let foldedNames = matches.filter { $0.displayValue.hasNoRecentProbability }.map(\.name)
+        let foldedNames = inPlayUnpriced.map(\.name)
         NavigationStack {
             List {
                 Section {
@@ -2348,46 +2465,62 @@ struct FuturesAtlasFullFieldSheetView11666: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
                 }
-                Section("Outcomes · \(listed.count)") {
-                    ForEach(listed) { row in
-                        Button {
-                            onSelectOutcome(row.id)
-                        } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                if showsRank && row.displayValue != .out {
-                                    Text("#\(row.rank)")
-                                        .font(.caption.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .frame(minWidth: 28, alignment: .leading)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(row.name)
-                                        .font(.subheadline.weight(row.id == selectedOutcomeId ? .semibold : .regular))
-                                        .foregroundStyle(.primary)
-                                    if let opening = row.openingText {
-                                        Text(opening)
-                                            .font(.caption2.monospacedDigit())
+                if leadsWithUnpricedInPlay {
+                    Section(EventAtlasStates11666.noRecentPrice) {
+                        ForEach(inPlayUnpriced) { row in
+                            Button {
+                                onSelectOutcome(row.id)
+                            } label: {
+                                Text(row.name)
+                                    .font(.subheadline.weight(row.id == selectedOutcomeId ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        OutOutcomesDisclosure15378(names: outUnpriced.map(\.name))
+                    }
+                } else {
+                    Section("Outcomes · \(listed.count)") {
+                        ForEach(listed) { row in
+                            Button {
+                                onSelectOutcome(row.id)
+                            } label: {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    if showsRank && row.displayValue != .out {
+                                        Text("#\(row.rank)")
+                                            .font(.caption.weight(.semibold).monospacedDigit())
                                             .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .frame(minWidth: 28, alignment: .leading)
                                     }
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text(row.displayValue.primaryLabel)
-                                        .font(.subheadline.weight(.bold).monospacedDigit())
-                                        .foregroundStyle(row.displayValue.isWon ? DS.emerald : Color.primary)
-                                    if let asOfText = row.displayValue.asOfText {
-                                        Text(asOfText)
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(row.name)
+                                            .font(.subheadline.weight(row.id == selectedOutcomeId ? .semibold : .regular))
+                                            .foregroundStyle(.primary)
+                                        if let opening = row.openingText {
+                                            Text(opening)
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        Text(row.displayValue.primaryLabel)
+                                            .font(.subheadline.weight(.bold).monospacedDigit())
+                                            .foregroundStyle(row.displayValue.isWon ? DS.emerald : Color.primary)
+                                        if let asOfText = row.displayValue.asOfText {
+                                            Text(asOfText)
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
                                 }
                             }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                        NoRecentProbabilityOutcomes(names: foldedNames, hasListedOutcomes: !listed.isEmpty)
                     }
-                    NoRecentProbabilityOutcomes(names: foldedNames, hasListedOutcomes: !listed.isEmpty)
                 }
             }
             .searchable(
@@ -2436,6 +2569,36 @@ struct NoRecentProbabilityOutcomes: View {
                     .foregroundStyle(DS.textSecondary)
             }
             .accessibilityIdentifier("futures-no-recent-probability")
+        }
+    }
+}
+
+struct OutOutcomesDisclosure15378: View {
+    let names: [String]
+    @State private var isExpanded = false
+
+    var summary: String {
+        names.count == 1 ? "1 is out" : "\(names.count) are out"
+    }
+
+    var body: some View {
+        if !names.isEmpty {
+            DisclosureGroup(isExpanded: $isExpanded) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(names.enumerated()), id: \.offset) { _, name in
+                        Text(name)
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 8)
+            } label: {
+                Text(summary)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.textSecondary)
+            }
+            .accessibilityIdentifier("futures-out-outcomes")
         }
     }
 }

@@ -53,6 +53,49 @@ final class Rodeo14973Tests: XCTestCase {
         XCTAssertFalse(joined.contains("do not update"))
     }
 
+    func testReopeningAnUnansweredCardRestoresItsSliderWithoutScoringIt() async throws {
+        let (defaults, suite) = makeDefaults("draft")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let progress = RodeoProgressStore14973(defaults: defaults)
+        let seen = ShowdownSeenStore14973(defaults: defaults)
+        let deck = makeCards(3)
+        let before = RodeoViewModel14973(
+            progressStore: progress,
+            seenStore: seen,
+            randomSource: { 0.999 },
+            initialBank: deck
+        )
+        before.setGuess(try XCTUnwrap(before.currentCard).answer)
+        before.lockGuess()
+        before.advanceToNextCard()
+        let expected = try XCTUnwrap(before.currentCard)
+        before.setGuess(73)
+        let reopened = RodeoViewModel14973(
+            cardsFetcher: {
+                RodeoCardsResponse14919(
+                    cards: deck,
+                    readAt: "",
+                    count: deck.count,
+                    byTopic: [:],
+                    minPercent: 5,
+                    maxPercent: 95,
+                    readyForSwitch: true
+                )
+            },
+            progressStore: progress,
+            seenStore: seen,
+            randomSource: { 0.6 }
+        )
+        await reopened.loadIfNeeded()
+        XCTAssertEqual(reopened.phase, .guess)
+        XCTAssertEqual(reopened.currentCard, expected)
+        XCTAssertEqual(reopened.guess, 73)
+        XCTAssertEqual(reopened.run, 1)
+        XCTAssertEqual(reopened.plays.count, 1)
+        reopened.lockGuess()
+        XCTAssertEqual(reopened.plays.count, 2)
+    }
+
     func testSeenCardStoreSharedWithShowdownPrioritizesUnseenCardsAndAppendsPlayedId() {
         let (defaults, suiteName) = makeDefaults("seen")
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -79,6 +122,65 @@ final class Rodeo14973Tests: XCTestCase {
 
         XCTAssertTrue(seenStore.loadSeenIds().contains(currentId))
     }
+
+    #if os(iOS)
+    func testNextCardBringsItsPromptBackIntoViewFromTheScorecard() throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let (defaults, suite) = makeDefaults("next-scroll")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let game = RodeoViewModel14973(
+            progressStore: RodeoProgressStore14973(defaults: defaults),
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeCards(3)
+        )
+        game.setGuess(try XCTUnwrap(game.currentCard).answer)
+        game.lockGuess()
+        let host = hostForMeasurement(RodeoView14973(vm: game), at: .large)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 760)
+        let container = UIViewController()
+        window.rootViewController = container
+        container.addChild(host)
+        container.view.addSubview(host.view)
+        host.didMove(toParent: container)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.view.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
+        func settle() {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        }
+        settle()
+
+        let scroll = try XCTUnwrap(DailyGameAXTreeCall227.firstScrollView(in: host.view))
+        XCTAssertLessThanOrEqual(scroll.bounds.height, 667)
+        let bottom = scroll.contentSize.height - scroll.bounds.height
+        XCTAssertGreaterThan(bottom, 200)
+        scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+        settle()
+        let next = try XCTUnwrap(DailyGameAXTreeCall227.element(in: host, matchingLabel: {
+            $0 == RodeoCopy14973.nextCardButton
+        }))
+        var viewport = scroll.convert(scroll.bounds, to: nil)
+        if next.accessibilityFrame.minY < viewport.minY {
+            scroll.contentOffset.y -= viewport.minY - next.accessibilityFrame.minY + 16
+            settle()
+            viewport = scroll.convert(scroll.bounds, to: nil)
+        }
+        XCTAssertTrue(viewport.contains(next.accessibilityFrame), "The player must be able to tap Next card here")
+        XCTAssertTrue(next.accessibilityActivate())
+        settle()
+        let prompt = try XCTUnwrap(game.currentCard).prompt
+        let element = try XCTUnwrap(DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == prompt }))
+        let visible = scroll.convert(scroll.bounds, to: nil)
+        XCTAssertTrue(
+            visible.contains(element.accessibilityFrame),
+            "The next card should be fully visible after advancing"
+        )
+    }
+    #endif
 
     func testRunLifecyclePersistsBestResetsAfterMissOutsideWindowAndRestoresOnResume() {
         let (defaults, suiteName) = makeDefaults("lifecycle")
@@ -117,21 +219,182 @@ final class Rodeo14973Tests: XCTestCase {
         XCTAssertEqual(vm.run, 1)
         XCTAssertEqual(vm.best, 1)
 
-        // Resuming fresh VM reconstructs currentRun == 0 and saved best == 1.
+        // A player who closed the result has not tapped Ride again yet.
         let resumed = RodeoViewModel14973(
             progressStore: progressStore,
             seenStore: seenStore,
             randomSource: { 0.999 },
             initialBank: cards
         )
-        XCTAssertEqual(resumed.run, 0)
+        XCTAssertEqual(resumed.phase, .reveal)
+        XCTAssertEqual(resumed.currentCard, cards[1])
+        XCTAssertEqual(resumed.lastMiss, 65)
+        XCTAssertEqual(resumed.run, 1)
         XCTAssertEqual(resumed.best, 1)
+        XCTAssertEqual(resumed.plays.count, 2)
+        resumed.advanceToNextCard()
+        XCTAssertEqual(resumed.phase, .guess)
+        XCTAssertEqual(resumed.run, 0)
+        XCTAssertEqual(resumed.currentCard, cards[2])
         XCTAssertEqual(resumed.plays.count, 2)
 
         vm.advanceToNextCard()
         XCTAssertEqual(vm.phase, .guess)
         XCTAssertEqual(vm.run, 0)
     }
+
+    #if os(iOS)
+    func testExactGuessLeavesBothMarksVisibleAtTheSamePercentage() throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let (defaults, suite) = makeDefaults("exact-marks")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let card = RodeoCard14919(id: "mid", topic: .sports, prompt: "Example statement.", sub: "", answer: 50)
+        let game = RodeoViewModel14973(
+            progressStore: RodeoProgressStore14973(defaults: defaults),
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: [card]
+        )
+        game.lockGuess()
+        let host = hostForMeasurement(RodeoView14973(vm: game), at: .large)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 760)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.view.frame = window.bounds
+        func settle() {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        }
+        settle()
+
+        window.overrideUserInterfaceStyle = .light
+        settle()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
+            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+        let bitmap = try XCTUnwrap(image.cgImage)
+        let width = bitmap.width
+        let height = bitmap.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(bitmap, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        let traits = UITraitCollection(userInterfaceStyle: .light)
+        func rgb(_ color: Color) -> [Int] {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(color).resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return [r, g, b].map { Int(($0 * 255).rounded()) }
+        }
+        let world = rgb(DS.blueReadable)
+        let player = rgb(DS.textPrimary)
+        func matches(_ y: Int, _ expected: [Int]) -> Bool {
+            let i = (y * width + width / 2) * 4
+            return (0..<3).allSatisfy { abs(Int(pixels[i + $0]) - expected[$0]) <= 8 }
+        }
+        XCTAssertTrue(
+            (0..<(height - 22)).contains { y in
+                matches(y, world) && matches(y + 10, player) && matches(y + 21, world)
+            },
+            "Both marks should be visible in the track when the guess matches the answer"
+        )
+    }
+
+    func testShowdownSkipsTheOpenRodeoCardEvenIfNoGuessWasLocked() throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let (defaults, suite) = makeDefaults("leave-for-showdown")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let seen = ShowdownSeenStore14973(defaults: defaults)
+        let bank = makeCards(ShowdownRules14919.cardsPerRound + 1)
+        let game = RodeoViewModel14973(
+            progressStore: RodeoProgressStore14973(defaults: defaults),
+            seenStore: seen,
+            randomSource: { 0.999 },
+            initialBank: bank
+        )
+        let host = hostForMeasurement(RodeoView14973(vm: game), at: .large)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 760)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.view.frame = window.bounds
+        func settle() {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        }
+        settle()
+
+        let shown = try XCTUnwrap(game.currentCard?.id)
+        XCTAssertEqual(game.plays.count, 0)
+        XCTAssertEqual(seen.loadSeenIds(), [shown], "Record only the card the Rodeo screen actually showed")
+        window.isHidden = true
+        let showdown = ShowdownViewModel14973(
+            randomSource: { 0.999 },
+            winChanceRounds: 2,
+            seenStore: seen,
+            initialBank: bank
+        )
+        showdown.startRound()
+        XCTAssertEqual(showdown.cards.count, ShowdownRules14919.cardsPerRound)
+        XCTAssertFalse(showdown.cards.contains { $0.id == shown })
+    }
+
+    func testRodeoSliderHasASpokenNameWhenReachedAsAControl() throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let (defaults, suite) = makeDefaults("spoken-name")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let game = RodeoViewModel14973(
+            progressStore: RodeoProgressStore14973(defaults: defaults),
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeCards(2)
+        )
+        let host = hostForMeasurement(RodeoView14973(vm: game), at: .large)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 760)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.view.frame = window.bounds
+        func settle() {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        }
+        settle()
+
+        var pending: [NSObject] = [host.view]
+        var visited: Set<ObjectIdentifier> = []
+        while let item = pending.popLast() {
+            guard visited.insert(ObjectIdentifier(item)).inserted else { continue }
+            if item.isAccessibilityElement && item.accessibilityTraits.contains(.adjustable) {
+                let label = item.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                XCTAssertFalse(label.isEmpty, "Moving directly to this control should identify what it changes")
+                return
+            }
+            pending.append(contentsOf: DailyGameAXTreeCall227.children(of: item))
+        }
+        XCTFail("No adjustable control found in the mounted Rodeo card")
+    }
+    #endif
 
     func testStartOverClearsProgressAndAdvancesOffReveal() {
         let (defaults, suiteName) = makeDefaults("startover")
@@ -160,6 +423,59 @@ final class Rodeo14973Tests: XCTestCase {
         XCTAssertTrue(progressStore.load().plays.isEmpty)
         XCTAssertNotEqual(vm.currentCard?.id, firstId)
     }
+
+    func testEarlyHandicapNoteMatchesTheFirstPossibleTip() {
+        let plays = (0..<RodeoRules14919.minCardsForALine).map { i in
+            RodeoPlay14919(cardId: "example-\(i)", topic: .sports, answer: 10, guess: 25)
+        }
+        XCTAssertTrue(RodeoRules14919.insightLines(Array(plays.dropLast())).isEmpty)
+        XCTAssertFalse(RodeoRules14919.insightLines(plays).isEmpty)
+        XCTAssertTrue(RodeoCopy14973.insightsEarlyNote.contains("\(plays.count) similar cards"))
+    }
+
+    #if os(iOS)
+    func testSafeRangeNamesOnlyGuessesTheSliderCanMake() throws {
+        for (answer, expected) in [(5, "Safe window: 1% to 25%"), (95, "Safe window: 75% to 99%")] {
+            let (defaults, suite) = makeDefaults("safe-range")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let card = RodeoCard14919(
+                id: "edge",
+                topic: .sports,
+                prompt: "Example statement.",
+                sub: "",
+                answer: answer
+            )
+            let game = RodeoViewModel14973(
+                progressStore: RodeoProgressStore14973(defaults: defaults),
+                seenStore: ShowdownSeenStore14973(defaults: defaults),
+                initialBank: [card]
+            )
+            game.setGuess(answer)
+            game.lockGuess()
+            let host = hostForMeasurement(RodeoView14973(vm: game), at: .large)
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 390, height: 760)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            host.view.frame = window.bounds
+            DailyGameAXTreeCall227.ensureAutomationEnabled()
+            func settle() {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+            }
+            settle()
+
+            XCTAssertTrue(
+                DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+                    .contains { $0.contains(expected) },
+                "Expected the reachable window: " + expected
+            )
+        }
+    }
+    #endif
 
     func testEmptyDeckAndNetworkErrorTransitionToFailedPhase() async {
         let (defaults, suiteName) = makeDefaults("errors")
@@ -298,9 +614,10 @@ final class Rodeo14973Tests: XCTestCase {
         )
 
         // Safe reveal
+        let safeSeenStore = ShowdownSeenStore14973(defaults: defaults, key: "render_seen_safe")
         let revealSafeVM = RodeoViewModel14973(
             progressStore: progressStore,
-            seenStore: seenStore,
+            seenStore: safeSeenStore,
             randomSource: { 0.999 },
             initialBank: deck,
             initialReadAt: "2026-12-07T12:21:00Z"
