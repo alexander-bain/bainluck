@@ -261,13 +261,46 @@ final class AccountDeletionAppleGrant15370Tests: XCTestCase {
 
     // MARK: - 4. Failed step is never shown as done or signed out
 
+    func testServerAnswerDeletionPendingRotatesSessionIdentityAndSignsOutWithoutShowingDeleted() async {
+        let authManager = AuthManager()
+        let pendingResponses: [() async throws -> [String: String]] = [
+            { throw APIError.httpError(statusCode: 503, body: #"{"detail":"deletion_pending"}"#) },
+            { ["status": "deletion_pending"] },
+        ]
+
+        for attempt in pendingResponses {
+            var rotated = false
+            var signedOut = false
+            let coordinator = AccountDeletionCoordinator15370()
+            coordinator.startDeletion { useApple, manualIfMissing in
+                try await authManager.performDeleteAccount(
+                    useApple: useApple,
+                    manualIfMissing: manualIfMissing,
+                    submitDeletion: { _, _ in try await attempt() },
+                    rotateSession: { rotated = true },
+                    onSignedOut: { signedOut = true }
+                )
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+
+            XCTAssertTrue(rotated, "deletion_pending must replace the install session identity")
+            XCTAssertTrue(signedOut, "deletion_pending must sign the person out")
+            XCTAssertFalse(coordinator.isDeleted)
+            XCTAssertEqual(coordinator.activeNotice, .deletionPending)
+            XCTAssertEqual(coordinator.activeNotice?.title, "Deletion Started")
+            XCTAssertEqual(
+                coordinator.activeNotice?.message,
+                "Your account deletion has started and will finish by itself."
+            )
+        }
+    }
+
     func testFailedOrNonDeletedStepNeverRotatesSessionSignsOutOrReportsDeleted() async {
         let authManager = AuthManager()
         let failures: [() async throws -> [String: String]] = [
             { ["status": "pending"] },
             { throw APIError.httpError(statusCode: 409, body: #"{"detail":"apple_authorization_required"}"#) },
             { throw APIError.httpError(statusCode: 403, body: #"{"detail":"Apple account does not match"}"#) },
-            { throw APIError.httpError(statusCode: 503, body: #"{"detail":"deletion_pending"}"#) },
             { throw APIError.httpError(statusCode: 503, body: #"{"detail":"Apple is unavailable. Try again."}"#) },
             { throw APIError.httpError(statusCode: 500, body: "Internal Server Error") },
             { throw APIError.networkError(underlying: URLError(.notConnectedToInternet)) },

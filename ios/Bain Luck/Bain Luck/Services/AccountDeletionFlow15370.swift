@@ -113,6 +113,9 @@ enum AccountDeletionFlow15370 {
             if body["status"] == "deleted" {
                 return .deleted(manualAppleSteps: manualIfMissing)
             }
+            if body["status"] == "deletion_pending" {
+                return .pending
+            }
             return .failed(
                 message: PreferencesView.deletionFailureMessage(
                     for: APIError.httpError(statusCode: 503, body: body["status"])
