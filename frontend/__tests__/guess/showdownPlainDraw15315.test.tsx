@@ -144,7 +144,11 @@ describe("#15315 Step 4 / Ruling 742 — Showdown plain draw for Pure Luck", () 
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="showdown-luck-guess"]')?.textContent).toBe("12%");
+    expect(host.querySelector('[data-testid="showdown-luck-guess"]')).toBeNull();
+    expect(host.textContent).not.toContain("12%");
+    expect(
+      host.querySelector('[data-testid="pure-luck-face"]')?.getAttribute("data-pose"),
+    ).toBe("picking");
 
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="showdown-show"]')?.click();

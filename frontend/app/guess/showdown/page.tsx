@@ -55,6 +55,7 @@ import {
 
 import CardRatingBar from "../CardRatingBar";
 import { LineChart, type ChartSeries } from "../GameCharts";
+import PureLuckFace from "../PureLuckFace";
 import SignInGate from "../SignInGate";
 
 const LINES = [
@@ -411,8 +412,8 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                     seat.isLuck ? (
                       <div key={seat.name} className="flex items-center justify-between border-t border-surface-border pt-2">
                         <span className="text-base font-black text-text-secondary">{seat.name}</span>
-                        <span className="text-2xl font-black tabular-nums text-text-primary" data-testid="showdown-luck-guess">
-                          {luckGuess}%
+                        <span className="inline-flex items-center" data-testid="showdown-luck-picking">
+                          <PureLuckFace pose="picking" size={28} />
                         </span>
                       </div>
                     ) : (
