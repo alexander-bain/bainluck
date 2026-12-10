@@ -355,7 +355,11 @@ async def _warm_container_hubs() -> dict:
                     )
                     if week_leaders is not None or reason is not None:
                         leader_results[slug] = (week_leaders, reason)
-                    if slug == discover_week:
+                    if (
+                        slug == discover_week
+                        and remaining_s > 0
+                        and reason != "pass_budget_exhausted"
+                    ):
                         discover_write_failed = await _publish_discover_week_card(
                             client, published, week_leaders
                         )
