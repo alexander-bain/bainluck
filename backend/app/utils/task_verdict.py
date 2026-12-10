@@ -66,7 +66,7 @@ _TERMINAL_NO_WORK = frozenset({"overlap_refused", "skipped", "noop", "no_work"})
 # --- ``status`` vocabularies -------------------------------------------------
 _STATUS_COMPLETE = frozenset({"ok", "complete", "completed", "success", "succeeded"})
 _STATUS_PARTIAL = frozenset({"partial", "degraded", "interrupted"})
-_STATUS_FAILED = frozenset({"failed", "error"})
+_STATUS_FAILED = frozenset({"failed", "error", "alarm"})
 _STATUS_NO_WORK = frozenset({"skipped", "noop", "no_work", "disabled"})
 
 #: Completed/total unit pairs, named explicitly rather than sniffed. ``done <
@@ -744,6 +744,9 @@ ENFORCED_TASKS = frozenset({
     # #14875: Discover LLM metadata enrichment; returns failed when processed > 0 and
     # generated == 0, partial on partial errors, complete on full/no-stale pass, skipped when disabled.
     "enrich_discover_llm",             # terminal + processed + generated + errors
+    # #15445 items 2 & 3: surface missed 90% publication coverage and zero-row Discover label evals.
+    "probability_publication_coverage",  # status (ok / alarm / disabled) + coverage_alarm
+    "discover_label_eval_snapshot",      # terminal + row_count (complete when > 0, no_work when 0)
 })
 
 

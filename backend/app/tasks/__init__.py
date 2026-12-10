@@ -3145,7 +3145,10 @@ def snapshot_discover_label_eval_run(
                 surface=surface,
                 reviewer=reviewer,
             )
+            row_count = int(run.row_count or 0)
             return {
+                "terminal": "complete" if row_count > 0 else "no_work",
+                "reason": "evaluated" if row_count > 0 else "no_judgments",
                 "status": run.status,
                 "run_id": run.run_id,
                 "row_count": run.row_count,
