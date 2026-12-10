@@ -1073,18 +1073,18 @@
         38
       ],
       "expectedChances": [
-        70.6,
-        29.4,
+        41.0625,
+        58.9375,
         0
       ],
       "expectedShownRemainTrue": [
-        71,
-        29,
+        41,
+        59,
         1
       ],
       "expectedShownRemainFalse": [
-        71,
-        29,
+        41,
+        59,
         0
       ]
     },
