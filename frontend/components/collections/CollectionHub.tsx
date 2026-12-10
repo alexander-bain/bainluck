@@ -30,7 +30,7 @@ import { patchMachineryVisualBlock } from "@/lib/machineryVisualBlockPatch";
 import { priceKey } from "@/lib/discover/priceRefresh";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import {
-  acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, containerPath, fetchCollection, openCollectionRead, publicContainerSlug, reconcileCollectionContext,
+  acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, containerPath, fetchCollection, MACHINERY_SLUG_PREFIX, openCollectionRead, publicContainerSlug, reconcileCollectionContext,
   isNflWeekCollectionSlug, pricedCollectionMember, relatedMarketLinks, servedSettledMember, settleCollectionPage, settleCollectionRead,
   type CollectionHub as Hub, type CollectionMember, type CollectionPageRequest, type CollectionReadingContext,
 } from "@/lib/collections";
@@ -177,12 +177,14 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     return () => ctrl.abort();
   }, [isOscarsHub]);
 
-  const allowMachineryBlocks = isMachinerySlice1Enabled() || slug.startsWith("machinery-");
+  const isMachineryCollection =
+    Boolean(shown?.storedSlug?.startsWith(MACHINERY_SLUG_PREFIX)) ||
+    slug.startsWith(MACHINERY_SLUG_PREFIX);
+  const allowMachineryBlocks = isMachinerySlice1Enabled() || isMachineryCollection;
   const machinerySectionsActive =
     allowMachineryBlocks && Boolean(shown?.sections.some((s) => s.visualBlock));
-  const isMachinerySlug = slug.startsWith("machinery-");
   const machineryReadIncomplete =
-    isMachinerySlug &&
+    isMachineryCollection &&
     Boolean(
       shown &&
         (shown.state !== "published" ||
@@ -516,10 +518,11 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       ? [shown.sections.slice(0, 2), ...shown.sections.slice(2).map(section => [section])]
       : [shown?.sections ?? []]).map((group, groupIndex) => <div key={group[0]?.key ?? groupIndex} className={shown?.slug === "midterms-2026" && groupIndex === 0 ? "grid grid-cols-1 md:col-span-2 md:grid-cols-2 xl:col-span-1 xl:grid-cols-1 gap-6 items-start" : "space-y-6 min-w-0"}>
     {group.map((section, sectionIndex) => {
+      const isLeaderBars = section.visualBlock?.form_id === "leader_bars";
       const visibleSectionMembers = pairedCoveredMarketIds.size > 0
         ? section.members.filter((m) => !(m.type === "market" && pairedCoveredMarketIds.has(m.id)))
         : section.members;
-      if (visibleSectionMembers.length === 0 && section.layout !== "party") return null;
+      if (visibleSectionMembers.length === 0 && section.layout !== "party" && !isLeaderBars) return null;
       const lone = shown?.sections.length === 1 && section.cls === "unclassified";
       const midterms = shown?.slug === "midterms-2026";
       const repeatsPageHeadline =
@@ -536,17 +539,24 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       {!lone && repeatsPageHeadline && section.note && (
         <p data-section-note={section.cls} className="text-sm text-text-secondary">{section.note}</p>
       )}
-      {allowMachineryBlocks && section.visualBlock ? (
-        <PricedSectionShell
-          owner={`section-${section.key}`}
-          members={visibleSectionMembers}
-          report={reportPriceVisibility}
-        >
+      {(allowMachineryBlocks || isLeaderBars) && section.visualBlock ? (
+        visibleSectionMembers.length > 0 ? (
+          <PricedSectionShell
+            owner={`section-${section.key}`}
+            members={visibleSectionMembers}
+            report={reportPriceVisibility}
+          >
+            <MachinerySectionRenderer
+              visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
+              members={visibleSectionMembers.map(priced)}
+            />
+          </PricedSectionShell>
+        ) : (
           <MachinerySectionRenderer
-            visualBlock={patchMachineryVisualBlock(section.visualBlock, pricedByKey)}
-            members={visibleSectionMembers.map(priced)}
+            visualBlock={section.visualBlock}
+            members={[]}
           />
-        </PricedSectionShell>
+        )
       ) : section.layout === "party" && control(108620) && control(108621) ? (
         midterms && atlasEnabled ? (
           <MidtermsAtlasChamberControl senate={control(108620)} house={control(108621)} />

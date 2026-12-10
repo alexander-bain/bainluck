@@ -53,6 +53,49 @@ final class Rodeo14973Tests: XCTestCase {
         XCTAssertFalse(joined.contains("do not update"))
     }
 
+    func testReopeningAnUnansweredCardRestoresItsSliderWithoutScoringIt() async throws {
+        let (defaults, suite) = makeDefaults("draft")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let progress = RodeoProgressStore14973(defaults: defaults)
+        let seen = ShowdownSeenStore14973(defaults: defaults)
+        let deck = makeCards(3)
+        let before = RodeoViewModel14973(
+            progressStore: progress,
+            seenStore: seen,
+            randomSource: { 0.999 },
+            initialBank: deck
+        )
+        before.setGuess(try XCTUnwrap(before.currentCard).answer)
+        before.lockGuess()
+        before.advanceToNextCard()
+        let expected = try XCTUnwrap(before.currentCard)
+        before.setGuess(73)
+        let reopened = RodeoViewModel14973(
+            cardsFetcher: {
+                RodeoCardsResponse14919(
+                    cards: deck,
+                    readAt: "",
+                    count: deck.count,
+                    byTopic: [:],
+                    minPercent: 5,
+                    maxPercent: 95,
+                    readyForSwitch: true
+                )
+            },
+            progressStore: progress,
+            seenStore: seen,
+            randomSource: { 0.6 }
+        )
+        await reopened.loadIfNeeded()
+        XCTAssertEqual(reopened.phase, .guess)
+        XCTAssertEqual(reopened.currentCard, expected)
+        XCTAssertEqual(reopened.guess, 73)
+        XCTAssertEqual(reopened.run, 1)
+        XCTAssertEqual(reopened.plays.count, 1)
+        reopened.lockGuess()
+        XCTAssertEqual(reopened.plays.count, 2)
+    }
+
     func testSeenCardStoreSharedWithShowdownPrioritizesUnseenCardsAndAppendsPlayedId() {
         let (defaults, suiteName) = makeDefaults("seen")
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -117,15 +160,23 @@ final class Rodeo14973Tests: XCTestCase {
         XCTAssertEqual(vm.run, 1)
         XCTAssertEqual(vm.best, 1)
 
-        // Resuming fresh VM reconstructs currentRun == 0 and saved best == 1.
+        // A player who closed the result has not tapped Ride again yet.
         let resumed = RodeoViewModel14973(
             progressStore: progressStore,
             seenStore: seenStore,
             randomSource: { 0.999 },
             initialBank: cards
         )
-        XCTAssertEqual(resumed.run, 0)
+        XCTAssertEqual(resumed.phase, .reveal)
+        XCTAssertEqual(resumed.currentCard, cards[1])
+        XCTAssertEqual(resumed.lastMiss, 65)
+        XCTAssertEqual(resumed.run, 1)
         XCTAssertEqual(resumed.best, 1)
+        XCTAssertEqual(resumed.plays.count, 2)
+        resumed.advanceToNextCard()
+        XCTAssertEqual(resumed.phase, .guess)
+        XCTAssertEqual(resumed.run, 0)
+        XCTAssertEqual(resumed.currentCard, cards[2])
         XCTAssertEqual(resumed.plays.count, 2)
 
         vm.advanceToNextCard()
@@ -160,6 +211,59 @@ final class Rodeo14973Tests: XCTestCase {
         XCTAssertTrue(progressStore.load().plays.isEmpty)
         XCTAssertNotEqual(vm.currentCard?.id, firstId)
     }
+
+    func testEarlyHandicapNoteMatchesTheFirstPossibleTip() {
+        let plays = (0..<RodeoRules14919.minCardsForALine).map { i in
+            RodeoPlay14919(cardId: "example-\(i)", topic: .sports, answer: 10, guess: 25)
+        }
+        XCTAssertTrue(RodeoRules14919.insightLines(Array(plays.dropLast())).isEmpty)
+        XCTAssertFalse(RodeoRules14919.insightLines(plays).isEmpty)
+        XCTAssertTrue(RodeoCopy14973.insightsEarlyNote.contains("\(plays.count) similar cards"))
+    }
+
+    #if os(iOS)
+    func testSafeRangeNamesOnlyGuessesTheSliderCanMake() throws {
+        for (answer, expected) in [(5, "Safe window: 1% to 25%"), (95, "Safe window: 75% to 99%")] {
+            let (defaults, suite) = makeDefaults("safe-range")
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let card = RodeoCard14919(
+                id: "edge",
+                topic: .sports,
+                prompt: "Example statement.",
+                sub: "",
+                answer: answer
+            )
+            let game = RodeoViewModel14973(
+                progressStore: RodeoProgressStore14973(defaults: defaults),
+                seenStore: ShowdownSeenStore14973(defaults: defaults),
+                initialBank: [card]
+            )
+            game.setGuess(answer)
+            game.lockGuess()
+            let host = hostForMeasurement(RodeoView14973(vm: game), at: .large)
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 390, height: 760)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            host.view.frame = window.bounds
+            DailyGameAXTreeCall227.ensureAutomationEnabled()
+            func settle() {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+            }
+            settle()
+
+            XCTAssertTrue(
+                DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
+                    .contains { $0.contains(expected) },
+                "Expected the reachable window: " + expected
+            )
+        }
+    }
+    #endif
 
     func testEmptyDeckAndNetworkErrorTransitionToFailedPhase() async {
         let (defaults, suiteName) = makeDefaults("errors")

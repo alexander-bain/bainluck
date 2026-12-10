@@ -60,6 +60,7 @@ final class IntentRouteHandoff10873: ObservableObject {
 /// `futures/<id>`, `search?q=<term>`). Each one is a case
 /// `NavigationCoordinator.handleURL` already routes.
 nonisolated enum IntentLinks10873 {
+    static let dailyGame = URL(string: "bainluck://guess")!
     static let myStuff = URL(string: "bainluck://my-stuff")!
 
     static func event(id: Int) -> URL? {
@@ -83,7 +84,7 @@ nonisolated enum IntentLinks10873 {
     }
 
     static func isIntentLink(_ url: URL) -> Bool {
-        if url == myStuff { return true }
+        if url == myStuff || url == dailyGame { return true }
         guard url.scheme == "bainluck",
               url.fragment == nil,
               let host = url.host else { return false }
