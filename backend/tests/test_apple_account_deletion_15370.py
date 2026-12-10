@@ -321,3 +321,107 @@ async def test_direct_delete_account_omitted_body_handles_fastapi_sentinel(monke
         fb_del.assert_called_once_with("uid-direct-1")
         assert s.scalar(select(User).where(User.firebase_uid == "uid-direct-1")) is None
 
+
+@pytest.mark.asyncio
+async def test_pending_deletion_logs_error_past_1h_and_forces_local_erasure_past_24h(
+    monkeypatch, caplog
+):
+    from app.utils.task_verdict import COMPLETE, ENFORCED_TASKS, FAILED, verdict_for
+
+    assert "retry_provider_account_deletions" in ENFORCED_TASKS
+
+    _, factory, cm = _make_sqlite_sessions()
+    monkeypatch.setattr("app.tasks.base.get_task_session", cm)
+    monkeypatch.setattr(grants, "revoke", AsyncMock(side_effect=RuntimeError("apple down")))
+    monkeypatch.setattr(grants, "delete_firebase_user", MagicMock(side_effect=RuntimeError("firebase down")))
+
+    t0 = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+    with factory() as s:
+        u = User(
+            firebase_uid="uid-stuck-24h",
+            email="stuck@example.invalid",
+            apple_linked=True,
+            apple_subject="sub-stuck",
+            apple_grants={"native": "sealed-secret"},
+            created_at=t0,
+        )
+        s.add(u)
+        s.flush()
+        s.add(UserPreference(user_id=u.id, home_location="SF"))
+        s.commit()
+        uid = u.id
+
+        with pytest.raises(HTTPException) as exc:
+            await routes.delete_account(
+                user=u,
+                db=_SyncSessionAsyncAdapter(s),
+                body=routes.DeletionRequest(manual_if_missing=False),
+            )
+        assert exc.value.status_code == 503
+
+    with factory() as s:
+        u = s.scalar(select(User).where(User.id == uid))
+        assert u is not None
+        assert "_deletion_started_at" in (u.email_preferences or {})
+        started_at = datetime.fromisoformat(u.email_preferences["_deletion_started_at"])
+        # Move both started_at and retry deadline past 1h (and < 24h).
+        u.email_preferences = {"_deletion_started_at": (t0 - timedelta(hours=1, minutes=5)).isoformat()}
+        u.deletion_retry_at = t0 - timedelta(minutes=1)
+        s.commit()
+
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger=routes.logger.name):
+        summary_1h = await routes.retry_pending_deletions(now=t0)
+
+    assert summary_1h["pending"] == 1
+    assert summary_1h["finished"] == 0
+    assert summary_1h["failed"] == 1
+    assert summary_1h["expired_erased"] == 0
+    assert summary_1h["stuck_over_1h"] == 1
+    assert summary_1h["terminal"] == "failed"
+    assert any(
+        r.levelno == logging.ERROR and "older than 1h" in r.getMessage()
+        for r in caplog.records
+    )
+    verdict_1h = verdict_for("retry_provider_account_deletions", summary_1h)
+    assert verdict_1h.verdict == FAILED
+    assert verdict_1h.blocks_success is True
+
+    # Verify original start timestamp stayed pinned across retries, rows still kept < 24h.
+    with factory() as s:
+        u = s.scalar(select(User).where(User.id == uid))
+        assert u is not None
+        assert u.apple_grants == {"native": "sealed-secret"}
+        assert started_at is not None
+        # Advance clock past the 24h bound from original start.
+        after_24h = t0 + timedelta(hours=23)
+        u.deletion_retry_at = after_24h - timedelta(seconds=5)
+        s.commit()
+
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger=routes.logger.name):
+        summary_24h = await routes.retry_pending_deletions(now=after_24h)
+
+    assert summary_24h["pending"] == 0
+    assert summary_24h["finished"] == 1
+    assert summary_24h["failed"] == 0
+    assert summary_24h["expired_erased"] == 1
+    assert summary_24h["stuck_over_1h"] == 0
+    assert summary_24h["terminal"] == "complete"
+    assert any(
+        r.levelno == logging.ERROR and "24h retry bound" in r.getMessage()
+        for r in caplog.records
+    )
+
+    with factory() as s:
+        assert s.scalar(select(User).where(User.id == uid)) is None
+        assert s.scalar(select(UserPreference).where(UserPreference.user_id == uid)) is None
+
+    # Clean pass with empty queue reports GREEN verdict.
+    summary_empty = await routes.retry_pending_deletions(now=after_24h)
+    assert summary_empty["terminal"] == "complete"
+    verdict_empty = verdict_for("retry_provider_account_deletions", summary_empty)
+    assert verdict_empty.verdict == COMPLETE
+    assert verdict_empty.is_green is True
+
+

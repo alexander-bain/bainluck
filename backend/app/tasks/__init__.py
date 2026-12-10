@@ -8885,7 +8885,7 @@ def retry_provider_account_deletions():
     """Retry deferred Apple grant revocations and Firebase identity deletions (#15370)."""
     from app.routes.auth import retry_pending_deletions
 
-    return run_async(retry_pending_deletions())
+    return _tracked_run("retry_provider_account_deletions", retry_pending_deletions())
 
 
 celery_app.conf.beat_schedule = {

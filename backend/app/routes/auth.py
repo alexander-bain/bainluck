@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 import os
 import secrets
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 from pydantic import BaseModel
@@ -952,6 +952,43 @@ async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
     return {"status": "deleted"}
 
 
+DELETION_RETRY_MAX_AGE = timedelta(hours=24)
+DELETION_STUCK_ALERT_AGE = timedelta(hours=1)
+_DELETION_STARTED_AT_PREF_KEY = "_deletion_started_at"
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _deletion_started_at_from_fields(
+    email_preferences: Optional[dict],
+    deletion_retry_at: Optional[datetime],
+    fallback: datetime,
+) -> datetime:
+    prefs = email_preferences if isinstance(email_preferences, dict) else {}
+    raw = prefs.get(_DELETION_STARTED_AT_PREF_KEY)
+    if isinstance(raw, str) and raw:
+        try:
+            return _ensure_utc(datetime.fromisoformat(raw))
+        except ValueError:
+            pass
+    if deletion_retry_at is not None:
+        return _ensure_utc(deletion_retry_at)
+    return _ensure_utc(fallback)
+
+
+def _stamp_deletion_started_at(user: User, started_at: datetime) -> None:
+    prefs = dict(user.email_preferences) if isinstance(user.email_preferences, dict) else {}
+    if not isinstance(prefs.get(_DELETION_STARTED_AT_PREF_KEY), str) or not prefs.get(
+        _DELETION_STARTED_AT_PREF_KEY
+    ):
+        prefs[_DELETION_STARTED_AT_PREF_KEY] = _ensure_utc(started_at).isoformat()
+        user.email_preferences = prefs
+
+
 async def _locked_user(db: AsyncSession, user_id: int) -> Optional[User]:
     result = await db.execute(
         select(User)
@@ -1021,7 +1058,9 @@ async def delete_account(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="apple_authorization_required",
                 )
-        user.deletion_retry_at = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc)
+        user.deletion_retry_at = now
+        _stamp_deletion_started_at(user, now)
         await db.commit()
 
     try:
@@ -1059,37 +1098,101 @@ async def retryable_deletion(
     return await delete_account(user=user, db=db, body=body)
 
 
-async def retry_pending_deletions() -> None:
+async def retry_pending_deletions(now: Optional[datetime] = None) -> dict[str, Any]:
     """Bounded worker pass completing deferred Apple/Firebase deletions (#15370)."""
     from app.tasks.base import get_task_session
 
-    now = datetime.now(timezone.utc)
+    current = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     async with get_task_session() as db:
         ids = list(
             await db.scalars(
                 select(User.id)
-                .where(User.deletion_retry_at <= now)
+                .where(User.deletion_retry_at <= current)
                 .order_by(User.deletion_retry_at, User.id)
                 .limit(25)
             )
         )
+
+    finished = 0
+    failed = 0
+    expired_erased = 0
     for user_id in ids:
         async with get_task_session() as db:
             try:
                 await finish_deletion(db, user_id)
+                finished += 1
             except Exception as exc:
                 await db.rollback()
-                # Keep the grant and move this failure behind other pending users.
-                await db.execute(
-                    sa_update(User)
-                    .where(
-                        User.id == user_id,
-                        User.deletion_retry_at.is_not(None),
+                user = await _locked_user(db, user_id)
+                if user is None:
+                    finished += 1
+                    continue
+                started_at = _deletion_started_at_from_fields(
+                    user.email_preferences, user.deletion_retry_at, current
+                )
+                if current - started_at >= DELETION_RETRY_MAX_AGE:
+                    # Drop the stored grant and erase our rows after 24h so an unreachable
+                    # or misconfigured provider cannot hold an account half-deleted forever.
+                    user.apple_grants = None
+                    await erase_account_rows(user, db)
+                    await db.commit()
+                    expired_erased += 1
+                    finished += 1
+                    logger.error(
+                        "Provider account deletion exceeded 24h retry bound (%s); "
+                        "erased local account rows and dropped stored grant",
+                        type(exc).__name__,
                     )
-                    .values(deletion_retry_at=now + timedelta(minutes=10))
+                else:
+                    _stamp_deletion_started_at(user, started_at)
+                    user.deletion_retry_at = current + timedelta(minutes=10)
+                    await db.commit()
+                    failed += 1
+                    logger.warning(
+                        "Provider account deletion will be retried (%s)",
+                        type(exc).__name__,
+                    )
+
+    async with get_task_session() as db:
+        remaining = (
+            await db.execute(
+                select(User.deletion_retry_at, User.email_preferences).where(
+                    User.deletion_retry_at.is_not(None)
                 )
-                await db.commit()
-                logger.warning(
-                    "Provider account deletion will be retried (%s)",
-                    type(exc).__name__,
-                )
+            )
+        ).all()
+
+    pending = len(remaining)
+    stuck_over_1h = sum(
+        1
+        for retry_at, email_prefs in remaining
+        if current - _deletion_started_at_from_fields(email_prefs, retry_at, current)
+        >= DELETION_STUCK_ALERT_AGE
+    )
+    if stuck_over_1h > 0:
+        logger.error(
+            "Provider account deletion stuck: %d pending deletion(s) older than 1h "
+            "(pending=%d finished=%d failed=%d expired_erased=%d)",
+            stuck_over_1h,
+            pending,
+            finished,
+            failed,
+            expired_erased,
+        )
+
+    if failed == 0 and stuck_over_1h == 0:
+        terminal = "complete"
+    elif finished > 0:
+        terminal = "partial"
+    else:
+        terminal = "failed"
+
+    return {
+        "terminal": terminal,
+        "pending": pending,
+        "due": len(ids),
+        "finished": finished,
+        "failed": failed,
+        "expired_erased": expired_erased,
+        "stuck_over_1h": stuck_over_1h,
+    }
