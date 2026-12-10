@@ -956,6 +956,17 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
         XCTAssertEqual(controller.vote(forDay: "2026-12-07", cardId: "e1"), .up)
     }
 
+    func testReturningToPlayUsesTheNewMarketExamplesWhenAvailable() async {
+        let store = PlayDoorExamplesStore14966()
+        let previous = ["A", "B", "C"].map { GuessFirstScreenExample14966(percent: 20, clause: $0) }
+        let fresh = ["D", "E", "F"].map { GuessFirstScreenExample14966(percent: 40, clause: $0) }
+        await store.prefetch { previous }
+        XCTAssertEqual(store.examples, previous)
+        // The same store receives the app's next foreground prefetch.
+        await store.prefetch { fresh }
+        XCTAssertEqual(store.examples, fresh)
+    }
+
     func testLateExamplesPrefetchDoesNotShiftCurrentAppearanceButNextAppearanceShowsSentence() async throws {
         let store = PlayDoorExamplesStore14966()
         let firstAppearance = NavigationStack {
