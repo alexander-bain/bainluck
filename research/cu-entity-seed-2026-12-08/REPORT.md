@@ -175,3 +175,98 @@ A namesake case is a decision where two or more Wikidata items carry the market'
 - `markets.jsonl.gz`: the 20,020 fetched markets with the options the list route showed.
 - `examples.md`, `how_to_load.md`.
 - `scripts/`: the code that produced all of it (stdlib Python; Wikidata responses cached on disk by request hash).
+
+---
+
+# Round 2 (Wed Dec 9)
+
+Round 1's files and text above are unchanged. Round 2's files sit beside them with an `_r2` suffix (`entities_seed_r2.jsonl.gz`, `market_entities_r2.jsonl.gz`, `markets_r2.jsonl.gz`, `sample_300_r2.csv`, `check/round_2/`, `scripts_r2/`), plus the two Keep-or-Kill files, `connections.csv` and `rankings.csv`.
+
+## What changed
+
+1. **The fetch was finished** with the same fetcher, rate and stop rule. Today's list total was 28,856 when the sweep began and 28,834 when it ended. A probe found where round 1's reading began: offset 8,930 was 55% markets round 1 already held, offset 9,880 was 100%. The sweep then read backwards from 9,690 to 190 and re-read offset 0, as before: **54 pages, 54 requests, no network error**, so nothing stopped it. It returned 10,080 markets. 9,020 had never been read, and 1,060 were already in round 1, where today's read replaced the Dec 8 one.
+2. **The names never searched in round 1 were searched**, together with the names in the newly fetched markets, at the same Wikidata rate. 7,039 more names were searched (from 5,279 to 12,318 of 13,177); **931 were still unsearched at the stop** (the search ran no later than its 3:40 PM PT deadline). The name search stopped on a network error on a request to Wikidata at 12:50 PM PT. It was restarted from the saved results, so nothing was repeated or lost. The name search stopped on a network error on a request to Wikidata at 12:52 PM PT. It was restarted from the saved results, so nothing was repeated or lost. The name search stopped on a network error on a request to Wikidata at 1:06 PM PT. It was restarted from the saved results, so nothing was repeated or lost. The name search stopped on a network error on a request to Wikidata at 1:26 PM PT. It was restarted from the saved results, so nothing was repeated or lost. The name search stopped on an error on a request to Wikidata at 1:43 PM PT. It was restarted from the saved results, so nothing was repeated or lost. The name search stopped on an error on a request to Wikidata at 2:21 PM PT. It was restarted from the saved results, so nothing was repeated or lost. Round 1 also had one stop that its text did not record. The name search stopped on a network error on a request to Wikidata at 9:57 PM PT on Dec 8. It was restarted from the saved results, so nothing was repeated or lost. **Not searched before the 3:40 PM PT stop: 931 names** (931 of them in only one or two markets). They touch **896 of the 29,040 markets (3.1%)**. 896 of those already have an entity from another name, so 0 markets (0.0%) are untied only because their names were not reached.
+3. **The five rule fixes REPORT.md listed were applied, and nothing else:**
+   - **A — a place where the market means an event or a team.** A place gives way to an event when the title writes the name with a year after it or after "during" ("rain during Coachella 2027"); festivals and recurring events now count as events. A host *slot*, seed or berth means a team, not a location.
+   - **B — "conference" as a college word** now counts only when the title names no pro league or pro conference ("Western Conference #6 Seed" is the NBA).
+   - **C — a league as an option** is allowed when the market asks which league ("Champions League: League of Champion").
+   - **D — a one-word name matched without its accents** no longer counts as exact ("Vance" is not "Vancé"), and a place with fewer than 20 sitelinks is no evidence in politics.
+   - **E — a multi-sport program in a one-sport market** can be at most unsure (rule S9).
+
+## The new numbers beside the old
+
+| | Round 1 (Dec 8) | Round 2 (Dec 9) |
+|---|---|---|
+| Markets read (list route) | 20,020 of 28,940 | 29,040 (round 1's 20,020 plus 9,020 read today) |
+| Markets with an entity tied | 17,875 (89.3%) | 24,596 (84.7%) |
+| … with a sure link | 15,997 (79.9%) | 21,816 (75.1%) |
+| Tied, as a share of all 28,940 | 61.8% | 85.0% (see note) |
+| Wikidata items linked (sure) | 3,228 (2,321) | 6,633 (4,576) |
+| Candidate names / searched | 10,246 / 5,279 | 13,177 / 12,318 |
+| Unresolved (never searched) | 6,962 (5,040) | 6,313 (931) |
+| **Sure links correct** (200 drawn) | 97.0% (194/200) | **95.5%** (191/200) |
+| Unsure links correct (100 drawn) | 66.0% (66/100) | 67.0% (67/100) |
+| Facts correct against the page | 2,480 of 2,481 | 2,299 of 2,300 |
+
+Weighted by markets, round 2's sure precision would read 62.7%. That is not a fair estimate. It counts every market carrying one sampled decision as wrong: "United States" in economics markets, which comes from the US acronym rule, sits on 469 markets, and its sampled example happened to be a "USA 500" stock-index market. Of those 469, 31 are "USA 500" index titles, where the link is wrong, and 401 are U.S. economy markets such as CPI and Treasury yields. The unweighted figure is the one to read.
+
+Facts against the fresh page: round 2's 300 items carried 2,300 checked facts, all correct but one. *Bully* (Q130702584) has two publication dates, 2025 and 2026. The seed keeps the 2026 date, which the page marks as preferred, and the checker takes the earliest, so it counts as a miss.
+
+Round 2's 300 is a **new draw** (seed 20261209) made after the fixes, from links round 1 never sampled; round 1's sample was not reused. The grading was done the same way: three separate Claude agents, not people. Each saw only the market and the item's own page, read fresh under a new cache tag, in shuffled order and without the sure/unsure label.
+
+**Note on the 28,940.** That was the list route's total on Dec 8. The ~8,900 markets round 1 missed were the ones closing soonest, and many had closed by Dec 9, so that exact roster can no longer be read: the list route shows open markets only. Round 2 holds 29,040 markets: everything read on either day, with today's read winning where both exist. That is more than 28,940 because today's front of the list includes markets opened since Dec 8. So the honest coverage is the 84.7% of the 29,040 markets read; the share of 28,940 is the same count over the number you asked for, not a share of a roster read in full.
+
+## The six round-1 errors, checked again
+
+| Round 1 error | Market | Round 1 link | Round 2 link | Now |
+|---|---|---|---|---|
+| Portland | 61461590: Western Conference #6 Seed | sure: Portland Pilots men's basketball (Q7231997) | unresolved (no candidate of an allowed kind fits the market) | no longer wrong (left unresolved) |
+| Scotland | 60607663: UEFA Euro 2028: Reserved Host Slots | sure: Scotland (Q22) | unresolved (no candidate of an allowed kind fits the market) | no longer wrong (left unresolved) |
+| Coachella | 73189970: Will it rain during Coachella 2027? | sure: Coachella (Q948219) | sure: Coachella Valley Music and Arts Festival (Q889872) | fixed |
+| La Liga | 59164808: Champions League: League of Champion | sure: Liga Deportiva Alajuelense (Q1322654) | unsure: La Liga (Q324867) | fixed |
+| Georgia Bulldogs | 6601311: NCAAF Championship Winner | sure: Georgia Bulldogs (Q2927996) | unsure: Georgia Bulldogs (Q2927996) | demoted to unsure (still the wrong item) |
+| Vance | 4119847: Will Rubio and Vance run for President? | sure: Vancé (Q969094) | unresolved (U2 one-word title phrase with no field evidence for any cand) | no longer wrong (left unresolved) |
+
+**Round 2's sure links graded wrong or unclear (9):**
+
+| Name in market | Linked to | Market | Grader's note |
+|---|---|---|---|
+| Atomix | Atomix (Q2316017) | Which New York City restaurants earn three Michelin stars in 2026? | means Atomix the Korean restaurant in New York City, not the 1990 video game |
+| K-League | K League (Q482403) | K-League: Teams relegated (2026) | means K League 1 (the top division) not the two-division umbrella league |
+| Resident Evil | Resident Evil (Q136565785) | What characters will return in Resident Evil: Requiem? | means the video game Resident Evil Requiem not the 2026 film |
+| Jonas Brothers | Jonas Brothers (Q1057457) | When will The Jonas Brothers release new album? | means the band Jonas Brothers not their 2007 album |
+| NYA | Nya (Q12501074) | NYA (NYA) Up or Down on December 10? | means the NYSE Composite stock index (ticker NYA) |
+| United States | United States (Q30) | USA 500 Up or Down - December 10, 10:00AM-10:15AM ET | means the USA 500 (S&P 500) stock index rather than the country |
+| Part Three | Part Three (Q124149417) | Will Dune: Part Three be delayed? | means the film Dune: Part Three |
+| UEFA Euro | UEFA European Championship (Q260858) | Will Scotland take a reserved host slot at UEFA Euro 2028? | means the specific UEFA Euro 2028 tournament rather than the competition series |
+| Nikola Kusturica | Nikola Kusturica (Q136382173) | Big Ten Points Per Game Leader | cannot confirm the Big Ten player is this 2009-born Barcelona youth player |
+
+## The options gap: what a full read would take
+
+**Two gaps.** (1) The list route shows each market's top three options: **7,398 of the 29,040 markets read hide 98,898 more options**. (2) It leaves out every market tied to a game (`event_id` set). Their number was not measured. The best available stand-in is #1809's frozen roster of all open markets (51,668 on Nov 30) minus today's list total (28,852): **about 22,816**.
+
+**A full read through today's public routes, at 6 requests a minute:**
+- hidden options: one `GET /api/futures/{id}` per cut market, **7,398 requests, about 21 hours**;
+- game-linked markets: the events list (`GET /api/events?days=…&limit=500`, a few dozen pages), then one `GET /api/events/{id}/game-markets` per event. At 10 to 20 markets per event that is about 1,140–2,281 event reads, **3–6 hours**. The event count is an assumption, not a measurement;
+- together, **roughly 24–27 hours of one-at-a-time reading**. That is a multi-day crawl of a production API, and its own snapshot drifts while it runs.
+
+**Cheapest honest way (proposed, not done):** one read-only export, run once on the server side by a lane allowed to read production. It would write every open market's id, name, event id and all option names to a file: two tables, one pass, minutes, and no public requests at all. The alternative is a public paging route that returns all options and includes game-linked markets, which would be about 259 requests (about 43 minutes at 6 a minute) but needs a change under `backend/app`. Either one is the founder's call: the first is a production read, which this research run is not allowed, and the second is code.
+
+## The first things a person could see
+
+Two files for the founder to mark **Keep** or **Kill** (an empty `keep_or_kill` column each). Both use sure links only.
+
+- **`connections.csv`, 40 sets.** In each, one fact joins at least three open markets from at least two fields: born in the same city, headquartered in it (or the city's own markets), studied at the same school, in the same film, or playing for the same team. One row per set gives the fact in one sentence, what joins it (with its Wikidata link), the fields, every market's id and name (at most three per member), the members, and the Wikidata link that carries each member's fact (`#P19`, `#P159`, `#P69`, `#P54`). Sets are ranked by fields, then members, then markets. The top three: Denver (basketball, business, economics, football, hockey, politics, tech); Miami (basketball, chess, economics, football, politics, weather); New York City (basketball, entertainment, football, health, politics, tech). Left out on purpose: sets with only one member (that is one entity's own markets, not a connection); the backbone entities in more than 200 markets (the two U.S. parties, the states); markets about deaths, crimes, divorces, health or arrests; people described as criminals or victims; and more than eight members in a set.
+- **`rankings.csv`.** The awards nights and finals in the next 30 days that have dated Wikidata items and sure-linked nominees: 2026 The Game Awards. For each, every ranking the kept facts allow (tallest and shortest by P2048, youngest and oldest by P569, newest and oldest work by P577), with how many nominees carry the fact. "First-time nominee" is listed as not derivable: it needs nomination history (P1411), which is outside the brief's fact list.
+
+## The four decisions, where this run changed what they cost
+
+- **A, B and C** cost the same as before. Only the counts behind them grew: 6,633 linked items, up from 3,228.
+- **D, whether links get a table:** a links table would now hold 50,250 rows (42,415 sure), up from 37,551.
+
+## How long round 2 took
+
+- Started Wed Dec 09 11:37 AM PT; this report written 04:16 PM PT: **4 h 39 min of work**, inside the six-hour bound, and before the 11:00 PM PT stop.
+- Bain Luck public API: 54 requests, one at a time, at least 10.5 s apart, none failed.
+- Wikidata: about 9,959 requests in round 2, never more than one a second.
+- The name search was stopped at 3:40 PM PT by its deadline, to leave time for the check and the files.
