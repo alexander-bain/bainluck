@@ -93,6 +93,7 @@ function Board({
   chances,
   secondChances,
   before,
+  beforeSecond,
   said,
   cardsRemain,
 }: {
@@ -101,6 +102,7 @@ function Board({
   chances: number[];
   secondChances: number[];
   before: number[] | null;
+  beforeSecond: number[] | null;
   said: number[] | null;
   cardsRemain: boolean;
 }) {
@@ -110,6 +112,7 @@ function Board({
   const percentages = cardsRemain ? boardChances(chances) : [];
   const beforePercentages = cardsRemain && before ? boardChances(before) : null;
   const secondPercentages = showSecond ? boardChances(secondChances) : [];
+  const beforeSecondPercentages = showSecond && beforeSecond ? boardChances(beforeSecond) : null;
   return (
     <div className={`${PANEL} space-y-2`} data-testid="showdown-board">
       <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">{title}</h2>
@@ -148,6 +151,9 @@ function Board({
         <tbody>
           {rows.map((row) => {
             const change = beforePercentages ? percentages[row.seat] - beforePercentages[row.seat] : 0;
+            const secondChange = beforeSecondPercentages
+              ? (secondPercentages[row.seat] ?? 0) - (beforeSecondPercentages[row.seat] ?? 0)
+              : 0;
             return (
               <tr key={row.seat} className="border-t border-surface-border align-top">
                 <td
@@ -187,8 +193,19 @@ function Board({
                   </td>
                 )}
                 {showSecond && (
-                  <td className="py-1.5 pl-1.5 text-right" data-testid={`showdown-second-${row.seat}`}>
+                  <td className="py-1.5 pl-1.5 text-right whitespace-nowrap" data-testid={`showdown-second-${row.seat}`}>
                     {secondPercentages[row.seat] ?? 0}%
+                    {beforeSecondPercentages && (
+                      <>
+                        {" "}
+                        <span
+                          className="text-xs font-normal text-text-primary"
+                          data-testid={`showdown-second-change-${row.seat}`}
+                        >
+                          {formatSignedChange(secondChange)}
+                        </span>
+                      </>
+                    )}
                   </td>
                 )}
               </tr>
@@ -396,6 +413,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const chances = history[history.length - 1] ?? [];
   const secondChances = secondHistory[secondHistory.length - 1] ?? [];
   const before = history.length > 1 ? history[history.length - 2] : null;
+  const beforeSecond = secondHistory.length > 1 ? secondHistory[secondHistory.length - 2] : null;
   const said = useMemo(() => seats.map((seat, i) => (seat.isLuck ? luckGuess : guesses[i])), [guesses, luckGuess, seats]);
   const finalRows = phase === "final" ? standingsByCards(seats) : [];
   const won = phase === "final" ? winnersByCards(seats) : [];
@@ -586,6 +604,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                 chances={chances}
                 secondChances={secondChances}
                 before={before}
+                beforeSecond={beforeSecond}
                 said={phase === "reveal" ? said : null}
                 cardsRemain={phase === "guess" || index + 1 < SHOWDOWN_CARDS}
               />
@@ -646,6 +665,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
               chances={chances}
               secondChances={secondChances}
               before={null}
+              beforeSecond={null}
               said={null}
               cardsRemain={false}
             />

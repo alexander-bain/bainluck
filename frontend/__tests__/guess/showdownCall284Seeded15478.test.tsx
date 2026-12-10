@@ -300,43 +300,51 @@ describe("#15478 Call 284 — Showdown seeded chances, starting board, and signe
       expect(beforeBoard?.textContent).toContain("Before card 1");
       expect(beforeBoard?.textContent).not.toContain("miss 0");
       expect(beforeBoard?.querySelectorAll('[data-testid^="showdown-chance-change-"]')).toHaveLength(0);
+      expect(beforeBoard?.querySelectorAll('[data-testid^="showdown-second-change-"]')).toHaveLength(0);
 
-      const readShownFirstBySeat = () => {
-        const out = new Map<number, number>();
+      const readShownBySeat = () => {
+        const first = new Map<number, number>();
+        const second = new Map<number, number>();
         for (const seat of [0, 1, 2]) {
           const secondCell = host.querySelector(`[data-testid="showdown-second-${seat}"]`);
           const firstCell = secondCell?.previousElementSibling;
-          out.set(seat, parseInt(firstCell?.textContent ?? "", 10));
+          first.set(seat, parseInt(firstCell?.textContent ?? "", 10));
+          second.set(seat, parseInt(secondCell?.textContent ?? "", 10));
         }
-        return out;
+        return { first, second };
       };
 
-      let prevBySeat = readShownFirstBySeat();
-      expect(prevBySeat.get(0)! + prevBySeat.get(1)! + prevBySeat.get(2)!).toBe(100);
+      let prevBySeat = readShownBySeat();
+      expect(prevBySeat.first.get(0)! + prevBySeat.first.get(1)! + prevBySeat.first.get(2)!).toBe(100);
 
-      // Reveal cards 1, 2, 3 and check signed delta = current shown - previous shown on every seat.
+      // Reveal cards 1, 2, 3 and check signed delta = current shown - previous shown on every seat (both 1st and 2nd).
       for (let cardNum = 1; cardNum <= 3; cardNum += 1) {
         const answer = cards[cardNum - 1].answer;
         await setSlider(0, Math.max(1, Math.min(99, answer + (cardNum % 2 === 0 ? 18 : 2))));
         await setSlider(1, Math.max(1, Math.min(99, answer - 12)));
         await tap("showdown-show");
 
-        const currentBySeat = readShownFirstBySeat();
+        const currentBySeat = readShownBySeat();
         expect(host.querySelector('[data-testid="showdown-board"]')?.textContent).toContain(
           `After card ${cardNum}`,
         );
         expect(host.querySelector('[data-testid="showdown-board"]')?.textContent).toContain("miss ");
         for (const seat of [0, 1, 2]) {
-          const deltaEl = host.querySelector(`[data-testid="showdown-chance-change-${seat}"]`) as HTMLElement | null;
-          expect(deltaEl).not.toBeNull();
-          expect(deltaEl!.className).toContain("text-text-primary");
-          expect(deltaEl!.className).not.toContain("text-text-secondary");
-          expect(deltaEl!.className).not.toContain("text-accent-danger");
-          const expectedDelta = currentBySeat.get(seat)! - prevBySeat.get(seat)!;
-          const expectedText =
-            expectedDelta > 0 ? `+${expectedDelta}` : String(expectedDelta);
-          expect(deltaEl!.textContent).toBe(expectedText);
-          expect(Number(deltaEl!.textContent)).toBe(expectedDelta);
+          for (const [prefix, currentVal, prevVal] of [
+            ["showdown-chance-change-", currentBySeat.first.get(seat)!, prevBySeat.first.get(seat)!],
+            ["showdown-second-change-", currentBySeat.second.get(seat)!, prevBySeat.second.get(seat)!],
+          ] as const) {
+            const deltaEl = host.querySelector(`[data-testid="${prefix}${seat}"]`) as HTMLElement | null;
+            expect(deltaEl).not.toBeNull();
+            expect(deltaEl!.className).toContain("text-text-primary");
+            expect(deltaEl!.className).not.toContain("text-text-secondary");
+            expect(deltaEl!.className).not.toContain("text-accent-danger");
+            const expectedDelta = currentVal - prevVal;
+            const expectedText =
+              expectedDelta > 0 ? `+${expectedDelta}` : String(expectedDelta);
+            expect(deltaEl!.textContent).toBe(expectedText);
+            expect(Number(deltaEl!.textContent)).toBe(expectedDelta);
+          }
         }
         prevBySeat = currentBySeat;
         if (cardNum < SHOWDOWN_CARDS) {
