@@ -13,6 +13,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+# Imported for its side effect, before any test here patches the licence registry.
+# ``app.utils.grouping_licences`` re-exports the registry's functions with
+# ``from ... import name``. If its first import in a worker happens while a test
+# has ``grouping_licence_registry.load_grouping_licences`` patched, the patched
+# function is bound into ``grouping_licences`` for the rest of the process and every
+# later test that reads a licence fails (master b9a4cdfeab, seven tests in one shard).
+import app.utils.grouping_licences  # noqa: F401
 from app.routes import containers as route
 from app.tasks import container_hub_warmer, container_week_leaders
 from app.utils import request_cache
@@ -408,15 +415,24 @@ async def test_week_uses_the_real_games_book_screen(monkeypatch, bid, ask, has_p
         assert _top(section)[0]["probability"] == game_row["over_probability"] == 0.4312
 
 
+def _patch_licence_loader(monkeypatch, loader):
+    """Replace the licence loader for one test, in both modules that hold the name.
+
+    Both are restored at teardown. The stand-in must accept the optional path the
+    real loader takes, because callers pass it positionally.
+    """
+    from app.utils import grouping_licence_registry, grouping_licences
+
+    monkeypatch.setattr(grouping_licence_registry, "load_grouping_licences", loader)
+    monkeypatch.setattr(grouping_licences, "load_grouping_licences", loader)
+
+
 @pytest.fixture
 def active_licence(monkeypatch):
-    from app.utils import grouping_licence_registry
-
     entry = {"status": "PASS", "exam_receipt": "fixture-only receipt"}
-    monkeypatch.setattr(
-        grouping_licence_registry,
-        "load_grouping_licences",
-        lambda **kwargs: {"kinds": {WEEK_PROP_LEADERS_KIND: entry}},
+    _patch_licence_loader(
+        monkeypatch,
+        lambda *args, **kwargs: {"kinds": {WEEK_PROP_LEADERS_KIND: entry}},
     )
     return entry
 
@@ -481,12 +497,9 @@ async def test_held_kind_withholds_the_feature_and_keeps_the_prior_week_body(
     assert "week_leaders" not in json.loads(entry.body)
     assert ":v4:" in held_key
 
-    from app.utils import grouping_licence_registry
-
-    monkeypatch.setattr(
-        grouping_licence_registry,
-        "load_grouping_licences",
-        lambda **kwargs: {"kinds": {WEEK_PROP_LEADERS_KIND: {"status": "PASS"}}},
+    _patch_licence_loader(
+        monkeypatch,
+        lambda *args, **kwargs: {"kinds": {WEEK_PROP_LEADERS_KIND: {"status": "PASS"}}},
     )
     assert not week_prop_leaders_licensed()
 
