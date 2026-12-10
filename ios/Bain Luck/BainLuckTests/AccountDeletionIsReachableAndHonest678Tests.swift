@@ -54,21 +54,21 @@ final class AccountDeletionIsReachableAndHonest678Tests: XCTestCase {
         )
     }
 
-    /// The other direction, so the fix is "signed in", not "always on":
-    /// a signed-out reader has no account to delete and is offered no gear.
-    func testSettingsEntryIsWithheldWhenSignedOut() {
-        XCTAssertFalse(
+    /// Signed-out guests can also open Preferences via the gear so they can reach
+    /// device-local settings such as turning Daily reminder off (`#15394`), while
+    /// account-only rows (Delete Account, Morning Digest) stay hidden in PreferencesView.
+    func testSettingsEntryIsOfferedWhenSignedOutTooForGuestPreferences15394() {
+        XCTAssertTrue(
             MyStuffView.showsSettingsEntry(
                 isAuthenticated: false,
                 onboardingCompleted: false
             )
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             MyStuffView.showsSettingsEntry(
                 isAuthenticated: false,
                 onboardingCompleted: true
-            ),
-            "Onboarding state must not be able to resurrect the entry for a signed-out reader."
+            )
         )
     }
 
