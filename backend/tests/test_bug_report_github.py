@@ -146,11 +146,13 @@ class TestFormatIssueBody:
 
     def test_body_contains_user(self):
         body = format_issue_body(42, "bug", "ui", {"user_name": "alex"}, False)
-        assert "alex" in body
+        assert "| User | signed in |" in body
+        assert "alex" not in body
 
     def test_body_anonymous_user(self):
         body = format_issue_body(42, "bug", "ui", {"platform": "web"}, False)
-        assert "anonymous" in body
+        assert "| User | not signed in |" in body
+        assert "anonymous" not in body
 
     def test_body_has_screenshot_link(self):
         body = format_issue_body(42, "bug", "ui", None, True)
