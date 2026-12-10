@@ -88,7 +88,7 @@ final class DailyGameMorningReminderBadge15314Tests: XCTestCase {
         let req = try XCTUnwrap(added.first)
         XCTAssertEqual(req.content.badge, NSNumber(value: 1), "Morning reminder must carry badge 1 (#15314)")
         XCTAssertEqual(req.trigger as? UNCalendarNotificationTrigger != nil, true)
-        XCTAssertEqual(cancelled.last, [DailyGameMorningReminder14725.notificationIdentifier])
+        XCTAssertTrue(cancelled.isEmpty)
     }
 
     func testFinishedGameLeavesZeroBadgeWhileReminderOffNeverGetsBadgeOrRequest() async throws {
@@ -142,6 +142,71 @@ final class DailyGameMorningReminderBadge15314Tests: XCTestCase {
         XCTAssertEqual(tomorrowReq.content.badge, NSNumber(value: 1))
         let calTrigger = try XCTUnwrap(tomorrowReq.trigger as? UNCalendarNotificationTrigger)
         XCTAssertEqual(calTrigger.dateComponents.day, 10)
+    }
+
+    func testFailedRefreshKeepsAnAlreadyScheduledMorningReminder() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var pending: UNNotificationRequest?
+        var reject = false
+        let reminder = DailyGameMorningReminder14725(
+            defaults: defaults,
+            addRequestHandler: { request in
+                try await MainActor.run {
+                    if reject { throw CocoaError(.fileWriteUnknown) }
+                    pending = request
+                }
+            },
+            cancelRequestsHandler: { _ in pending = nil },
+            authorizationStatusHandler: { .authorized },
+            dailyGameEnabledProvider: { true }
+        )
+        reminder.setEnabled(true)
+        let first = await reminder.sync(playedToday: false, now: try makePacificClock("2026-12-10 08:00"))
+        XCTAssertTrue(first)
+        let original = try XCTUnwrap(pending)
+        reject = true
+        let refreshed = await reminder.sync(playedToday: false, now: try makePacificClock("2026-12-10 08:10"))
+        XCTAssertFalse(refreshed)
+        XCTAssertTrue(pending === original)
+    }
+
+    func testOldUnplayedRefreshCannotReplaceTomorrowsReminderAfterFinishing() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let started = AsyncGate()
+        let release = AsyncGate()
+        var checks = 0
+        var pending: UNNotificationRequest?
+        let reminder = DailyGameMorningReminder14725(
+            defaults: defaults,
+            addRequestHandler: { request in await MainActor.run { pending = request } },
+            cancelRequestsHandler: { _ in pending = nil },
+            authorizationStatusHandler: {
+                let isFirst = await MainActor.run {
+                    checks += 1
+                    return checks == 1
+                }
+                if isFirst {
+                    started.open()
+                    await release.wait()
+                }
+                return .authorized
+            },
+            dailyGameEnabledProvider: { true }
+        )
+        reminder.setEnabled(true)
+        let now = try makePacificClock("2026-12-10 08:10")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = DailyGameReturnPing12619.pacificTimeZone
+        let older = Task { await reminder.sync(playedToday: false, now: now, calendar: calendar) }
+        await started.wait()
+        let saved = await reminder.sync(playedToday: true, now: now, calendar: calendar)
+        XCTAssertTrue(saved)
+        release.open()
+        _ = await older.value
+        let trigger = try XCTUnwrap(pending?.trigger as? UNCalendarNotificationTrigger)
+        XCTAssertEqual(trigger.dateComponents.day, 11)
     }
 
     func testTurningSwitchOffCancelsImmediatelyAndRemovesLateLandingRequest() async {
