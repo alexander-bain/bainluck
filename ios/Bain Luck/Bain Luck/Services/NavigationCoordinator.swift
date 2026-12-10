@@ -86,6 +86,7 @@ final class NavigationCoordinator: ObservableObject {
         dayPT: DailyGameBadge625A.pacificDayString()
     )
     @Published var activeDailyGameGroupCode: String?
+    @Published var playDoorPath: [PlayDoorRoute14973] = []
     @Published var showBugReport = false
     @Published var liveGameTitle: String = "Bain Luck"
 
@@ -490,6 +491,7 @@ final class NavigationCoordinator: ObservableObject {
             guard dailyGameEnabledForTabRouting else { return false }
             let rawGroup = queryItems?.first(where: { $0.name == "group" })?.value
             activeDailyGameGroupCode = DailyGameGroupBoardLogic12619.isValidGroupCode(rawGroup) ? rawGroup : nil
+            playDoorPath = rawGroup == nil && pathComponents.count == 1 ? [.daily] : []
             pendingRoute = nil
             selectedTab = .play
             return true
