@@ -22,6 +22,7 @@ import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 import sentry_sdk
 from sqlalchemy import or_, select, text as sa_text
@@ -1380,6 +1381,114 @@ async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
     }
 
 
+def _run_kalshi_scan_coverage_watchdog(
+    report: Optional[dict] = None,
+    *,
+    now: Optional[datetime] = None,
+    max_report_age_hours: float = 6.0,
+) -> dict:
+    """Evaluate Kalshi main-scan open-future coverage from the latest KalshiScanReport (#15432, #15445).
+
+    Keeps an unreadable, stale, or incomplete scan strictly distinct (``status='unreadable'``)
+    from a verified fresh scan (``status='fresh'`` with ``unreached_open_future == 0``).
+    """
+    if report is None:
+        from app.utils.kalshi_scan_report import load_scan_report
+
+        report = load_scan_report()
+
+    if not isinstance(report, dict):
+        return {
+            "status": "unreadable",
+            "reason": "scan_report_unavailable",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": None,
+            "alerted": False,
+        }
+
+    now_utc = now or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+
+    finished_raw = report.get("finished_at")
+    if not isinstance(finished_raw, str) or not finished_raw.strip():
+        return {
+            "status": "unreadable",
+            "reason": "scan_report_stale",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": report.get("estimated_full_pass_hours"),
+            "alerted": False,
+        }
+    try:
+        finished_dt = datetime.fromisoformat(finished_raw.replace("Z", "+00:00"))
+    except ValueError:
+        return {
+            "status": "unreadable",
+            "reason": "scan_report_stale",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": report.get("estimated_full_pass_hours"),
+            "alerted": False,
+        }
+    if finished_dt.tzinfo is None:
+        finished_dt = finished_dt.replace(tzinfo=timezone.utc)
+    if (now_utc - finished_dt).total_seconds() > max_report_age_hours * 3600.0:
+        return {
+            "status": "unreadable",
+            "reason": "scan_report_stale",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": report.get("estimated_full_pass_hours"),
+            "alerted": False,
+        }
+
+    unreached_open = report.get("unreached_open_future")
+    verdict = report.get("verdict")
+    if unreached_open is None or isinstance(unreached_open, bool) or verdict in (
+        "instrument_broken",
+        "not_run",
+        "fetch_wall",
+    ):
+        return {
+            "status": "unreadable",
+            "reason": "scan_report_incomplete",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": report.get("estimated_full_pass_hours"),
+            "alerted": False,
+        }
+
+    unreached_count = int(unreached_open)
+    oldest_age_h = report.get("unreached_open_future_oldest_age_h")
+    est_hours = report.get("estimated_full_pass_hours")
+    if unreached_count > 0:
+        msg = (
+            f"Kalshi main scan left {unreached_count} open/recent-close events unreached "
+            f"(oldest_age_h={oldest_age_h}, est_full_pass_hours={est_hours})"
+        )
+        alerted = _alert("kalshi_open_future_unreached", "kalshi", msg)
+        return {
+            "status": "starved",
+            "reason": "open_future_unreached",
+            "unreached_open_future": unreached_count,
+            "oldest_age_h": oldest_age_h,
+            "estimated_full_pass_hours": est_hours,
+            "alerted": alerted,
+        }
+
+    _clear_alert_cooldown("kalshi_open_future_unreached", "kalshi")
+    return {
+        "status": "fresh",
+        "reason": "all_open_future_reached",
+        "unreached_open_future": 0,
+        "oldest_age_h": None,
+        "estimated_full_pass_hours": est_hours,
+        "alerted": False,
+    }
+
+
 async def _run_freshness_watchdog():
     """Combined entry: creation-freshness (async DB) + phase-heartbeat (Redis)."""
     creation = await _run_creation_freshness_watchdog()
@@ -1424,6 +1533,18 @@ async def _run_freshness_watchdog():
         except Exception:
             logger.exception("watchdog: alerting on Sports tab completeness failure raised")
         sports_tab_completeness = {"status": "unavailable", "reason": "raised"}
+    try:
+        kalshi_scan_coverage = _run_kalshi_scan_coverage_watchdog(now=now)
+    except Exception:
+        logger.exception("watchdog: Kalshi scan coverage check raised")
+        kalshi_scan_coverage = {
+            "status": "unreadable",
+            "reason": "raised",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": None,
+            "alerted": False,
+        }
     summary = {
         "creation": creation,
         "phase_heartbeat": phase,
@@ -1431,6 +1552,7 @@ async def _run_freshness_watchdog():
         "vacuum_block": vacuum_block,
         "nba_kalshi_pregame": nba_pregame,
         "sports_tab_completeness": sports_tab_completeness,
+        "kalshi_scan_coverage": kalshi_scan_coverage,
         "generated_at": now.isoformat(),
     }
     # Persist the latest result so the admin dashboard / health surface can show

@@ -158,7 +158,6 @@ struct DailyGamePublicBoardCard12619: View {
                     let isMine = isCurrentPlayer(entry: entry, me: board.me)
                     return !reportController.isEntryHidden(
                         entryId: entry.entryId,
-                        displayName: entry.nickname,
                         day: board.day,
                         isCurrentPlayer: isMine,
                         isHouseRow: false
@@ -249,8 +248,7 @@ struct DailyGamePublicBoardCard12619: View {
                         day: day,
                         board: .publicBoard,
                         groupCode: nil,
-                        entryId: entry.entryId,
-                        displayName: entry.nickname
+                        entryId: entry.entryId
                     )
                 }
             } else {
@@ -275,8 +273,7 @@ struct DailyGamePublicBoardCard12619: View {
                             day: day,
                             board: .publicBoard,
                             groupCode: nil,
-                            entryId: entry.entryId,
-                            displayName: entry.nickname
+                            entryId: entry.entryId
                         )
                     }
                 }
@@ -286,8 +283,7 @@ struct DailyGamePublicBoardCard12619: View {
                         day: day,
                         board: .publicBoard,
                         groupCode: nil,
-                        entryId: entry.entryId,
-                        displayName: entry.nickname
+                        entryId: entry.entryId
                     )
                 }
             }

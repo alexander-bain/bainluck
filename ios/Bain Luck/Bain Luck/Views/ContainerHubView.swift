@@ -226,7 +226,7 @@ struct ContainerHubView: View {
                 if let note = presentation.note {
                     Text(note)
                         .font(.subheadline)
-                        .foregroundStyle(hubTextSecondary)
+                        .foregroundStyle(isEmptyHub(presentation) ? hubTextPrimary : hubTextSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if presentation.response.edition?.isTheme == true, presentation.isPartial {
@@ -344,14 +344,14 @@ struct ContainerHubView: View {
                         }
                     }
                 }
-                if presentation.displaySections.isEmpty && presentation.children.isEmpty && vm.pairedMetricSets.isEmpty {
+                if isEmptyHub(presentation) {
                     if presentation.note == nil {
                         Text(Self.unavailableMessage)
                             .font(.subheadline)
-                            .foregroundStyle(hubTextSecondary)
+                            .foregroundStyle(hubTextPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Button("Back to Discover") { dismiss() }
+                    Button("Back") { dismiss() }
                         .buttonStyle(.borderedProminent)
                 }
                 if let pagerCount = presentation.pagerCountLabel {
@@ -521,15 +521,21 @@ struct ContainerHubView: View {
         })
     }
 
+    private func isEmptyHub(_ presentation: ContainerHubPresentation) -> Bool {
+        presentation.displaySections.isEmpty
+            && presentation.children.isEmpty
+            && vm.pairedMetricSets.isEmpty
+    }
+
     private func status(_ message: String, retry: Bool) -> some View {
         VStack(spacing: 16) {
-            Text(message).font(.subheadline).foregroundStyle(hubTextSecondary)
+            Text(message).font(.subheadline).foregroundStyle(hubTextPrimary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             if retry {
                 Button("Try Again") { Task { await vm.load() } }.buttonStyle(.borderedProminent)
             } else {
-                Button("Back to Discover") { dismiss() }.buttonStyle(.borderedProminent)
+                Button("Back") { dismiss() }.buttonStyle(.borderedProminent)
             }
         }
         .padding(24)

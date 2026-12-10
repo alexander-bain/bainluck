@@ -1,0 +1,398 @@
+{
+  "seedRule": "showdown:<roundKey>:<card>",
+  "startingMisses": [
+    4,
+    7,
+    9,
+    11,
+    13,
+    16,
+    19,
+    23,
+    28,
+    34
+  ],
+  "startingWeight": 18,
+  "cases": [
+    {
+      "name": "before_card_1_start",
+      "roundKey": "round-alpha",
+      "card": 0,
+      "remaining": 10,
+      "answers": [
+        18,
+        29,
+        37,
+        44,
+        52,
+        58,
+        63,
+        71,
+        77,
+        84
+      ],
+      "rounds": 4000,
+      "seats": [
+        {
+          "name": "Maya",
+          "misses": [],
+          "isLuck": false
+        },
+        {
+          "name": "Devon",
+          "misses": [],
+          "isLuck": false
+        },
+        {
+          "name": "Pure Luck",
+          "misses": [],
+          "isLuck": true
+        }
+      ],
+      "seed": "showdown:round-alpha:0",
+      "expectedFirst": [
+        46.8125,
+        46.8125,
+        6.375
+      ],
+      "expectedSecond": [
+        40.625,
+        40.625,
+        18.75
+      ],
+      "expectedShownFirst": [
+        47,
+        47,
+        6
+      ],
+      "expectedShownSecond": [
+        40,
+        41,
+        19
+      ]
+    },
+    {
+      "name": "after_card_1_luck_wins",
+      "roundKey": "round-alpha",
+      "card": 1,
+      "remaining": 9,
+      "answers": [
+        18,
+        29,
+        37,
+        44,
+        52,
+        58,
+        63,
+        71,
+        77,
+        84
+      ],
+      "rounds": 4000,
+      "seats": [
+        {
+          "name": "Maya",
+          "misses": [
+            22
+          ],
+          "isLuck": false
+        },
+        {
+          "name": "Devon",
+          "misses": [
+            25
+          ],
+          "isLuck": false
+        },
+        {
+          "name": "Pure Luck",
+          "misses": [
+            4
+          ],
+          "isLuck": true
+        }
+      ],
+      "seed": "showdown:round-alpha:1",
+      "expectedFirst": [
+        42.9375,
+        39.8375,
+        17.224999999999998
+      ],
+      "expectedSecond": [
+        34.8,
+        36.025,
+        29.175
+      ],
+      "expectedShownFirst": [
+        43,
+        40,
+        17
+      ],
+      "expectedShownSecond": [
+        35,
+        36,
+        29
+      ]
+    },
+    {
+      "name": "midgame_card_5_mixed",
+      "roundKey": "round-beta",
+      "card": 5,
+      "remaining": 5,
+      "answers": [
+        12,
+        24,
+        38,
+        49,
+        55,
+        62,
+        71,
+        80,
+        88,
+        93
+      ],
+      "rounds": 4000,
+      "seats": [
+        {
+          "name": "Maya",
+          "misses": [
+            6,
+            12,
+            8,
+            19,
+            10
+          ],
+          "isLuck": false
+        },
+        {
+          "name": "Devon",
+          "misses": [
+            14,
+            5,
+            16,
+            11,
+            20
+          ],
+          "isLuck": false
+        },
+        {
+          "name": "Sam",
+          "misses": [
+            28,
+            30,
+            15,
+            22,
+            18
+          ],
+          "isLuck": false
+        },
+        {
+          "name": "Pure Luck",
+          "misses": [
+            40,
+            2,
+            31,
+            9,
+            25
+          ],
+          "isLuck": true
+        }
+      ],
+      "seed": "showdown:round-beta:5",
+      "expectedFirst": [
+        87.58749999999999,
+        4.9125000000000005,
+        0.575,
+        6.925000000000001
+      ],
+      "expectedSecond": [
+        11.5625,
+        23.2625,
+        14.2375,
+        50.9375
+      ],
+      "expectedShownFirst": [
+        87,
+        5,
+        1,
+        7
+      ],
+      "expectedShownSecond": [
+        12,
+        23,
+        14,
+        51
+      ]
+    },
+    {
+      "name": "late_card_8_human_lead",
+      "roundKey": "round-gamma",
+      "card": 8,
+      "remaining": 2,
+      "answers": [
+        15,
+        30,
+        45,
+        60,
+        75,
+        20,
+        35,
+        50,
+        65,
+        80
+      ],
+      "rounds": 4000,
+      "seats": [
+        {
+          "name": "Maya",
+          "misses": [
+            4,
+            7,
+            3,
+            9,
+            5,
+            6,
+            8,
+            4
+          ],
+          "isLuck": false
+        },
+        {
+          "name": "Devon",
+          "misses": [
+            12,
+            9,
+            15,
+            11,
+            18,
+            10,
+            14,
+            12
+          ],
+          "isLuck": false
+        },
+        {
+          "name": "Pure Luck",
+          "misses": [
+            30,
+            25,
+            18,
+            42,
+            12,
+            35,
+            22,
+            28
+          ],
+          "isLuck": true
+        }
+      ],
+      "seed": "showdown:round-gamma:8",
+      "expectedFirst": [
+        100,
+        0,
+        0
+      ],
+      "expectedSecond": [
+        0,
+        78.45,
+        21.55
+      ],
+      "expectedShownFirst": [
+        98,
+        1,
+        1
+      ],
+      "expectedShownSecond": [
+        1,
+        78,
+        21
+      ]
+    },
+    {
+      "name": "settled_card_10_done",
+      "roundKey": "round-gamma",
+      "card": 10,
+      "remaining": 0,
+      "answers": [
+        15,
+        30,
+        45,
+        60,
+        75,
+        20,
+        35,
+        50,
+        65,
+        80
+      ],
+      "rounds": 4000,
+      "seats": [
+        {
+          "name": "Maya",
+          "misses": [
+            4,
+            7,
+            3,
+            9,
+            5,
+            6,
+            8,
+            4,
+            5,
+            7
+          ],
+          "isLuck": false
+        },
+        {
+          "name": "Devon",
+          "misses": [
+            12,
+            9,
+            15,
+            11,
+            18,
+            10,
+            14,
+            12,
+            11,
+            9
+          ],
+          "isLuck": false
+        },
+        {
+          "name": "Pure Luck",
+          "misses": [
+            30,
+            25,
+            18,
+            42,
+            12,
+            35,
+            22,
+            28,
+            19,
+            31
+          ],
+          "isLuck": true
+        }
+      ],
+      "seed": "showdown:round-gamma:10",
+      "expectedFirst": [
+        100,
+        0,
+        0
+      ],
+      "expectedSecond": [
+        0,
+        100,
+        0
+      ],
+      "expectedShownFirst": [
+        100,
+        0,
+        0
+      ],
+      "expectedShownSecond": []
+    }
+  ]
+}

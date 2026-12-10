@@ -115,13 +115,26 @@ export default function GuessPage({
       }
       const restoredGroup = !rawGroup ? loadPendingGroup(resp.pack.id) : null;
       const effectiveGroup = validGroup ?? restoredGroup;
-      if (restoredGroup && typeof window !== "undefined" && window.history?.replaceState) {
+      if (typeof window !== "undefined" && window.history?.replaceState) {
         try {
-          window.history.replaceState(
-            null,
-            "",
-            `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
-          );
+          if (restoredGroup) {
+            window.history.replaceState(
+              null,
+              "",
+              isToday
+                ? `/guess?group=${encodeURIComponent(restoredGroup)}${window.location.hash}`
+                : `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
+            );
+          } else if (isToday && rawDay) {
+            const nextParams = new URLSearchParams(params);
+            nextParams.delete("day");
+            const nextQuery = nextParams.toString();
+            window.history.replaceState(
+              null,
+              "",
+              `${nextQuery ? `/guess?${nextQuery}` : "/guess"}${window.location.hash}`,
+            );
+          }
         } catch {
           // Restricted history environments still receive `initialGroupCode` cleanly.
         }

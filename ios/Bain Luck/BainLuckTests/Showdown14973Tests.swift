@@ -181,11 +181,12 @@ final class Showdown14973Tests: XCTestCase {
         )
         vm.addPlayer()
         vm.startRound()
-        vm.revealCurrentCard()
-        for index in 1..<9 {
+        for index in 0..<9 {
             let previous = vm.seats.indices.compactMap(vm.displayedChance(forSeat:))
             let previousSecond = vm.seats.indices.compactMap(vm.displayedSecondChance(forSeat:))
-            vm.advanceAfterReveal()
+            if index > 0 {
+                vm.advanceAfterReveal()
+            }
             vm.setGuess(30 + index * 2, forSeat: 0)
             vm.setGuess(89 - index, forSeat: 1)
             vm.revealCurrentCard()
@@ -193,13 +194,13 @@ final class Showdown14973Tests: XCTestCase {
                 let change = try XCTUnwrap(vm.displayedChance(forSeat: seat)) - previous[seat]
                 XCTAssertEqual(
                     vm.chanceDelta(forSeat: seat),
-                    abs(change) >= ShowdownViewModel14973.minChanceChangeShown ? change : nil,
+                    change,
                     "1st card \(index + 1), seat \(seat + 1)"
                 )
                 let secondChange = try XCTUnwrap(vm.displayedSecondChance(forSeat: seat)) - previousSecond[seat]
                 XCTAssertEqual(
                     vm.secondChanceDelta(forSeat: seat),
-                    abs(secondChange) >= ShowdownViewModel14973.minChanceChangeShown ? secondChange : nil,
+                    secondChange,
                     "2nd card \(index + 1), seat \(seat + 1)"
                 )
             }
@@ -293,7 +294,8 @@ final class Showdown14973Tests: XCTestCase {
         XCTAssertEqual(vm.humanPlayerCount, 2)
         XCTAssertEqual(vm.seats.map(\.name), ["Maya", "Player 2", "Pure Luck"])
         XCTAssertEqual(vm.cards.count, ShowdownRules14919.cardsPerRound)
-        XCTAssertFalse(vm.showBoardInPlay)
+        XCTAssertTrue(vm.showBoardInPlay)
+        XCTAssertNil(vm.chanceDelta(forSeat: 0))
         XCTAssertEqual(store.loadSeenIds(), [vm.cards[0].id])
         XCTAssertTrue(vm.hasTenUnseenAfterRound)
 
@@ -376,11 +378,12 @@ final class Showdown14973Tests: XCTestCase {
         XCTAssertEqual(places.second[0], places.second[1])
     }
 
-    func testChanceDeltaThresholdSuppressesMovesUnderThreePoints() {
-        // Check pure delta suppression threshold invariant
-        XCTAssertEqual(ShowdownViewModel14973.minChanceChangeShown, 3)
-        XCTAssertEqual(ShowdownCopy14973.chanceDeltaLabel(5), "up 5")
-        XCTAssertEqual(ShowdownCopy14973.chanceDeltaLabel(-4), "down 4")
+    func testSignedChanceChangesFormatZeroPositiveAndNegativeWithoutSuppression() {
+        XCTAssertEqual(ShowdownCopy14973.chanceDeltaLabel(5), "+5")
+        XCTAssertEqual(ShowdownCopy14973.chanceDeltaLabel(1), "+1")
+        XCTAssertEqual(ShowdownCopy14973.chanceDeltaLabel(0), "0")
+        XCTAssertEqual(ShowdownCopy14973.chanceDeltaLabel(-4), "-4")
+        XCTAssertEqual(ShowdownCopy14973.standingsDuringGuessTitle(completedCount: 0), "Before card 1")
     }
 
     // MARK: - Render Verification (390pt Default + AX5)

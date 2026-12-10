@@ -2275,8 +2275,12 @@ def free_background_slots(
 #: 162 -> 163, explicit 125 -> 126, fall-through UNMOVED at 37
 #: (`refresh-guess-bet-check-yes-pct` `crontab(minute="4,19,34,49")` on `background`,
 #: single SUM/GROUP BY aggregate on `funnel_step_counters` + Redis write/delete).
-#: Census over assembled `beat_schedule`: `explicit 126 implicit 37 total 163`.
-BACKGROUND_BEAT_COUNT = 163
+#: RE-DERIVED at atlas/provider-account-deletion-15370 (#15370 Row 2):
+#: 163 -> 164, explicit 126 -> 127, fall-through UNMOVED at 37
+#: (`retry-provider-account-deletions` `crontab(minute="2,7,12,17,22,27,47,52,57")`
+#: on `background`, bounded <= 25 pending-deletion rows per sweep).
+#: Census over assembled `beat_schedule`: `explicit 127 implicit 37 total 164`.
+BACKGROUND_BEAT_COUNT = 164
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

@@ -54,27 +54,19 @@ nonisolated enum DailyGameBoardReportPayload15010 {
     }
 }
 
-/// Device-local per-day storage of reported board entry IDs and normalized hidden names so a
-/// reported entry leaves the reporter's boards immediately and entries carrying that name stay
-/// hidden on later days on the same phone (`#15394` Row 3 / Call 278).
+/// Device-local per-day storage of reported board entry IDs so a reported entry leaves
+/// the reporter's boards on that phone by `(day, entryId)`, never by display text (`#14822` Row 01).
 final class DailyGameBoardReportedStore15010: @unchecked Sendable {
     static let shared = DailyGameBoardReportedStore15010()
 
     private static let keyPrefix = "bainluck_guess_reported_v1:"
-    private static let hiddenNamesKey = "bainluck_guess_hidden_names_v1"
+    private static let legacyHiddenNamesKey = "bainluck_guess_hidden_names_v1"
     private let defaults: UserDefaults
     private let lock = NSLock()
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-    }
-
-    static func normalizedHiddenName(_ name: String?) -> String? {
-        guard let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed.lowercased()
+        defaults.removeObject(forKey: Self.legacyHiddenNamesKey)
     }
 
     private static func storageKey(for day: String) -> String? {
@@ -91,15 +83,8 @@ final class DailyGameBoardReportedStore15010: @unchecked Sendable {
         return Set(stored.filter { $0 > 0 })
     }
 
-    func hiddenNames() -> Set<String> {
-        lock.lock()
-        let stored = defaults.array(forKey: Self.hiddenNamesKey) as? [String] ?? []
-        lock.unlock()
-        return Set(stored.compactMap { Self.normalizedHiddenName($0) })
-    }
-
     @discardableResult
-    func markReported(day: String, entryId: Int, displayName: String? = nil) -> Set<Int> {
+    func markReported(day: String, entryId: Int) -> Set<Int> {
         guard entryId > 0, let key = Self.storageKey(for: day) else {
             return reportedEntryIds(for: day)
         }
@@ -108,14 +93,6 @@ final class DailyGameBoardReportedStore15010: @unchecked Sendable {
         if !current.contains(entryId) {
             current.append(entryId)
             defaults.set(current, forKey: key)
-        }
-        if let norm = Self.normalizedHiddenName(displayName) {
-            var names = (defaults.array(forKey: Self.hiddenNamesKey) as? [String] ?? [])
-                .compactMap { Self.normalizedHiddenName($0) }
-            if !names.contains(norm) {
-                names.append(norm)
-                defaults.set(names, forKey: Self.hiddenNamesKey)
-            }
         }
         lock.unlock()
         return Set(current)
@@ -139,7 +116,6 @@ final class DailyGameBoardReportController15010: ObservableObject {
     @Published private(set) var sendingEntryIds: Set<Int> = []
     @Published private(set) var errorByEntryId: [Int: String] = [:]
     @Published private(set) var reportedByDay: [String: Set<Int>] = [:]
-    @Published private(set) var hiddenNames: Set<String> = []
     @Published private(set) var confirmedBoardKeys: Set<String> = []
 
     private let store: DailyGameBoardReportedStore15010
@@ -150,7 +126,6 @@ final class DailyGameBoardReportController15010: ObservableObject {
         submitter: (@MainActor (BugReportSubmission) async throws -> BugReportResponse)? = nil
     ) {
         self.store = store
-        self.hiddenNames = store.hiddenNames()
         self.submitter = submitter ?? { body in
             try await APIClient.shared.submitBugReport(body)
         }
@@ -178,20 +153,12 @@ final class DailyGameBoardReportController15010: ObservableObject {
 
     func isEntryHidden(
         entryId: Int,
-        displayName: String,
         day: String,
         isCurrentPlayer: Bool,
         isHouseRow: Bool = false
     ) -> Bool {
         guard !isCurrentPlayer, !isHouseRow else { return false }
-        if state(for: entryId, day: day) == .reported {
-            return true
-        }
-        if let norm = DailyGameBoardReportedStore15010.normalizedHiddenName(displayName),
-           hiddenNames.contains(norm) || store.hiddenNames().contains(norm) {
-            return true
-        }
-        return false
+        return state(for: entryId, day: day) == .reported
     }
 
     func state(for entryId: Int, day: String) -> RowState {
@@ -231,8 +198,7 @@ final class DailyGameBoardReportController15010: ObservableObject {
         day: String,
         board: DailyGameBoardReportKind15010,
         groupCode: String? = nil,
-        entryId: Int,
-        displayName: String? = nil
+        entryId: Int
     ) async {
         let cleanDay = day.trimmingCharacters(in: .whitespacesAndNewlines)
         guard entryId > 0, !cleanDay.isEmpty, !sendingEntryIds.contains(entryId) else { return }
@@ -250,9 +216,8 @@ final class DailyGameBoardReportController15010: ObservableObject {
 
         do {
             _ = try await submitter(payload)
-            let updated = store.markReported(day: cleanDay, entryId: entryId, displayName: displayName)
+            let updated = store.markReported(day: cleanDay, entryId: entryId)
             reportedByDay[cleanDay] = updated
-            hiddenNames = store.hiddenNames()
             confirmedBoardKeys.insert(
                 Self.boardConfirmationKey(board: board, groupCode: groupCode, day: cleanDay)
             )

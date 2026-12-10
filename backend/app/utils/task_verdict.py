@@ -744,8 +744,11 @@ ENFORCED_TASKS = frozenset({
     # #14875: Discover LLM metadata enrichment; returns failed when processed > 0 and
     # generated == 0, partial on partial errors, complete on full/no-stale pass, skipped when disabled.
     "enrich_discover_llm",             # terminal + processed + generated + errors
+    # #15370: bounded retry sweep for deferred provider deletions; returns complete only
+    # when failed == 0 and no pending deletion exceeds 1h, partial when some finish, failed otherwise.
+    "retry_provider_account_deletions",  # terminal + pending + finished + failed + stuck_over_1h
     # #15445 items 2 & 3: surface missed 90% publication coverage and zero-row Discover label evals.
-    "probability_publication_coverage",  # status (ok / alarm / disabled) + coverage_alarm
+    "probability_publication_coverage",  # status (ok / alarm / degraded / disabled) + coverage_alarm
     "discover_label_eval_snapshot",      # terminal + row_count (complete when > 0, no_work when 0)
 })
 
