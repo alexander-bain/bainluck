@@ -8,7 +8,7 @@ import statistics
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 import httpx
 import sentry_sdk
@@ -1369,6 +1369,87 @@ def _least_recently_polled_first(existing_events, last_polled):
     return sorted(existing_events, key=_age_key)
 
 
+_RECENT_CLOSE_WINDOW = timedelta(days=7)
+_POLL_KALSHI_CADENCE_HOURS = 2.0
+
+
+def _coerce_utc_dt(value: Any) -> Optional[datetime]:
+    """Normalize a datetime or ISO-8601 string to UTC, or return None."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _is_open_future_or_recent_close_event(
+    event: Any,
+    *,
+    now: datetime,
+    recent_close_window: timedelta = _RECENT_CLOSE_WINDOW,
+) -> bool:
+    """True when an event is open with a future close or all markets closed <= 7d ago (#15432).
+
+    Returns False for events carrying no nested markets or whose markets all closed
+    more than ``recent_close_window`` ago.
+    """
+    markets = list(getattr(event, "markets", None) or ())
+    if not markets:
+        return False
+    now_utc = _coerce_utc_dt(now) or now.replace(tzinfo=timezone.utc)
+    recent_cutoff = now_utc - recent_close_window
+    closes: list[datetime] = []
+    for market in markets:
+        close_dt = _coerce_utc_dt(getattr(market, "close_time", None))
+        if close_dt is not None:
+            if close_dt > now_utc:
+                return True
+            closes.append(close_dt)
+        elif not all_terminal([getattr(market, "status", None)]):
+            return True
+    return len(closes) == len(markets) and all(dt >= recent_cutoff for dt in closes)
+
+
+def _prioritize_open_future_events(
+    existing_events: list[Any],
+    *,
+    now: datetime,
+) -> list[Any]:
+    """Keep open-future / 7d-closed events ahead of older closed rows (#15432).
+
+    Preserves the existing least-recently-polled order within each partition.
+    """
+    priority: list[Any] = []
+    rest: list[Any] = []
+    for event in existing_events:
+        if _is_open_future_or_recent_close_event(event, now=now):
+            priority.append(event)
+        else:
+            rest.append(event)
+    return priority + rest
+
+
+def _estimate_full_pass_hours(
+    existing_total: int,
+    existing_reached: int,
+    *,
+    cadence_hours: float = _POLL_KALSHI_CADENCE_HOURS,
+) -> Optional[float]:
+    """Estimate hours for one full pass across ``existing_total`` at ``cadence_hours`` per run."""
+    if existing_total <= 0:
+        return 0.0
+    if existing_reached <= 0:
+        return None
+    return round(cadence_hours * max(1.0, existing_total / existing_reached), 1)
+
+
 def _settled_rows_last(events, resolved_tickers):
     """#9543: an event whose row is already ``resolved`` AND whose fetched
     markets are all terminal goes behind everything else.
@@ -2336,6 +2417,9 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
             existing_events = _least_recently_polled_first(
                 existing_events, last_polled
             )
+            existing_events = _prioritize_open_future_events(
+                existing_events, now=now
+            )
             events = _floor_series_first(new_events + existing_events)
             events = _settled_rows_last(events, resolved_tickers)
             stats["new_events_fetched"] = len(new_events)
@@ -3241,16 +3325,39 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
 
             await session.commit()
             if event_ticker is None:
+                _unreached_existing_events = [
+                    ev
+                    for ev in existing_events
+                    if ev.event_ticker not in processed_tickers
+                ]
                 _unreached_existing = max(
                     0, len(existing_events) - int(stats.get("existing_events_processed") or 0)
                 )
                 _unreached_timestamps = [
                     last_polled.get(ev.event_ticker)
-                    for ev in existing_events
-                    if ev.event_ticker not in processed_tickers
+                    for ev in _unreached_existing_events
                 ]
                 _unreached_wait = _summarize_skipped_ages(_unreached_timestamps, now=now)
+                _unreached_open_future_events = [
+                    ev
+                    for ev in _unreached_existing_events
+                    if _is_open_future_or_recent_close_event(ev, now=now)
+                ]
+                _unreached_open_future = len(_unreached_open_future_events)
+                _unreached_open_future_wait = _summarize_skipped_ages(
+                    [last_polled.get(ev.event_ticker) for ev in _unreached_open_future_events],
+                    now=now,
+                )
+                _est_full_pass_h = _estimate_full_pass_hours(
+                    len(existing_events),
+                    int(stats.get("existing_events_processed") or 0),
+                )
                 stats["unreached_existing"] = _unreached_existing
+                stats["unreached_open_future"] = _unreached_open_future
+                stats["unreached_open_future_oldest_age_h"] = _unreached_open_future_wait[
+                    "oldest_age_h"
+                ]
+                stats["estimated_full_pass_hours"] = _est_full_pass_h
                 stats["unreached_oldest_age_h"] = _unreached_wait["oldest_age_h"]
                 stats["unreached_median_age_h"] = _unreached_wait["median_age_h"]
                 stats["unreached_older_than_1d"] = _unreached_wait["older_than_1d"]
@@ -3335,6 +3442,11 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                 events_processed=_processed,
                 events_unreached=max(0, _total - _processed),
                 unreached_existing=max(0, _n_existing - _reached_existing),
+                unreached_open_future=int(stats.get("unreached_open_future") or 0),
+                unreached_open_future_oldest_age_h=stats.get(
+                    "unreached_open_future_oldest_age_h"
+                ),
+                estimated_full_pass_hours=stats.get("estimated_full_pass_hours"),
                 loop_deadline_hit=bool(stats.get("deadline_hit")),
                 # #2214: the fetch has computed these all along and nobody
                 # carried them across. They are the counters that distinguish
@@ -3396,14 +3508,20 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
             stats["scan_verdict"] = _report.verdict()
             _recon = _report.reconciliation()
             stats["scan_reconciles"] = bool(_recon["ok"])
+            _est_pass_str = (
+                "unknown"
+                if _report.estimated_full_pass_hours is None
+                else f"{_report.estimated_full_pass_hours:.1f}"
+            )
             logger.info(
                 "poll_kalshi scan report: verdict=%s stop=%s pages=%d "
                 "wrapped=%s cursor %s->%s processed=%d/%d "
-                "unreached_existing=%d | unreached wait: %s",
+                "unreached_existing=%d unreached_open_future=%d est_full_pass_h=%s | unreached wait: %s",
                 _report.verdict(), _report.stop_reason,
                 _report.pages_fetched, _report.wrapped,
                 _report.start_cursor_fp, _report.end_cursor_fp,
                 _processed, _total, _report.unreached_existing,
+                _report.unreached_open_future or 0, _est_pass_str,
                 _format_skipped_age_summary(
                     {
                         "oldest_age_h": stats.get("unreached_oldest_age_h"),
