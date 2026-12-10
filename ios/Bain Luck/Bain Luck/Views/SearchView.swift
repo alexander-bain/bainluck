@@ -1930,6 +1930,11 @@ struct SearchView: View {
                     }
                 }
                 .layoutPriority(1)
+            } else if market.noRecentProbability == true {
+                Text("No recent probability")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .layoutPriority(1)
             } else if let count = market.outcomeCount {
                 // No priced leader is a real state, not a blank: a market with 48
                 // runners and no quote should say so rather than print nothing.
@@ -2036,6 +2041,10 @@ struct SearchView: View {
                                 .monospacedDigit()
                         }
                     }
+                } else if market.noRecentProbability == true {
+                    Text("No recent probability")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.vertical, 2)
