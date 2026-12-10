@@ -4396,6 +4396,12 @@ export default function ChanceGame({
           );
         })()}
 
+        {!isLegacyPack && (
+          <p className="text-center text-sm font-semibold text-text-primary" data-testid="daily-next-cards-note">
+            New cards at midnight Pacific.
+          </p>
+        )}
+
         {!isLegacyPack && effectiveReturnStage === "first_return" && returnSettlementLine && !settledOnHomeThisVisit && (
           <section className={PANEL} data-testid="return-settlement">
             <p className="text-sm font-bold text-text-primary">{returnSettlementLine}</p>
