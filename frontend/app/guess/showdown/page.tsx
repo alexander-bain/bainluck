@@ -139,7 +139,12 @@ function Board({
             const change = before ? Math.round(chances[row.seat] - before[row.seat]) : 0;
             return (
               <tr key={row.seat} className="border-t border-surface-border align-top">
-                <td className={`py-1.5 pr-1 font-black ${row.isLuck ? "text-text-secondary" : "text-text-primary"}`}>{row.name}</td>
+                <td
+                  style={{ overflowWrap: "anywhere" }}
+                  className={`py-1.5 pr-1 font-black ${row.isLuck ? "text-text-secondary" : "text-text-primary"}`}
+                >
+                  {row.name}
+                </td>
                 {said && (
                   <td className="py-1.5 pl-1.5 text-right">
                     {said[row.seat]}%
@@ -243,17 +248,27 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const card = cards[index];
   const luckGuess = luckGuesses[index] ?? PURE_LUCK_GUESS;
 
+  const rememberShownCard = useCallback(
+    (id: string) => {
+      const nextSeen = [...seen.filter((previous) => previous !== id), id];
+      setSeen(nextSeen);
+      saveShowdownSeen(nextSeen);
+    },
+    [seen],
+  );
+
+  const names = useMemo(() => typed.map((value, i) => seatName(value, i)), [typed]);
+  const allNames = [...names, PURE_LUCK].map((name) => name.toLowerCase());
+  const hasNameConflict = new Set(allNames).size !== allNames.length;
+
   const start = useCallback(() => {
-    const names = typed.map((t, i) => seatName(t, i));
     const fresh: Seat[] = [...names.map((name) => ({ name, misses: [], isLuck: false })), { name: PURE_LUCK, misses: [], isLuck: true }];
     const dealt = dealRound(bankIds, seen).map((i) => bank[i]);
     const drawnLuck = drawPureLuckRound(SHOWDOWN_CARDS);
     setSeats(fresh);
     setCards(dealt);
     setLuckGuesses(drawnLuck);
-    const nextSeen = [...seen, ...dealt.map((c) => c.id)];
-    setSeen(nextSeen);
-    saveShowdownSeen(nextSeen);
+    rememberShownCard(dealt[0].id);
     setIndex(0);
     setGuesses(names.map(() => PURE_LUCK_GUESS));
     primaryGuessesRef.current = [];
@@ -264,7 +279,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     setPhase("guess");
     trackGuessShowdownStart({ player_count: typed.length });
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [answers, bank, bankIds, seen, typed]);
+  }, [answers, bank, bankIds, names, rememberShownCard, seen, typed.length]);
 
   const show = useCallback(() => {
     const firstPlayerGuess = guesses[0] ?? PURE_LUCK_GUESS;
@@ -283,6 +298,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
 
   const advance = useCallback(() => {
     if (index + 1 < SHOWDOWN_CARDS) {
+      rememberShownCard(cards[index + 1].id);
       setIndex(index + 1);
       setGuesses(guesses.map(() => PURE_LUCK_GUESS));
       setPhase("guess");
@@ -307,7 +323,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
       setPhase("final");
     }
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [auth, authUserKey, cards, guesses, index, players, seats]);
+  }, [auth, authUserKey, cards, guesses, index, players, rememberShownCard, seats]);
 
   const chances = history[history.length - 1] ?? [];
   const secondChances = secondHistory[secondHistory.length - 1] ?? [];
@@ -376,7 +392,12 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                 </button>
               )}
             </div>
-            <button type="button" className={PRIMARY} onClick={start} data-testid="showdown-start">
+            {hasNameConflict && (
+              <p role="status" className="text-sm font-semibold text-accent-danger">
+                Give each player a different name. {PURE_LUCK} is the house player.
+              </p>
+            )}
+            <button type="button" className={PRIMARY} onClick={start} disabled={hasNameConflict} data-testid="showdown-start">
               Deal ten cards
             </button>
             {auth?.isAuthenticated && accountSyncPending && (
