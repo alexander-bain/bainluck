@@ -513,7 +513,10 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     )}
     {/* #10985: a hub served as one unclassified list (every provider event) has no
         section to name, so "More" would follow nothing; the page title names it. */}
-    {!machineryReadIncomplete && <div data-collection-sections className={shown?.slug === "midterms-2026" ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 items-start" : "space-y-6"}>
+    {!machineryReadIncomplete && (() => {
+      const firstLeaderBarsKey =
+        shown?.sections.find((s) => s.visualBlock?.form_id === "leader_bars")?.key ?? null;
+      return <div data-collection-sections className={shown?.slug === "midterms-2026" ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 items-start" : "space-y-6"}>
     {(shown?.slug === "midterms-2026"
       ? [shown.sections.slice(0, 2), ...shown.sections.slice(2).map(section => [section])]
       : [shown?.sections ?? []]).map((group, groupIndex) => <div key={group[0]?.key ?? groupIndex} className={shown?.slug === "midterms-2026" && groupIndex === 0 ? "grid grid-cols-1 md:col-span-2 md:grid-cols-2 xl:col-span-1 xl:grid-cols-1 gap-6 items-start" : "space-y-6 min-w-0"}>
@@ -539,8 +542,8 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
       {!lone && repeatsPageHeadline && section.note && (
         <p data-section-note={section.cls} className="text-sm text-text-secondary">{section.note}</p>
       )}
-      {(allowMachineryBlocks || isLeaderBars) && section.visualBlock ? (
-        visibleSectionMembers.length > 0 ? (
+      {(allowMachineryBlocks || isLeaderBars) && section.visualBlock ? (() => {
+        const machineryContent = visibleSectionMembers.length > 0 ? (
           <PricedSectionShell
             owner={`section-${section.key}`}
             members={visibleSectionMembers}
@@ -556,8 +559,29 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
             visualBlock={section.visualBlock}
             members={[]}
           />
-        )
-      ) : section.layout === "party" && control(108620) && control(108621) ? (
+        );
+        const partialLeaders =
+          isLeaderBars &&
+          section.key === firstLeaderBarsKey &&
+          shown?.weekLeaders &&
+          shown.weekLeaders.evaluated_game_count !== null &&
+          shown.weekLeaders.evaluated_game_count < shown.weekLeaders.game_count
+            ? shown.weekLeaders
+            : null;
+        return partialLeaders ? (
+          <div className="space-y-2">
+            {machineryContent}
+            <p
+              data-testid="week-leaders-partial-note"
+              className="text-sm text-text-secondary"
+            >
+              From {partialLeaders.evaluated_game_count} of {partialLeaders.game_count} games
+            </p>
+          </div>
+        ) : (
+          machineryContent
+        );
+      })() : section.layout === "party" && control(108620) && control(108621) ? (
         midterms && atlasEnabled ? (
           <MidtermsAtlasChamberControl senate={control(108620)} house={control(108621)} />
         ) : (
@@ -585,7 +609,8 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     </section>;
     })}
     </div>)}
-    </div>}
+    </div>;
+    })()}
     {shown?.relatedSummary && shown.relatedSummary.count > 0 && <p data-related-market-summary className="text-sm text-text-secondary">
       {shown.relatedSummary.count.toLocaleString()} more linked markets
       {shown.relatedSummary.unclassifiedCount > 0 && <> · {shown.relatedSummary.unclassifiedCount.toLocaleString()} uncategorized</>}
