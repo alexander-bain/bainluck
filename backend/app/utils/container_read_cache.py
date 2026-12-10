@@ -48,13 +48,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from app.utils.container_presentation import EDITION_NFL_WEEK, edition_for_slug
+from app.utils.container_nfl_leaders_cache import week_prop_leaders_licensed
 from app.utils.feed_cache import (
     FEED_RESPONSE_STALE_TTL_LIVE_SECONDS,
     FEED_RESPONSE_STALE_TTL_SECONDS,
     FEED_RESPONSE_TTL_ANON_SECONDS,
     FEED_RESPONSE_TTL_LIVE_SECONDS,
 )
+from app.utils.nfl_week_identity import parse_nfl_week_slug
 
 #: Bumped when the payload shape changes, so a release never serves a body the
 #: new code would not have built.
@@ -80,11 +81,8 @@ def container_read_cache_key(
     scope = "all" if include_children else "own"
     representation = ":compact" if compact else ""
     version = CONTAINER_READ_CACHE_VERSION
-    if (edition_for_slug(slug) or {}).get("kind") == EDITION_NFL_WEEK:
-        from app.utils.container_nfl_leaders import week_prop_leaders_licensed
-
-        if week_prop_leaders_licensed():
-            version = _NFL_WEEK_READ_CACHE_VERSION
+    if parse_nfl_week_slug(slug) is not None and week_prop_leaders_licensed():
+        version = _NFL_WEEK_READ_CACHE_VERSION
     return f"{CONTAINER_READ_CACHE_PREFIX}:{version}:{slug}:r{revision}:{scope}{representation}"
 
 

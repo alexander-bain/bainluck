@@ -7,6 +7,7 @@ from collections import namedtuple
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -18,9 +19,17 @@ from app.utils import request_cache
 from app.utils.container_nfl_leaders import (
     WeekGameProps,
     build_week_leaders,
+    compose_week_leader_card,
+)
+from app.utils.container_nfl_leaders_cache import (
+    WEEK_LEADERS_DISCOVER_KEY,
+    WEEK_PROP_LEADERS_KIND,
     decode_week_leaders,
+    filter_week_leader_cards,
+    is_week_leader_card,
     week_game_ids,
     week_leaders_key,
+    week_prop_leaders_licensed,
 )
 from tests.test_container_week_preview_12337 import WeekSession
 
@@ -268,7 +277,7 @@ async def test_worker_snapshot_is_served_after_games_and_before_markets(
     published = await route.read_published(
         session, session.hub.slug, include_headers=True
     )
-    ids = week_game_ids(published)
+    ids = week_game_ids(published.members, published.container_id)
     assert len(ids) == 14
 
     games = {i: _game(i) for i in ids}
@@ -401,12 +410,11 @@ async def test_week_uses_the_real_games_book_screen(monkeypatch, bid, ask, has_p
 
 @pytest.fixture
 def active_licence(monkeypatch):
-    from app.utils import grouping_licences
-    from app.utils.container_nfl_leaders import WEEK_PROP_LEADERS_KIND
+    from app.utils import grouping_licence_registry
 
     entry = {"status": "PASS", "exam_receipt": "fixture-only receipt"}
     monkeypatch.setattr(
-        grouping_licences,
+        grouping_licence_registry,
         "load_grouping_licences",
         lambda **kwargs: {"kinds": {WEEK_PROP_LEADERS_KIND: entry}},
     )
@@ -414,50 +422,58 @@ def active_licence(monkeypatch):
 
 
 def test_one_definition_renders_the_same_set_and_card(active_licence):
-    from app.utils import container_nfl_leaders as week
-
     games = {i: _game(i, _prop(name, i)) for i, name in enumerate(PLAYERS, start=1)}
-    leaders = week.build_week_leaders(set(games), games, now=NOW.timestamp())
+    leaders = build_week_leaders(set(games), games, now=NOW.timestamp())
     reversed_games = dict(reversed(list(games.items())))
     assert (
-        week.build_week_leaders(set(games), reversed_games, now=NOW.timestamp())
-        == leaders
+        build_week_leaders(set(games), reversed_games, now=NOW.timestamp()) == leaders
     )
     slug = "nfl-2026-week-14"
-    bundle = week.compose_week_leader_card(slug, 4, leaders, now=NOW.timestamp())
+    href = f"/collections/{slug}"
+    bundle = compose_week_leader_card(
+        slug, 4, leaders, destination_href=href, now=NOW.timestamp()
+    )
     assert bundle is not None
     card = bundle["data"]["roundup"]["machinery_card"]
     assert card["form_id"] == "leader_bars"
     assert card["rows"] == _top(leaders.sections[0])
-    assert bundle["data"]["collection_ref"]["slug"] == slug
+    assert bundle["data"]["collection_ref"] == {
+        "slug": slug,
+        "href": href,
+        "name": "NFL Week 14",
+        "revision": 4,
+        "collection_count": len(card["rows"]),
+    }
     assert card["destination_href"].endswith(f"/{slug}")
-    assert bundle["data"]["collection_ref"]["revision"] == 4
+    assert (
+        compose_week_leader_card(
+            slug, None, leaders, destination_href=href, now=NOW.timestamp()
+        )
+        is None
+    )
 
     other = {"type": "event", "data": {"id": 80}}
     payload = {"items": [bundle, other]}
-    assert week.filter_week_leader_cards(payload, NOW.timestamp()) is payload
-    assert week.filter_week_leader_cards(payload, leaders.valid_until)["items"] == [
-        other
-    ]
+    assert filter_week_leader_cards(payload, NOW.timestamp()) is payload
+    assert filter_week_leader_cards(payload, leaders.valid_until)["items"] == [other]
     active_licence["status"] = "SUSPENDED"
-    assert week.filter_week_leader_cards(payload, NOW.timestamp())["items"] == [other]
+    assert filter_week_leader_cards(payload, NOW.timestamp())["items"] == [other]
 
 
 async def test_held_kind_withholds_the_feature_and_keeps_the_prior_week_body(
     monkeypatch,
 ):
-    from app.utils import container_nfl_leaders as week
     from app.utils.container_read_cache import container_read_cache_key
 
     session = WeekSession(count=20)
     published = await route.read_published(
         session, session.hub.slug, include_headers=True
     )
-    ids = week_game_ids(published)
+    ids = week_game_ids(published.members, published.container_id)
     games = {i: _game(i, _prop(f"Player {i}", i)) for i in ids}
-    leaders = week.build_week_leaders(ids, games, now=NOW.timestamp())
+    leaders = build_week_leaders(ids, games, now=NOW.timestamp())
     monkeypatch.setattr(route.time, "time", lambda: NOW.timestamp())
-    assert not week.week_prop_leaders_licensed()
+    assert not week_prop_leaders_licensed()
     held_key = container_read_cache_key(published.slug, published.revision, True, True)
     entry = await route._build_entry(
         session, published, True, compact=True, week_leaders=leaders
@@ -465,28 +481,28 @@ async def test_held_kind_withholds_the_feature_and_keeps_the_prior_week_body(
     assert "week_leaders" not in json.loads(entry.body)
     assert ":v4:" in held_key
 
-    from app.utils import grouping_licences
+    from app.utils import grouping_licence_registry
 
     monkeypatch.setattr(
-        grouping_licences,
+        grouping_licence_registry,
         "load_grouping_licences",
-        lambda **kwargs: {"kinds": {week.WEEK_PROP_LEADERS_KIND: {"status": "PASS"}}},
+        lambda **kwargs: {"kinds": {WEEK_PROP_LEADERS_KIND: {"status": "PASS"}}},
     )
-    assert not week.week_prop_leaders_licensed()
+    assert not week_prop_leaders_licensed()
 
 
 async def test_licensed_worker_card_uses_the_same_week_on_discover(
     monkeypatch, active_licence
 ):
-    from app.tasks import precompute_category_pages as prewarm
-    from app.utils import container_nfl_leaders as week, roundup_containers as roundup
+    from app.utils import roundup_containers as roundup
     from tests.test_machinery_quiet_grouping_prewarm_13183 import (
         _fake_mach_base,
         _patch_bundle_renderer,
     )
 
+    prewarm = import_module("app.tasks.precompute_category_pages")
     games = {i: _game(i, _prop(name, i)) for i, name in enumerate(PLAYERS, start=1)}
-    leaders = week.build_week_leaders(set(games), games, now=NOW.timestamp())
+    leaders = build_week_leaders(set(games), games, now=NOW.timestamp())
     slug = "nfl-2026-week-14"
     published = SimpleNamespace(slug=slug, revision=4)
 
@@ -505,7 +521,7 @@ async def test_licensed_worker_card_uses_the_same_week_on_discover(
     store = WorkerRedis()
     monkeypatch.setattr(container_hub_warmer.time, "time", lambda: NOW.timestamp())
     await container_hub_warmer._publish_discover_week_card(store, published, leaders)
-    assert store[week.WEEK_LEADERS_DISCOVER_KEY]
+    assert store[WEEK_LEADERS_DISCOVER_KEY]
     monkeypatch.setattr(
         request_cache, "get_shared_async_redis", AsyncMock(return_value=ReaderRedis())
     )
@@ -518,11 +534,11 @@ async def test_licensed_worker_card_uses_the_same_week_on_discover(
     out = await roundup.add_roundup_feed_items(
         {}, items, now=NOW, include_machinery=True, machinery_only=True
     )
-    [card] = [item for item in out if week.is_week_leader_card(item)]
+    [card] = [item for item in out if is_week_leader_card(item)]
     assert card["data"]["collection_ref"]["slug"] == slug
     assert card["data"]["member_ids"] == [1, 2, 3, 4, 5]
     assert len(
-        week.filter_week_leader_cards({"items": out}, NOW.timestamp())["items"]
+        filter_week_leader_cards({"items": out}, NOW.timestamp())["items"]
     ) == len(out)
     assert await roundup.add_roundup_feed_items({}, items, now=NOW) == items
 

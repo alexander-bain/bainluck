@@ -2,72 +2,36 @@
 
 from __future__ import annotations
 
-import json
-import logging
 import math
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
-from app.utils.container_corrections import PublishedRead
-from app.utils.container_presentation import (
-    MEMBER_EVENT,
-    container_destination,
-    edition_for_slug,
+from app.utils.container_nfl_leaders_cache import (
+    MAX_PLAYERS,
+    MIN_PLAYERS,
+    WEEK_LEADER_CARD_DEADLINE,
+    WEEK_LEADERS_TTL_S,
+    WEEK_PROP_LEADER_DEFINITIONS,
+    WEEK_PROP_LEADER_FORM_ID,
+    WEEK_PROP_LEADER_RELATIONS,
+    WEEK_PROP_LEADERS_KIND,
+    WeekLeaders,
+    unavailable_week_leaders,
 )
 from app.utils.graded_card import rendered_percent
 from app.utils.lifecycle import event_is_playable
 from app.utils.machinery_auto_promote import CALL_239_FRESHNESS_MAX_AGE_S
+from app.utils.nfl_week_identity import parse_nfl_week_slug
 from app.utils.source_mark import observation_stamp
 
 # The in-play game prop display's SourceAge.liveStaleAfter window.
 LIVE_READING_MAX_AGE_S = 30 * 60
-WEEK_LEADERS_TTL_S = 90
-MAX_PLAYERS = 5
-MIN_PLAYERS = 3
-_MAX_SNAPSHOT_BYTES = 32_768
-
-logger = logging.getLogger(__name__)
-WEEK_LEADERS_DISCOVER_KEY = "container_week_leaders:v1:discover"
-_CARD_DEADLINE = "week_leaders_valid_until"
-
-
-@dataclass(frozen=True)
-class WeekPropLeaderDefinition:
-    # The game's canonical, over-oriented stat and count.
-    stat: str
-    at_least: int
-    section_class: str
-    title: str
-    discover: bool = False
-
-
-_DEFINITION_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "data"
-    / "groupings"
-    / "week_prop_leaders.json"
-)
-_KIND_DEFINITION = json.loads(_DEFINITION_PATH.read_text(encoding="utf-8"))
-WEEK_PROP_LEADERS_KIND = _KIND_DEFINITION["kind"]
-_DEFINITIONS = tuple(
-    WeekPropLeaderDefinition(**raw) for raw in _KIND_DEFINITION["definitions"]
-)
 _LEADER_LISTS = {
-    (definition.stat, definition.at_least): definition for definition in _DEFINITIONS
+    (definition.stat, definition.at_least): definition
+    for definition in WEEK_PROP_LEADER_DEFINITIONS
 }
-
-
-def week_prop_leaders_licensed() -> bool:
-    from app.utils.grouping_licences import is_kind_licensed
-
-    try:
-        return is_kind_licensed(WEEK_PROP_LEADERS_KIND)
-    except (OSError, ValueError, AttributeError):
-        logger.warning("Week prop leaders licence could not be read", exc_info=True)
-        return False
 
 
 @dataclass(frozen=True)
@@ -76,90 +40,6 @@ class WeekGameProps:
     body: dict[str, Any]
     linked_market_ids: set[int]
     valid_until: float
-
-
-@dataclass(frozen=True)
-class WeekLeaders:
-    valid_until: float
-    sections: list[dict[str, Any]]
-    summary: dict[str, Any]
-    discover_members: list[dict[str, Any]]
-
-    def encode(self) -> str:
-        return json.dumps(asdict(self), separators=(",", ":"))
-
-
-def week_leaders_key(slug: str, revision: int | None) -> str:
-    return f"container_week_leaders:v1:{slug}:r{revision}"
-
-
-def decode_week_leaders(raw: str | bytes | None, now: float) -> WeekLeaders | None:
-    if not raw or len(raw) > _MAX_SNAPSHOT_BYTES:
-        return None
-    try:
-        data = json.loads(raw)
-        valid_until, sections, summary, discover_members = (
-            data["valid_until"],
-            data["sections"],
-            data["summary"],
-            data["discover_members"],
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
-    if (
-        type(valid_until) not in (int, float)
-        or not now < valid_until <= now + WEEK_LEADERS_TTL_S
-        or not isinstance(sections, list)
-        or len(sections) > len(_LEADER_LISTS)
-        or not isinstance(summary, dict)
-        or summary.get("status") not in ("ready", "partial", "unavailable")
-        or not isinstance(discover_members, list)
-        or len(discover_members) > MAX_PLAYERS
-    ):
-        return None
-    for section in sections:
-        block = section.get("visual_block") if isinstance(section, dict) else None
-        items = block.get("items") if isinstance(block, dict) else None
-        if (
-            not isinstance(items, list)
-            or not MIN_PLAYERS <= len(items) <= MAX_PLAYERS
-            or any(not isinstance(row, dict) for row in items)
-            or not isinstance(section.get("class"), str)
-        ):
-            return None
-    return WeekLeaders(valid_until, sections, summary, discover_members)
-
-
-def week_game_ids(published: PublishedRead) -> set[int]:
-    return {
-        member["id"]
-        for member in published.members
-        if member["type"] == MEMBER_EVENT
-        and member.get("container_id") == published.container_id
-    }
-
-
-def unavailable_week_leaders(game_ids: set[int], valid_until: float = 0) -> WeekLeaders:
-    return WeekLeaders(
-        valid_until,
-        [],
-        {
-            "status": "unavailable",
-            "game_count": len(game_ids),
-            "evaluated_game_count": 0,
-            "unavailable_game_ids": sorted(game_ids),
-            "omitted": [
-                {
-                    "class": definition.section_class,
-                    "reason": "snapshot_unavailable",
-                    "qualifying_games": None,
-                    "qualifying_players": None,
-                }
-                for definition in _DEFINITIONS
-            ],
-        },
-        [],
-    )
 
 
 def _admitted_prop(
@@ -352,11 +232,11 @@ def build_week_leaders(
                 {
                     "class": definition.section_class,
                     "title": definition.title,
-                    "layout": _KIND_DEFINITION["form_id"],
+                    "layout": WEEK_PROP_LEADER_FORM_ID,
                     "count": len(items),
                     "members": [],
                     "visual_block": {
-                        "form_id": _KIND_DEFINITION["form_id"],
+                        "form_id": WEEK_PROP_LEADER_FORM_ID,
                         "item_noun": "players",
                         "initial_visible_limit": MAX_PLAYERS,
                         "items": items,
@@ -393,22 +273,22 @@ def compose_week_leader_card(
     revision: int | None,
     leaders: WeekLeaders,
     *,
+    destination_href: str,
     now: float,
 ) -> dict[str, Any] | None:
     """Render the Discover card from the same ranked set as the weekly section."""
-    if leaders.valid_until <= now:
+    if leaders.valid_until <= now or type(revision) is not int or revision <= 0:
         return None
-    edition = edition_for_slug(slug) or {}
-    if edition.get("kind") != _KIND_DEFINITION["scope"]:
+    week = parse_nfl_week_slug(slug)
+    if week is None:
         return None
-    definition = next(value for value in _DEFINITIONS if value.discover)
+    definition = next(value for value in WEEK_PROP_LEADER_DEFINITIONS if value.discover)
     section = next(
         (s for s in leaders.sections if s["class"] == definition.section_class), None
     )
     if section is None:
         return None
     rows = section["visual_block"]["items"]
-    href = container_destination(slug)["web"]
     title = definition.title
     story_key = f"roundup:{slug}:prop-leaders"
     card_rows = [
@@ -433,12 +313,13 @@ def compose_week_leader_card(
             "member_ids": [member["id"] for member in leaders.discover_members],
             "items": [],
             "_week_prop_members": leaders.discover_members,
-            _CARD_DEADLINE: leaders.valid_until,
+            WEEK_LEADER_CARD_DEADLINE: leaders.valid_until,
             "collection_ref": {
                 "slug": slug,
-                "href": href,
-                "name": f"NFL Week {edition['week']}",
+                "href": destination_href,
+                "name": f"NFL Week {week.week}",
                 "revision": revision,
+                "collection_count": len(rows),
             },
             "roundup": {
                 "slug": slug,
@@ -446,7 +327,7 @@ def compose_week_leader_card(
                 "kicker": "NFL",
                 "tag": "NFL",
                 "rows": [{**row, "label": row["name"]} for row in rows],
-                "relations": _KIND_DEFINITION["relations"],
+                "relations": WEEK_PROP_LEADER_RELATIONS,
                 "level": "member",
                 "machinery_card": {
                     "slug": slug,
@@ -459,78 +340,9 @@ def compose_week_leader_card(
                     "section_count": len(leaders.sections),
                     "item_count": len(rows),
                     "item_noun": "players",
-                    "destination_href": href,
+                    "destination_href": destination_href,
                     "rows": card_rows,
                 },
             },
         },
     }
-
-
-def is_week_leader_card(item: Any) -> bool:
-    data = item.get("data") if isinstance(item, dict) else None
-    roundup = data.get("roundup") if isinstance(data, dict) else None
-    return (
-        isinstance(roundup, dict) and roundup.get("producer") == WEEK_PROP_LEADERS_KIND
-    )
-
-
-def _card_is_unexpired(card: dict, now: float) -> bool:
-    deadline = card["data"].get(_CARD_DEADLINE)
-    return type(deadline) in (int, float) and now < deadline <= now + WEEK_LEADERS_TTL_S
-
-
-def decode_week_leader_card(raw: str | bytes | None, now: float) -> dict | None:
-    if not raw or len(raw) > _MAX_SNAPSHOT_BYTES:
-        return None
-    try:
-        card = json.loads(raw)
-    except (TypeError, ValueError):
-        return None
-    if not is_week_leader_card(card) or not _card_is_unexpired(card, now):
-        return None
-    collection = card["data"].get("collection_ref")
-    if not isinstance(collection, dict):
-        return None
-    if (edition_for_slug(collection.get("slug")) or {}).get("kind") != _KIND_DEFINITION[
-        "scope"
-    ]:
-        return None
-    return card
-
-
-def filter_week_leader_cards(payload: dict, now: float) -> dict:
-    """Apply licence and price expiry even when Discover serves a cached page."""
-    items = payload.get("items")
-    if not isinstance(items, list) or not any(map(is_week_leader_card, items)):
-        return payload
-    licensed = week_prop_leaders_licensed()
-    kept = [
-        item
-        for item in items
-        if not is_week_leader_card(item) or (licensed and _card_is_unexpired(item, now))
-    ]
-    if len(kept) == len(items):
-        return payload
-    return {**payload, "items": kept}
-
-
-async def read_week_leader_card(*, deadline_ms: int) -> dict | None:
-    """One bounded cache read for the compatible Discover composition."""
-    import time
-
-    from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
-
-    if not week_prop_leaders_licensed():
-        return None
-    try:
-        client = await get_shared_async_redis()
-        result = await bounded_redis_call(
-            lambda: client.get(WEEK_LEADERS_DISCOVER_KEY), deadline_ms=deadline_ms
-        )
-        return (
-            decode_week_leader_card(result.value, time.time()) if result.is_ok else None
-        )
-    except Exception:
-        logger.debug("Week prop leaders Discover read failed", exc_info=True)
-        return None

@@ -57,17 +57,21 @@ import time
 from typing import Optional
 
 from app.utils.container_nfl import STAGE_POSTSEASON, STAGE_PRESEASON, STAGE_REGULAR
-from app.utils.container_nfl_leaders import (
+from app.utils.container_nfl_leaders import compose_week_leader_card
+from app.utils.container_nfl_leaders_cache import (
     WEEK_LEADERS_DISCOVER_KEY,
     WEEK_PROP_LEADERS_KIND,
     WeekLeaders,
-    compose_week_leader_card,
     decode_week_leaders,
     week_game_ids,
     week_leaders_key,
     week_prop_leaders_licensed,
 )
-from app.utils.container_presentation import EDITION_NFL_WEEK, edition_for_slug
+from app.utils.container_presentation import (
+    EDITION_NFL_WEEK,
+    container_destination,
+    edition_for_slug,
+)
 from app.utils.container_read_cache import CachedRead, decode_entry, encode_entry
 
 logger = logging.getLogger(__name__)
@@ -171,7 +175,13 @@ async def _publish_discover_week_card(client, published, leaders: WeekLeaders | 
 
     now = time.time()
     card = (
-        compose_week_leader_card(published.slug, published.revision, leaders, now=now)
+        compose_week_leader_card(
+            published.slug,
+            published.revision,
+            leaders,
+            destination_href=container_destination(published.slug)["web"],
+            now=now,
+        )
         if leaders is not None
         else None
     )
@@ -196,7 +206,7 @@ async def _publish_discover_week_card(client, published, leaders: WeekLeaders | 
 async def _warm_week_leaders(client, published, remaining_s: float) -> WeekLeaders | None:
     from app.tasks.container_week_leaders import prepare_week_leaders
 
-    game_ids = week_game_ids(published)
+    game_ids = week_game_ids(published.members, published.container_id)
     if not game_ids:
         return None
     key = week_leaders_key(published.slug, published.revision)

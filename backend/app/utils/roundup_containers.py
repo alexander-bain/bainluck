@@ -29,6 +29,12 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 from uuid import UUID
 
+from app.utils.container_nfl_leaders_cache import (
+    WEEK_LEADERS_DISCOVER_KEY,
+    decode_week_leader_card,
+    is_week_leader_card,
+    week_prop_leaders_licensed,
+)
 from app.utils.container_presentation import (
     MEMBER_MARKET,
     container_destination,
@@ -4672,8 +4678,6 @@ def _roundup_item_slug(item: Mapping[str, Any]) -> str:
 
 def _is_machinery_roundup_item(item: Mapping[str, Any]) -> bool:
     """True for grouping-form cards versioned with the machinery feed."""
-    from app.utils.container_nfl_leaders import is_week_leader_card
-
     if is_week_leader_card(item):
         return True
     slug = _roundup_item_slug(item)
@@ -5389,6 +5393,24 @@ def _is_machinery_producer_slug(slug: Any) -> bool:
     return isinstance(slug, str) and slug.strip().lower().startswith("machinery-")
 
 
+async def _read_cached_week_leader_card(*, deadline_ms: int) -> dict | None:
+    """Read the prepared week card within the remaining roundup budget."""
+    from app.utils.request_cache import bounded_redis_call, get_shared_async_redis
+
+    if not week_prop_leaders_licensed():
+        return None
+    try:
+        client = await get_shared_async_redis()
+        result = await bounded_redis_call(
+            lambda: client.get(WEEK_LEADERS_DISCOVER_KEY), deadline_ms=deadline_ms
+        )
+        if result.is_ok:
+            return decode_week_leader_card(result.value, time.time())
+    except Exception:
+        logger.debug("Week prop leaders Discover read failed", exc_info=True)
+    return None
+
+
 async def add_roundup_feed_items(
     db: Any,
     items: list[dict[str, Any]],
@@ -5972,9 +5994,9 @@ async def add_roundup_feed_items(
     if machinery_only and killed_state_ok:
         remaining_ms = int(1000 * (stage_budget - (time.perf_counter() - started)))
         if remaining_ms > 0:
-            from app.utils.container_nfl_leaders import read_week_leader_card
-
-            leader_card = await read_week_leader_card(deadline_ms=min(100, remaining_ms))
+            leader_card = await _read_cached_week_leader_card(
+                deadline_ms=min(100, remaining_ms)
+            )
             if leader_card is not None:
                 produced.append(leader_card)
 

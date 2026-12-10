@@ -3072,7 +3072,7 @@ def _publish_machinery_feed_from_prewarm_base(
 
     from app.routes.containers import containers_read_enabled
     from app.utils.container_machinery import container_machinery_enabled
-    from app.utils.container_nfl_leaders import (
+    from app.utils.container_nfl_leaders_cache import (
         WEEK_LEADERS_DISCOVER_KEY,
         decode_week_leader_card,
         week_prop_leaders_licensed,

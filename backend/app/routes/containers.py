@@ -94,7 +94,7 @@ from app.utils.container_corrections import (
     read_published,
 )
 from app.utils.container_graph import CLASS_UNCLASSIFIED, EDGE_CLASSES
-from app.utils.container_nfl_leaders import (
+from app.utils.container_nfl_leaders_cache import (
     WeekLeaders,
     decode_week_leaders,
     unavailable_week_leaders,
@@ -1633,7 +1633,8 @@ async def _build_published_payload(
         and week_prop_leaders_licensed()
     ):
         if week_leaders is None or week_leaders.valid_until <= time.time():
-            week_leaders = unavailable_week_leaders(week_game_ids(published))
+            game_ids = week_game_ids(published.members, published.container_id)
+            week_leaders = unavailable_week_leaders(game_ids)
         after_games = max(
             (
                 index

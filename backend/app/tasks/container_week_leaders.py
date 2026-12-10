@@ -13,11 +13,10 @@ from sqlalchemy import select
 from app.models.models import Event, FuturesMarket
 from app.utils import game_markets_cache
 from app.utils.cache_envelope_store import payload_created_at
-from app.utils.container_nfl_leaders import (
+from app.utils.container_nfl_leaders import WeekGameProps, build_week_leaders
+from app.utils.container_nfl_leaders_cache import (
     WEEK_LEADERS_TTL_S,
-    WeekGameProps,
     WeekLeaders,
-    build_week_leaders,
     unavailable_week_leaders,
 )
 from app.utils.lifecycle import event_is_playable, served_event_status
