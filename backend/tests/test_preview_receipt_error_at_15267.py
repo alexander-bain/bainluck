@@ -124,7 +124,7 @@ async def test_admission_read_dead_connection_drops_client_and_emits_error_at_ad
     ]
     assert len(lines) == 1
     f = _fields(lines[0])
-    assert f["publish_errors"] == "1"
+    assert f["preview_errors"] == "1"
     assert f["capacity_error"] == "0"
     assert f["error_at"] == "admission:1"
 
@@ -159,11 +159,11 @@ def test_receipt_emits_sorted_error_at_pairs_and_dash_on_clean_minute(caplog):
     ]
     assert len(lines) == 2
     first = _fields(lines[0])
-    assert first["publish_errors"] == "4"
+    assert first["preview_errors"] == "4"
     assert first["error_at"] == "admission:2,capacity:1,publish:1"
 
     second = _fields(lines[1])
-    assert second["publish_errors"] == "0"
+    assert second["preview_errors"] == "0"
     assert second["error_at"] == "-"
 
 
