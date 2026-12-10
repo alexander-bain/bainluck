@@ -58,6 +58,7 @@ from app.utils.settled_price import (  # noqa: E402  # #5246
     settled_price_values,
 )
 from app.utils.futures_liveness import (  # noqa: E402  # #2222, then #5896
+    LIVE_MARKET_SQL,
     preserve_venue_settled,
     venue_answered,
 )
@@ -1538,6 +1539,317 @@ async def _fetch_exact_kalshi_game_event(service, event_ticker: str):
     return [event]
 
 
+def _warn_if_existing_events_skipped(
+    skipped_count: int,
+    *,
+    total_known: int,
+    reason: str,
+    phase: str = "poll_kalshi",
+) -> int:
+    """Emit a loud warning when a Kalshi pass stops before reaching known events.
+
+    Gotcha #53: "it returned" is not "it worked". A partial pass must report
+    the exact count of known events left unreached and why.
+    """
+    if skipped_count > 0:
+        logger.warning(
+            "%s: stopped early — %d/%d known Kalshi event(s) skipped (%s)",
+            phase,
+            skipped_count,
+            total_known,
+            reason,
+        )
+    return skipped_count
+
+
+_KNOWN_OPTION_SYNC_MAX_EVENTS = 60
+_KNOWN_OPTION_SYNC_DEADLINE_S = 30.0
+_KNOWN_OPTION_SYNC_IMMINENT_DAYS = 35
+_KNOWN_OPTION_SYNC_POOL_LIMIT = 500
+_KNOWN_OPTION_SYNC_TTL_S = 6 * 3600
+_KNOWN_OPTION_SYNC_KEY_PREFIX = "bainluck:kalshi:option_sync_checked:"
+
+
+def _load_option_sync_skips(market_ids: list[int]) -> set[int]:
+    if not market_ids:
+        return set()
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        rc = get_redis_client(socket_timeout=2.0, socket_connect_timeout=2.0)
+        vals = rc.mget([f"{_KNOWN_OPTION_SYNC_KEY_PREFIX}{mid}" for mid in market_ids])
+    except Exception:
+        return set()
+    return {mid for mid, val in zip(market_ids, vals) if val}
+
+
+def _mark_option_sync_checked(market_ids: list[int]) -> None:
+    if not market_ids:
+        return
+    try:
+        from app.tasks.redis_state import get_redis_client
+
+        rc = get_redis_client(socket_timeout=2.0, socket_connect_timeout=2.0)
+        pipe = rc.pipeline()
+        for mid in market_ids:
+            pipe.setex(f"{_KNOWN_OPTION_SYNC_KEY_PREFIX}{mid}", _KNOWN_OPTION_SYNC_TTL_S, "1")
+        pipe.execute()
+    except Exception as exc:
+        logger.warning(
+            "kalshi option_sync_checked stamp failed for %d event(s) (%s)",
+            len(market_ids),
+            type(exc).__name__,
+        )
+
+
+async def _sync_added_options_for_event(
+    session,
+    market_id: int,
+    event_title: str,
+    venue_markets,
+    *,
+    now: Optional[datetime] = None,
+) -> dict[str, int]:
+    """Insert newly listed Kalshi option rows onto an existing FuturesMarket (#15343).
+
+    Additive only: pre-existing option rows are never updated, renamed, or
+    re-ranked here so a single new option creates one row and touches no other.
+    """
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.models import FuturesOddsSnapshot, FuturesOutcome
+    from app.utils.odds_math import probability_to_american
+
+    ts = now or datetime.now(timezone.utc)
+    existing_tickers = {
+        row[0]
+        for row in (
+            await session.execute(
+                select(FuturesOutcome.external_id).where(
+                    FuturesOutcome.market_id == market_id,
+                    FuturesOutcome.external_id.isnot(None),
+                )
+            )
+        ).fetchall()
+        if row[0]
+    }
+    initial_existing = len(existing_tickers)
+    counts = {
+        "created": 0,
+        "created_priced": 0,
+        "created_unpriced": 0,
+        "withdrawn_skipped": 0,
+        "existing_unchanged": initial_existing,
+    }
+    if not venue_markets:
+        return counts
+
+    outcome_names = kalshi_outcome_names(event_title, venue_markets)
+    offset = 0
+    for market in venue_markets:
+        ticker = getattr(market, "ticker", None)
+        if not ticker or ticker in existing_tickers:
+            continue
+        if _is_withdrawn_leg(getattr(market, "status", None)):
+            counts["withdrawn_skipped"] += 1
+            continue
+
+        offset += 1
+        outcome_name = outcome_names.get(ticker) or getattr(market, "yes_sub_title", None) or ticker
+        prob = _kalshi_yes_probability(
+            market.yes_bid, market.yes_ask, market.last_price
+        )
+        graded_cols = graded_columns(market.status, market.result)
+        settled_price = (
+            settled_price_values(graded_cols["is_winner"])
+            if graded_cols
+            else {}
+        )
+        american = (
+            probability_to_american(prob)
+            if prob is not None and 0 < prob < 1
+            else None
+        )
+        has_real_trading = (
+            prob is not None
+            and market.yes_bid is not None
+            and market.yes_bid > 0
+            and market.yes_ask is not None
+            and (market.yes_ask - market.yes_bid) < 0.50
+        )
+
+        stmt = (
+            pg_insert(FuturesOutcome)
+            .values(
+                market_id=market_id,
+                external_id=ticker,
+                name=outcome_name,
+                current_probability=settled_price.get("current_probability", prob),
+                current_american_odds=settled_price.get("current_american_odds", american),
+                current_yes_bid=market.yes_bid,
+                current_yes_ask=market.yes_ask,
+                opening_probability=prob if has_real_trading else None,
+                opening_american_odds=american if has_real_trading else None,
+                opening_captured_at=ts if has_real_trading else None,
+                opening_source="bid_ask_midpoint" if has_real_trading else None,
+                rank=initial_existing + offset,
+                is_winner=graded_cols.get("is_winner"),
+                resolution_source=graded_cols.get("resolution_source"),
+                volume_24h=getattr(market, "volume_24h_reading", None),
+                volume_24h_at=(
+                    func.now()
+                    if getattr(market, "volume_24h_reading", None) is not None
+                    else None
+                ),
+            )
+            .on_conflict_do_nothing(index_elements=["market_id", "external_id"])
+            .returning(FuturesOutcome.id)
+        )
+        inserted_id = (await session.execute(stmt)).scalar_one_or_none()
+        if inserted_id is None:
+            continue
+
+        existing_tickers.add(ticker)
+        counts["created"] += 1
+        if prob is not None and not settled_price:
+            counts["created_priced"] += 1
+            await session.execute(
+                pg_insert(FuturesOddsSnapshot).values(
+                    outcome_id=inserted_id,
+                    bookmaker="kalshi",
+                    probability=prob,
+                    american_odds=american,
+                    yes_bid=market.yes_bid,
+                    yes_ask=market.yes_ask,
+                    last_price=market.last_price,
+                    captured_at=ts,
+                )
+            )
+        else:
+            counts["created_unpriced"] += 1
+
+    return counts
+
+
+async def _sync_known_kalshi_event_options(
+    service,
+    *,
+    already_processed_tickers: set[str] | frozenset[str] = frozenset(),
+    deadline_s: float = _KNOWN_OPTION_SYNC_DEADLINE_S,
+    max_events: int = _KNOWN_OPTION_SYNC_MAX_EVENTS,
+    sleep_s: float = 0.1,
+) -> dict:
+    """Re-read known live Kalshi futures events to pick up newly added options (#15343)."""
+    import asyncio
+    import time as _time
+
+    started = _time.monotonic()
+    sync_stats = {
+        "pool_selected": 0,
+        "eligible_events": 0,
+        "events_checked": 0,
+        "events_skipped": 0,
+        "events_unreadable": 0,
+        "options_created": 0,
+        "options_created_priced": 0,
+        "options_created_unpriced": 0,
+        "deadline_hit": False,
+        "errors": [],
+    }
+    select_sql = text(
+        f"""
+        SELECT fm.id, fm.external_id, fm.name
+        FROM futures_markets fm
+        WHERE fm.source = 'kalshi'
+          AND fm.event_id IS NULL
+          AND fm.external_id IS NOT NULL
+          AND {LIVE_MARKET_SQL}
+        ORDER BY
+          CASE WHEN fm.resolution_date IS NOT NULL
+                AND fm.resolution_date <= NOW() + make_interval(days => :imminent_days)
+               THEN 0 ELSE 1 END,
+          fm.volume_updated_at ASC NULLS FIRST,
+          fm.id ASC
+        LIMIT :pool_limit
+        """
+    )
+
+    checked_ids: list[int] = []
+    async with get_task_session(statement_timeout_ms=30_000, lock_timeout_ms=10_000) as session:
+        rows = (
+            await session.execute(
+                select_sql,
+                {
+                    "imminent_days": _KNOWN_OPTION_SYNC_IMMINENT_DAYS,
+                    "pool_limit": _KNOWN_OPTION_SYNC_POOL_LIMIT,
+                },
+            )
+        ).fetchall()
+        sync_stats["pool_selected"] = len(rows)
+        unprocessed = [r for r in rows if r.external_id not in already_processed_tickers]
+        recent_skips = _load_option_sync_skips([r.id for r in unprocessed])
+        eligible = [r for r in unprocessed if r.id not in recent_skips]
+        sync_stats["eligible_events"] = len(eligible)
+
+        for idx, row in enumerate(eligible):
+            if idx >= max_events:
+                break
+            if _time.monotonic() - started >= deadline_s:
+                sync_stats["deadline_hit"] = True
+                break
+
+            try:
+                raw = await asyncio.wait_for(
+                    service.get_event(row.external_id, with_nested_markets=True),
+                    timeout=10.0,
+                )
+            except Exception as exc:  # noqa: BLE001
+                sync_stats["events_unreadable"] += 1
+                sync_stats["errors"].append(f"{row.external_id}: {str(exc)[:160]}")
+                continue
+
+            sync_stats["events_checked"] += 1
+            checked_ids.append(row.id)
+            if not isinstance(raw, dict):
+                sync_stats["events_unreadable"] += 1
+                continue
+
+            event = service._parse_event(raw)
+            if not event or not event.markets:
+                continue
+
+            try:
+                res = await _sync_added_options_for_event(
+                    session,
+                    row.id,
+                    event.title or row.name or "",
+                    event.markets,
+                )
+                await session.commit()
+            except Exception as exc:  # noqa: BLE001
+                await session.rollback()
+                sync_stats["errors"].append(f"{row.external_id}: {str(exc)[:160]}")
+            else:
+                sync_stats["options_created"] += res["created"]
+                sync_stats["options_created_priced"] += res["created_priced"]
+                sync_stats["options_created_unpriced"] += res["created_unpriced"]
+
+            if sleep_s > 0:
+                await asyncio.sleep(sleep_s)
+
+    _mark_option_sync_checked(checked_ids)
+    skipped = max(0, len(eligible) - sync_stats["events_checked"])
+    sync_stats["events_skipped"] = skipped
+    if skipped > 0:
+        _warn_if_existing_events_skipped(
+            skipped,
+            total_known=len(eligible),
+            reason="deadline_hit" if sync_stats["deadline_hit"] else "budget_limit",
+            phase="poll_kalshi_known_option_sync",
+        )
+    return sync_stats
+
+
 async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
     """Async implementation of Kalshi polling."""
     import asyncio
@@ -1905,6 +2217,7 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                 )
 
             _mark_phase("upsert_loop")
+            processed_tickers: set[str] = set()
             for event in events:
                 # #150: PER-EVENT budget check (it once ran only at the 200-event
                 # commit boundaries). A slow cycle that processed < 200 events
@@ -2285,6 +2598,8 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                     result = await session.execute(market_stmt)
                     futures_market_id = result.scalar_one()
                     stats["events_processed"] += 1
+                    if event.event_ticker:
+                        processed_tickers.add(event.event_ticker)
                     if event.event_ticker in existing_tickers:
                         stats["existing_events_processed"] += 1
 
@@ -2794,6 +3109,25 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
                     break
 
             await session.commit()
+            if event_ticker is None:
+                _unreached_existing = max(
+                    0, len(existing_events) - int(stats.get("existing_events_processed") or 0)
+                )
+                stats["unreached_existing"] = _unreached_existing
+                if _unreached_existing > 0:
+                    _skip_reason = (
+                        "soft_limit_hit"
+                        if stats.get("soft_limit_hit")
+                        else "loop_deadline_hit"
+                        if stats.get("deadline_hit")
+                        else "unreached_tail"
+                    )
+                    _warn_if_existing_events_skipped(
+                        _unreached_existing,
+                        total_known=len(existing_events),
+                        reason=_skip_reason,
+                        phase="poll_kalshi",
+                    )
 
         if event_ticker is not None:
             stats["event_ticker"] = event_ticker
@@ -2949,6 +3283,26 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
             _alarm_on_series_discovery(_report.series_discovery, stats)
         except Exception as exc:
             logger.warning("poll_kalshi: scan report failed: %s", exc)
+
+        # #15343: additive option sync for known live events the main scan skipped.
+        _sync_remaining = _POST_LOOP_DEADLINE_S - (time.monotonic() - _task_started)
+        if _sync_remaining > 5.0:
+            try:
+                _mark_phase("known_option_sync")
+                stats["known_option_sync"] = await _sync_known_kalshi_event_options(
+                    service,
+                    already_processed_tickers=processed_tickers,
+                    deadline_s=min(_KNOWN_OPTION_SYNC_DEADLINE_S, _sync_remaining - 5.0),
+                )
+            except Exception as exc:
+                logger.warning("poll_kalshi: known option sync failed: %s", exc)
+                stats["known_option_sync"] = {"error": str(exc)[:200]}
+        else:
+            stats["known_option_sync"] = {"skipped_for_post_loop_deadline": True}
+            logger.warning(
+                "poll_kalshi: skipped known-event option sync (remaining post-loop budget %.1fs)",
+                _sync_remaining,
+            )
 
         # Post-commit: fix commence_time for golf and hockey markets.
         # Kalshi sets commence_time = market close_time (resolution date), but

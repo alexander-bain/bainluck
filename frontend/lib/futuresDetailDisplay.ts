@@ -1,4 +1,5 @@
 import { formatShareProbability } from "./share";
+import { ladderInclusionRanks, parseLadderDate } from "./futuresLadder";
 import { BELOW_ONE_PERCENT } from "./probabilityDisplay";
 // #7906 — the ONE shape measured to hold true peers. Every other shape was read
 // against production and rejected; the tally is in `gradedWinner`'s comment.
@@ -92,6 +93,61 @@ export interface MovementLeader {
  * is 3%" is an odd sentence but a true one, and 0 is the only crisp line
  * between "unlikely" and "nothing here".
  */
+const SINGLE_NUMBER_RE = /\d[\d,]*(?:\.\d+)?/g;
+const THRESHOLD_STEM_RE =
+  /(?:#\+|>=|<=|[<>≥≤]|\b(?:above|below|over|under|or\s+(?:more|higher|less|lower|fewer)|at\s+(?:least|most)|before|by|within)\b)/i;
+
+function numericLadderStem(name: string | null | undefined): string | null {
+  const trimmed = (name ?? "").trim().toLowerCase();
+  const matches = trimmed.match(SINGLE_NUMBER_RE);
+  if (!matches || matches.length !== 1) return null;
+  return trimmed.replace(SINGLE_NUMBER_RE, "#");
+}
+
+function isConsistentLadder<T extends { name?: string | null }>(
+  outcomes: readonly T[],
+): boolean {
+  if (outcomes.length < 2) return false;
+  if (outcomes.every((o) => parseLadderDate(o.name) !== null)) return true;
+  const firstStem = numericLadderStem(outcomes[0].name);
+  if (!firstStem || !THRESHOLD_STEM_RE.test(firstStem)) return false;
+  return outcomes.every((o) => numericLadderStem(o.name) === firstStem);
+}
+
+function pickTightestLadderWinner<
+  T extends { is_winner?: boolean | null; probability?: number | null; name?: string | null },
+>(outcomes: readonly T[], pool: readonly T[]): T {
+  if (pool.length <= 1 || !isConsistentLadder(outcomes)) return pool[0];
+  const projected = outcomes.map((row, id) => ({
+    id,
+    row,
+    name: row.name ?? "",
+    probability:
+      row.probability ??
+      (row.is_winner === true ? 1 : row.is_winner === false ? 0 : null),
+  }));
+  const ranks = ladderInclusionRanks(projected);
+  if (!ranks) return pool[0];
+
+  const rowRank = new Map<T, number>();
+  for (const item of projected) {
+    const rank = ranks.get(item);
+    if (rank !== undefined) rowRank.set(item.row, rank);
+  }
+
+  let best = pool[0];
+  let bestRank = rowRank.get(best) ?? Infinity;
+  for (let i = 1; i < pool.length; i += 1) {
+    const candidate = pool[i];
+    const rank = rowRank.get(candidate);
+    if (rank !== undefined && rank < bestRank) {
+      best = candidate;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
 export function pickHeroOutcome<
   T extends { is_winner?: boolean | null; probability?: number | null; name?: string | null },
 >(
@@ -105,7 +161,10 @@ export function pickHeroOutcome<
     return pickLiveLeader(outcomes) ?? leader;
   }
   const winners = outcomes.filter((o) => o.is_winner === true);
-  return winners.find((o) => !isLineOrPropLeg(o.name)) ?? winners[0] ?? leader;
+  if (winners.length === 0) return leader;
+  const nonLegs = winners.filter((o) => !isLineOrPropLeg(o.name));
+  const pool = nonLegs.length > 0 ? nonLegs : winners;
+  return pickTightestLadderWinner(outcomes, pool);
 }
 
 /**
@@ -132,8 +191,8 @@ export function pickHeroOutcome<
  * as before. That residue is known and is not this rule's to decide.
  *
  * A board whose first graded row already names a side is unchanged, which is
- * every single-winner board and every threshold ladder (`77° or above` matches
- * nothing here, so #6032's loosest-rung behaviour stands).
+ * every single-winner board; cumulative threshold ladders now pick their
+ * tightest (highest reached) graded rung (#15366).
  *
  * The shapes below were read off the multi-winner Polymarket game boards on
  * production (2026-09-23): `O/U 5.5`, `X vs. Y: O/U 1.5`, `1H O/U 108.5`,

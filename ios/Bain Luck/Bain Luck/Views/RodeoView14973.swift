@@ -6,11 +6,22 @@ import SwiftUI
 /// and no prototype footnote.
 struct RodeoView14973: View {
     @StateObject private var vm: RodeoViewModel14973
+    @StateObject private var cardRatingController: DailyGameCardRatingController15018
     @State private var isConfirmingStartOver = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(vm: @autoclosure @escaping () -> RodeoViewModel14973 = RodeoViewModel14973()) {
+    private let ratingDay: String
+
+    init(
+        vm: @autoclosure @escaping () -> RodeoViewModel14973 = RodeoViewModel14973(),
+        cardRatingController: DailyGameCardRatingController15018? = nil,
+        ratingDay: String? = nil
+    ) {
         _vm = StateObject(wrappedValue: vm())
+        _cardRatingController = StateObject(
+            wrappedValue: cardRatingController ?? DailyGameCardRatingController15018()
+        )
+        self.ratingDay = ratingDay ?? DailyGameBadge625A.pacificDayString()
     }
 
     var body: some View {
@@ -210,7 +221,7 @@ struct RodeoView14973: View {
             }
 
             if vm.phase == .reveal, let play = vm.lastPlay, let miss = vm.lastMiss {
-                revealSection(answer: play.answer, guess: play.guess, miss: miss)
+                revealSection(cardId: card.id, answer: play.answer, guess: play.guess, miss: miss)
             } else {
                 guessSection
             }
@@ -272,7 +283,7 @@ struct RodeoView14973: View {
         }
     }
 
-    private func revealSection(answer: Int, guess: Int, miss: Int) -> some View {
+    private func revealSection(cardId: String, answer: Int, guess: Int, miss: Int) -> some View {
         let safe = RodeoRules14919.isSafe(miss)
         let verdictText = safe
             ? RodeoCopy14973.safeVerdict(miss: miss, run: vm.run)
@@ -305,6 +316,14 @@ struct RodeoView14973: View {
                 vm.advanceToNextCard()
             }
             .accessibilityIdentifier("rodeo14973.next")
+
+            if RodeoCard14919.isServedCardId(cardId) {
+                DailyGameCardRatingBar15018(
+                    controller: cardRatingController,
+                    day: ratingDay,
+                    cardId: cardId
+                )
+            }
         }
     }
 

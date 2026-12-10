@@ -6,6 +6,7 @@ struct DailyGameGroupBoardCard12619: View {
     @ObservedObject var vm: DailyGameGroupBoardViewModel12619
     let groupCode: String
     let day: String?
+    let currentPlayerEntryId: Int?
     let currentPlayerNickname: String?
     let senderNickname: String?
     let addScoreTitle: String?
@@ -27,6 +28,7 @@ struct DailyGameGroupBoardCard12619: View {
         vm: DailyGameGroupBoardViewModel12619,
         groupCode: String,
         day: String? = nil,
+        currentPlayerEntryId: Int? = nil,
         currentPlayerNickname: String? = nil,
         senderNickname: String? = nil,
         addScoreTitle: String? = nil,
@@ -42,6 +44,7 @@ struct DailyGameGroupBoardCard12619: View {
         self.vm = vm
         self.groupCode = groupCode
         self.day = day
+        self.currentPlayerEntryId = currentPlayerEntryId
         self.currentPlayerNickname = currentPlayerNickname
         self.senderNickname = senderNickname
         self.addScoreTitle = addScoreTitle
@@ -162,6 +165,7 @@ struct DailyGameGroupBoardCard12619: View {
         case .loaded(let response):
             let rows = DailyGameGroupBoardLogic12619.annotatedRows(
                 from: response.entries,
+                currentPlayerEntryId: currentPlayerEntryId,
                 currentPlayerNickname: currentPlayerNickname,
                 senderNickname: senderNickname
             )
@@ -170,28 +174,6 @@ struct DailyGameGroupBoardCard12619: View {
                     .font(.subheadline)
                     .foregroundStyle(DS.textSecondaryReadable)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if rows.count == 1 {
-                if isChecklistOpen {
-                    Text(DailyGameCopy12619.soloBoardWaitingLine)
-                        .font(.subheadline)
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("dailyGame12619.groupBoard.soloInvitation")
-                } else {
-                    DailyGameChecklistRowView728(
-                        showStatusCircle: false,
-                        isDone: false,
-                        showActionButton: true,
-                        title: DailyGameCopy12619.checklistChallengeTitle,
-                        line: DailyGameCopy12619.checklistChallengeLine,
-                        cta: DailyGameCopy12619.checklistChallengeCTA,
-                        isBusy: isChallengeBusy,
-                        isEnabled: onChallengeFriend != nil,
-                        buttonAccessibilityId: "dailyGame12619.groupBoard.soloChallengeSend",
-                        onTap: { onChallengeFriend?() }
-                    )
-                    .accessibilityIdentifier("dailyGame12619.groupBoard.soloInvitation")
-                }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(rows) { row in
@@ -201,6 +183,30 @@ struct DailyGameGroupBoardCard12619: View {
                             groupCode: response.groupCode,
                             showCrown: rows.count >= 2 && row.isLeader
                         )
+                    }
+
+                    if rows.count == 1 {
+                        if isChecklistOpen {
+                            Text(DailyGameCopy12619.soloBoardWaitingLine)
+                                .font(.subheadline)
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("dailyGame12619.groupBoard.soloInvitation")
+                        } else {
+                            DailyGameChecklistRowView728(
+                                showStatusCircle: false,
+                                isDone: false,
+                                showActionButton: true,
+                                title: DailyGameCopy12619.checklistChallengeTitle,
+                                line: DailyGameCopy12619.checklistChallengeLine,
+                                cta: DailyGameCopy12619.checklistChallengeCTA,
+                                isBusy: isChallengeBusy,
+                                isEnabled: onChallengeFriend != nil,
+                                buttonAccessibilityId: "dailyGame12619.groupBoard.soloChallengeSend",
+                                onTap: { onChallengeFriend?() }
+                            )
+                            .accessibilityIdentifier("dailyGame12619.groupBoard.soloInvitation")
+                        }
                     }
                 }
             }
@@ -220,8 +226,8 @@ struct DailyGameGroupBoardCard12619: View {
         let pointsText = "\(entry.points) points"
         let canReport = DailyGameBoardReportPayload15010.isReportableRow(
             isCurrentPlayer: isSelf,
-            entryId: entry.entryId,
-            nickname: entry.nickname
+            isHouseRow: false,
+            entryId: entry.entryId
         )
         let reportState = canReport ? reportController.state(for: entry.entryId, day: day) : .idle
 

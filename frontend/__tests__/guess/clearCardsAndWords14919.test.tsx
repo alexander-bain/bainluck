@@ -294,8 +294,8 @@ describe("Showdown: ten new cards means ten new cards", () => {
     await tap(host, "showdown-start");
     const first = await playRound();
     expect(byTestId(host, "showdown-again")?.textContent).toBe("Same players, ten new cards");
-    // The board names its number: an average of what, said in the header.
-    expect(host.textContent).toContain("Average miss");
+    // The board names its number: cards won, said in the header (743: A).
+    expect(host.textContent).toContain("Cards");
 
     await tap(host, "showdown-again");
     const second = await playRound();

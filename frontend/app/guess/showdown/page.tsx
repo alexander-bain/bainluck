@@ -21,7 +21,7 @@ import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { isServedRodeoCardId } from "@/lib/guess/api";
-import { oneDecimal, type RodeoCard } from "@/lib/guess/rodeo";
+import type { RodeoCard } from "@/lib/guess/rodeo";
 import { useRodeoDeck } from "@/lib/guess/rodeoServed";
 import { loadRodeo, loadShowdownSeen, saveShowdownSeen } from "@/lib/guess/rodeoStorage";
 import { pacificTodayPackId } from "@/lib/guess/storage";
@@ -34,21 +34,23 @@ import {
   saveOrQueueGuessGame,
 } from "@/lib/guess/sync";
 import {
-  averageMiss,
+  bestHumanByCards,
+  cardsWonBySeat,
   dealRound,
   drawPureLuckRound,
   MAX_NAME_LENGTH,
   MAX_PLAYERS,
+  placeChancesByCards,
   PURE_LUCK,
   PURE_LUCK_GUESS,
   type Seat,
   seatName,
+  SHOWDOWN_CARD_RULE_LINE,
   SHOWDOWN_CARDS,
   shownChance,
-  standingsByAverage,
+  standingsByCards,
   unseenCount,
-  winChancesPlainDraw,
-  winners,
+  winnersByCards,
 } from "@/lib/guess/showdown";
 
 import CardRatingBar from "../CardRatingBar";
@@ -82,6 +84,7 @@ function Board({
   title,
   seats,
   chances,
+  secondChances,
   before,
   said,
   cardsRemain,
@@ -89,21 +92,46 @@ function Board({
   title: string;
   seats: Seat[];
   chances: number[];
+  secondChances: number[];
   before: number[] | null;
   said: number[] | null;
   cardsRemain: boolean;
 }) {
-  const rows = standingsByAverage(seats);
+  const rows = standingsByCards(seats);
+  const showSecond = cardsRemain && seats.length >= 3;
   return (
     <div className={`${PANEL} space-y-2`} data-testid="showdown-board">
       <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">{title}</h2>
-      <table className="w-full text-left text-base tabular-nums text-text-primary">
+      <table className="w-full text-left text-sm tabular-nums text-text-primary sm:text-base">
         <thead>
-          <tr className="align-bottom text-xs font-black uppercase tracking-wide text-text-secondary">
+          <tr className="align-bottom text-[11px] font-black uppercase tracking-wide text-text-secondary sm:text-xs">
             <th className="py-1 pr-1">Player</th>
-            {said && <th className="py-1 pl-2 text-right">This card</th>}
-            <th className="py-1 pl-2 text-right">Average miss</th>
-            {cardsRemain && <th className="py-1 pl-2 text-right">Chance to win</th>}
+            {said && <th className="py-1 pl-1.5 text-right">Card</th>}
+            <th className="py-1 pl-1.5 text-right">Cards</th>
+            {cardsRemain && (
+              <th className="py-1 pl-1.5 text-right">
+                {showSecond ? (
+                  <>
+                    Chance
+                    <br />
+                    1st
+                  </>
+                ) : (
+                  <>
+                    Chance
+                    <br />
+                    to win
+                  </>
+                )}
+              </th>
+            )}
+            {showSecond && (
+              <th className="py-1 pl-1.5 text-right" data-testid="showdown-second-header">
+                Chance
+                <br />
+                2nd
+              </th>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -113,22 +141,30 @@ function Board({
               <tr key={row.seat} className="border-t border-surface-border align-top">
                 <td className={`py-1.5 pr-1 font-black ${row.isLuck ? "text-text-secondary" : "text-text-primary"}`}>{row.name}</td>
                 {said && (
-                  <td className="py-1.5 pl-2 text-right">
+                  <td className="py-1.5 pl-1.5 text-right">
                     {said[row.seat]}%
                     <br />
                     {/* Kept on one line: at phone width "off by 25" broke after "by". */}
                     <span className="whitespace-nowrap">off by {row.last}</span>
                   </td>
                 )}
-                <td className="py-1.5 pl-2 text-right">{row.average === null ? "none" : oneDecimal(row.average)}</td>
+                <td className="py-1.5 pl-1.5 text-right font-bold">
+                  {row.cardsWon}
+                  <span className="block text-xs font-normal text-text-secondary">miss {row.totalMiss}</span>
+                </td>
                 {cardsRemain && (
-                  <td className="py-1.5 pl-2 text-right">
+                  <td className="py-1.5 pl-1.5 text-right">
                     {shownChance(chances[row.seat], true)}%
                     {before && Math.abs(change) >= MIN_CHANGE_SHOWN && (
-                      <span className={`ml-1 block text-sm font-black ${change > 0 ? "text-text-primary" : "text-accent-danger"}`}>
+                      <span className={`ml-1 block text-xs font-black ${change > 0 ? "text-text-primary" : "text-accent-danger"}`}>
                         {change > 0 ? "up" : "down"} {Math.abs(change)}
                       </span>
                     )}
+                  </td>
+                )}
+                {showSecond && (
+                  <td className="py-1.5 pl-1.5 text-right" data-testid={`showdown-second-${row.seat}`}>
+                    {shownChance(secondChances[row.seat] ?? 0, true)}%
                   </td>
                 )}
               </tr>
@@ -144,7 +180,7 @@ function Board({
 function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
   const auth = useOptionalAuthContext();
   const authUserKey = auth?.user?.uid ?? null;
-  // Each card's answer in this deck, used to simulate remaining cards in winChances.
+  // Each card's answer in this deck, used to simulate remaining cards in placeChancesByCards.
   const answers = useMemo(() => bank.map((c) => c.answer), [bank]);
   const bankIds = useMemo(() => bank.map((c) => c.id), [bank]);
   const ratingDay = useMemo(() => pacificTodayPackId(), []);
@@ -157,6 +193,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const [guesses, setGuesses] = useState<number[]>([]);
   const [luckGuesses, setLuckGuesses] = useState<number[]>([]);
   const [history, setHistory] = useState<number[][]>([]);
+  const [secondHistory, setSecondHistory] = useState<number[][]>([]);
   const [accountSyncPending, setAccountSyncPending] = useState(false);
   const roundIdRef = useRef<string>(newClientGameToken("s"));
   const primaryGuessesRef = useRef<number[]>([]);
@@ -221,7 +258,9 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     setGuesses(names.map(() => PURE_LUCK_GUESS));
     primaryGuessesRef.current = [];
     roundIdRef.current = newClientGameToken("s");
-    setHistory([winChancesPlainDraw(fresh, SHOWDOWN_CARDS, answers)]);
+    const initial = placeChancesByCards(fresh, SHOWDOWN_CARDS, answers);
+    setHistory([initial.first]);
+    setSecondHistory([initial.second]);
     setPhase("guess");
     trackGuessShowdownStart({ player_count: typed.length });
     if (typeof window !== "undefined") window.scrollTo(0, 0);
@@ -235,7 +274,9 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
       misses: [...seat.misses, Math.abs((seat.isLuck ? luckGuess : guesses[i]) - card.answer)],
     }));
     setSeats(next);
-    setHistory((h) => [...h, winChancesPlainDraw(next, SHOWDOWN_CARDS - (index + 1), answers)]);
+    const nextChances = placeChancesByCards(next, SHOWDOWN_CARDS - (index + 1), answers);
+    setHistory((h) => [...h, nextChances.first]);
+    setSecondHistory((h) => [...h, nextChances.second]);
     setPhase("reveal");
     if (typeof window !== "undefined") window.scrollTo(0, 0);
   }, [answers, card, guesses, index, luckGuess, seats]);
@@ -246,10 +287,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
       setGuesses(guesses.map(() => PURE_LUCK_GUESS));
       setPhase("guess");
     } else {
-      const luckSeat = seats.find((s) => s.isLuck);
-      const luckAvg = luckSeat ? averageMiss(luckSeat.misses) : null;
-      const bestAvg = Math.min(...seats.map((s) => averageMiss(s.misses) ?? Infinity));
-      const pureLuckWon = luckAvg !== null && Math.abs(luckAvg - bestAvg) < 1e-9;
+      const pureLuckWon = winnersByCards(seats).some((w) => w.isLuck);
       trackGuessShowdownFinish({ player_count: players, pure_luck_won: pureLuckWon });
       if (auth?.isAuthenticated && !auth.isLoading && authUserKey) {
         void saveOrQueueGuessGame(
@@ -272,15 +310,20 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   }, [auth, authUserKey, cards, guesses, index, players, seats]);
 
   const chances = history[history.length - 1] ?? [];
+  const secondChances = secondHistory[secondHistory.length - 1] ?? [];
   const before = history.length > 1 ? history[history.length - 2] : null;
   const said = useMemo(() => seats.map((seat, i) => (seat.isLuck ? luckGuess : guesses[i])), [guesses, luckGuess, seats]);
-  const won = phase === "final" ? winners(seats) : [];
-  const wonAverage = phase === "final" ? standingsByAverage(seats)[0]?.average ?? null : null;
+  const finalRows = phase === "final" ? standingsByCards(seats) : [];
+  const won = phase === "final" ? winnersByCards(seats) : [];
+  const topCardsWon = phase === "final" && seats.length > 0 ? Math.max(...cardsWonBySeat(seats)) : 0;
+  const luckStanding = finalRows.find((r) => r.isLuck) ?? null;
+  const luckTookMostCards = phase === "final" && luckStanding !== null && luckStanding.cardsWon === topCardsWon;
+  const bestHumans = phase === "final" ? bestHumanByCards(seats) : [];
   const chanceSeries = useMemo<ChartSeries[]>(() => {
     if (phase !== "final" || seats.length === 0) return [];
     const perCard = history.slice(1);
     if (perCard.length === 0) return [];
-    const ordered = standingsByAverage(seats);
+    const ordered = standingsByCards(seats);
     return ordered.map((row) => {
       const seat = seats[row.seat];
       return {
@@ -296,8 +339,11 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     <>
         {phase === "setup" && (
           <div className={`${PANEL} space-y-3`} data-testid="showdown-setup">
+            <p className="text-base font-bold text-text-primary" data-testid="showdown-rule-line">
+              {SHOWDOWN_CARD_RULE_LINE}
+            </p>
             <ul className="list-disc space-y-1 pl-5 text-base text-text-primary">
-              <li>Every miss goes into your average. The lowest average wins, as in golf.</li>
+              <li>All ten cards always play.</li>
               <li>{PURE_LUCK} plays too, with a random guess on each card.</li>
               <li>Take your time. Talk it out.</li>
             </ul>
@@ -441,6 +487,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                 title={phase === "reveal" ? `After card ${index + 1}` : `Standings after ${index === 1 ? "1 card" : `${index} cards`}`}
                 seats={seats}
                 chances={chances}
+                secondChances={secondChances}
                 before={before}
                 said={phase === "reveal" ? said : null}
                 cardsRemain={phase === "guess" || index + 1 < SHOWDOWN_CARDS}
@@ -454,10 +501,31 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
           <>
             <div className={`${PANEL} space-y-3`} data-testid="showdown-final">
               <h2 className="text-2xl font-black leading-tight text-text-primary">
-                {won.join(" and ")} {won.length > 1 ? "tie" : "wins"}
-                {wonAverage !== null ? ` with an average miss of ${oneDecimal(wonAverage)}` : ""}
+                {won.map((w) => w.name).join(" and ")} {won.length > 1 ? "tie" : "wins"} with {won[0]?.cardsWon ?? 0} of {SHOWDOWN_CARDS} cards
               </h2>
-              <p className="text-base text-text-primary">The lowest average wins.</p>
+              <p className="text-base text-text-primary" data-testid="showdown-rule-line">
+                {SHOWDOWN_CARD_RULE_LINE}
+              </p>
+              {luckTookMostCards && (
+                <div className="space-y-1.5 rounded-2xl border border-surface-border bg-surface-elevated p-3">
+                  <p className="text-sm font-bold text-text-primary" data-testid="showdown-luck-won-note">
+                    {won.length === 1 && won[0].isLuck
+                      ? `${PURE_LUCK} took the most cards with random guesses from 0 to 100.`
+                      : won.some((w) => w.isLuck)
+                        ? `${PURE_LUCK} tied for first with random guesses from 0 to 100.`
+                        : `${PURE_LUCK} matched the top card count with random guesses from 0 to 100, and ${won.map((w) => w.name).join(" and ")} won the total-miss tiebreak.`}
+                  </p>
+                  <p className="text-sm text-text-secondary" data-testid="showdown-luck-guesses">
+                    {PURE_LUCK}&apos;s guesses: {luckGuesses.slice(0, SHOWDOWN_CARDS).map((g) => `${g}%`).join(", ")}
+                  </p>
+                  {bestHumans.length > 0 && (
+                    <p className="text-sm font-bold text-text-primary" data-testid="showdown-best-person">
+                      Best person: {bestHumans.map((h) => h.name).join(" and ")} ({bestHumans[0].cardsWon}{" "}
+                      {bestHumans[0].cardsWon === 1 ? "card" : "cards"}, miss {bestHumans[0].totalMiss})
+                    </p>
+                  )}
+                </div>
+              )}
               {auth?.isAuthenticated && accountSyncPending && (
                 <button
                   type="button"
@@ -475,7 +543,15 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                 Change players
               </button>
             </div>
-            <Board title="Final standings" seats={seats} chances={chances} before={null} said={null} cardsRemain={false} />
+            <Board
+              title="Final standings"
+              seats={seats}
+              chances={chances}
+              secondChances={secondChances}
+              before={null}
+              said={null}
+              cardsRemain={false}
+            />
             {chanceSeries.length > 0 && (
               <div data-testid="showdown-end-chart">
                 <LineChart

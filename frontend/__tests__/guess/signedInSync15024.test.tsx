@@ -612,7 +612,7 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
     expect(fetchCalls.filter((c) => c.url.includes("/api/guess/me"))).toHaveLength(0);
     // Decision 692: C results lines
     expect(host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent).toBe(
-      "Add today's answers to your profile.",
+      "Add today's answers to your profile. Free.",
     );
     expect(host.querySelector('[data-testid="results-sign-in-button"]')?.textContent).toBe("Sign in");
     expect(host.querySelector('[data-testid="results-board-context"]')?.textContent).toBe(

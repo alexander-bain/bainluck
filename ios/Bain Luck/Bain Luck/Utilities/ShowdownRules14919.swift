@@ -9,7 +9,7 @@ nonisolated enum ShowdownRules14919 {
     static let maxPlayers = 6
     static let maxNameLength = 12
     static let startingMisses = [4, 7, 9, 11, 13, 16, 19, 23, 28, 34]
-    static let startingWeight = 3.0
+    static let startingWeight = 18.0
     static let cardRuleLine = "Closest guess wins each card. Most cards of ten wins (smaller total miss breaks ties)."
 
     nonisolated struct CardStanding: Equatable, Sendable {

@@ -13,11 +13,10 @@ nonisolated enum DailyGameBoardReportKind15010: String, Sendable, Equatable {
 nonisolated enum DailyGameBoardReportPayload15010 {
     static func isReportableRow(
         isCurrentPlayer: Bool,
-        entryId: Int,
-        nickname: String
+        isHouseRow: Bool = false,
+        entryId: Int
     ) -> Bool {
-        guard !isCurrentPlayer, entryId > 0 else { return false }
-        return nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "pure luck"
+        !isCurrentPlayer && !isHouseRow && entryId > 0
     }
 
     static func makeSubmission(

@@ -5,11 +5,12 @@ import { useState } from "react";
 import Link from "next/link";
 import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPairedCard";
 import EventCard183A, { buildUnifiedCardFromEvent } from "@/components/EventCard183A";
-import type {
-  CollectionMember,
-  MachineryOutcomeVisual,
-  MachinerySubjectArt,
-  MachineryVisualBlock,
+import {
+  normalizeContainerHref,
+  type CollectionMember,
+  type MachineryOutcomeVisual,
+  type MachinerySubjectArt,
+  type MachineryVisualBlock,
 } from "@/lib/collections";
 import type { Event } from "@/lib/types";
 import {
@@ -1112,7 +1113,7 @@ export function MachineryDiscoverCard({ card }: { card: MachineryCardContract })
 
   return (
     <Link
-      href={card.destination_href}
+      href={normalizeContainerHref(card.destination_href)}
       data-testid="machinery-discover-card"
       data-machinery-card-form={card.form_id}
       data-scale-ordered={card.scale_ordered ? "true" : undefined}

@@ -1853,6 +1853,7 @@ async def list_canonical_keys(
 
 _BROWSE_FRESH_SECONDS = 15.0
 _BROWSE_LAST_GOOD_SECONDS = 300.0
+_BROWSE_PRICE_SCREEN_TIMEOUT_SECONDS = 2.0
 
 
 def _browse_sort_mode(sort: Optional[str]) -> str:
@@ -2025,9 +2026,20 @@ async def browse_futures(
         else:
             fetch_limit = limit
             fetch_offset = offset
-        query = (
-            select(FuturesMarket, func.count().over().label("browse_total"))
-            .options(selectinload(FuturesMarket.outcomes))
+        volume = func.coalesce(FuturesMarket.volume, 0)
+        liquidity = func.coalesce(FuturesMarket.liquidity, 0)
+        # Count and sort narrow rows first. Selecting FuturesMarket here would
+        # carry every eligible market's full row through the window, before LIMIT.
+        ranked_page = (
+            select(
+                FuturesMarket.id.label("market_id"),
+                func.count().over().label("browse_total"),
+                intraday_demote.label("intraday_rank"),
+                biggest_score.label("size_score"),
+                vol24.label("volume_24h"),
+                volume.label("volume"),
+                liquidity.label("liquidity"),
+            )
             .outerjoin(
                 source_counts_subq,
                 FuturesMarket.canonical_market_key == source_counts_subq.c.cmk,
@@ -2037,12 +2049,28 @@ async def browse_futures(
                 intraday_demote.asc(),
                 biggest_score.desc(),
                 vol24.desc(),
-                func.coalesce(FuturesMarket.volume, 0).desc(),
-                func.coalesce(FuturesMarket.liquidity, 0).desc(),
+                volume.desc(),
+                liquidity.desc(),
                 FuturesMarket.id.asc(),
             )
             .limit(fetch_limit)
             .offset(fetch_offset)
+            .subquery("ranked_browse_page")
+        )
+        # The limited page has its membership already. Restore its order after
+        # joining the full rows that the price screen and serializer need.
+        query = (
+            select(FuturesMarket, ranked_page.c.browse_total)
+            .join(ranked_page, FuturesMarket.id == ranked_page.c.market_id)
+            .options(selectinload(FuturesMarket.outcomes))
+            .order_by(
+                ranked_page.c.intraday_rank.asc(),
+                ranked_page.c.size_score.desc(),
+                ranked_page.c.volume_24h.desc(),
+                ranked_page.c.volume.desc(),
+                ranked_page.c.liquidity.desc(),
+                ranked_page.c.market_id.asc(),
+            )
         )
     # `list()` and not a bare Result: an empty page must be falsy here, and it
     # is the empty page that decides whether the fallback below runs.
@@ -2119,9 +2147,13 @@ async def browse_futures(
     )
 
     # Use the same price verdicts as detail, with a single batch for the page.
-    price_screens = (
-        await withheld_price_outcome_ids_for_markets(db, markets) if markets else {}
-    )
+    price_screens = {}
+    if markets:
+        try:
+            async with asyncio.timeout(_BROWSE_PRICE_SCREEN_TIMEOUT_SECONDS):
+                price_screens = await withheld_price_outcome_ids_for_markets(db, markets)
+        except TimeoutError as exc:
+            raise HTTPException(504, "Futures price screening timed out") from exc
     trade_refreshes = {
         market_id: screen.refresh
         for market_id, screen in price_screens.items()

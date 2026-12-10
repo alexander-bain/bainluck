@@ -599,3 +599,70 @@ class TestAWithdrawnLegIsNotAnOutcome:
         assert got[f"{MIFE_TICKER}-27JAN"]["name"] == "Before 2027", (
             "and the live leg is renamed by the poll's own upsert on the next pass"
         )
+
+
+class TestAddedOptionSync15343:
+    """#15343: second read with one more option creates 1 row and changes no other."""
+
+    async def test_second_read_creates_one_new_row_and_leaves_existing_untouched(
+        self, pg_session
+    ):
+        from app.tasks.kalshi import _sync_added_options_for_event
+
+        ticker = "KXHEISMANTEST-27"
+        initial = _event(
+            ticker,
+            [
+                _priced_market(ticker, "JSMIT", "Jeremiah Smith", 0.62),
+                _priced_market(ticker, "DMENS", "Darian Mensah", 0.11),
+            ],
+            title="Heisman Trophy Winner",
+        )
+        await _run_poll(pg_session, [initial])
+
+        snap_q = text(
+            "SELECT o.id, o.external_id, o.name, o.current_probability, o.rank, "
+            "o.is_winner, o.last_updated, o.price_changed_at, m.id "
+            "FROM futures_outcomes o "
+            "JOIN futures_markets m ON m.id = o.market_id "
+            "WHERE m.source = 'kalshi' AND m.external_id = :t ORDER BY o.id"
+        )
+        before_rows = (await pg_session.execute(snap_q, {"t": ticker})).fetchall()
+        assert len(before_rows) == 2
+        market_id = before_rows[0][8]
+        before_by_ext = {r[1]: tuple(r[:8]) for r in before_rows}
+
+        glop_leg = KalshiMarket(
+            ticker=f"{ticker}-GLOP",
+            event_ticker=ticker,
+            title="Gio Lopez",
+            yes_sub_title="Gio Lopez",
+            status="active",
+            close_time=CLOSE,
+            occurrence_datetime=KICKOFF,
+            yes_bid=0.0,
+            yes_ask=0.01,
+            last_price=0.01,
+            volume=1500,
+        )
+        res = await _sync_added_options_for_event(
+            pg_session,
+            market_id,
+            "Heisman Trophy Winner",
+            [*initial.markets, glop_leg],
+        )
+        await pg_session.commit()
+        assert res["created"] == 1
+        assert res["existing_unchanged"] == 2
+
+        after_rows = (await pg_session.execute(snap_q, {"t": ticker})).fetchall()
+        assert len(after_rows) == 3
+        after_by_ext = {r[1]: tuple(r[:8]) for r in after_rows}
+        for ext_id, orig in before_by_ext.items():
+            assert after_by_ext[ext_id] == orig, (
+                f"existing option {ext_id} changed on additive sync: "
+                f"before={orig} after={after_by_ext[ext_id]}"
+            )
+        added = after_by_ext[f"{ticker}-GLOP"]
+        assert added[2] == "Gio Lopez"
+        assert added[5] is None

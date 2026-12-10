@@ -98,7 +98,7 @@ describe("#12577 — AwardCategoryPairedCard on Discover, Collection, and Catego
     expect(html).toContain("Show all 10 contenders (+5 more)");
     expect(html).toContain('href="/futures/6173044"');
     expect(html).toContain('href="/futures/5165726"');
-    expect(html).toContain('href="/collections/oscars-2027"');
+    expect(html).toContain('href="/containers/oscars-2027"');
     // #13644 — TMDB logo and attribution live on /about and /picture-credits, not on cards
     expect(html).not.toContain('data-testid="tmdb-official-logo"');
     expect(html).not.toContain("tmdb-blue-short.svg");

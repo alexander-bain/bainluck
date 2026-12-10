@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { PriceAgeMark } from "@/components/event/PriceAgeMark";
+import { publicContainerSlug } from "@/lib/collections";
 import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPairedCard";
 import {
   MachineryDiscoverCard,
@@ -152,7 +153,7 @@ export function RoundupCard({
               positionIndex={positionIndex}
               sharePath={destination?.href ?? null}
               shareContentType="collection"
-              shareItemId={collectionRef?.slug || canonicalSetId}
+              shareItemId={publicContainerSlug(collectionRef?.slug || canonicalSetId)}
               isSingleComparison={Boolean(destination?.shortName)}
               onDismiss={onDismiss}
             />
@@ -181,7 +182,7 @@ export function RoundupCard({
               positionIndex={positionIndex}
               sharePath={destination?.href ?? null}
               shareContentType="collection"
-              shareItemId={collectionRef?.slug || canonicalSetId}
+              shareItemId={publicContainerSlug(collectionRef?.slug || canonicalSetId)}
               isSingleComparison={Boolean(destination?.shortName)}
               onDismiss={onDismiss}
             />

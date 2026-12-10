@@ -30,7 +30,7 @@ import { patchMachineryVisualBlock } from "@/lib/machineryVisualBlockPatch";
 import { priceKey } from "@/lib/discover/priceRefresh";
 import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import {
-  acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, fetchCollection, openCollectionRead, reconcileCollectionContext,
+  acceptedCollection, collectionMemberDomId, collectionReadAdmitted, collectionRefreshInterval, containerPath, fetchCollection, openCollectionRead, publicContainerSlug, reconcileCollectionContext,
   isNflWeekCollectionSlug, pricedCollectionMember, relatedMarketLinks, servedSettledMember, settleCollectionPage, settleCollectionRead,
   type CollectionHub as Hub, type CollectionMember, type CollectionPageRequest, type CollectionReadingContext,
 } from "@/lib/collections";
@@ -385,8 +385,11 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
     return candidate;
   })();
 
-  return <div className={`mx-auto w-full space-y-6${slug === "midterms-2026" ? "" : " max-w-4xl"}`} data-collection-hub={slug}>
-    <ReminderStoryAnswerCard pathname={`/collections/${slug}`} />
+  const canonicalSlug = publicContainerSlug(slug);
+  const canonicalPath = containerPath(slug) ?? `/containers/${canonicalSlug}`;
+
+  return <div className={`mx-auto w-full space-y-6${canonicalSlug === "midterms-2026" ? "" : " max-w-4xl"}`} data-collection-hub={canonicalSlug}>
+    <ReminderStoryAnswerCard pathname={canonicalPath} />
     <header className="space-y-2" data-collection-header>
       {shown?.parent && (
         <Link href={shown.parent.href} data-collection-parent={shown.parent.slug} className="inline-flex items-center gap-1 text-sm font-medium text-text-secondary hover:text-text-primary hover:underline">
@@ -434,9 +437,9 @@ export default function CollectionHub({ slug, initialHub = null }: { slug: strin
         });
         return (
           <PageShareControl
-            path={`/collections/${slug}`}
+            path={canonicalPath}
             contentType="collection"
-            itemId={slug}
+            itemId={canonicalSlug}
             title={shareTitle}
             shareSentence={shareSentence}
             sourceSection="collection_page"

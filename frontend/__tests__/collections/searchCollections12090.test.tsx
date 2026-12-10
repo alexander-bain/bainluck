@@ -19,7 +19,7 @@ test.each(["nfl-2026-week-10", "midterms-2026", "roundup-cfp-picture", "ai"])("a
   const entry = admitSearchCollection(card(slug));
   expect(entry).not.toBeNull();
   const html = renderToStaticMarkup(<DiscoverCollectionCard entry={entry!} />);
-  expect(html).toContain(`href="/collections/${slug}"`);
+  expect(html).toContain(`href="/containers/${slug}"`);
   expect(html).toContain("Nov 12–16");
 });
 
@@ -42,7 +42,7 @@ test("web typeahead composes collection destinations and removes duplicate links
   const ordinary = [{ type: "futures" as const, market_id: 1, text: "An ordinary market" }];
   const before = JSON.parse(JSON.stringify(ordinary));
   const combined = typeaheadWithCollections(ordinary, [card()]);
-  expect(combined[0]).toEqual({ type: "hub", text: card().name, href: "/collections/nfl-2026-week-10" });
+  expect(combined[0]).toEqual({ type: "hub", text: card().name, href: "/containers/nfl-2026-week-10" });
   expect(combined.slice(1)).toEqual(ordinary);
   expect(ordinary).toEqual(before);
   expect(typeaheadWithCollections(combined, [card()])).toEqual(combined);
@@ -52,7 +52,7 @@ test("typeahead uses verified headings while full cards require member counts", 
   const { game_count, question_count, ...heading } = card();
   expect(game_count + question_count).toBeGreaterThan(0);
   expect(typeaheadWithCollections([], [{ ...heading, has_members: true }])).toEqual([
-    { type: "hub", text: heading.name, href: heading.destination.web },
+    { type: "hub", text: heading.name, href: "/containers/nfl-2026-week-10" },
   ]);
   expect(admitSearchCollection(heading)).toBeNull();
   expect(typeaheadWithCollections([], [heading])).toEqual([]);

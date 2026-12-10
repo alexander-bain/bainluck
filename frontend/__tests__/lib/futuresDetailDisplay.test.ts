@@ -282,3 +282,59 @@ describe("#10453 current-price eligibility for the automatic chart", () => {
     );
   });
 });
+
+describe("pickHeroOutcome on settled nested ladders (#15366 Row 1)", () => {
+  test("N+ cutoff ladder picks the highest reached cutoff even when listed out of order", () => {
+    const outcomes = [
+      { name: "Mara Quill, 38+ pts", probability: 1.0, is_winner: true },
+      { name: "Mara Quill, 26+ pts", probability: 1.0, is_winner: true },
+      { name: "Mara Quill, 29+ pts", probability: 1.0, is_winner: true },
+      { name: "Mara Quill, 35+ pts", probability: 1.0, is_winner: true },
+      { name: "Mara Quill, 41+ pts", probability: 1.0, is_winner: true },
+      { name: "Mara Quill, 32+ pts", probability: 1.0, is_winner: true },
+      { name: "Mara Quill, 44+ pts", probability: 1.0, is_winner: true },
+      { name: "Mara Quill, 47+ pts", probability: 0.0, is_winner: false },
+      { name: "Mara Quill, 50+ pts", probability: 0.0, is_winner: false },
+    ];
+    expect(pickHeroOutcome(outcomes, outcomes[0], true, false)?.name).toBe("Mara Quill, 44+ pts");
+    expect(gradedWinner(outcomes, outcomes[0], "resolved", "quantity", false)?.name).toBe("Mara Quill, 44+ pts");
+  });
+
+  test("Under N cutoff ladder picks the tightest reached cutoff even when loser prices are null", () => {
+    const outcomes = [
+      { name: "Under 90", probability: null, is_winner: false },
+      { name: "Under 105", probability: 1.0, is_winner: true },
+      { name: "Under 100", probability: 1.0, is_winner: true },
+      { name: "Under 95", probability: 1.0, is_winner: true },
+    ];
+    expect(pickHeroOutcome(outcomes, outcomes[1], true, false)?.name).toBe("Under 95");
+  });
+
+  test("all-won 'or above' ladder picks the highest reached rung", () => {
+    const outcomes = [
+      { name: "Category 1 or above", probability: 1.0, is_winner: true },
+      { name: "Category 2 or above", probability: 1.0, is_winner: true },
+      { name: "Category 5 or above", probability: 1.0, is_winner: true },
+      { name: "Category 3 or above", probability: 1.0, is_winner: true },
+      { name: "Category 4 or above", probability: 1.0, is_winner: true },
+    ];
+    expect(pickHeroOutcome(outcomes, outcomes[0], true)?.name).toBe("Category 5 or above");
+  });
+
+  test("non-ladder multi-winner outcomes with distinct stems keep payload order", () => {
+    const outcomes = [
+      { name: "Alex 20+ pts", probability: 1.0, is_winner: true },
+      { name: "Sam 10+ rebounds", probability: 1.0, is_winner: true },
+      { name: "Lee 5+ assists", probability: 0.0, is_winner: false },
+    ];
+    expect(pickHeroOutcome(outcomes, outcomes[0], true)?.name).toBe("Alex 20+ pts");
+  });
+
+  test("numbered peer labels without threshold wording keep payload order", () => {
+    const outcomes = [
+      { name: "Row 1", probability: 1.0, is_winner: true },
+      { name: "Row 2", probability: 1.0, is_winner: true },
+    ];
+    expect(pickHeroOutcome(outcomes, outcomes[0], true)?.name).toBe("Row 1");
+  });
+});

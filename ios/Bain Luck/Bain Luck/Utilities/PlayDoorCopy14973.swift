@@ -83,12 +83,29 @@ nonisolated enum PlayDoorCopy14973 {
     static let showdownTitle = "Play it with someone: Showdown"
     static let showdownLine = "Ten sliders, one phone, no clock. The lowest average miss wins."
 
-    // Decision 674: A — exact website wording, nothing about saving runs or other devices.
-    static let signInBadge = "Sign in"
-    static let signInHeadline = "Sign in to play the Rodeo and Showdown"
-    static let signInSubheadline = "Free. Two more ways to play."
+    // Decision 748: A — Rodeo and Showdown open signed out; Play door keeps only quiet existing-account sign-in.
     static let appleSignInButton = "Continue with Apple"
     static let googleSignInButton = "Continue with Google"
     static let alreadyHaveAccountSignInLine = "Already have an account? Sign in."
     static let signInSheetCancel = "Cancel"
+
+    // #15310: returning signed-in player welcome back on the Play door.
+    static let welcomeBackHeadingPrefix = "Welcome back"
+    static let welcomeBackTodayReady = "Today’s 15 cards are ready."
+    static let welcomeBackTodayDone = "Today’s game is done."
+    static let welcomeBackGamesPlayedLabel = "Games played"
+    static let welcomeBackDaysInARowLabel = "Days in a row"
+
+    static func welcomeBackHeading(givenName: String?) -> String {
+        let trimmed = givenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return welcomeBackHeadingPrefix }
+        return "\(welcomeBackHeadingPrefix), \(trimmed)"
+    }
+}
+
+/// Read-only on-device stats shown on the Play door to signed-in players with finished Daily history (`#15310`).
+nonisolated struct PlayDoorWelcomeBackSummary15310: Equatable, Sendable {
+    let givenName: String?
+    let gamesPlayed: Int
+    let streakDays: Int
 }

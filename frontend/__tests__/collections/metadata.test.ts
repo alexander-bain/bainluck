@@ -14,10 +14,10 @@ describe("a shared collection has its own fresh public identity", () => {
     const metadata = await generateMetadata({ params });
     expect(metadata.title).toBe("NFL Week 4");
     expect(metadata.description).toContain("NFL · 2026 · Regular Season · Week 4");
-    expect(metadata.alternates?.canonical).toBe("/collections/nfl-2026-week-4");
-    expect(metadata.openGraph).toMatchObject({ url: "/collections/nfl-2026-week-4", title: "NFL Week 4 | Bain Luck" });
-    expect(metadata.openGraph).toMatchObject({ images: [{ url: "/collections/nfl-2026-week-4/opengraph-image" }] });
-    expect(metadata.twitter).toMatchObject({ images: [{ url: "/collections/nfl-2026-week-4/opengraph-image" }] });
+    expect(metadata.alternates?.canonical).toBe("/containers/nfl-2026-week-4");
+    expect(metadata.openGraph).toMatchObject({ url: "/containers/nfl-2026-week-4", title: "NFL Week 4 | Bain Luck" });
+    expect(metadata.openGraph).toMatchObject({ images: [{ url: "/containers/nfl-2026-week-4/opengraph-image" }] });
+    expect(metadata.twitter).toMatchObject({ images: [{ url: "/containers/nfl-2026-week-4/opengraph-image" }] });
     expect(metadata.robots).toBeUndefined();
     expect(read.mock.calls[0][1]).toBeInstanceOf(AbortSignal);
   });

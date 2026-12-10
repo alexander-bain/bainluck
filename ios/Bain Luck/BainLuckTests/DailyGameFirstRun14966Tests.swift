@@ -138,8 +138,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             PlayDoorCopy14973.showdownLine,
             "Ten sliders, one phone, no clock. The lowest average miss wins."
         )
-        XCTAssertEqual(DailyGameCopy12619.postResultSignInPlayFreeLine, "Sign in to play. Free.")
-        XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile.")
+        XCTAssertEqual(DailyGameCopy12619.postResultAddAnswersProfileLine, "Add today's answers to your profile. Free.")
         XCTAssertEqual(
             DailyGameCopy12619.pureLuckCard1Intro,
             "You're up against Pure Luck, which picks at random. Beat it."
@@ -638,12 +637,11 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Sliders, one after another. Stay within 20 points and the run goes on.",
                     "Play it with someone: Showdown",
                     "Ten sliders, one phone, no clock.",
-                    "Sign in to play. Free.",
-                    "Add today's answers to your profile.",
+                    "Add today's answers to your profile. Free.",
                     "Sign in",
                     "Which of these were good?",
                 ],
-                forbidden: ["Make Bain Luck yours", "Discover", "teams"]
+                forbidden: ["Make Bain Luck yours", "Discover", "teams", "Sign in to play. Free."]
             )
             try Self.renderAndVerifyOCR(
                 view,
@@ -656,11 +654,10 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     expectedFinishedLine,
                     "Your score is on today's board.",
                     "Two more ways to play",
-                    "Sign in to play. Free.",
                     "Add today's answers",
                     "Sign in",
                 ],
-                forbidden: ["Make Bain Luck yours"]
+                forbidden: ["Make Bain Luck yours", "Sign in to play. Free."]
             )
         }
 
@@ -787,10 +784,9 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "sent the link",
                     "Devon (You)",
                     "Two more ways to play",
-                    "Sign in to play. Free.",
-                    "Add today's answers to your profile.",
+                    "Add today's answers to your profile. Free.",
                 ],
-                forbidden: ["Make Bain Luck yours"]
+                forbidden: ["Make Bain Luck yours", "Sign in to play. Free."]
             )
             try Self.renderAndVerifyOCR(
                 view,
@@ -880,6 +876,30 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
             ],
             forbidden: ["Kept on this phone for now"]
         )
+    }
+
+    func testFinisherCanRetryALikedCardWhoseVoteFailed() async throws {
+        let suite = "firstDailyLikedCard.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var attempts = 0
+        let controller = DailyGameCardRatingController15018(store: .init(defaults: defaults)) { request in
+            attempts += 1
+            if attempts == 1 { throw URLError(.notConnectedToInternet) }
+            return .init(status: "recorded", day: request.day, cardId: request.cardId,
+                         target: request.target, vote: request.vote.rawValue)
+        }
+        let edition = try Self.makeFinishedEdition()
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished)
+        let day = edition.day
+        let cardID = edition.pack.cards[0].id
+        await DailyGameView12619.handleLikedCardTap(vm: vm, cardRatingController: controller, day: day, cardId: cardID)?.value
+        XCTAssertFalse(vm.likedCardIds.contains(cardID))
+        XCTAssertEqual(controller.errorMessage(forDay: day, cardId: cardID), DailyGameCopy12619.cardRatingNotSaved)
+        await DailyGameView12619.handleLikedCardTap(vm: vm, cardRatingController: controller, day: day, cardId: cardID)?.value
+        XCTAssertTrue(vm.likedCardIds.contains(cardID))
+        XCTAssertEqual(controller.vote(forDay: day, cardId: cardID), .up)
     }
 
     func testLikedCardTapSendsOneUpVoteAndSecondTapChangesLookOnly() async throws {

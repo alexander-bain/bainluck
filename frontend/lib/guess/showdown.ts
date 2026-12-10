@@ -30,8 +30,8 @@ export const MAX_NAME_LENGTH = 12;
 
 /** What a person with no record yet is assumed to miss by, card to card. */
 const STARTING_MISSES = [4, 7, 9, 11, 13, 16, 19, 23, 28, 34];
-/** How many cards of a player's own it takes to outweigh the starting guess. */
-const STARTING_WEIGHT = 3;
+/** How many cards of a player's own it takes to outweigh the starting guess (Call 275). */
+export const STARTING_WEIGHT = 18;
 
 export interface Seat {
   name: string;
@@ -98,6 +98,9 @@ export function luckPool(answers: number[]): number[] {
   return answers.map((a) => Math.abs(PURE_LUCK_GUESS - a));
 }
 
+export const SHOWDOWN_CARD_RULE_LINE =
+  "Closest guess wins each card. Most cards of ten wins (smaller total miss breaks ties).";
+
 /** Ruling 742 plain draw: one integer in [0, 100], never reading any card's answer. */
 export function drawPureLuckGuess(random: () => number = Math.random): number {
   return Math.max(0, Math.min(100, Math.floor(random() * 101)));
@@ -106,6 +109,82 @@ export function drawPureLuckGuess(random: () => number = Math.random): number {
 /** Draw Pure Luck's guesses for a full round up front without reading card answers. */
 export function drawPureLuckRound(count = SHOWDOWN_CARDS, random: () => number = Math.random): number[] {
   return Array.from({ length: count }, () => drawPureLuckGuess(random));
+}
+
+export function totalMiss(misses: number[]): number {
+  return misses.reduce((sum, m) => sum + m, 0);
+}
+
+/** How many cards each seat won (closest guess wins the card; ties on a card award each closest seat 1). */
+export function cardsWonBySeat(seats: Seat[]): number[] {
+  const wins = seats.map(() => 0);
+  if (seats.length === 0) return wins;
+  const played = Math.min(...seats.map((s) => s.misses.length));
+  for (let card = 0; card < played; card += 1) {
+    const best = Math.min(...seats.map((s) => s.misses[card]));
+    for (let seat = 0; seat < seats.length; seat += 1) {
+      if (Math.abs(seats[seat].misses[card] - best) < 1e-9) {
+        wins[seat] += 1;
+      }
+    }
+  }
+  return wins;
+}
+
+export interface CardStanding {
+  seat: number;
+  name: string;
+  isLuck: boolean;
+  cardsWon: number;
+  totalMiss: number;
+  average: number | null;
+  last: number | null;
+  wonLast: boolean;
+}
+
+/** Most cards first, smaller total miss breaks ties, then table order. */
+export function standingsByCards(seats: Seat[]): CardStanding[] {
+  const cards = cardsWonBySeat(seats);
+  const played = seats.length > 0 ? Math.min(...seats.map((s) => s.misses.length)) : 0;
+  const lastBest = played > 0 ? Math.min(...seats.map((s) => s.misses[played - 1])) : Infinity;
+  return seats
+    .map((s, seat) => {
+      const last = s.misses.length > 0 ? s.misses[s.misses.length - 1] : null;
+      return {
+        seat,
+        name: s.name,
+        isLuck: s.isLuck,
+        cardsWon: cards[seat],
+        totalMiss: totalMiss(s.misses),
+        average: averageMiss(s.misses),
+        last,
+        wonLast: played > 0 && Math.abs(seats[seat].misses[played - 1] - lastBest) < 1e-9,
+      };
+    })
+    .sort((a, b) => {
+      if (seats[a.seat].misses.length === 0 || seats[b.seat].misses.length === 0) return a.seat - b.seat;
+      return b.cardsWon - a.cardsWon || a.totalMiss - b.totalMiss || a.seat - b.seat;
+    });
+}
+
+function topStandingsByCards(rows: CardStanding[]): CardStanding[] {
+  if (rows.length === 0) return [];
+  const bestCards = Math.max(...rows.map((r) => r.cardsWon));
+  const atBestCards = rows.filter((r) => r.cardsWon === bestCards);
+  const bestMiss = Math.min(...atBestCards.map((r) => r.totalMiss));
+  return atBestCards.filter((r) => Math.abs(r.totalMiss - bestMiss) < 1e-9);
+}
+
+/** Everyone holding the top (cardsWon, smallest totalMiss) once cards have been played. */
+export function winnersByCards(seats: Seat[]): CardStanding[] {
+  if (seats.length === 0 || seats.every((s) => s.misses.length === 0)) return [];
+  return topStandingsByCards(standingsByCards(seats).filter((r) => seats[r.seat].misses.length > 0));
+}
+
+/** Best human seat(s) by (cardsWon, smallest totalMiss), used when Pure Luck wins. */
+export function bestHumanByCards(seats: Seat[]): CardStanding[] {
+  const humans = standingsByCards(seats).filter((r) => !r.isLuck && seats[r.seat].misses.length > 0);
+  return topStandingsByCards(humans);
 }
 
 function simulateWinChances(
@@ -187,6 +266,82 @@ export function winChancesPlainDraw(
     random,
     rounds,
   );
+}
+
+export interface PlaceChances {
+  first: number[];
+  second: number[];
+}
+
+/**
+ * Each seat's chance, in percent, of finishing 1st (most cards, smaller total miss
+ * tiebreak) and 2nd under Ruling 743: A, drawing Pure Luck's coming cards as
+ * plain 0-100 guesses against `answers`.
+ */
+export function placeChancesByCards(
+  seats: Seat[],
+  remaining: number,
+  answers: number[],
+  random: () => number = Math.random,
+  rounds = 4000,
+): PlaceChances {
+  const first = seats.map(() => 0);
+  const second = seats.map(() => 0);
+  if (seats.length === 0) return { first, second };
+
+  const pick = (list: number[]) => list[Math.min(list.length - 1, Math.floor(random() * list.length))];
+  const baseCards = cardsWonBySeat(seats);
+  const baseTotals = seats.map((s) => totalMiss(s.misses));
+  const plays = remaining === 0 ? 1 : rounds;
+
+  for (let round = 0; round < plays; round += 1) {
+    const simCards = [...baseCards];
+    const simTotals = [...baseTotals];
+    for (let card = 0; card < remaining; card += 1) {
+      const answer = answers.length > 0 ? pick(answers) : PURE_LUCK_GUESS;
+      const cardMisses = new Array<number>(seats.length);
+      let bestCardMiss = Infinity;
+      for (let seat = 0; seat < seats.length; seat += 1) {
+        const own = seats[seat].misses;
+        const miss = seats[seat].isLuck
+          ? Math.abs(drawPureLuckGuess(random) - answer)
+          : own.length === 0 || random() < STARTING_WEIGHT / (STARTING_WEIGHT + own.length)
+            ? pick(STARTING_MISSES)
+            : pick(own);
+        cardMisses[seat] = miss;
+        simTotals[seat] += miss;
+        if (miss < bestCardMiss) bestCardMiss = miss;
+      }
+      for (let seat = 0; seat < seats.length; seat += 1) {
+        if (Math.abs(cardMisses[seat] - bestCardMiss) < 1e-9) simCards[seat] += 1;
+      }
+    }
+
+    const maxCards = Math.max(...simCards);
+    const topCardSeats = seats.map((_, i) => i).filter((i) => simCards[i] === maxCards);
+    const bestTopMiss = Math.min(...topCardSeats.map((i) => simTotals[i]));
+    const firstGroup = topCardSeats.filter((i) => Math.abs(simTotals[i] - bestTopMiss) < 1e-9);
+    for (const s of firstGroup) first[s] += 1 / firstGroup.length;
+
+    if (seats.length >= 2) {
+      if (firstGroup.length >= 2) {
+        for (const s of firstGroup) second[s] += 1 / firstGroup.length;
+      } else {
+        const firstSet = new Set(firstGroup);
+        const rest = seats.map((_, i) => i).filter((i) => !firstSet.has(i));
+        const maxRestCards = Math.max(...rest.map((i) => simCards[i]));
+        const bestRestCards = rest.filter((i) => simCards[i] === maxRestCards);
+        const minRestMiss = Math.min(...bestRestCards.map((i) => simTotals[i]));
+        const secondGroup = bestRestCards.filter((i) => Math.abs(simTotals[i] - minRestMiss) < 1e-9);
+        for (const s of secondGroup) second[s] += 1 / secondGroup.length;
+      }
+    }
+  }
+
+  return {
+    first: first.map((w) => (w / plays) * 100),
+    second: second.map((w) => (w / plays) * 100),
+  };
 }
 
 /** While cards remain nobody is shown 0% or 100%: nothing is settled until it is. */

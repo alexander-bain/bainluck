@@ -329,6 +329,8 @@ enum DailyGameScoring12619 {
     static let duoBase = 101
     /// `570: A` — per-card countdown seconds with zero speed bonus.
     static let cardTimeLimitSeconds = 30
+    /// Same per-answer reporting cap as the web game and /api/guess.
+    static let maxReportedSecondsPerCard = 120
     /// `570: A` — finishing the 5 Easy cards marks `"played today"`.
     static let easyPlayedTodayThreshold = 5
 
