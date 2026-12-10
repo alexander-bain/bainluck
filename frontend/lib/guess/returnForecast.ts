@@ -122,7 +122,7 @@ function clampPct(value: number, low = 5, high = 95): number {
 }
 
 export function buildLocalSettlementLine(predictedPct: number, returned: boolean): string {
-  const pct = clampPct(predictedPct, 1, 99);
+  const pct = clampPct(predictedPct, 0, 100);
   return returned ? `We said ${pct}%. You came back.` : `We said ${pct}%. You sat that one out.`;
 }
 

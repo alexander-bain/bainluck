@@ -189,6 +189,58 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     jest.useRealTimers();
   });
 
+  it("leaves today's return forecast untouched when yesterday's result is opened", async () => {
+    installFetchMock("first_return");
+    const yesterday = { ...DAILY_PACK, id: "2026-12-03" };
+    const savedForecast = JSON.stringify({ firstDay: yesterday.id, pct: 38, gradedDay: null });
+    localStorage.setItem("guess-return-forecast-v1", savedForecast);
+    saveGame({
+      packId: yesterday.id,
+      phase: "results",
+      index: yesterday.cards.length - 1,
+      turn: 0,
+      here: [emptyEntry(yesterday, "You", "here")],
+      link: [],
+    });
+    await act(async () => {
+      root?.render(<ChanceGame pack={yesterday} isToday={false} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
+    expect((globalThis.fetch as jest.Mock).mock.calls.some(([url]) => String(url).includes("/return-forecast"))).toBe(
+      false,
+    );
+    expect(localStorage.getItem("guess-return-forecast-v1")).toBe(savedForecast);
+    expect(host.querySelector('[data-testid="return-settlement"], [data-testid="return-forecast-card"]')).toBeNull();
+  });
+
+  it("shows the signed-in player's return grade after another browser player has already been graded", async () => {
+    localStorage.setItem(
+      "guess-return-forecast-v1",
+      JSON.stringify({
+        firstDay: "2026-11-01",
+        pct: 50,
+        gradedDay: "2026-11-02",
+      }),
+    );
+    installFetchMock("first_return");
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="return-settlement"]')?.textContent).toContain(
+      "We said 38%. You came back.",
+    );
+  });
+
+  it("repeats the percentage shown on day one at both ends of the scale", () => {
+    for (const pct of [0, 100]) {
+      localStorage.clear();
+      resolveLocalReturnStage("2026-12-03", pct);
+      expect(resolveLocalReturnStage("2026-12-04", null).line).toBe(`We said ${pct}%. You came back.`);
+    }
+  });
+
   it("uses only observed 28-day Door G rates (>=100), prints no percentage below 100, and grades once", () => {
     const emptyCfg = {
       mode: "session" as const,
