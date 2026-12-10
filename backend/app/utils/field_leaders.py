@@ -39,7 +39,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from app.utils.container_presentation import MEMBER_MARKET, market_destination
@@ -1252,6 +1252,7 @@ async def produce_field_leaders(
     definition: Mapping[str, Any],
     *,
     now: Optional[datetime] = None,
+    load_markets: Optional[Callable[..., Awaitable[tuple[dict, dict]]]] = None,
 ) -> Any:
     """Evaluate a stored ``field_leaders`` definition against ``db`` (or an in-memory fixture)."""
     rule = definition.get("rule")
@@ -1275,9 +1276,8 @@ async def produce_field_leaders(
             and not isinstance(m.get("id"), bool)
         }
     else:
-        by_id, withheld_by_market = await _load_field_leaders_from_db(
-            db, domain=domain, now=now
-        )
+        loader = load_markets or _load_field_leaders_from_db
+        by_id, withheld_by_market = await loader(db, domain=domain, now=now)
 
     return select_field_leaders(
         by_id,

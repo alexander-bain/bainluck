@@ -25,11 +25,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from app.utils.container_nfl_leaders import WeekGameProps, build_week_leaders
+from app.utils.container_nfl_leaders import WeekGameProps
 from app.utils.container_nfl_leaders_cache import WEEK_PROP_LEADER_DEFINITIONS
+from app.utils.grouping_exam import EXAM_CARD_LIMIT, freeze_week_leader_cases
 from app.utils.nfl_week_identity import parse_nfl_week_slug
 
-EXAM_CARD_COUNT = 20
+EXAM_CARD_COUNT = EXAM_CARD_LIMIT
 MAX_CAPTURES = 20
 MAX_GAMES_PER_CAPTURE = 16
 MAX_MARKETS_PER_CAPTURE = 512
@@ -250,12 +251,13 @@ def freeze_exam(
             )
             for game in week.games
         }
-        leaders = build_week_leaders(week.game_ids, games, now=week.as_of.timestamp())
-        for section in leaders.sections:
-            card_id = f"{week.week_slug}/{section['class']}"
+        leaders, frozen = freeze_week_leader_cases(
+            week.week_slug, week.game_ids, games, now=week.as_of.timestamp()
+        )
+        for card in frozen:
+            card_id = card["id"]
             if card_id in excluded or card_id in cards:
                 continue
-            top = section["visual_block"]["items"][0]
             cards[card_id] = {
                 "id": card_id,
                 "capture_id": week.capture_id,
@@ -266,15 +268,9 @@ def freeze_exam(
                 "game_count": leaders.summary["game_count"],
                 "evaluated_game_count": leaders.summary["evaluated_game_count"],
                 "unavailable_game_ids": leaders.summary["unavailable_game_ids"],
-                "section": section,
-                "single_prop": {
-                    "title": section["title"],
-                    "name": top["name"],
-                    "team": top["team"],
-                    "event_id": top["event_id"],
-                    "probability": top["probability"],
-                    "rendered_percent": top["rendered_percent"],
-                },
+                "section": card["proposed_card"],
+                "single_prop": card["best_single"],
+                "reproduces": card["reproduces"],
             }
     if len(cards) < EXAM_CARD_COUNT:
         raise ValueError(

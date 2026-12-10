@@ -215,6 +215,7 @@ class TestEnforcementScope:
 
     def test_the_enforced_adapters_are_exactly_these(self):
         assert ENFORCED_TASKS == {
+            "prepare_grouping_exams",
             "calibration_prices",
             "compute_time_horizon_calibration",
             "precompute_calibration_main",

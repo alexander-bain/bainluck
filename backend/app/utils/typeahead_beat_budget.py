@@ -2276,7 +2276,9 @@ def free_background_slots(
 #: (`refresh-guess-bet-check-yes-pct` `crontab(minute="4,19,34,49")` on `background`,
 #: single SUM/GROUP BY aggregate on `funnel_step_counters` + Redis write/delete).
 #: Census over assembled `beat_schedule`: `explicit 126 implicit 37 total 163`.
-BACKGROUND_BEAT_COUNT = 163
+#: #15410: prepare-grouping-exams-nightly is one explicitly routed background
+#: beat at 09:46 UTC. Assembled census: 127 explicit, 37 implicit, 164 total.
+BACKGROUND_BEAT_COUNT = 164
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

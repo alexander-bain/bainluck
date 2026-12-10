@@ -30,20 +30,25 @@ _MAX_GAME_BUILDS_IN_FLIGHT = 2
 _MAX_GAMES = 16
 
 
-async def _read_game_markets(
-    event_id: int, kickoff: datetime, status: str, client: Any
-) -> tuple[dict[str, Any], float]:
-    from app.routes.events import _build_game_markets
-    from app.services.database import async_session_maker
-
+async def _read_cached_game_markets(
+    event_id: int,
+    kickoff: datetime,
+    status: str,
+    client: Any,
+    *,
+    as_of: datetime | None = None,
+) -> tuple[dict[str, Any], float] | None:
+    if client is None and as_of is not None:
+        return None
     # Redis is synchronous in the worker. Do not block sibling games or the
     # async deadline on a remote cache read.
     body, _ = await asyncio.to_thread(game_markets_cache.read, event_id, client)
-    now = datetime.now(timezone.utc)
+    now = as_of or datetime.now(timezone.utc)
     created_at = payload_created_at(body) if body is not None else None
     if (
         body is not None
         and created_at is not None
+        and (as_of is None or created_at <= as_of)
         and body.get("status") == served_event_status(status, kickoff, now)
     ):
         deadline = (
@@ -55,7 +60,19 @@ async def _read_game_markets(
         )
         if deadline > now.timestamp():
             return body, deadline
+    return None
 
+
+async def _read_game_markets(
+    event_id: int, kickoff: datetime, status: str, client: Any
+) -> tuple[dict[str, Any], float]:
+    from app.routes.events import _build_game_markets
+    from app.services.database import async_session_maker
+
+    cached = await _read_cached_game_markets(event_id, kickoff, status, client)
+    if cached is not None:
+        return cached
+    now = datetime.now(timezone.utc)
     # Only the worker takes a cache miss through the game's real builder.
     async with async_session_maker() as session:
         body, source_status, _ = await _build_game_markets(event_id, session)
@@ -65,16 +82,43 @@ async def _read_game_markets(
     )
 
 
-async def prepare_week_leaders(
+async def _load_week_links(session, game_ids: set[int]):
+    fixtures = (
+        await session.execute(
+            select(Event.id, Event.commence_time, Event.status)
+            .where(Event.id.in_(game_ids))
+            .order_by(Event.commence_time, Event.id)
+            .limit(_MAX_GAMES)
+        )
+    ).all()
+    if not fixtures:
+        return fixtures, {}
+    linked = (
+        await session.execute(
+            select(FuturesMarket.id, FuturesMarket.event_id).where(
+                FuturesMarket.event_id.in_([row.id for row in fixtures])
+            )
+        )
+    ).all()
+    markets_by_game: dict[int, set[int]] = defaultdict(set)
+    for market_id, event_id in linked:
+        markets_by_game[event_id].add(market_id)
+    return fixtures, markets_by_game
+
+
+async def load_week_game_props(
     game_ids: set[int],
     client: Any,
     *,
     budget_s: float,
-) -> WeekLeaders:
+    session=None,
+    cache_as_of: datetime | None = None,
+) -> dict[int, WeekGameProps]:
+    """Capture one set of inputs. A dated exam read uses existing replies only."""
     from app.services.database import async_session_maker
 
-    if budget_s <= 0:
-        return unavailable_week_leaders(game_ids)
+    if not game_ids or budget_s <= 0:
+        return {}
 
     games: dict[int, WeekGameProps] = {}
     slots = asyncio.Semaphore(_MAX_GAME_BUILDS_IN_FLIGHT)
@@ -83,14 +127,21 @@ async def prepare_week_leaders(
         async with slots:
             try:
                 if linked_market_ids and event_is_playable(status):
-                    body, valid_until = await _read_game_markets(
-                        event_id, kickoff, status, client
+                    captured = (
+                        await _read_cached_game_markets(
+                            event_id, kickoff, status, client, as_of=cache_as_of
+                        )
+                        if cache_as_of is not None
+                        else await _read_game_markets(event_id, kickoff, status, client)
                     )
+                    if captured is None:
+                        return
+                    body, valid_until = captured
                 else:
                     body = {"event_id": event_id, "status": status, "player_props": []}
                     valid_until = (
-                        datetime.now(timezone.utc).timestamp() + WEEK_LEADERS_TTL_S
-                    )
+                        cache_as_of or datetime.now(timezone.utc)
+                    ).timestamp() + WEEK_LEADERS_TTL_S
                 games[event_id] = WeekGameProps(
                     kickoff, body, linked_market_ids, valid_until
                 )
@@ -99,28 +150,18 @@ async def prepare_week_leaders(
 
     try:
         async with asyncio.timeout(min(budget_s, WEEK_LEADER_BUILD_BUDGET_S)):
-            async with async_session_maker() as session:
-                fixtures = (
-                    await session.execute(
-                        select(Event.id, Event.commence_time, Event.status)
-                        .where(Event.id.in_(game_ids))
-                        .order_by(Event.commence_time, Event.id)
-                        .limit(_MAX_GAMES)
+            if session is None:
+                async with async_session_maker() as own_session:
+                    fixtures, markets_by_game = await _load_week_links(
+                        own_session, game_ids
                     )
-                ).all()
-                linked = (
-                    await session.execute(
-                        select(FuturesMarket.id, FuturesMarket.event_id).where(
-                            FuturesMarket.event_id.in_([row.id for row in fixtures])
-                        )
-                    )
-                ).all()
-            markets_by_game: dict[int, set[int]] = defaultdict(set)
-            for market_id, event_id in linked:
-                markets_by_game[event_id].add(market_id)
+            else:
+                fixtures, markets_by_game = await _load_week_links(session, game_ids)
             await asyncio.gather(
                 *(
-                    capture(event_id, kickoff, status, markets_by_game[event_id])
+                    capture(
+                        event_id, kickoff, status, markets_by_game.get(event_id, set())
+                    )
                     for event_id, kickoff, status in fixtures
                     if kickoff is not None
                 )
@@ -134,6 +175,18 @@ async def prepare_week_leaders(
     except Exception:
         logger.warning("NFL week leader input read failed", exc_info=True)
 
+    return games
+
+
+async def prepare_week_leaders(
+    game_ids: set[int],
+    client: Any,
+    *,
+    budget_s: float,
+) -> WeekLeaders:
+    if budget_s <= 0:
+        return unavailable_week_leaders(game_ids)
+    games = await load_week_game_props(game_ids, client, budget_s=budget_s)
     return build_week_leaders(
         game_ids, games, now=datetime.now(timezone.utc).timestamp()
     )
