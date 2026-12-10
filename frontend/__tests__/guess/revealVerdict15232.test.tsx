@@ -268,9 +268,44 @@ describe("#15232 Call 249 reveal verdict first", () => {
     const rightVerdict = findByTestId(rightReveal, "reveal-verdict")!;
     expect(getProps(rightVerdict)["data-outcome"]).toBe("right");
     expect(String(getProps(findByTestId(rightVerdict, "verdict-mark")!).className ?? "")).toContain("bg-accent-brand");
+    expect(findByTestId(rightVerdict, "reveal-verdict-miss")?.textContent).toBe("Dead on.");
+    expect(String(getProps(findByTestId(rightVerdict, "reveal-verdict-miss")!).className ?? "")).toContain("text-kit-accent");
     expect(String(getProps(findByTestId(rightVerdict, "reveal-verdict-points")!).className ?? "")).toContain("text-kit-accent");
 
-    // Re-render fresh game for slider wrong case (guess 10 vs answer 62 => 0 pts => wrong).
+    // Slider wrong-points-away case (guess 58 vs answer 62 => 4 points away, +16, right outcome).
+    localStore.clear();
+    await act(async () => {
+      root!.unmount();
+    });
+    container = doc.createElement("div");
+    root = createRoot(container as unknown as Element);
+    await renderAndEnterFirstCard();
+
+    await act(async () => {
+      invokeClick(findByTestId(container!, "tap-0")!);
+    });
+    await act(async () => {
+      invokeClick(findByTestId(container!, "lock-button")!);
+    });
+    await act(async () => {
+      invokeClick(findByTestId(container!, "next-button")!);
+    });
+
+    const sliderAway = findByTestId(container!, "guess-number-slider")!;
+    const onChangeAway = getProps(sliderAway).onChange as (e: { target: { value: string } }) => void;
+    await act(async () => {
+      onChangeAway({ target: { value: "58" } });
+    });
+    await act(async () => {
+      invokeClick(findByTestId(container!, "lock-button")!);
+    });
+    const awayReveal = findByTestId(container!, "reveal")!;
+    const awayVerdict = findByTestId(awayReveal, "reveal-verdict")!;
+    expect(findByTestId(awayVerdict, "reveal-verdict-miss")?.textContent).toBe("4 points away.");
+    expect(findByTestId(awayVerdict, "reveal-verdict-points")?.textContent).toBe("+16");
+    expect(String(getProps(findByTestId(awayVerdict, "reveal-verdict-miss")!).className ?? "")).toContain("text-kit-accent");
+
+    // Re-render fresh game for slider wrong case (guess 10 vs answer 62 => 52 points away, 0 pts => wrong).
     localStore.clear();
     await act(async () => {
       root!.unmount();
@@ -302,6 +337,8 @@ describe("#15232 Call 249 reveal verdict first", () => {
     const wrongVerdict = findByTestId(wrongReveal, "reveal-verdict")!;
     expect(getProps(wrongVerdict)["data-outcome"]).toBe("wrong");
     expect(String(getProps(findByTestId(wrongVerdict, "verdict-mark")!).className ?? "")).toContain("bg-accent-danger");
+    expect(findByTestId(wrongVerdict, "reveal-verdict-miss")?.textContent).toBe("52 points away.");
+    expect(String(getProps(findByTestId(wrongVerdict, "reveal-verdict-miss")!).className ?? "")).toContain("text-text-primary");
     expect(String(getProps(findByTestId(wrongVerdict, "reveal-verdict-points")!).className ?? "")).toContain("text-text-primary");
   });
 });

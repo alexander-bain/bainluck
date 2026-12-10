@@ -87,6 +87,7 @@ export function RevealVerdictBar({
   label?: string;
 }) {
   const isRight = outcome === "right";
+  const tone = isRight ? "text-kit-accent" : "text-text-primary";
   return (
     <div
       className="flex flex-wrap items-center gap-2 text-2xl font-black leading-tight"
@@ -94,11 +95,15 @@ export function RevealVerdictBar({
       data-outcome={outcome}
     >
       <VerdictCircleMark outcome={outcome} testId="verdict-mark" />
-      {label && <span className="text-text-primary">{label}</span>}
+      {label && (
+        <span aria-hidden="true" data-testid="reveal-verdict-miss" className={tone}>
+          {label}
+        </span>
+      )}
       <span
         aria-hidden="true"
         data-testid="reveal-verdict-points"
-        className={`tabular-nums ${isRight ? "text-kit-accent" : "text-text-primary"}`}
+        className={`tabular-nums ${tone}`}
       >
         +{points}
       </span>

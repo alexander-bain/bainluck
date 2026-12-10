@@ -47,6 +47,7 @@ import {
   joinNames,
   kindLabel,
   MAX_CARD_SECONDS,
+  missFor,
   packMax,
   pointsByCard,
   pointsFor,
@@ -3876,6 +3877,16 @@ export default function ChanceGame({
     const selfGuess = selfEntry?.guesses[game.index] ?? null;
     const selfVerdictOutcome = cardMarkOutcome(card, selfGuess) === "right" ? "right" : "wrong";
     const selfVerdictPoints = pointsFor(card, selfGuess);
+    const selfVerdictMiss =
+      !isTap(card) && isValidGuess(card, selfGuess) ? missFor(card, selfGuess) : null;
+    const selfVerdictMissLabel =
+      selfVerdictMiss === null
+        ? undefined
+        : selfVerdictMiss === 0
+          ? "Dead on."
+          : selfVerdictMiss === 1
+            ? "1 point away."
+            : `${selfVerdictMiss} points away.`;
     return (
       <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
         <div className="mx-auto max-w-md space-y-2">
@@ -3906,7 +3917,7 @@ export default function ChanceGame({
             stepLabel={`${game.index + 1} of ${total}`}
           />
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
-            <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} />
+            <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={selfVerdictMissLabel} />
             {cardHead(true)}
             <CardReveal card={card} slots={slots} />
             {note && (
