@@ -1,3 +1,4 @@
+import Combine
 import Network
 import SwiftUI
 import UserNotifications
@@ -44,6 +45,7 @@ struct DailyGameView12619: View {
     @State private var reminderPermissionNote: String?
     @State private var notificationsAuthorizedState = false
     @State private var morningReminderEnabledState = false
+    @State private var confirmLeaveOlderDaily = false
     @State private var showChecklistSignInChoices = false
     @State private var lastLoadedBoardKey: String?
     @State private var canReloadExistingBoard = false
@@ -257,6 +259,28 @@ struct DailyGameView12619: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top) {
+            if vm.newerDailyAvailable {
+                HStack {
+                    Text("This is an earlier Daily.")
+                    Spacer()
+                    Button("Play today’s Daily") {
+                        if vm.phase == .finished {
+                            Task { await vm.load() }
+                        } else {
+                            confirmLeaveOlderDaily = true
+                        }
+                    }
+                }
+                .font(.subheadline)
+                .padding()
+                .background(DS.surface)
+            }
+        }
+        .confirmationDialog("Leave this unfinished game?", isPresented: $confirmLeaveOlderDaily) {
+            Button("Leave and play today", role: .destructive) { Task { await vm.load() } }
+            Button("Keep playing", role: .cancel) {}
+        }
         .navigationTitle(DailyGameCopy12619.navigationTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -279,6 +303,11 @@ struct DailyGameView12619: View {
                 Task { await refreshNotificationAuthorizationState() }
             }
         }
+        .onReceive(MinuteClock.shared.$now) { date in
+            guard !vm.newerDailyAvailable, !vm.answers.isEmpty, vm.phase != .finished,
+                  let day = vm.pack?.id, day != DailyGameBadge625A.pacificDayString(for: date) else { return }
+            Task { await vm.reloadIfPacificDayChanged(date: date) }
+        }
         .onChange(of: isSignedIn) { _, signedIn in
             if signedIn {
                 showChecklistSignInChoices = false
@@ -294,7 +323,11 @@ struct DailyGameView12619: View {
             guard played else { return }
             let streak = vm.currentStreak
             Task {
-                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
+                if vm.newerDailyAvailable {
+                    await DailyGameMorningReminder14725.shared.syncFromDeviceState()
+                } else {
+                    await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
+                }
             }
         }
         .onChange(of: vm.phase) { oldPhase, newPhase in
@@ -422,7 +455,7 @@ struct DailyGameView12619: View {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     titleBlock
-                    if vm.isPlayedToday {
+                    if vm.hasPlayedCurrentPacificDay {
                         playedTodayBadgeView
                     }
                 }
@@ -430,7 +463,7 @@ struct DailyGameView12619: View {
                 HStack(alignment: .center, spacing: 10) {
                     titleBlock
                     Spacer()
-                    if vm.isPlayedToday {
+                    if vm.hasPlayedCurrentPacificDay {
                         playedTodayBadgeView
                     }
                 }
@@ -2682,7 +2715,7 @@ struct DailyGameView12619: View {
                 notificationsAuthorized: notificationsAuthorizedState,
                 vm: vm,
                 isSignedIn: isSignedIn,
-                playedToday: vm.isPlayedToday,
+                playedToday: vm.hasPlayedCurrentPacificDay,
                 onRequestReminder: onRequestReminder,
                 morningReminder: morningReminder
             )
@@ -3338,7 +3371,7 @@ struct DailyGameView12619: View {
             let accepted = await Self.performReminderOptIn14725(
                 vm: vm,
                 isSignedIn: isSignedIn,
-                playedToday: vm.isPlayedToday,
+                playedToday: vm.hasPlayedCurrentPacificDay,
                 onRequestReminder: onRequestReminder,
                 morningReminder: morningReminder,
                 onSchedulingFailure: { schedulingFailed = true }
@@ -3560,6 +3593,10 @@ struct DailyGameTabHost12619: View {
 
     @MainActor
     private func syncBadgeState(playedToday: Bool) async {
+        if vm.newerDailyAvailable {
+            await navCoordinator.refreshDailyGamePlayedToday625A()
+            return
+        }
         navCoordinator.isDailyGamePlayedToday625A = playedToday
         await DailyGameBadge625A.syncAppIconBadge(
             isPlayedToday: playedToday,

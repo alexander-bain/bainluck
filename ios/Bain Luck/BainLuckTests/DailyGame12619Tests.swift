@@ -336,6 +336,31 @@ final class DailyGame12619Tests: XCTestCase {
 
     // MARK: - 569: A Day-N Return Ping
 
+    func testReturningAfterMidnightKeepsAnswersUntilThePlayerChoosesToday() async throws {
+        let old = try makeEdition(day: "2026-12-03")
+        let fresh = try makeEdition(day: "2026-12-04")
+        let later = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-04T08:01:00Z"))
+        let suite = "DailyGameMidRound.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        var calls = 0
+        let model = DailyGameViewModel12619(loader: {
+            calls += 1
+            return fresh
+        }, tracker: tracker, runClockLoop: false)
+        model.seedForTesting(old, startAtIndex: 1, answers: [0], phase: .playingCard)
+        await model.reloadIfPacificDayChanged(date: later)
+        XCTAssertEqual(model.edition?.pack.id, "2026-12-03")
+        XCTAssertEqual(model.answers, [0])
+        XCTAssertEqual(calls, 0)
+
+        await model.load(expectedDayPT: "2026-12-04")
+        XCTAssertEqual(model.edition?.pack.id, "2026-12-04")
+        XCTAssertTrue(model.answers.isEmpty)
+        XCTAssertEqual(calls, 1)
+    }
+
     func testDayNPingSendsNothingWhenUnconfiguredAndShapesZeroIDPayloadsWhenInjected() {
         let suiteName = "DailyGamePing12619.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -555,6 +580,29 @@ final class DailyGame12619Tests: XCTestCase {
     }
     #endif
 
+    func testOpenFinishedGameChangesAtPacificMidnightWithoutAnotherAppearance() async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = DailyGameReturnPing12619.pacificTimeZone
+        let justBeforeMidnight = calendar.startOfDay(for: Date()).addingTimeInterval(-0.1)
+        let oldDay = DailyGameBadge625A.pacificDayString(for: justBeforeMidnight)
+        let previous = try makeEdition(day: oldDay)
+        let suite = "DailyGameOpenMidnight.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        let newRequest = expectation(description: "today loads without switching tabs or reopening")
+        let model = DailyGameViewModel12619(loader: {
+            let next = try await self.makeEdition(day: DailyGameBadge625A.pacificDayString())
+            newRequest.fulfill()
+            return next
+        }, tracker: tracker)
+        model.seedForTesting(previous, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished)
+        await model.reloadIfPacificDayChanged(date: justBeforeMidnight)
+        XCTAssertEqual(model.phase, .finished)
+        await fulfillment(of: [newRequest], timeout: 2)
+        XCTAssertNotEqual(model.edition?.pack.id, oldDay)
+    }
+
     func testPureLuckNamingReplacesTheCoin647C() throws {
         XCTAssertEqual(DailyGameCopy12619.coinCompareTitle, "Pure Luck picked")
         XCTAssertEqual(DailyGameCopy12619.coinSamePick, "Pure Luck picked the same")
@@ -612,6 +660,38 @@ final class DailyGame12619Tests: XCTestCase {
             playedVM.isPlayedToday,
             "isPlayedToday must reflect today's saved completion immediately before load() hits the network"
         )
+    }
+
+    func testRequestStartedYesterdayCannotReplaceTodaysEdition() async throws {
+        let yesterday = try makeEdition(day: "2026-12-03")
+        let today = try makeEdition(day: "2026-12-04")
+        let before = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-04T07:59:59Z"))
+        let after = before.addingTimeInterval(2)
+        let suite = "DailyGameRollOver.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let started = expectation(description: "yesterday's request started")
+        var release: CheckedContinuation<DailyGameEdition12619, Never>?
+        var calls = 0
+        let model = DailyGameViewModel12619(
+            loader: {
+                calls += 1
+                if calls > 1 { return today }
+                return await withCheckedContinuation {
+                    release = $0
+                    started.fulfill()
+                }
+            },
+            tracker: DailyGameReturnPing12619(defaults: defaults, sender: nil),
+            runClockLoop: false
+        )
+        let first = Task { await model.reloadIfPacificDayChanged(date: before) }
+        await fulfillment(of: [started], timeout: 2)
+        await model.reloadIfPacificDayChanged(date: after)
+        release?.resume(returning: yesterday)
+        await first.value
+        XCTAssertEqual(model.edition?.pack.id, "2026-12-04")
+        XCTAssertEqual(calls, 2)
     }
 
     func testReloadIfPacificDayChangedRefreshesFinishedYesterdayEdition() async throws {
