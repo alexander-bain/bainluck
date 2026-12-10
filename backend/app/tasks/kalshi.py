@@ -1444,70 +1444,6 @@ def _prioritize_open_future_events(
     return priority + rest
 
 
-def _record_scan_coverage_stats(
-    stats: dict,
-    *,
-    existing_events: list,
-    processed_tickers: set[str],
-    last_polled: dict,
-    resolved_tickers: set[str],
-    now: datetime,
-) -> None:
-    """Populate unreached-coverage and full-pass-estimate fields on ``stats`` (#15432)."""
-    _unreached_existing_events = [
-        ev for ev in existing_events if ev.event_ticker not in processed_tickers
-    ]
-    _unreached_existing = max(
-        0, len(existing_events) - int(stats.get("existing_events_processed") or 0)
-    )
-    _unreached_timestamps = [
-        last_polled.get(ev.event_ticker) for ev in _unreached_existing_events
-    ]
-    _unreached_wait = _summarize_skipped_ages(_unreached_timestamps, now=now)
-    _unreached_open_future_events = [
-        ev
-        for ev in _unreached_existing_events
-        if _is_open_future_or_recent_close_event(
-            ev, now=now, resolved_tickers=resolved_tickers
-        )
-    ]
-    _unreached_open_future = len(_unreached_open_future_events)
-    _unreached_open_future_wait = _summarize_skipped_ages(
-        [last_polled.get(ev.event_ticker) for ev in _unreached_open_future_events],
-        now=now,
-    )
-    _est_full_pass_h = _estimate_full_pass_hours(
-        len(existing_events),
-        int(stats.get("existing_events_processed") or 0),
-    )
-    stats["unreached_existing"] = _unreached_existing
-    stats["unreached_open_future"] = _unreached_open_future
-    stats["unreached_open_future_oldest_age_h"] = _unreached_open_future_wait[
-        "oldest_age_h"
-    ]
-    stats["estimated_full_pass_hours"] = _est_full_pass_h
-    stats["unreached_oldest_age_h"] = _unreached_wait["oldest_age_h"]
-    stats["unreached_median_age_h"] = _unreached_wait["median_age_h"]
-    stats["unreached_older_than_1d"] = _unreached_wait["older_than_1d"]
-    stats["unreached_never_written"] = _unreached_wait["never_written"]
-    if _unreached_existing > 0:
-        _skip_reason = (
-            "soft_limit_hit"
-            if stats.get("soft_limit_hit")
-            else "loop_deadline_hit"
-            if stats.get("deadline_hit")
-            else "unreached_tail"
-        )
-        _warn_if_existing_events_skipped(
-            _unreached_existing,
-            total_known=len(existing_events),
-            reason=_skip_reason,
-            phase="poll_kalshi",
-            skipped_timestamps=_unreached_timestamps,
-            now=now,
-        )
-
-
 def _estimate_full_pass_hours(
     existing_total: int,
     existing_reached: int,
@@ -3397,14 +3333,61 @@ async def _poll_kalshi_markets(event_ticker: Optional[str] = None):
 
             await session.commit()
             if event_ticker is None:
-                _record_scan_coverage_stats(
-                    stats,
-                    existing_events=existing_events,
-                    processed_tickers=processed_tickers,
-                    last_polled=last_polled,
-                    resolved_tickers=resolved_tickers,
+                _unreached_existing_events = [
+                    ev
+                    for ev in existing_events
+                    if ev.event_ticker not in processed_tickers
+                ]
+                _unreached_existing = max(
+                    0, len(existing_events) - int(stats.get("existing_events_processed") or 0)
+                )
+                _unreached_timestamps = [
+                    last_polled.get(ev.event_ticker)
+                    for ev in _unreached_existing_events
+                ]
+                _unreached_wait = _summarize_skipped_ages(_unreached_timestamps, now=now)
+                _unreached_open_future_events = [
+                    ev
+                    for ev in _unreached_existing_events
+                    if _is_open_future_or_recent_close_event(
+                        ev, now=now, resolved_tickers=resolved_tickers
+                    )
+                ]
+                _unreached_open_future = len(_unreached_open_future_events)
+                _unreached_open_future_wait = _summarize_skipped_ages(
+                    [last_polled.get(ev.event_ticker) for ev in _unreached_open_future_events],
                     now=now,
                 )
+                _est_full_pass_h = _estimate_full_pass_hours(
+                    len(existing_events),
+                    int(stats.get("existing_events_processed") or 0),
+                )
+                stats["unreached_existing"] = _unreached_existing
+                stats["unreached_open_future"] = _unreached_open_future
+                stats["unreached_open_future_oldest_age_h"] = _unreached_open_future_wait[
+                    "oldest_age_h"
+                ]
+                stats["estimated_full_pass_hours"] = _est_full_pass_h
+                stats["unreached_oldest_age_h"] = _unreached_wait["oldest_age_h"]
+                stats["unreached_median_age_h"] = _unreached_wait["median_age_h"]
+                stats["unreached_older_than_1d"] = _unreached_wait["older_than_1d"]
+                stats["unreached_never_written"] = _unreached_wait["never_written"]
+                if _unreached_existing > 0:
+                    _skip_reason = (
+                        "soft_limit_hit"
+                        if stats.get("soft_limit_hit")
+                        else "loop_deadline_hit"
+                        if stats.get("deadline_hit")
+                        else "unreached_tail"
+                    )
+                    _warn_if_existing_events_skipped(
+                        _unreached_existing,
+                        total_known=len(existing_events),
+                        reason=_skip_reason,
+                        phase="poll_kalshi",
+                        skipped_timestamps=_unreached_timestamps,
+                        now=now,
+                    )
 
         if event_ticker is not None:
             stats["event_ticker"] = event_ticker
