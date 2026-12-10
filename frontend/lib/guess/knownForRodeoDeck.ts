@@ -14,12 +14,13 @@ export interface LoadedInitialKnownForDeck {
   initialDeck: KnownForDeck;
 }
 
-function defaultDeckDir(): string {
+function candidateDeckDirs(dir?: string): string[] {
+  if (dir) return [dir];
   const cwd = process.cwd();
-  const publicRoot = fs.existsSync(path.join(cwd, "public"))
-    ? path.join(cwd, "public")
-    : path.join(cwd, "frontend", "public");
-  return path.join(publicRoot, "data", "known-for-rodeo");
+  return [
+    path.join(cwd, "public", "data", "known-for-rodeo"),
+    path.join(cwd, "frontend", "public", "data", "known-for-rodeo"),
+  ];
 }
 
 function readJsonFile<T>(filePath: string): T | null {
@@ -68,34 +69,30 @@ function readDeckIndex(dir: string): KnownForDeckIndex | null {
   };
 }
 
-export function hasKnownForDeck(dir = defaultDeckDir()): boolean {
-  const index = readDeckIndex(dir);
-  if (!index) return false;
-  const firstFile = path.join(dir, index.chunks[0].file);
-  try {
-    return fs.statSync(firstFile).isFile();
-  } catch {
-    return false;
+export function loadInitialKnownForDeck(dir?: string): LoadedInitialKnownForDeck | null {
+  for (const candidate of candidateDeckDirs(dir)) {
+    const index = readDeckIndex(candidate);
+    if (!index) continue;
+
+    // Load only the index and the first chunk to start; never read the whole deck at once.
+    const firstChunkFile = index.chunks[0].file;
+    const chunk = readJsonFile<Partial<KnownForDeckChunk>>(path.join(candidate, firstChunkFile));
+    if (!chunk || !Array.isArray(chunk.people) || chunk.people.length === 0) {
+      continue;
+    }
+
+    return {
+      index,
+      initialChunkFile: firstChunkFile,
+      initialDeck: {
+        captured: typeof chunk.captured === "string" ? chunk.captured : index.captured,
+        people: chunk.people,
+      },
+    };
   }
+  return null;
 }
 
-export function loadInitialKnownForDeck(dir = defaultDeckDir()): LoadedInitialKnownForDeck | null {
-  const index = readDeckIndex(dir);
-  if (!index) return null;
-
-  // Load only the index and the first chunk to start; never read the whole deck at once.
-  const firstChunkFile = index.chunks[0].file;
-  const chunk = readJsonFile<Partial<KnownForDeckChunk>>(path.join(dir, firstChunkFile));
-  if (!chunk || !Array.isArray(chunk.people) || chunk.people.length === 0) {
-    return null;
-  }
-
-  return {
-    index,
-    initialChunkFile: firstChunkFile,
-    initialDeck: {
-      captured: typeof chunk.captured === "string" ? chunk.captured : index.captured,
-      people: chunk.people,
-    },
-  };
+export function hasKnownForDeck(dir?: string): boolean {
+  return loadInitialKnownForDeck(dir) !== null;
 }
