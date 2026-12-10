@@ -181,6 +181,11 @@ final class ShowdownViewModel14973: ObservableObject {
         ShowdownRules14919.winners(seats)
     }
 
+    var endChartModel: ShowdownWinChanceChartModel15315? {
+        guard phase == .final else { return nil }
+        return ShowdownWinChanceChartModel15315.build(seats: seats, history: history)
+    }
+
     var cardWinners: [ShowdownRules14919.CardStanding] {
         ShowdownRules14919.winnersByCards(seats)
     }

@@ -335,10 +335,96 @@ final class Showdown14973Tests: XCTestCase {
             view: ShowdownView14973(viewModel: guessVM),
             fileName: "showdown-final-default-390.png",
             dynamicType: .large,
-            height: 900,
-            expectedWords: ["FINAL STANDINGS", "Same players", "Change players"],
+            height: 1180,
+            expectedWords: [
+                "FINAL STANDINGS",
+                "Same players",
+                "Change players",
+                "Chance of winning, card by card",
+                "Maya",
+                "Devon",
+                "Pure Luck",
+                "card 1",
+            ],
             forbiddenWords: ["stay on this device"]
         )
+        if let chartModel = guessVM.endChartModel {
+            try renderAndVerify(
+                view: ShowdownWinChanceChart15315(model: chartModel).padding(16),
+                fileName: "showdown-end-chart-default-390.png",
+                dynamicType: .large,
+                height: 360,
+                expectedWords: [
+                    "Chance of winning, card by card",
+                    "Our estimate after each card",
+                    "Maya",
+                    "Devon",
+                    "Pure Luck",
+                    "card 1",
+                    "card 5",
+                    "card 10",
+                ]
+            )
+        }
+    }
+
+    func testStep5EndChartBuildsTenPointsPerSeatAndHidesBeforeFinal() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let vm = ShowdownViewModel14973(
+            randomSource: fixedRNG(0.31),
+            winChanceRounds: 150,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            initialBank: makeBank(count: 14)
+        )
+        vm.updateTypedName(at: 0, value: "Maya")
+        vm.updateTypedName(at: 1, value: "Devon")
+        vm.startRound()
+
+        XCTAssertNil(vm.endChartModel)
+
+        for cardIdx in 0..<ShowdownRules14919.cardsPerRound {
+            XCTAssertNil(vm.endChartModel)
+            let answer = vm.cards[cardIdx].answer
+            vm.setGuess(max(1, min(99, answer + 2)), forSeat: 0)
+            vm.setGuess(answer > 50 ? 10 : 90, forSeat: 1)
+            vm.revealCurrentCard()
+            XCTAssertNil(vm.endChartModel)
+            vm.advanceAfterReveal()
+        }
+
+        XCTAssertEqual(vm.phase, .final)
+        let chart = try XCTUnwrap(vm.endChartModel)
+        XCTAssertEqual(chart.cardCount, ShowdownRules14919.cardsPerRound)
+        XCTAssertEqual(chart.series.count, 3)
+        XCTAssertEqual(chart.series.map(\.seatIndex), vm.cardStandings.map(\.seat))
+
+        let expectedSnapshots = Array(vm.history.dropFirst())
+        XCTAssertEqual(expectedSnapshots.count, ShowdownRules14919.cardsPerRound)
+
+        for series in chart.series {
+            XCTAssertEqual(series.points.count, ShowdownRules14919.cardsPerRound)
+            XCTAssertEqual(series.points.map(\.cardNumber), Array(1...ShowdownRules14919.cardsPerRound))
+            for (idx, point) in series.points.enumerated() {
+                XCTAssertEqual(point.value, expectedSnapshots[idx][series.seatIndex], accuracy: 1e-9)
+            }
+        }
+
+        // Order follows cardStandings (Decision 743: A final standings), even when
+        // the winner on cards has a higher total miss than second place.
+        let syntheticSeats = [
+            ShowdownSeat14919(name: "Eli", misses: [5, 5, 5, 2], isLuck: false),
+            ShowdownSeat14919(name: "Tessa", misses: [1, 1, 1, 45], isLuck: false),
+            ShowdownSeat14919(name: ShowdownRules14919.pureLuck, misses: [20, 20, 20, 20], isLuck: true),
+        ]
+        let orderedChart = try XCTUnwrap(
+            ShowdownWinChanceChartModel15315.build(
+                seats: syntheticSeats,
+                history: [[33, 34, 33], [10, 80, 10]]
+            )
+        )
+        XCTAssertEqual(orderedChart.series.map(\.name), ["Tessa", "Eli", ShowdownRules14919.pureLuck])
     }
 
     func testStep2MinusOneAndPlusOneClampingAndBounds() {

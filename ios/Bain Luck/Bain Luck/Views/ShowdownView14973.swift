@@ -456,6 +456,10 @@ struct ShowdownView14973: View {
         .accessibilityIdentifier("showdown14973.final")
 
         standingsBoard(title: ShowdownCopy14973.standingsFinalTitle, said: nil, cardsRemain: false)
+
+        if let endChartModel = vm.endChartModel {
+            ShowdownWinChanceChart15315(model: endChartModel)
+        }
     }
 
     // MARK: - Standings Board
