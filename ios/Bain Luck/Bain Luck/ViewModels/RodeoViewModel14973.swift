@@ -11,6 +11,7 @@ nonisolated struct RodeoSavedProgress14973: Codable, Equatable, Sendable {
     let plays: [RodeoPlay14919]
     let best: Int
     var reveal: RodeoSavedReveal14973?
+    var currentRun: Int? = nil
 }
 
 /// On-device Rodeo progress store (`plays` capped to `RodeoRules14919.keptPlays`, plus `best`),
@@ -34,15 +35,22 @@ nonisolated struct RodeoProgressStore14973: Sendable {
         return RodeoSavedProgress14973(
             plays: Array(decoded.plays.suffix(RodeoRules14919.keptPlays)),
             best: max(0, decoded.best),
-            reveal: decoded.reveal
+            reveal: decoded.reveal,
+            currentRun: decoded.currentRun.map { max(0, $0) }
         )
     }
 
-    func save(plays: [RodeoPlay14919], best: Int, reveal: RodeoSavedReveal14973? = nil) {
+    func save(
+        plays: [RodeoPlay14919],
+        best: Int,
+        reveal: RodeoSavedReveal14973? = nil,
+        currentRun: Int? = nil
+    ) {
         let payload = RodeoSavedProgress14973(
             plays: Array(plays.suffix(RodeoRules14919.keptPlays)),
             best: max(0, best),
-            reveal: reveal
+            reveal: reveal,
+            currentRun: currentRun
         )
         guard let encoded = try? JSONEncoder().encode(payload) else { return }
         defaults.set(encoded, forKey: key)
@@ -138,13 +146,13 @@ final class RodeoViewModel14973: ObservableObject {
             )
             self.bank = initialBank
             self.order = resumed.order
-            self.run = resumed.run
+            self.run = saved.currentRun ?? resumed.run
             self.best = resumed.best
             self.phase = initialPhase ?? .guess
         } else {
             self.bank = []
             self.order = []
-            self.run = RodeoRules14919.currentRun(saved.plays)
+            self.run = saved.currentRun ?? RodeoRules14919.currentRun(saved.plays)
             self.best = max(saved.best, RodeoRules14919.currentRun(saved.plays))
             self.phase = initialPhase ?? .loading
         }
@@ -205,11 +213,11 @@ final class RodeoViewModel14973: ObservableObject {
     }
 
     var topicLines: [RodeoTopicLine14919] {
-        RodeoRules14919.byTopic(plays)
+        RodeoRules14919.byTopic(Array(plays.suffix(RodeoRules14919.handicapCards)))
     }
 
     var insightLines: [String] {
-        RodeoRules14919.insightLines(plays)
+        RodeoRules14919.insightLines(Array(plays.suffix(RodeoRules14919.handicapCards)))
     }
 
     var countedCards: Int {
@@ -247,6 +255,10 @@ final class RodeoViewModel14973: ObservableObject {
                 phase = .failed(RodeoCopy14973.notEnoughCardsMessage)
                 return
             }
+            if let last = plays.last, response.cards.allSatisfy({ $0.id == last.cardId }) {
+                phase = .failed(RodeoCopy14973.noNewCardMessage)
+                return
+            }
             seenIds = seenStore.loadSeenIds()
             let resumed = RodeoRules14919.resumeRodeo(
                 plays: plays,
@@ -259,7 +271,7 @@ final class RodeoViewModel14973: ObservableObject {
             readAt = response.readAt
             order = resumed.order
             position = 0
-            run = resumed.run
+            run = progressStore.load().currentRun ?? resumed.run
             best = resumed.best
             guess = RodeoRules14919.luckGuess
             phase = .guess
@@ -306,10 +318,12 @@ final class RodeoViewModel14973: ObservableObject {
         best = nextBest
         phase = .reveal
         progressStore.clearDraft()
+        // Preserve zeroed currentRun when a miss ended the run, even while reveal displays the finished count.
         progressStore.save(
             plays: nextPlays,
             best: nextBest,
-            reveal: RodeoSavedReveal14973(card: card, run: nextRun, readAt: readAt)
+            reveal: RodeoSavedReveal14973(card: card, run: nextRun, readAt: readAt),
+            currentRun: safe ? nextRun : 0
         )
         recordShownCard(card.id)
     }
@@ -319,9 +333,13 @@ final class RodeoViewModel14973: ObservableObject {
         if !isSafeReveal {
             run = 0
         }
-        progressStore.save(plays: plays, best: best)
+        progressStore.save(plays: plays, best: best, currentRun: isSafeReveal ? run : 0)
         if restoredReveal != nil {
             startAfterRestoredReveal()
+            return
+        }
+        if let previous = currentCard, bank.allSatisfy({ $0.id == previous.id }) {
+            phase = .failed(RodeoCopy14973.noNewCardMessage)
             return
         }
         let nextPosition = position + 1
@@ -330,6 +348,7 @@ final class RodeoViewModel14973: ObservableObject {
             order = RodeoRules14919.dealUnplayedFirst(
                 bankIds: bank.map(\.id),
                 playedIds: plays.map(\.cardId) + seenIds,
+                avoidingFirst: currentCard?.id,
                 random: randomSource
             )
         }
@@ -373,6 +392,7 @@ final class RodeoViewModel14973: ObservableObject {
                     order = RodeoRules14919.dealUnplayedFirst(
                         bankIds: bank.map(\.id),
                         playedIds: seenIds,
+                        avoidingFirst: currentCard?.id,
                         random: randomSource
                     )
                 }
