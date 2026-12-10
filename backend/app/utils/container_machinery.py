@@ -35,8 +35,10 @@ from app.utils.plain_rate_outcome import (
 from app.utils.container_presentation import (
     MEMBER_EVENT,
     MEMBER_MARKET,
+    container_public_href,
     event_destination,
     market_destination,
+    normalize_container_asset_url,
 )
 from app.utils.discover_image_policy import filter_refused_image_url
 from app.utils.draw_priced_winner import printable_away
@@ -6765,7 +6767,7 @@ async def produce_container_machinery(
             )
 
     slug = str(definition["slug"])
-    dest_href = f"/collections/{slug}"
+    dest_href = container_public_href(slug)
     dynamic_title = assert_clean_grouping_title(
         _build_dynamic_title_from_set(definition, built_sections),
         slug=slug,
@@ -6867,7 +6869,7 @@ async def produce_container_machinery(
                 if isinstance(env, dict) and isinstance(env.get("card"), dict):
                     env["card"]["image_url"] = None
 
-    card_image_url = str(rule.get("card_image_url") or "").strip() or None
+    card_image_url = normalize_container_asset_url(rule.get("card_image_url"))
     card_image_alt = str(rule.get("card_image_alt") or "").strip() or None
     card_image_credit = str(rule.get("card_image_credit") or "").strip() or None
     card_image_author = str(rule.get("card_image_author") or "").strip() or None

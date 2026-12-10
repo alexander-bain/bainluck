@@ -45,8 +45,10 @@ EDGE_SOURCE_REGISTER = "register"
 from app.utils.container_presentation import (
     MEMBER_EVENT,
     MEMBER_MARKET,
+    container_public_href,
     event_destination,
     market_destination,
+    normalize_container_web_href,
 )
 from app.utils.field_band import _validate_narrative_copy
 from app.utils.postseason_series import PlayoffSeries, certain_to_be_played
@@ -638,7 +640,7 @@ def _resolve_event_series_hub_metadata(
                 if event_id in eids:
                     slug = prod.slug
                     if href is None:
-                        href = prod.destination_href or f"/collections/{prod.slug}"
+                        href = normalize_container_web_href(prod.destination_href, prod.slug)
                     if summary is None:
                         summary = prod.name
                     break
@@ -659,7 +661,7 @@ def _resolve_event_series_hub_metadata(
             if event_id in builtin_eids:
                 slug = MLB_2026_ALWC_BOS_NYY_SLUG
                 if href is None:
-                    href = f"/collections/{MLB_2026_ALWC_BOS_NYY_SLUG}"
+                    href = container_public_href(MLB_2026_ALWC_BOS_NYY_SLUG)
                 if summary is None:
                     summary = str(
                         MLB_2026_ALWC_BOS_NYY_DEFINITION.get("name")
@@ -667,7 +669,7 @@ def _resolve_event_series_hub_metadata(
                     )
 
     if slug and href is None:
-        href = f"/collections/{slug}"
+        href = container_public_href(slug)
     return slug, href, summary
 
 
@@ -1381,10 +1383,9 @@ def select_series_hub(
         or f"{state_summary} · Best-of-{best_of} series"
     )
     slug = str(defn.get("slug") or MLB_2026_ALWC_BOS_NYY_SLUG)
-    dest_href = str(
-        rule.get("destination_href")
-        or defn.get("destination_href")
-        or f"/collections/{slug}"
+    dest_href = normalize_container_web_href(
+        rule.get("destination_href") or defn.get("destination_href"),
+        slug,
     )
     series_clinched = max(wins_a, wins_b) >= wins_needed
     all_series_markets_settled = bool(series_member_entries) and all(
@@ -1678,10 +1679,9 @@ def build_series_hub_producer(
     kicker = str(definition.get("kicker") or "PLAYOFF SERIES")
     _validate_narrative_copy(name, footer, kicker, section_title)
     tag = str(definition.get("tag") or category.upper())
-    destination_href = str(
-        rule.get("destination_href")
-        or definition.get("destination_href")
-        or f"/collections/{slug}"
+    destination_href = normalize_container_web_href(
+        rule.get("destination_href") or definition.get("destination_href"),
+        slug,
     )
     order = str(rule.get("order") or "sequence")
     presentation = str(rule.get("presentation") or "series_hub")

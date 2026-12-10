@@ -72,7 +72,7 @@ def test_route_fresh_complete_range_and_publication_changes(monkeypatch):
         first = read()
         assert first.headers["cache-control"] == "no-store"
         assert (
-            first.json()["next"]["destination"]["web"] == "/collections/nfl-2026-week-6"
+            first.json()["next"]["destination"]["web"] == "/containers/nfl-2026-week-6"
         )
         assert "Week 6" in first.json()["next"]["label"]  # gap explicit, never Week5
         session.rows.append(row("nfl-2026-week-5"))
