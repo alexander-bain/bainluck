@@ -411,6 +411,30 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
         return url
     }
 
+    func testReturningAccountChecksForItsGradeBeforeAnotherGame() async throws {
+        let suite = "FirstReturn.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil })
+        tracker.recordPlayedToday(dayPT: "2026-12-02")
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(try decodeEdition(), phase: .playingCard, betCheckCompletedOnDevice: true)
+        ProductionNetworkBlockerURLProtocol15087.resetRecordedBlockedRequests()
+        let h = mountHarness(
+            DailyGameView12619(vm: vm, isSignedIn: true, accountUserId: "fixture-account")
+        )
+        defer { h.tearDown() }
+        let checkedForGrade = NSPredicate { _, _ in
+            ProductionNetworkBlockerURLProtocol15087.recordedBlockedRequests.contains {
+                $0.method == "GET" && URL(string: $0.urlString)?.path == "/api/guess/return-forecast"
+            }
+        }
+        await fulfillment(of: [XCTNSPredicateExpectation(predicate: checkedForGrade, object: nil)], timeout: 5)
+        XCTAssertFalse(ProductionNetworkBlockerURLProtocol15087.recordedBlockedRequests.contains {
+            $0.method == "POST" && URL(string: $0.urlString)?.path == "/api/guess/return-forecast/activity"
+        }, "A grade that could not load must stay available for another visit")
+    }
+
     func testCaptures390ptLightPostResultScreensAndAX5Layout() async throws {
         let edition = try decodeEdition(returnForecastLine: "", includeFollowTargets: true)
         let outDir = renderOutDir()
