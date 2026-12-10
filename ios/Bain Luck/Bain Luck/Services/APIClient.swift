@@ -1419,13 +1419,37 @@ actor APIClient {
 
     // MARK: - Auth
 
-    /// Exchanges an Apple identity token for a Bain Luck backend session.
-    func signInWithApple(idToken: String, firstName: String?, lastName: String?) async throws -> AppleAuthResponse {
-        return try await post("/api/auth/apple", body: [
+    /// Builds the JSON payload sent to `POST /api/auth/apple`.
+    nonisolated static func appleSignInRequestBody(
+        idToken: String,
+        firstName: String?,
+        lastName: String?,
+        authorizationCode: String?
+    ) -> [String: String?] {
+        [
             "id_token": idToken,
+            "authorization_code": authorizationCode,
             "first_name": firstName,
             "last_name": lastName,
-        ])
+        ]
+    }
+
+    /// Exchanges an Apple identity token for a Bain Luck backend session.
+    func signInWithApple(
+        idToken: String,
+        firstName: String?,
+        lastName: String?,
+        authorizationCode: String? = nil
+    ) async throws -> AppleAuthResponse {
+        return try await post(
+            "/api/auth/apple",
+            body: Self.appleSignInRequestBody(
+                idToken: idToken,
+                firstName: firstName,
+                lastName: lastName,
+                authorizationCode: authorizationCode
+            )
+        )
     }
 
     // MARK: - Weather
@@ -1487,9 +1511,43 @@ actor APIClient {
         return try await fetch("/api/auth/status")
     }
 
+    struct AccountDeletionRequest15370: Encodable, Sendable {
+        let authorizationCode: String?
+        let manualIfMissing: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case authorizationCode
+            case manualIfMissing
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(authorizationCode, forKey: .authorizationCode)
+            try container.encode(manualIfMissing, forKey: .manualIfMissing)
+        }
+    }
+
     /// Deletes the currently authenticated user's account and all associated data.
-    func deleteAccount() async throws -> [String: String] {
-        return try await delete("/api/auth/me")
+    ///
+    /// Calls `POST /api/auth/me/deletion` with optional Sign in with Apple
+    /// `authorization_code` and `manual_if_missing`. Falls back to the legacy
+    /// `DELETE /api/auth/me` route only on `404`/`405` so deletion works against
+    /// servers that have not deployed `POST /api/auth/me/deletion` yet.
+    func deleteAccount(
+        authorizationCode: String? = nil,
+        manualIfMissing: Bool = false
+    ) async throws -> [String: String] {
+        do {
+            return try await postEncodable(
+                "/api/auth/me/deletion",
+                body: AccountDeletionRequest15370(
+                    authorizationCode: authorizationCode,
+                    manualIfMissing: manualIfMissing
+                )
+            )
+        } catch APIError.httpError(statusCode: let code, _) where code == 404 || code == 405 {
+            return try await delete("/api/auth/me")
+        }
     }
 
     // MARK: - Onboarding
