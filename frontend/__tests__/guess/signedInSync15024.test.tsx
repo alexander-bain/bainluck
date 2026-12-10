@@ -216,8 +216,8 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
           completed_at: "2025-11-15T20:00:00+00:00",
         };
         if (body?.game_kind === "daily") {
+          if (!storedAccountDaily) accountStreak += 1;
           storedAccountDaily = saved;
-          accountStreak = Math.max(accountStreak, 1);
         }
         return mockJsonResponse(200, { status: "saved", game: saved });
       }
@@ -304,6 +304,22 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
     host.remove();
     jest.useRealTimers();
     jest.restoreAllMocks();
+  });
+
+  test("shows the new streak immediately when a returning player finishes", async () => {
+    accountStreak = 1;
+    saveBetCheckAnswer("no");
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={DAY_TEST} autoStartFromDoor />);
+    });
+    await flushUi();
+    await finishAllCards(host, DAY_TEST);
+    await flushUi();
+    expect(accountStreak).toBe(2);
+    expect(host.querySelector('[data-testid="account-daily-streak"]')?.textContent).toBe(
+      "2-day streak on your account.",
+    );
   });
 
   test("Rule 1 & Rule 3 two-device flow: Device A saves Daily to account; Device B (empty localStorage) opens straight to results + marked board row without re-submitting", async () => {
