@@ -83,10 +83,7 @@ nonisolated enum PlayDoorCopy14973 {
     static let showdownTitle = "Play it with someone: Showdown"
     static let showdownLine = "Ten sliders, one phone, no clock. The lowest average miss wins."
 
-    // Decision 674: A — exact website wording, nothing about saving runs or other devices.
-    static let signInBadge = "Sign in"
-    static let signInHeadline = "Sign in to play the Rodeo and Showdown"
-    static let signInSubheadline = "Free. Two more ways to play."
+    // Decision 748: A — Rodeo and Showdown open signed out; Play door keeps only quiet existing-account sign-in.
     static let appleSignInButton = "Continue with Apple"
     static let googleSignInButton = "Continue with Google"
     static let alreadyHaveAccountSignInLine = "Already have an account? Sign in."

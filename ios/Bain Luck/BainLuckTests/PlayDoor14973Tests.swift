@@ -44,12 +44,9 @@ final class PlayDoor14973Tests: XCTestCase {
         XCTAssertEqual(PlayDoorCopy14973.quizNote, "Nothing to bet, nothing to buy.")
         XCTAssertEqual(RodeoCopy14973.quizNote, "Nothing to bet, nothing to buy. Just a fun quiz.")
         XCTAssertEqual(ShowdownCopy14973.quizNote, "Nothing to bet, nothing to buy. Just a fun quiz.")
-        XCTAssertEqual(PlayDoorCopy14973.signInHeadline, "Sign in to play the Rodeo and Showdown")
-        XCTAssertEqual(PlayDoorCopy14973.signInSubheadline, "Free. Two more ways to play.")
         XCTAssertEqual(PlayDoorCopy14973.alreadyHaveAccountSignInLine, "Already have an account? Sign in.")
-        let combinedSignInCopy = "\(PlayDoorCopy14973.signInHeadline) \(PlayDoorCopy14973.signInSubheadline)".lowercased()
-        XCTAssertFalse(combinedSignInCopy.contains("save"))
-        XCTAssertFalse(combinedSignInCopy.contains("device"))
+        XCTAssertEqual(PlayDoorCopy14973.appleSignInButton, "Continue with Apple")
+        XCTAssertEqual(PlayDoorCopy14973.googleSignInButton, "Continue with Google")
     }
 
     func testCall247CrossedOutIntroRowsUseDrawnDangerLineAtLeastThreePointsAndScalingRule() throws {
@@ -196,7 +193,7 @@ final class PlayDoor14973Tests: XCTestCase {
             forbiddenWords: ["Just for fun"]
         )
 
-        // 2) After Daily (signed out — asks for sign-in)
+        // 2) After Daily (signed out — #15369 / 748: A: Rodeo & Showdown open directly, no sign-in ask)
         let afterSignedOutView = PlayDoorView14973(
             isPlayedToday: true,
             isSignedIn: false,
@@ -208,33 +205,36 @@ final class PlayDoor14973Tests: XCTestCase {
             view: afterSignedOutView,
             fileName: "door-after-daily-signedout-default-390.png",
             dynamicType: .large,
-            height: 980,
+            height: 844,
             expectedWords: [
                 "See today's game",
                 "Keep going: the Rodeo",
                 "Play it with someone: Showdown",
+            ],
+            forbiddenWords: [
                 "Sign in to play the Rodeo and Showdown",
                 "Free. Two more ways to play.",
-                "Continue with Apple",
-                "Continue with Google",
+                "Sign in",
+                "across devices",
             ],
-            forbiddenWords: ["across devices"]
+            exportEnvKey: "EXPORT_15369_DIR"
         )
         try renderAndVerify(
             view: afterSignedOutView,
             fileName: "door-after-daily-signedout-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 3150,
+            height: 2300,
             expectedWords: [
                 "See today's game",
                 "Keep going: the Rodeo",
                 "Showdown",
-                "Sign in to play",
-                "Two more ways to play",
-                "Continue",
-                "with Apple",
             ],
-            forbiddenWords: ["across devices"]
+            forbiddenWords: [
+                "Sign in to play the Rodeo and Showdown",
+                "Free. Two more ways to play.",
+                "Sign in",
+                "across devices",
+            ]
         )
 
         // 3) After Daily (signed in — Rodeo & Showdown unlocked, no sign-in ask)
@@ -837,6 +837,329 @@ final class PlayDoor14973Tests: XCTestCase {
             }
         }
         return matches
+    }
+
+    private static func accessibilityIdentifier(of object: NSObject) -> String? {
+        if let direct = (object as? UIAccessibilityIdentification)?.accessibilityIdentifier, !direct.isEmpty {
+            return direct
+        }
+        if object.responds(to: NSSelectorFromString("accessibilityIdentifier")),
+           let kvc = object.value(forKey: "accessibilityIdentifier") as? String,
+           !kvc.isEmpty {
+            return kvc
+        }
+        return nil
+    }
+
+    private static func findAccessibilityElementNow(identifier: String, in root: NSObject) -> NSObject? {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        var queue: [NSObject] = [root]
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+        while !queue.isEmpty {
+            let cur = queue.removeFirst()
+            if accessibilityIdentifier(of: cur) == identifier {
+                return cur
+            }
+            for child in DailyGameAXTreeCall227.children(of: cur) {
+                if visited.insert(ObjectIdentifier(child)).inserted {
+                    queue.append(child)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func allScrollViews(in view: UIView) -> [UIScrollView] {
+        var result: [UIScrollView] = []
+        if let sv = view as? UIScrollView, sv.contentSize.height > 100 {
+            result.append(sv)
+        }
+        for sub in view.subviews {
+            result.append(contentsOf: allScrollViews(in: sub))
+        }
+        return result
+    }
+
+    private static func findAccessibilityElement(identifier: String, in host: UIViewController) -> NSObject? {
+        if let hit = findAccessibilityElementNow(identifier: identifier, in: host) {
+            return hit
+        }
+        for sv in allScrollViews(in: host.view).reversed() where sv.contentSize.height > sv.bounds.height + 10 {
+            let topInset = sv.adjustedContentInset.top
+            let startY = -topInset
+            let maxOffset = max(startY, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
+            let step = max(180, sv.bounds.height - 140)
+            var y = startY
+            while true {
+                let clampedY = min(y, maxOffset)
+                sv.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+                if let hit = findAccessibilityElementNow(identifier: identifier, in: host) {
+                    return hit
+                }
+                if clampedY >= maxOffset - 0.5 { break }
+                y += step
+            }
+        }
+        return nil
+    }
+
+    func testSignedOutPlayDoorOpensRodeoAndShowdownFirstCardAndPostResultSignInStays() throws {
+        let suite = "SignedOutRodeoShowdown.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let bank: [RodeoCard14919] = (1...12).map { i in
+            RodeoCard14919(
+                id: "srv-\(900 + i)",
+                topic: .sports,
+                prompt: "Synthetic card \(i) for signed-out play test",
+                sub: "Made-up card context.",
+                answer: (30 + i * 4) % 90
+            )
+        }
+        let cardsResponse = RodeoCardsResponse14919(
+            cards: bank,
+            readAt: "2026-12-09T14:00:00Z",
+            count: bank.count,
+            byTopic: ["sports": bank.count],
+            minPercent: 10,
+            maxPercent: 90,
+            readyForSwitch: true
+        )
+        let rodeoStore = RodeoProgressStore14973(defaults: defaults)
+        let seenStore = ShowdownSeenStore14973(defaults: defaults)
+        let rodeoVM = RodeoViewModel14973(
+            cardsFetcher: { cardsResponse },
+            progressStore: rodeoStore,
+            seenStore: seenStore,
+            randomSource: { 0.0 },
+            initialBank: bank
+        )
+        let showdownVM = ShowdownViewModel14973(
+            cardsFetcher: { cardsResponse },
+            randomSource: { 0.0 },
+            winChanceRounds: 50,
+            seenStore: seenStore,
+            initialBank: bank
+        )
+
+        func pump(_ host: UIViewController, rounds: Int = 12) {
+            for _ in 0..<rounds {
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+        }
+
+        // 1. Tapping Rodeo on the signed-out Play door navigates directly to Rodeo's first card.
+        do {
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let view = NavigationStack {
+                PlayDoorView14973(
+                    isPlayedToday: true,
+                    isSignedIn: false,
+                    dailyDestination: { Text("Daily") },
+                    rodeoDestination: { RodeoView14973(vm: rodeoVM) },
+                    showdownDestination: { ShowdownView14973(viewModel: showdownVM) }
+                )
+            }
+            .frame(width: 390, height: 844, alignment: .top)
+            .background(DS.surface)
+            .environment(\.colorScheme, .light)
+
+            let host = hostForMeasurement(view, at: .large)
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            host.view.frame = bounds
+            pump(host)
+
+            XCTAssertNil(Self.findAccessibilityElement(identifier: "playDoor14973.signInCard", in: host))
+            let rodeoLink = try XCTUnwrap(Self.findAccessibilityElement(identifier: "playDoor14973.rodeo", in: host))
+            XCTAssertTrue(rodeoLink.accessibilityActivate(), "Signed-out Rodeo link should activate")
+            pump(host, rounds: 18)
+
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
+            XCTAssertTrue(strings.contains("Synthetic card"), "Expected first Rodeo card prompt, got: \(strings)")
+            XCTAssertNotNil(
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == RodeoCopy14973.lockButton }),
+                "Expected Rodeo lock button '\(RodeoCopy14973.lockButton)' on first card"
+            )
+            XCTAssertFalse(strings.localizedCaseInsensitiveContains("Sign in to play"))
+        }
+
+        // 2. Tapping Showdown on the signed-out Play door reaches Showdown, and Start opens card 1.
+        do {
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+            let view = NavigationStack {
+                PlayDoorView14973(
+                    isPlayedToday: true,
+                    isSignedIn: false,
+                    dailyDestination: { Text("Daily") },
+                    rodeoDestination: { RodeoView14973(vm: rodeoVM) },
+                    showdownDestination: { ShowdownView14973(viewModel: showdownVM) }
+                )
+            }
+            .frame(width: 390, height: 844, alignment: .top)
+            .background(DS.surface)
+            .environment(\.colorScheme, .light)
+
+            let host = hostForMeasurement(view, at: .large)
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            host.view.frame = bounds
+            pump(host)
+
+            let showdownLink = try XCTUnwrap(Self.findAccessibilityElement(identifier: "playDoor14973.showdown", in: host))
+            XCTAssertTrue(showdownLink.accessibilityActivate(), "Signed-out Showdown link should activate")
+            pump(host, rounds: 18)
+
+            let startBtn = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0 == ShowdownCopy14973.dealTenCardsButton })
+            )
+            XCTAssertTrue(startBtn.accessibilityActivate())
+            pump(host, rounds: 18)
+
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
+            XCTAssertTrue(strings.contains("Synthetic card"), "Expected first Showdown card prompt, got: \(strings)")
+            XCTAssertFalse(strings.localizedCaseInsensitiveContains("Sign in to play"))
+        }
+
+        // 3. The post-result sign-in card earned after a Daily game stays intact when signed out.
+        let postResult = DailyGamePostResultPanel14966(isSignedIn: false)
+        try renderAndVerify(
+            view: postResult,
+            fileName: "post-result-sign-in-stays-390.png",
+            dynamicType: .large,
+            height: 480,
+            expectedWords: [
+                DailyGameCopy12619.postResultSignInPlayFreeLine,
+                DailyGameCopy12619.postResultAddAnswersProfileLine,
+                DailyGameCopy12619.accountSignInCTA,
+            ],
+            forbiddenWords: []
+        )
+    }
+
+    func testSignedInDailyRunStillSavesAndSignedOutRodeoKeepsLocalRunAndHandicap() async throws {
+        let suite = "SignedInSaveAndLocalRodeo.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Signed-in Daily save path keeps saving finished runs.
+        final class UploadRecorder: @unchecked Sendable {
+            var count = 0
+        }
+        let recorder = UploadRecorder()
+        let syncStore = DailyGameAccountSyncStore15290(defaults: defaults)
+        let controller = DailyGameAccountSyncController15290(
+            store: syncStore,
+            saveHandler: { payload in
+                recorder.count += 1
+                let game = DailyGameSyncedGame15290(
+                    id: 700,
+                    gameKind: "daily",
+                    dayPt: payload.dayPt,
+                    clientGameId: payload.clientGameId,
+                    editionCode: payload.editionCode,
+                    boardEntryId: nil,
+                    score: payload.score,
+                    correctCount: payload.correctCount,
+                    cardsCount: payload.cardsCount,
+                    avgMiss: payload.avgMiss,
+                    stepTimes: payload.stepTimes,
+                    completedAt: "2026-12-09T16:00:00Z"
+                )
+                return DailyGameSyncSaveResponse15290(status: "saved", game: game)
+            }
+        )
+
+        let pack = DailyGamePack12619(
+            id: "2026-12-09",
+            code: "ED-TEST",
+            asOf: "Wed Dec 9, 6:00 AM PT",
+            perRound: 5,
+            steps: [],
+            coinTaps: Array(repeating: 0, count: 10),
+            topics: ["Sports"],
+            cards: (0..<15).map { i in
+                DailyGameCard12619(
+                    id: "srv-\(100 + i)",
+                    kind: i < 10 ? .side : .chance,
+                    flavor: i < 10 ? "side" : "straight",
+                    topic: "Sports",
+                    emoji: "🏟️",
+                    prompt: "Synthetic save test card \(i)",
+                    short: "Card \(i)",
+                    context: "Context \(i)",
+                    answer: 60
+                )
+            }
+        )
+        let payload = DailyGameAccountSyncBuilder15290.buildDailyPayload(
+            pack: pack,
+            dayPT: "2026-12-09",
+            answers: Array(repeating: 60, count: 15),
+            stepTimes: [5, 5, 5],
+            source: "device"
+        )
+        controller.saveFinishedDaily(payload: payload, isSignedIn: true, userId: "42")
+        for _ in 0..<30 where controller.state == .saving {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(controller.state, .saved)
+        XCTAssertEqual(recorder.count, 1)
+
+        // Signed-out Rodeo persists best run & handicap in UserDefaults across VM reloads.
+        let bank = [
+            RodeoCard14919(id: "srv-1", topic: .sports, prompt: "Rodeo card 1", sub: "Ctx 1", answer: 60),
+            RodeoCard14919(id: "srv-2", topic: .sports, prompt: "Rodeo card 2", sub: "Ctx 2", answer: 40),
+        ]
+        let rodeoStore = RodeoProgressStore14973(defaults: defaults)
+        let rodeoVM = RodeoViewModel14973(
+            progressStore: rodeoStore,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            randomSource: { 0.0 },
+            initialBank: bank
+        )
+        let target = try XCTUnwrap(rodeoVM.currentCard).answer
+        rodeoVM.setGuess(target)
+        rodeoVM.lockGuess()
+        XCTAssertEqual(rodeoVM.best, 1)
+        XCTAssertEqual(try XCTUnwrap(rodeoVM.handicapScore), 0.0, accuracy: 0.01)
+
+        let reloadedRodeo = RodeoViewModel14973(
+            progressStore: rodeoStore,
+            seenStore: ShowdownSeenStore14973(defaults: defaults),
+            randomSource: { 0.0 },
+            initialBank: bank
+        )
+        XCTAssertEqual(reloadedRodeo.best, 1)
+        XCTAssertEqual(try XCTUnwrap(reloadedRodeo.handicapScore), 0.0, accuracy: 0.01)
     }
     #endif
 }
