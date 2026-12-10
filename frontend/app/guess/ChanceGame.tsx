@@ -4515,7 +4515,7 @@ export default function ChanceGame({
           );
         })()}
 
-        {!isLegacyPack && (
+        {!isLegacyPack && isToday && (
           <p className="text-center text-sm font-semibold text-text-primary" data-testid="daily-next-cards-note">
             New cards at midnight Pacific.
           </p>

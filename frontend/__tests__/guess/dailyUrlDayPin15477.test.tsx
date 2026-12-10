@@ -183,6 +183,9 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
         root?.render(<ChanceGame pack={TODAY_PACK} isToday={true} />);
       });
       await waitForCondition(() => host.querySelector('[data-testid="results"]') !== null);
+      expect(host.querySelector('[data-testid="daily-next-cards-note"]')?.textContent).toBe(
+        "New cards at midnight Pacific.",
+      );
       expect(new URL(window.location.href).searchParams.get("group")).toBe("grpruleone1");
       expect(new URL(window.location.href).searchParams.has("day")).toBe(false);
 
@@ -302,6 +305,7 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
     expect(host.querySelector('[data-testid="step-table"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("Saved scores for Nov 15");
     expect(host.querySelector('[data-testid="again-button"]')).toBeNull();
+    expect(host.querySelector('[data-testid="daily-next-cards-note"]')).toBeNull();
   }, 15_000);
 
   it("Rule 3: unplayed browser opening an earlier day via friend's link can still play it", async () => {
