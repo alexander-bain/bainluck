@@ -4,13 +4,13 @@ from sqlalchemy import text
 
 from app.services.container_discovery import _COLUMNS, _discovery_sql, collection_card
 from app.utils.container_corrections import correction_schema_present
-from app.utils.container_nfl import (
-    NflWeek,
+from app.utils.container_presentation import edition_for_slug
+from app.utils.nfl_week_identity import (
+    STAGE_POSTSEASON,
     STAGE_PRESEASON,
     STAGE_REGULAR,
-    STAGE_POSTSEASON,
+    NflWeek,
 )
-from app.utils.container_presentation import edition_for_slug
 
 STAGES = (STAGE_PRESEASON, STAGE_REGULAR, STAGE_POSTSEASON)
 # The presentation identity grammar accepts exactly 1..99 in each stage.

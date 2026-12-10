@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from app.services.llm_models import LEGACY_MODEL
-from app.utils.grouping_licences import is_kind_licensed
+from app.utils.grouping_licence_registry import is_kind_licensed
 from app.utils.roundup_containers import (
     CLOSED_GROUPING_RELATIONS,
     CLOSED_PERMISSION_LEVELS,
