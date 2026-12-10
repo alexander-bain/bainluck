@@ -4,6 +4,7 @@ import { pacificTodayPackId } from "@/lib/guess/storage";
 export default function usePacificDay(): string | null {
   const [day, setDay] = useState<string | null>(null);
   useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = () => {
       clearTimeout(timer);

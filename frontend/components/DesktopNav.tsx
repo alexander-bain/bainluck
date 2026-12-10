@@ -28,7 +28,7 @@ export default function DesktopNav() {
   // #10476 — a page change (a followed link, Back) always leaves Browse shut.
   useEffect(() => {
     setBrowseOpen(false);
-  }, [pathname, day]);
+  }, [pathname]);
 
   // Decision 625: A — dot on Play until today's daily game is finished on this device.
   // #14893: keep an arriving group code in the Play link so navigating back never drops it.
