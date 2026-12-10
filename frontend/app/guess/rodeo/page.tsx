@@ -45,6 +45,7 @@ import {
   loadRodeo,
   loadShowdownSeen,
   saveRodeo,
+  saveShowdownSeen,
   type RodeoCardInProgress,
 } from "@/lib/guess/rodeoStorage";
 import { pacificTodayPackId } from "@/lib/guess/storage";
@@ -115,6 +116,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
   const authUserKey = auth?.user?.uid ?? null;
   const [order, setOrder] = useState<number[]>(() => bank.map((_, i) => i));
   const [position, setPosition] = useState(0);
+  const [dealt, setDealt] = useState(false);
   const [restored, setRestored] = useState<RodeoCardInProgress | null>(null);
   const [readyToSave, setReadyToSave] = useState(false);
   const cleared = useRef(false);
@@ -172,6 +174,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
       bank.map((c) => c.id),
       Math.random,
       loadShowdownSeen(),
+      saved.run,
     );
     setPlays(saved.plays);
     setBest(resumed.best);
@@ -188,6 +191,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     setGuess(frame?.guess ?? 50);
     setRestored(frame ?? null);
     setReadyToSave(true);
+    setDealt(true);
   }, [bank]);
 
   const card: RodeoCard = restored?.card ?? bank[order[position % order.length]];
@@ -199,9 +203,12 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     if (!readyToSave) return;
     if (cleared.current && plays.length === 0 && guess === 50) return;
     cleared.current = false;
+    const missNow = phase === "reveal" && plays.length > 0 ? missOf(plays[plays.length - 1]) : null;
+    const persistedRun = missNow !== null && !isSafe(missNow) ? 0 : run;
     saveRodeo({
       plays,
       best,
+      run: persistedRun,
       current: { card, phase, guess, run, readLabel: currentRead, served: currentServed },
     });
   }, [readyToSave, plays, best, card, phase, guess, run, currentRead, currentServed]);
@@ -210,6 +217,26 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
   const lastMiss = phase === "reveal" && plays.length > 0 ? missOf(plays[plays.length - 1]) : null;
   const revealing = lastMiss !== null;
   const safe = revealing && isSafe(lastMiss);
+
+  useEffect(() => {
+    if (!dealt || revealing) return;
+    function remember() {
+      // A locked card is already known to both games through its scored play.
+      if (loadRodeo().plays.some((play) => play.cardId === card.id)) return;
+      const seen = loadShowdownSeen();
+      if (!seen.includes(card.id)) saveShowdownSeen([...seen, card.id]);
+    }
+    function onVisibility() {
+      if (document.visibilityState === "hidden") remember();
+    }
+    window.addEventListener?.("pagehide", remember);
+    document.addEventListener?.("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener?.("pagehide", remember);
+      document.removeEventListener?.("visibilitychange", onVisibility);
+      remember();
+    };
+  }, [card.id, dealt, revealing]);
 
   const lock = useCallback(() => {
     const play: RodeoPlay = { cardId: card.id, topic: card.topic, answer: card.answer, guess };
@@ -224,6 +251,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     setRun(nextRun);
     setBest(nextBest);
     setPhase("reveal");
+    saveRodeo({ plays: nextPlays, best: nextBest, run: cardSafe ? nextRun : 0 });
     trackGuessRodeoCardLock({
       topic: card.topic,
       miss,
@@ -262,12 +290,19 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     }
     setRestored(null);
     const nextPosition = occupiesDeckPosition ? position + 1 : position;
-    if (occupiesDeckPosition && nextPosition % order.length === 0) setOrder(dealOrder(bank.length));
+    if (occupiesDeckPosition && nextPosition % order.length === 0) {
+      const shuffled = dealOrder(bank.length);
+      if (shuffled.length > 1 && shuffled[0] === order[position % order.length]) {
+        const other = 1 + Math.floor(Math.random() * (shuffled.length - 1));
+        [shuffled[0], shuffled[other]] = [shuffled[other], shuffled[0]];
+      }
+      setOrder(shuffled);
+    }
     setPosition(nextPosition);
     setGuess(50);
     setPhase("guess");
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [bank.length, occupiesDeckPosition, order.length, position, safe]);
+  }, [bank.length, occupiesDeckPosition, order, position, safe]);
 
   const startOver = useCallback(() => {
     const cardsPlayed = plays.length;
@@ -323,6 +358,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
                   type="button"
                   onClick={() => setGuess((g) => Math.max(1, Math.min(99, g - 1)))}
                   aria-label="Down 1"
+                  disabled={guess <= 1}
                   data-testid="rodeo-step-down"
                   className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
                 >
@@ -344,6 +380,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
                   type="button"
                   onClick={() => setGuess((g) => Math.max(1, Math.min(99, g + 1)))}
                   aria-label="Up 1"
+                  disabled={guess >= 99}
                   data-testid="rodeo-step-up"
                   className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
                 >

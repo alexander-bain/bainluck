@@ -201,4 +201,40 @@ describe("#15315 Step 1 / Call 269 — −1 and +1 slider step buttons on Rodeo 
     expect(guess0!.textContent).toBe("1%");
     expect(guess1!.textContent).toBe("99%");
   });
+
+  it("disables only the step that cannot move each slider", async () => {
+    jest.spyOn(window, "scrollTo").mockImplementation(() => {});
+    for (const [mode, page] of [
+      ["rodeo", <RodeoPage key="r" />],
+      ["showdown", <ShowdownPage key="s" />],
+    ] as const) {
+      await act(async () => {
+        root?.render(page);
+      });
+      await flushUi();
+      if (mode === "showdown") {
+        await act(async () => {
+          host.querySelector<HTMLButtonElement>('[data-testid="showdown-start"]')!.click();
+        });
+      }
+      const suffix = mode === "showdown" ? "-0" : "";
+      const slider = host.querySelector<HTMLInputElement>(`#${mode}-slider${suffix}`)!;
+      const minus = host.querySelector<HTMLButtonElement>(`[data-testid="${mode}-step-down${suffix}"]`)!;
+      const plus = host.querySelector<HTMLButtonElement>(`[data-testid="${mode}-step-up${suffix}"]`)!;
+      for (const [value, blocked, working] of [
+        [Number(slider.min), minus, plus],
+        [Number(slider.max), plus, minus],
+      ] as const) {
+        await act(async () => {
+          setRangeValue(slider, value);
+        });
+        expect(blocked.disabled).toBe(true);
+        expect(working.disabled).toBe(false);
+        await act(async () => {
+          working.click();
+        });
+        expect(blocked.disabled).toBe(false);
+      }
+    }
+  });
 });
