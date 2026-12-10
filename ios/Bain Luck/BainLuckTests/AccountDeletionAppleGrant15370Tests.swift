@@ -183,6 +183,15 @@ final class AccountDeletionAppleGrant15370Tests: XCTestCase {
 
     // MARK: - 3. All four server answers in contract + coordinator state machine
 
+    func testDeleteConfirmationCopyOmitsAllYourDataPerCall287() {
+        let copy = AccountDeletionCopy15370.deleteConfirmMessage
+        XCTAssertEqual(
+            copy,
+            "This will permanently delete your account, including your predictions, favorites, and preferences. This action cannot be undone."
+        )
+        XCTAssertFalse(copy.localizedCaseInsensitiveContains("all your data"))
+    }
+
     func testServerAnswerPlainDeletedAndManualWithoutAppleSteps() async {
         // Plain "deleted" -> completed without Settings instructions
         let coordinator = AccountDeletionCoordinator15370()

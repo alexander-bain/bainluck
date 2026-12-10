@@ -8,6 +8,8 @@ import SwiftUI
 enum AccountDeletionCopy15370 {
     static let completedTitle = "Account Deleted"
     static let completedMessage = "Your Bain Luck account was deleted."
+    static let deleteConfirmMessage =
+        "This will permanently delete your account, including your predictions, favorites, and preferences. This action cannot be undone."
     static let manualAppleStepsMessage =
         "Your Bain Luck account was deleted. To remove Bain Luck from Apple, open Settings, tap your name, then Sign in with Apple, choose Bain Luck, and tap Stop Using Apple ID."
 
