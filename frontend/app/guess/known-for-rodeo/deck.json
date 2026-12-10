@@ -1,0 +1,1029 @@
+{
+  "captured": "2026-12-09",
+  "people": [
+    {
+      "id": 31,
+      "name": "Tom Hanks",
+      "portrait": "/known-for-rodeo/frame-101.avif",
+      "top": "movie/13",
+      "choices": [
+        {
+          "id": "movie/13",
+          "title": "Forrest Gump",
+          "year": "1994",
+          "poster": "/known-for-rodeo/frame-038.avif"
+        },
+        {
+          "id": "movie/8358",
+          "title": "Cast Away",
+          "year": "2000",
+          "poster": "/known-for-rodeo/frame-024.avif"
+        },
+        {
+          "id": "movie/857",
+          "title": "Saving Private Ryan",
+          "year": "1998",
+          "poster": "/known-for-rodeo/frame-130.avif"
+        },
+        {
+          "id": "movie/862",
+          "title": "Toy Story",
+          "year": "1995",
+          "poster": "/known-for-rodeo/frame-128.avif"
+        }
+      ]
+    },
+    {
+      "id": 1620,
+      "name": "Michelle Yeoh",
+      "portrait": "/known-for-rodeo/frame-091.avif",
+      "top": "movie/545611",
+      "choices": [
+        {
+          "id": "movie/146",
+          "title": "Crouching Tiger, Hidden Dragon",
+          "year": "2000",
+          "poster": "/known-for-rodeo/frame-076.avif"
+        },
+        {
+          "id": "movie/455207",
+          "title": "Crazy Rich Asians",
+          "year": "2018",
+          "poster": "/known-for-rodeo/frame-003.avif"
+        },
+        {
+          "id": "movie/545611",
+          "title": "Everything Everywhere All at Once",
+          "year": "2022",
+          "poster": "/known-for-rodeo/frame-125.avif"
+        },
+        {
+          "id": "movie/714",
+          "title": "Tomorrow Never Dies",
+          "year": "1997",
+          "poster": "/known-for-rodeo/frame-072.avif"
+        }
+      ]
+    },
+    {
+      "id": 2157,
+      "name": "Robin Williams",
+      "portrait": "/known-for-rodeo/frame-092.avif",
+      "top": "movie/207",
+      "choices": [
+        {
+          "id": "movie/207",
+          "title": "Dead Poets Society",
+          "year": "1989",
+          "poster": "/known-for-rodeo/frame-066.avif"
+        },
+        {
+          "id": "movie/489",
+          "title": "Good Will Hunting",
+          "year": "1997",
+          "poster": "/known-for-rodeo/frame-150.avif"
+        },
+        {
+          "id": "movie/788",
+          "title": "Mrs. Doubtfire",
+          "year": "1993",
+          "poster": "/known-for-rodeo/frame-129.avif"
+        },
+        {
+          "id": "movie/812",
+          "title": "Aladdin",
+          "year": "1992",
+          "poster": "/known-for-rodeo/frame-065.avif"
+        }
+      ]
+    },
+    {
+      "id": 10205,
+      "name": "Sigourney Weaver",
+      "portrait": "/known-for-rodeo/frame-137.avif",
+      "top": "movie/19995",
+      "choices": [
+        {
+          "id": "movie/19995",
+          "title": "Avatar",
+          "year": "2009",
+          "poster": "/known-for-rodeo/frame-071.avif"
+        },
+        {
+          "id": "movie/348",
+          "title": "Alien",
+          "year": "1979",
+          "poster": "/known-for-rodeo/frame-136.avif"
+        },
+        {
+          "id": "movie/620",
+          "title": "Ghostbusters",
+          "year": "1984",
+          "poster": "/known-for-rodeo/frame-022.avif"
+        },
+        {
+          "id": "movie/926",
+          "title": "Galaxy Quest",
+          "year": "1999",
+          "poster": "/known-for-rodeo/frame-067.avif"
+        }
+      ]
+    },
+    {
+      "id": 5292,
+      "name": "Denzel Washington",
+      "portrait": "/known-for-rodeo/frame-084.avif",
+      "top": "movie/156022",
+      "choices": [
+        {
+          "id": "movie/10637",
+          "title": "Remember the Titans",
+          "year": "2000",
+          "poster": "/known-for-rodeo/frame-025.avif"
+        },
+        {
+          "id": "movie/156022",
+          "title": "The Equalizer",
+          "year": "2014",
+          "poster": "/known-for-rodeo/frame-034.avif"
+        },
+        {
+          "id": "movie/1883",
+          "title": "Malcolm X",
+          "year": "1992",
+          "poster": "/known-for-rodeo/frame-099.avif"
+        },
+        {
+          "id": "movie/2034",
+          "title": "Training Day",
+          "year": "2001",
+          "poster": "/known-for-rodeo/frame-053.avif"
+        }
+      ]
+    },
+    {
+      "id": 5064,
+      "name": "Meryl Streep",
+      "portrait": "/known-for-rodeo/frame-070.avif",
+      "top": "movie/350",
+      "choices": [
+        {
+          "id": "movie/11631",
+          "title": "Mamma Mia!",
+          "year": "2008",
+          "poster": "/known-for-rodeo/frame-144.avif"
+        },
+        {
+          "id": "movie/12102",
+          "title": "Kramer vs. Kramer",
+          "year": "1979",
+          "poster": "/known-for-rodeo/frame-009.avif"
+        },
+        {
+          "id": "movie/350",
+          "title": "The Devil Wears Prada",
+          "year": "2006",
+          "poster": "/known-for-rodeo/frame-027.avif"
+        },
+        {
+          "id": "movie/9374",
+          "title": "Death Becomes Her",
+          "year": "1992",
+          "poster": "/known-for-rodeo/frame-090.avif"
+        }
+      ]
+    },
+    {
+      "id": 6384,
+      "name": "Keanu Reeves",
+      "portrait": "/known-for-rodeo/frame-029.avif",
+      "top": "movie/603",
+      "choices": [
+        {
+          "id": "movie/1089",
+          "title": "Point Break",
+          "year": "1991",
+          "poster": "/known-for-rodeo/frame-123.avif"
+        },
+        {
+          "id": "movie/1637",
+          "title": "Speed",
+          "year": "1994",
+          "poster": "/known-for-rodeo/frame-026.avif"
+        },
+        {
+          "id": "movie/245891",
+          "title": "John Wick",
+          "year": "2014",
+          "poster": "/known-for-rodeo/frame-140.avif"
+        },
+        {
+          "id": "movie/603",
+          "title": "The Matrix",
+          "year": "1999",
+          "poster": "/known-for-rodeo/frame-059.avif"
+        }
+      ]
+    },
+    {
+      "id": 19492,
+      "name": "Viola Davis",
+      "portrait": "/known-for-rodeo/frame-142.avif",
+      "top": "movie/50014",
+      "choices": [
+        {
+          "id": "movie/393457",
+          "title": "Fences",
+          "year": "2016",
+          "poster": "/known-for-rodeo/frame-028.avif"
+        },
+        {
+          "id": "movie/50014",
+          "title": "The Help",
+          "year": "2011",
+          "poster": "/known-for-rodeo/frame-011.avif"
+        },
+        {
+          "id": "movie/724495",
+          "title": "The Woman King",
+          "year": "2022",
+          "poster": "/known-for-rodeo/frame-012.avif"
+        },
+        {
+          "id": "tv/61056",
+          "title": "How to Get Away with Murder",
+          "year": "2014",
+          "poster": "/known-for-rodeo/frame-052.avif"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Harrison Ford",
+      "portrait": "/known-for-rodeo/frame-108.avif",
+      "top": "movie/78",
+      "choices": [
+        {
+          "id": "movie/11",
+          "title": "Star Wars",
+          "year": "1977",
+          "poster": "/known-for-rodeo/frame-068.avif"
+        },
+        {
+          "id": "movie/5503",
+          "title": "The Fugitive",
+          "year": "1993",
+          "poster": "/known-for-rodeo/frame-050.avif"
+        },
+        {
+          "id": "movie/78",
+          "title": "Blade Runner",
+          "year": "1982",
+          "poster": "/known-for-rodeo/frame-016.avif"
+        },
+        {
+          "id": "movie/85",
+          "title": "Raiders of the Lost Ark",
+          "year": "1981",
+          "poster": "/known-for-rodeo/frame-057.avif"
+        }
+      ]
+    },
+    {
+      "id": 1813,
+      "name": "Anne Hathaway",
+      "portrait": "/known-for-rodeo/frame-118.avif",
+      "top": "movie/157336",
+      "choices": [
+        {
+          "id": "movie/157336",
+          "title": "Interstellar",
+          "year": "2014",
+          "poster": "/known-for-rodeo/frame-148.avif"
+        },
+        {
+          "id": "movie/350",
+          "title": "The Devil Wears Prada",
+          "year": "2006",
+          "poster": "/known-for-rodeo/frame-027.avif"
+        },
+        {
+          "id": "movie/82695",
+          "title": "Les Misérables",
+          "year": "2012",
+          "poster": "/known-for-rodeo/frame-017.avif"
+        },
+        {
+          "id": "movie/9880",
+          "title": "The Princess Diaries",
+          "year": "2001",
+          "poster": "/known-for-rodeo/frame-023.avif"
+        }
+      ]
+    },
+    {
+      "id": 18897,
+      "name": "Jackie Chan",
+      "portrait": "/known-for-rodeo/frame-098.avif",
+      "top": "movie/2109",
+      "choices": [
+        {
+          "id": "movie/2109",
+          "title": "Rush Hour",
+          "year": "1998",
+          "poster": "/known-for-rodeo/frame-010.avif"
+        },
+        {
+          "id": "movie/38575",
+          "title": "The Karate Kid",
+          "year": "2010",
+          "poster": "/known-for-rodeo/frame-049.avif"
+        },
+        {
+          "id": "movie/8584",
+          "title": "Shanghai Noon",
+          "year": "2000",
+          "poster": "/known-for-rodeo/frame-047.avif"
+        },
+        {
+          "id": "movie/9056",
+          "title": "Police Story",
+          "year": "1985",
+          "poster": "/known-for-rodeo/frame-004.avif"
+        }
+      ]
+    },
+    {
+      "id": 54693,
+      "name": "Emma Stone",
+      "portrait": "/known-for-rodeo/frame-096.avif",
+      "top": "movie/337404",
+      "choices": [
+        {
+          "id": "movie/313369",
+          "title": "La La Land",
+          "year": "2016",
+          "poster": "/known-for-rodeo/frame-126.avif"
+        },
+        {
+          "id": "movie/337404",
+          "title": "Cruella",
+          "year": "2021",
+          "poster": "/known-for-rodeo/frame-075.avif"
+        },
+        {
+          "id": "movie/37735",
+          "title": "Easy A",
+          "year": "2010",
+          "poster": "/known-for-rodeo/frame-134.avif"
+        },
+        {
+          "id": "movie/792307",
+          "title": "Poor Things",
+          "year": "2023",
+          "poster": "/known-for-rodeo/frame-087.avif"
+        }
+      ]
+    },
+    {
+      "id": 4495,
+      "name": "Steve Carell",
+      "portrait": "/known-for-rodeo/frame-120.avif",
+      "top": "movie/20352",
+      "choices": [
+        {
+          "id": "movie/20352",
+          "title": "Despicable Me",
+          "year": "2010",
+          "poster": "/known-for-rodeo/frame-048.avif"
+        },
+        {
+          "id": "movie/50646",
+          "title": "Crazy, Stupid, Love.",
+          "year": "2011",
+          "poster": "/known-for-rodeo/frame-105.avif"
+        },
+        {
+          "id": "movie/6957",
+          "title": "The 40 Year-Old Virgin",
+          "year": "2005",
+          "poster": "/known-for-rodeo/frame-095.avif"
+        },
+        {
+          "id": "tv/2316",
+          "title": "The Office",
+          "year": "2005",
+          "poster": "/known-for-rodeo/frame-060.avif"
+        }
+      ]
+    },
+    {
+      "id": 505710,
+      "name": "Zendaya",
+      "portrait": "/known-for-rodeo/frame-056.avif",
+      "top": "movie/634649",
+      "choices": [
+        {
+          "id": "movie/316029",
+          "title": "The Greatest Showman",
+          "year": "2017",
+          "poster": "/known-for-rodeo/frame-051.avif"
+        },
+        {
+          "id": "movie/438631",
+          "title": "Dune",
+          "year": "2021",
+          "poster": "/known-for-rodeo/frame-133.avif"
+        },
+        {
+          "id": "movie/634649",
+          "title": "Spider-Man: No Way Home",
+          "year": "2021",
+          "poster": "/known-for-rodeo/frame-005.avif"
+        },
+        {
+          "id": "tv/85552",
+          "title": "Euphoria",
+          "year": "2019",
+          "poster": "/known-for-rodeo/frame-042.avif"
+        }
+      ]
+    },
+    {
+      "id": 192,
+      "name": "Morgan Freeman",
+      "portrait": "/known-for-rodeo/frame-081.avif",
+      "top": "movie/807",
+      "choices": [
+        {
+          "id": "movie/278",
+          "title": "The Shawshank Redemption",
+          "year": "1994",
+          "poster": "/known-for-rodeo/frame-032.avif"
+        },
+        {
+          "id": "movie/403",
+          "title": "Driving Miss Daisy",
+          "year": "1989",
+          "poster": "/known-for-rodeo/frame-077.avif"
+        },
+        {
+          "id": "movie/70",
+          "title": "Million Dollar Baby",
+          "year": "2004",
+          "poster": "/known-for-rodeo/frame-083.avif"
+        },
+        {
+          "id": "movie/807",
+          "title": "Se7en",
+          "year": "1995",
+          "poster": "/known-for-rodeo/frame-002.avif"
+        }
+      ]
+    },
+    {
+      "id": 5823,
+      "name": "Julie Andrews",
+      "portrait": "/known-for-rodeo/frame-030.avif",
+      "top": "movie/433",
+      "choices": [
+        {
+          "id": "movie/12614",
+          "title": "Victor/Victoria",
+          "year": "1982",
+          "poster": "/known-for-rodeo/frame-094.avif"
+        },
+        {
+          "id": "movie/15121",
+          "title": "The Sound of Music",
+          "year": "1965",
+          "poster": "/known-for-rodeo/frame-014.avif"
+        },
+        {
+          "id": "movie/433",
+          "title": "Mary Poppins",
+          "year": "1964",
+          "poster": "/known-for-rodeo/frame-100.avif"
+        },
+        {
+          "id": "movie/9880",
+          "title": "The Princess Diaries",
+          "year": "2001",
+          "poster": "/known-for-rodeo/frame-023.avif"
+        }
+      ]
+    },
+    {
+      "id": 1253360,
+      "name": "Pedro Pascal",
+      "portrait": "/known-for-rodeo/frame-102.avif",
+      "top": "tv/82856",
+      "choices": [
+        {
+          "id": "movie/648579",
+          "title": "The Unbearable Weight of Massive Talent",
+          "year": "2022",
+          "poster": "/known-for-rodeo/frame-046.avif"
+        },
+        {
+          "id": "tv/100088",
+          "title": "The Last of Us",
+          "year": "2023",
+          "poster": "/known-for-rodeo/frame-062.avif"
+        },
+        {
+          "id": "tv/63351",
+          "title": "Narcos",
+          "year": "2015",
+          "poster": "/known-for-rodeo/frame-115.avif"
+        },
+        {
+          "id": "tv/82856",
+          "title": "The Mandalorian",
+          "year": "2019",
+          "poster": "/known-for-rodeo/frame-121.avif"
+        }
+      ]
+    },
+    {
+      "id": 18277,
+      "name": "Sandra Bullock",
+      "portrait": "/known-for-rodeo/frame-086.avif",
+      "top": "movie/49047",
+      "choices": [
+        {
+          "id": "movie/1493",
+          "title": "Miss Congeniality",
+          "year": "2000",
+          "poster": "/known-for-rodeo/frame-106.avif"
+        },
+        {
+          "id": "movie/1637",
+          "title": "Speed",
+          "year": "1994",
+          "poster": "/known-for-rodeo/frame-026.avif"
+        },
+        {
+          "id": "movie/18240",
+          "title": "The Proposal",
+          "year": "2009",
+          "poster": "/known-for-rodeo/frame-020.avif"
+        },
+        {
+          "id": "movie/49047",
+          "title": "Gravity",
+          "year": "2013",
+          "poster": "/known-for-rodeo/frame-089.avif"
+        }
+      ]
+    },
+    {
+      "id": 17419,
+      "name": "Bryan Cranston",
+      "portrait": "/known-for-rodeo/frame-088.avif",
+      "top": "tv/1396",
+      "choices": [
+        {
+          "id": "movie/124905",
+          "title": "Godzilla",
+          "year": "2014",
+          "poster": "/known-for-rodeo/frame-124.avif"
+        },
+        {
+          "id": "movie/294016",
+          "title": "Trumbo",
+          "year": "2015",
+          "poster": "/known-for-rodeo/frame-007.avif"
+        },
+        {
+          "id": "tv/1396",
+          "title": "Breaking Bad",
+          "year": "2008",
+          "poster": "/known-for-rodeo/frame-044.avif"
+        },
+        {
+          "id": "tv/2004",
+          "title": "Malcolm in the Middle",
+          "year": "2000",
+          "poster": "/known-for-rodeo/frame-058.avif"
+        }
+      ]
+    },
+    {
+      "id": 1267329,
+      "name": "Lupita Nyong'o",
+      "portrait": "/known-for-rodeo/frame-146.avif",
+      "top": "movie/458723",
+      "choices": [
+        {
+          "id": "movie/1184918",
+          "title": "The Wild Robot",
+          "year": "2024",
+          "poster": "/known-for-rodeo/frame-138.avif"
+        },
+        {
+          "id": "movie/284054",
+          "title": "Black Panther",
+          "year": "2018",
+          "poster": "/known-for-rodeo/frame-132.avif"
+        },
+        {
+          "id": "movie/458723",
+          "title": "Us",
+          "year": "2019",
+          "poster": "/known-for-rodeo/frame-131.avif"
+        },
+        {
+          "id": "movie/76203",
+          "title": "12 Years a Slave",
+          "year": "2013",
+          "poster": "/known-for-rodeo/frame-145.avif"
+        }
+      ]
+    },
+    {
+      "id": 2231,
+      "name": "Samuel L. Jackson",
+      "portrait": "/known-for-rodeo/frame-112.avif",
+      "top": "movie/273248",
+      "choices": [
+        {
+          "id": "movie/24428",
+          "title": "The Avengers",
+          "year": "2012",
+          "poster": "/known-for-rodeo/frame-040.avif"
+        },
+        {
+          "id": "movie/273248",
+          "title": "The Hateful Eight",
+          "year": "2015",
+          "poster": "/known-for-rodeo/frame-080.avif"
+        },
+        {
+          "id": "movie/680",
+          "title": "Pulp Fiction",
+          "year": "1994",
+          "poster": "/known-for-rodeo/frame-135.avif"
+        },
+        {
+          "id": "movie/9806",
+          "title": "The Incredibles",
+          "year": "2004",
+          "poster": "/known-for-rodeo/frame-006.avif"
+        }
+      ]
+    },
+    {
+      "id": 4491,
+      "name": "Jennifer Aniston",
+      "portrait": "/known-for-rodeo/frame-039.avif",
+      "top": "movie/138832",
+      "choices": [
+        {
+          "id": "movie/138832",
+          "title": "We're the Millers",
+          "year": "2013",
+          "poster": "/known-for-rodeo/frame-110.avif"
+        },
+        {
+          "id": "movie/14306",
+          "title": "Marley & Me",
+          "year": "2008",
+          "poster": "/known-for-rodeo/frame-109.avif"
+        },
+        {
+          "id": "tv/1668",
+          "title": "Friends",
+          "year": "1994",
+          "poster": "/known-for-rodeo/frame-008.avif"
+        },
+        {
+          "id": "tv/90282",
+          "title": "The Morning Show",
+          "year": "2019",
+          "poster": "/known-for-rodeo/frame-147.avif"
+        }
+      ]
+    },
+    {
+      "id": 488,
+      "name": "Steven Spielberg",
+      "portrait": "/known-for-rodeo/frame-122.avif",
+      "top": "movie/329",
+      "choices": [
+        {
+          "id": "movie/329",
+          "title": "Jurassic Park",
+          "year": "1993",
+          "poster": "/known-for-rodeo/frame-103.avif"
+        },
+        {
+          "id": "movie/424",
+          "title": "Schindler's List",
+          "year": "1993",
+          "poster": "/known-for-rodeo/frame-119.avif"
+        },
+        {
+          "id": "movie/578",
+          "title": "Jaws",
+          "year": "1975",
+          "poster": "/known-for-rodeo/frame-093.avif"
+        },
+        {
+          "id": "movie/601",
+          "title": "E.T. the Extra-Terrestrial",
+          "year": "1982",
+          "poster": "/known-for-rodeo/frame-043.avif"
+        }
+      ]
+    },
+    {
+      "id": 45400,
+      "name": "Greta Gerwig",
+      "portrait": "/known-for-rodeo/frame-063.avif",
+      "top": "movie/121986",
+      "choices": [
+        {
+          "id": "movie/121986",
+          "title": "Frances Ha",
+          "year": "2013",
+          "poster": "/known-for-rodeo/frame-085.avif"
+        },
+        {
+          "id": "movie/331482",
+          "title": "Little Women",
+          "year": "2019",
+          "poster": "/known-for-rodeo/frame-149.avif"
+        },
+        {
+          "id": "movie/346698",
+          "title": "Barbie",
+          "year": "2023",
+          "poster": "/known-for-rodeo/frame-078.avif"
+        },
+        {
+          "id": "movie/391713",
+          "title": "Lady Bird",
+          "year": "2017",
+          "poster": "/known-for-rodeo/frame-073.avif"
+        }
+      ]
+    },
+    {
+      "id": 608,
+      "name": "Hayao Miyazaki",
+      "portrait": "/known-for-rodeo/frame-104.avif",
+      "top": "movie/129",
+      "choices": [
+        {
+          "id": "movie/128",
+          "title": "Princess Mononoke",
+          "year": "1997",
+          "poster": "/known-for-rodeo/frame-054.avif"
+        },
+        {
+          "id": "movie/129",
+          "title": "Spirited Away",
+          "year": "2001",
+          "poster": "/known-for-rodeo/frame-082.avif"
+        },
+        {
+          "id": "movie/4935",
+          "title": "Howl's Moving Castle",
+          "year": "2004",
+          "poster": "/known-for-rodeo/frame-001.avif"
+        },
+        {
+          "id": "movie/8392",
+          "title": "My Neighbor Totoro",
+          "year": "1988",
+          "poster": "/known-for-rodeo/frame-117.avif"
+        }
+      ]
+    },
+    {
+      "id": 776,
+      "name": "Eddie Murphy",
+      "portrait": "/known-for-rodeo/frame-113.avif",
+      "top": "movie/808",
+      "choices": [
+        {
+          "id": "movie/10674",
+          "title": "Mulan",
+          "year": "1998",
+          "poster": "/known-for-rodeo/frame-079.avif"
+        },
+        {
+          "id": "movie/808",
+          "title": "Shrek",
+          "year": "2001",
+          "poster": "/known-for-rodeo/frame-153.avif"
+        },
+        {
+          "id": "movie/90",
+          "title": "Beverly Hills Cop",
+          "year": "1984",
+          "poster": "/known-for-rodeo/frame-064.avif"
+        },
+        {
+          "id": "movie/9602",
+          "title": "Coming to America",
+          "year": "1988",
+          "poster": "/known-for-rodeo/frame-061.avif"
+        }
+      ]
+    },
+    {
+      "id": 204,
+      "name": "Kate Winslet",
+      "portrait": "/known-for-rodeo/frame-055.avif",
+      "top": "movie/597",
+      "choices": [
+        {
+          "id": "movie/1581",
+          "title": "The Holiday",
+          "year": "2006",
+          "poster": "/known-for-rodeo/frame-074.avif"
+        },
+        {
+          "id": "movie/38",
+          "title": "Eternal Sunshine of the Spotless Mind",
+          "year": "2004",
+          "poster": "/known-for-rodeo/frame-013.avif"
+        },
+        {
+          "id": "movie/597",
+          "title": "Titanic",
+          "year": "1997",
+          "poster": "/known-for-rodeo/frame-035.avif"
+        },
+        {
+          "id": "tv/115004",
+          "title": "Mare of Easttown",
+          "year": "2021",
+          "poster": "/known-for-rodeo/frame-021.avif"
+        }
+      ]
+    },
+    {
+      "id": 70851,
+      "name": "Jack Black",
+      "portrait": "/known-for-rodeo/frame-116.avif",
+      "top": "movie/9502",
+      "choices": [
+        {
+          "id": "movie/1581",
+          "title": "The Holiday",
+          "year": "2006",
+          "poster": "/known-for-rodeo/frame-074.avif"
+        },
+        {
+          "id": "movie/49444",
+          "title": "Kung Fu Panda 2",
+          "year": "2011",
+          "poster": "/known-for-rodeo/frame-097.avif"
+        },
+        {
+          "id": "movie/502356",
+          "title": "The Super Mario Bros. Movie",
+          "year": "2023",
+          "poster": "/known-for-rodeo/frame-111.avif"
+        },
+        {
+          "id": "movie/9502",
+          "title": "Kung Fu Panda",
+          "year": "2008",
+          "poster": "/known-for-rodeo/frame-139.avif"
+        }
+      ]
+    },
+    {
+      "id": 72129,
+      "name": "Jennifer Lawrence",
+      "portrait": "/known-for-rodeo/frame-018.avif",
+      "top": "movie/70160",
+      "choices": [
+        {
+          "id": "movie/168672",
+          "title": "American Hustle",
+          "year": "2013",
+          "poster": "/known-for-rodeo/frame-151.avif"
+        },
+        {
+          "id": "movie/39013",
+          "title": "Winter's Bone",
+          "year": "2010",
+          "poster": "/known-for-rodeo/frame-041.avif"
+        },
+        {
+          "id": "movie/70160",
+          "title": "The Hunger Games",
+          "year": "2012",
+          "poster": "/known-for-rodeo/frame-045.avif"
+        },
+        {
+          "id": "movie/82693",
+          "title": "Silver Linings Playbook",
+          "year": "2012",
+          "poster": "/known-for-rodeo/frame-069.avif"
+        }
+      ]
+    },
+    {
+      "id": 10980,
+      "name": "Daniel Radcliffe",
+      "portrait": "/known-for-rodeo/frame-127.avif",
+      "top": "movie/671",
+      "choices": [
+        {
+          "id": "movie/291805",
+          "title": "Now You See Me 2",
+          "year": "2016",
+          "poster": "/known-for-rodeo/frame-037.avif"
+        },
+        {
+          "id": "movie/347031",
+          "title": "Swiss Army Man",
+          "year": "2016",
+          "poster": "/known-for-rodeo/frame-143.avif"
+        },
+        {
+          "id": "movie/65086",
+          "title": "The Woman in Black",
+          "year": "2012",
+          "poster": "/known-for-rodeo/frame-107.avif"
+        },
+        {
+          "id": "movie/671",
+          "title": "Harry Potter and the Philosopher's Stone",
+          "year": "2001",
+          "poster": "/known-for-rodeo/frame-141.avif"
+        }
+      ]
+    },
+    {
+      "id": 6944,
+      "name": "Octavia Spencer",
+      "portrait": "/known-for-rodeo/frame-152.avif",
+      "top": "movie/381284",
+      "choices": [
+        {
+          "id": "movie/381284",
+          "title": "Hidden Figures",
+          "year": "2016",
+          "poster": "/known-for-rodeo/frame-033.avif"
+        },
+        {
+          "id": "movie/399055",
+          "title": "The Shape of Water",
+          "year": "2017",
+          "poster": "/known-for-rodeo/frame-036.avif"
+        },
+        {
+          "id": "movie/50014",
+          "title": "The Help",
+          "year": "2011",
+          "poster": "/known-for-rodeo/frame-011.avif"
+        },
+        {
+          "id": "movie/502416",
+          "title": "Ma",
+          "year": "2019",
+          "poster": "/known-for-rodeo/frame-019.avif"
+        }
+      ]
+    },
+    {
+      "id": 30614,
+      "name": "Ryan Gosling",
+      "portrait": "/known-for-rodeo/frame-031.avif",
+      "top": "movie/313369",
+      "choices": [
+        {
+          "id": "movie/11036",
+          "title": "The Notebook",
+          "year": "2004",
+          "poster": "/known-for-rodeo/frame-114.avif"
+        },
+        {
+          "id": "movie/313369",
+          "title": "La La Land",
+          "year": "2016",
+          "poster": "/known-for-rodeo/frame-126.avif"
+        },
+        {
+          "id": "movie/346698",
+          "title": "Barbie",
+          "year": "2023",
+          "poster": "/known-for-rodeo/frame-078.avif"
+        },
+        {
+          "id": "movie/64690",
+          "title": "Drive",
+          "year": "2011",
+          "poster": "/known-for-rodeo/frame-015.avif"
+        }
+      ]
+    }
+  ]
+}

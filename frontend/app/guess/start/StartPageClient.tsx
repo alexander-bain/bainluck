@@ -3,8 +3,8 @@
 // /guess/start — THE FRONT DOOR (#14919). An unlisted prototype.
 //
 // ONE DOOR (Decision 674: A, ruled Sun Dec 6). A person who has not finished
-// today's game sees one thing to do: play it. Nothing else is offered and
-// nothing is tucked behind a control. Once this device has finished today's
+// today's game sees one thing to do: play it. Known For Rodeo has its own
+// pull-down gesture and focusable link (#15415). Once this device has finished today's
 // game the other two appear, and they ask for sign-in: less to take in at
 // first, and a reason to sign in that a person can say back.
 //
@@ -23,6 +23,7 @@ import { hasEverFinishedAnyDaily, hasPlayedTodayGame, pacificTodayPackId } from 
 import { fetchMyGuessGames } from "@/lib/guess/sync";
 
 import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
+import KnownForRodeoEntrance from "./KnownForRodeoEntrance";
 
 import usePacificDay from "@/hooks/usePacificGuessDay";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
@@ -105,7 +106,7 @@ export default function StartPageClient({
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
 
   return (
-    <div className="px-1 pb-8">
+    <KnownForRodeoEntrance>
       <div className="mx-auto max-w-md space-y-4">
         <FirstScreenHero
           examples={examples}
@@ -113,7 +114,8 @@ export default function StartPageClient({
           notBettingTestId="start-not-betting"
         />
 
-        <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="start-today-sticky">
+        {/* Play’s own scroller already ends above the tab bar and consent banner. */}
+        <div className={`${FIRST_SCREEN_STICKY_CTA_CLASS} max-md:bottom-0`} data-testid="start-today-sticky">
           <Link
             href={playedToday ? `/guess?day=${pacificTodayPackId()}` : "/guess?from=start"}
             className={PRIMARY}
@@ -202,6 +204,6 @@ export default function StartPageClient({
           </div>
         ) : null}
       </div>
-    </div>
+    </KnownForRodeoEntrance>
   );
 }

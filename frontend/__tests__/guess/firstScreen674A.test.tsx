@@ -1,7 +1,7 @@
 // THE FIRST SCREEN UNDER DECISION 674: A (ruled Sun Dec 6; #14965).
 //
-// A new visitor is offered the Daily and nothing else. The Rodeo and Showdown
-// appear after a finished Daily and ask for sign-in.
+// A new visitor sees the Daily. The regular Rodeo and Showdown choices appear
+// after a finished Daily. Known For Rodeo has a focus-only link (#15415).
 //
 // What these tests hold in place:
 //   • the start page before and after today's game, signed in and not;
@@ -31,7 +31,7 @@ jest.mock("@/hooks", () => ({
 
 jest.mock("next/link", () => ({
   __esModule: true,
-  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
+  default: ({ href, children, prefetch: _prefetch, ...rest }: { href: string; children: React.ReactNode; prefetch?: boolean }) => (
     <a href={href} {...rest}>
       {children}
     </a>
@@ -169,12 +169,15 @@ describe("the first screen under 674: A", () => {
   }
 
   describe("the start page", () => {
-    it("a new visitor is offered today's game and nothing else", async () => {
+    it("a new visitor has one visible game and a focus-only Known For Rodeo shortcut", async () => {
       await mount(<StartPage />);
       expect(byTestId(host, "start-today")?.textContent).toBe("Play today's game");
       expect(byTestId(host, "start-more-ways")).toBeUndefined();
       expect(byTestId(host, "start-open-more")).toBeUndefined();
-      expect(host.textContent).not.toMatch(/Rodeo|Showdown|Other ways to play/);
+      const shortcut = walk(host).find(node => node["data-known-for-entry"] !== undefined);
+      expect(shortcut?.textContent).toBe("Play Known For Rodeo");
+      expect(shortcut?.href).toBe("/guess/known-for-rodeo");
+      expect(host.textContent.replace("Play Known For Rodeo", "")).not.toMatch(/Rodeo|Showdown|Other ways to play/);
       expect(host.textContent).toContain("Guess what the world thinks will happen. Beat Pure Luck, then beat the people you know.");
       expect(host.textContent).not.toContain("Just for fun");
       expect(host.textContent).toContain("Nothing to bet, nothing to buy.");

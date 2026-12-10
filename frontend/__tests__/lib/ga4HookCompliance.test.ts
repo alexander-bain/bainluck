@@ -107,6 +107,14 @@ const EXEMPTIONS: Record<string, Exemption> = {
       return fs.existsSync(sibling) && fileHasAllHooks(fs.readFileSync(sibling, "utf8"));
     },
   },
+  "guess/known-for-rodeo/page.tsx": {
+    reason: "Server component (#15415); renders KnownForRodeo.tsx with all three hooks.",
+    validate: (src, absPath) => {
+      const client = path.join(path.dirname(absPath), "KnownForRodeo.tsx");
+      return /<KnownForRodeo\s+deck=/.test(src) &&
+        fs.existsSync(client) && fileHasAllHooks(fs.readFileSync(client, "utf8"));
+    },
+  },
   "guess/shared/page.tsx": {
     reason: "Score links render the same instrumented GuessPageClient as /guess.",
     validate: (src, absPath) => {
