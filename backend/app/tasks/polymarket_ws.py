@@ -3743,7 +3743,8 @@ def _log_stats_line(
         "Polymarket WS: %d prices, %d trades, %d resolutions, %d errors, "
         "%d msgs | coverage shards=%d/%d served=%d/%d wire=%d by_shard=%s "
         "| blend stamped=%d no_reading=%d throttled=%d errors=%d lock_skipped=%d "
-        "unobserved=%d stale=%d | older_than_tight_book=%d "
+        "unobserved=%d stale=%d publish_errors=%d publish_not_sent=%d "
+        "publish_keep_failed=%d publish_unanswered=%d | older_than_tight_book=%d "
         "| trades refused below_min=%d outside_wide_book=%d "
         "| %s | %s | held withdrawn=%d lock_probes_refused=%d fenced=%d stamp_wait_s=%.1f "
         "lock_timeouts=%d history_points=%d history_keepalive=%d "
@@ -3765,6 +3766,11 @@ def _log_stats_line(
         blend.get("unobserved_skipped", 0),
         # #8910: readings refused as older than the stored observation.
         blend.get("stale_readings_refused", 0),
+        # #15441: committed-frame publish failures and their three kinds.
+        blend.get("publish_errors", 0),
+        blend.get("publish_errors_not_sent", 0),
+        blend.get("publish_errors_keep_failed", 0),
+        blend.get("publish_errors_unanswered", 0),
         # #12658: delayed executions with a demonstrably newer tight book.
         stats.get("trades_older_than_tight_book", 0),
         # #9733 / #9913: trades that were not a price. Counted in the consumer
