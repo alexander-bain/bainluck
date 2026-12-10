@@ -107,7 +107,13 @@ export function RevealVerdictBar({
       >
         +{points}
       </span>
-      <span className="sr-only">{isRight ? `Right, +${points} points` : `Missed, +${points} points`}</span>
+      <span className="sr-only">
+        {label
+          ? `${isRight ? "Right" : "Missed"}, ${label} +${points} points`
+          : isRight
+            ? `Right, +${points} points`
+            : `Missed, +${points} points`}
+      </span>
     </div>
   );
 }

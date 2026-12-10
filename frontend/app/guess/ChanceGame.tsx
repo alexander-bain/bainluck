@@ -3880,13 +3880,11 @@ export default function ChanceGame({
     const selfVerdictMiss =
       card.kind === "chance" && isValidGuess(card, selfGuess) ? missFor(card, selfGuess) : null;
     const selfVerdictMissLabel =
-      selfVerdictMiss === null
+      selfVerdictMiss === null || selfVerdictMiss === 0
         ? undefined
-        : selfVerdictMiss === 0
-          ? "Dead on."
-          : selfVerdictMiss === 1
-            ? "1 point away."
-            : `${selfVerdictMiss} points away.`;
+        : selfVerdictMiss === 1
+          ? "1 point away."
+          : `${selfVerdictMiss} points away.`;
     return (
       <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
         <div className="mx-auto max-w-md space-y-2">

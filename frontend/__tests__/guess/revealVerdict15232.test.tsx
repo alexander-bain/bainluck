@@ -137,6 +137,10 @@ function invokeClick(node: DomNode): void {
   onClick();
 }
 
+function srOnlyText(node: DomNode): string | undefined {
+  return walk(node).find((child) => String(getProps(child).className ?? "") === "sr-only")?.textContent;
+}
+
 describe("#15232 Call 249 reveal verdict first", () => {
   let container: DomNode | null = null;
   let root: Root | null = null;
@@ -268,9 +272,10 @@ describe("#15232 Call 249 reveal verdict first", () => {
     const rightVerdict = findByTestId(rightReveal, "reveal-verdict")!;
     expect(getProps(rightVerdict)["data-outcome"]).toBe("right");
     expect(String(getProps(findByTestId(rightVerdict, "verdict-mark")!).className ?? "")).toContain("bg-accent-brand");
-    expect(findByTestId(rightVerdict, "reveal-verdict-miss")?.textContent).toBe("Dead on.");
-    expect(String(getProps(findByTestId(rightVerdict, "reveal-verdict-miss")!).className ?? "")).toContain("text-kit-accent");
+    expect(findByTestId(rightVerdict, "reveal-verdict-miss")).toBeUndefined();
+    expect(rightVerdict.textContent).not.toContain("Dead on");
     expect(String(getProps(findByTestId(rightVerdict, "reveal-verdict-points")!).className ?? "")).toContain("text-kit-accent");
+    expect(srOnlyText(rightVerdict)).toBe("Right, +20 points");
 
     // Slider wrong-points-away case (guess 58 vs answer 62 => 4 points away, +16, right outcome).
     localStore.clear();
@@ -304,6 +309,7 @@ describe("#15232 Call 249 reveal verdict first", () => {
     expect(findByTestId(awayVerdict, "reveal-verdict-miss")?.textContent).toBe("4 points away.");
     expect(findByTestId(awayVerdict, "reveal-verdict-points")?.textContent).toBe("+16");
     expect(String(getProps(findByTestId(awayVerdict, "reveal-verdict-miss")!).className ?? "")).toContain("text-kit-accent");
+    expect(srOnlyText(awayVerdict)).toBe("Right, 4 points away. +16 points");
 
     // Re-render fresh game for slider wrong case (guess 10 vs answer 62 => 52 points away, 0 pts => wrong).
     localStore.clear();
@@ -340,6 +346,7 @@ describe("#15232 Call 249 reveal verdict first", () => {
     expect(findByTestId(wrongVerdict, "reveal-verdict-miss")?.textContent).toBe("52 points away.");
     expect(String(getProps(findByTestId(wrongVerdict, "reveal-verdict-miss")!).className ?? "")).toContain("text-text-primary");
     expect(String(getProps(findByTestId(wrongVerdict, "reveal-verdict-points")!).className ?? "")).toContain("text-text-primary");
+    expect(srOnlyText(wrongVerdict)).toBe("Missed, 52 points away. +0 points");
   });
 
   it("shows '1 point away.' on chance cards and omits 'points away' on count (step > 1) and duo cards", async () => {
@@ -409,6 +416,7 @@ describe("#15232 Call 249 reveal verdict first", () => {
     const chanceVerdict = findByTestId(findByTestId(container!, "reveal")!, "reveal-verdict")!;
     expect(findByTestId(chanceVerdict, "reveal-verdict-miss")?.textContent).toBe("1 point away.");
     expect(findByTestId(chanceVerdict, "reveal-verdict-points")?.textContent).toBe("+19");
+    expect(srOnlyText(chanceVerdict)).toBe("Right, 1 point away. +19 points");
 
     await act(async () => {
       invokeClick(findByTestId(container!, "next-button")!);
