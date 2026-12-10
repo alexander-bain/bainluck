@@ -87,7 +87,11 @@ from app.utils.game_market_club_names import (
     repair_card_club_names,
     repair_club_names,
 )
-from app.utils.market_staleness import board_touched_at, unobserved_board_keys
+from app.utils.market_staleness import (
+    board_touched_at,
+    stale_observation_keys,
+    unobserved_board_keys,
+)
 from app.utils.nation_flags import flag_nation
 from app.utils.series_card_labels import (
     market_threshold_label,
@@ -44023,6 +44027,35 @@ def _futures_card_has_no_answer(
     )
 
 
+def _search_open_market_has_no_recent_probability(
+    market: "FuturesMarket", withheld: Optional[set]
+) -> bool:
+    """Open market whose in-play options all lack current prices (#15378).
+
+    Distinguishes active open markets withheld by per-leg staleness or empty
+    books (which must stay in search saying ``No recent probability``) from
+    dead/unobserved legacy boards (``board_unobserved=True``, #8661) and
+    graded multi-winner markets carrying settled winners (#9675).
+    """
+    if getattr(market, "status", None) != "open":
+        return False
+    if not withheld or getattr(withheld, "board_unobserved", True):
+        return False
+    real = _search_surviving_legs(market)
+    ungraded = [
+        o
+        for o in real
+        if not leg_is_graded(
+            getattr(o, "is_winner", None), getattr(o, "resolution_source", None)
+        )
+    ]
+    if not ungraded:
+        return False
+    if any(leg_is_graded(getattr(o, "is_winner", None), getattr(o, "resolution_source", None)) and bool(getattr(o, "is_winner", False)) for o in real):
+        return False
+    return all(o.current_probability is None or o.id in withheld for o in ungraded)
+
+
 def _futures_market_prices_all_withheld(
     market: "FuturesMarket", withheld: Optional[set]
 ) -> bool:
@@ -44035,6 +44068,8 @@ def _futures_market_prices_all_withheld(
     never withdraw a card.
     """
     if not withheld:
+        return False
+    if _search_open_market_has_no_recent_probability(market, withheld):
         return False
     priced = [
         o for o in _search_surviving_legs(market) if o.current_probability is not None
@@ -44806,6 +44841,8 @@ def _build_search_top_outcomes(
     # simply stops printing a set that does not add up.
     if _futures_board_is_mostly_unserved(market):
         return []
+    if _search_open_market_has_no_recent_probability(market, withheld):
+        return []
     # #6327: a market where NOTHING is priced draws a ranked ladder of dashes —
     # sixteen rungs, an order implying a favourite, and not one number. Measured
     # live 2026-09-15: `?q=Sonmez` served market 61106176 "WTA Guadalajara
@@ -45266,9 +45303,16 @@ async def _search_withheld_price_ids(
 
     try:
         withheld = await _withheld_price_outcome_ids(db, market)
-        from app.utils.futures_price_screen import dated_trade_points
+        from app.utils.futures_price_screen import MarketPriceScreen, dated_trade_points
 
+        if not isinstance(withheld, MarketPriceScreen):
+            withheld = MarketPriceScreen(withheld)
         trades = dated_trade_points(withheld)
+        outcomes = getattr(market, "outcomes", None) or []
+        if getattr(market, "status", None) == "open":
+            stale_ids = stale_observation_keys((o.id, o.last_updated) for o in outcomes)
+            stale_ids.difference_update(trades)
+            withheld |= stale_ids
         # #8661 — AND THE SIXTH ARM, WHICH THE HELPER DOES NOT CARRY.
         #
         # `?q=nfl mvp` at 390px (2026-09-25) drew *NFL Championship MVP?* —
@@ -45287,13 +45331,14 @@ async def _search_withheld_price_ids(
         # its own recency gate), and `unobserved_board_keys` reads None as
         # "withhold nothing", so a live board pays nothing and a graded board
         # keeps its result by construction.
-        outcomes = getattr(market, "outcomes", None) or []
-        withheld |= unobserved_board_keys(
+        unobserved_ids = unobserved_board_keys(
             ((o.id, o.last_updated) for o in outcomes if o.id not in trades),
             board_touched_at=board_touched_at(market),
             fleet_newest_observation=await _fleet_newest_observation(db, market),
             board_has_a_verdict=_board_has_a_verdict(outcomes),
         )
+        withheld |= unobserved_ids
+        withheld.board_unobserved = bool(unobserved_ids)
         await _close(commit=True)
         return withheld
     except AttributeError:
@@ -45362,6 +45407,7 @@ async def _batch_search_withheld_prices(
         return {m.id: _fail_closed_withheld_market(m, shed) for m in eval_markets}
 
     from app.utils.futures_price_screen import (
+        MarketPriceScreen,
         dated_trade_points,
         withheld_price_outcome_ids_for_markets,
     )
@@ -45381,13 +45427,23 @@ async def _batch_search_withheld_prices(
         for market in eval_markets:
             outcomes = getattr(market, "outcomes", None) or []
             withheld = by_market.get(market.id, set())
+            if not isinstance(withheld, MarketPriceScreen):
+                withheld = MarketPriceScreen(withheld)
             trades = dated_trade_points(withheld)
-            withheld |= unobserved_board_keys(
+            if getattr(market, "status", None) == "open":
+                stale_ids = stale_observation_keys(
+                    (o.id, o.last_updated) for o in outcomes
+                )
+                stale_ids.difference_update(trades)
+                withheld |= stale_ids
+            unobserved_ids = unobserved_board_keys(
                 ((o.id, o.last_updated) for o in outcomes if o.id not in trades),
                 board_touched_at=board_touched_at(market),
                 fleet_newest_observation=fleet_newest,
                 board_has_a_verdict=_board_has_a_verdict(outcomes),
             )
+            withheld |= unobserved_ids
+            withheld.board_unobserved = bool(unobserved_ids)
             out[market.id] = withheld
         await _close(commit=True)
         return out
@@ -46991,6 +47047,14 @@ def _format_futures_for_search(
         # byte-for-byte (it is the row's write time and other readers key off
         # it); this is the additive field the age pip reads instead.
         "prices_updated_at": _served_prices_as_of(market, top_outcomes, withheld),
+        **(
+            {
+                "prices_withheld": len(withheld),
+                "no_recent_probability": True,
+            }
+            if _search_open_market_has_no_recent_probability(market, withheld)
+            else {}
+        ),
         # #12335: additive — which numbers these are, in the page's own words.
         **(
             {
