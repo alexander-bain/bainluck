@@ -288,6 +288,60 @@ async def test_a_warmer_pass_reports_missing_leaders_and_failed_discover_writes(
         assert f"{slug}: discover_cache_write_failed" in warnings[0].getMessage()
 
 
+@pytest.mark.parametrize("exhausted_during", ["publication_read", "snapshot_read"])
+async def test_a_spent_budget_keeps_the_last_discover_card(
+    rig, monkeypatch, caplog, exhausted_during
+):
+    from app.utils.container_nfl_leaders_cache import (
+        WEEK_LEADERS_DISCOVER_KEY,
+        week_leaders_key,
+    )
+
+    slug = "nfl-2026-week-4"
+    rig["slugs"] = [slug]
+    rig["members"][slug] = [{"type": "event", "id": 81, "container_id": 1}]
+    redis = rig["redis"]
+    cached_card = '{"slug":"nfl-2026-week-4"}'
+    redis.set(WEEK_LEADERS_DISCOVER_KEY, cached_card, ex=60)
+    redis.set(
+        container_read_cache_key(slug, 34, True, compact=True),
+        encode_entry(_entry(1000.0, fresh_in=60, stale_in=300)),
+    )
+    elapsed = 0.0
+    monkeypatch.setattr(
+        warmer, "time", SimpleNamespace(monotonic=lambda: elapsed, time=lambda: 1000.0)
+    )
+    monkeypatch.setattr(warmer, "week_prop_leaders_licensed", lambda: True)
+    monkeypatch.setattr(warmer, "_discover_week_slug", lambda collections: slug)
+
+    read_published = corrections.read_published
+    read_cache = redis.get
+    snapshot_key = week_leaders_key(slug, 34)
+
+    async def published(*args, **kwargs):
+        nonlocal elapsed
+        if exhausted_during == "publication_read":
+            elapsed = warmer.PASS_BUDGET_S + 1
+        return await read_published(*args, **kwargs)
+
+    def read(key):
+        nonlocal elapsed
+        if key == snapshot_key and exhausted_during == "snapshot_read":
+            elapsed = warmer.PASS_BUDGET_S + 1
+        return read_cache(key)
+
+    monkeypatch.setattr(corrections, "read_published", published)
+    monkeypatch.setattr(route, "read_published", published)
+    monkeypatch.setattr(redis, "get", read)
+
+    result = await warmer._warm_container_hubs()
+
+    assert redis.get(WEEK_LEADERS_DISCOVER_KEY) == cached_card
+    assert redis.ttls[WEEK_LEADERS_DISCOVER_KEY] == 60
+    assert result["week_leaders_missing"] == 1
+    assert f"{slug}: pass_budget_exhausted" in caplog.text
+
+
 async def test_a_non_nfl_hub_keeps_its_public_default_key(rig):
     slug = "mlb-2026-postseason"
     rig["slugs"] = [slug]
