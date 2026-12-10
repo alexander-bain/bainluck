@@ -8,6 +8,10 @@ private let logger = Logger(subsystem: "com.bainluck", category: "preferences")
 /// value. Injectable so tests can drive success/failure without the network.
 typealias MorningDigestUpdater = @Sendable (_ enabled: Bool) async throws -> Bool
 
+/// Deletes a `(teamId, relationType)` favorite row on the server.
+/// Injectable so tests can verify removal requests without hitting the network.
+typealias FavoriteRemover = @Sendable (_ teamId: Int, _ relationType: String) async throws -> Void
+
 @MainActor
 final class PreferencesViewModel: ObservableObject {
     @Published private(set) var prefs: PreferencesResponse?
@@ -26,21 +30,35 @@ final class PreferencesViewModel: ObservableObject {
     @Published private(set) var morningDigestError: String?
 
     private let morningDigestUpdater: MorningDigestUpdater
+    private let favoriteRemover: FavoriteRemover
     private var morningDigestSaveTask: Task<Void, Never>?
 
     private var affinitySaveTask: Task<Void, Never>?
     private var skipNetworkLoad = false
 
-    init(morningDigestUpdater: @escaping MorningDigestUpdater = { enabled in
-        let response = try await APIClient.shared.updatePushPreferences(morningDigest: enabled)
-        return response.pushPreferences?.morningDigest ?? enabled
-    }) {
+    init(
+        morningDigestUpdater: @escaping MorningDigestUpdater = { enabled in
+            let response = try await APIClient.shared.updatePushPreferences(morningDigest: enabled)
+            return response.pushPreferences?.morningDigest ?? enabled
+        },
+        favoriteRemover: @escaping FavoriteRemover = { teamId, relationType in
+            _ = try await APIClient.shared.removeFavorite(teamId: teamId, relationType: relationType)
+        }
+    ) {
         self.morningDigestUpdater = morningDigestUpdater
+        self.favoriteRemover = favoriteRemover
     }
 
     #if DEBUG
-    init(loadedPrefs: PreferencesResponse, sportAffinities: [String: Double] = ["nba": 1.0, "nfl": 0.75, "ncaab": 0.5, "soccer": 0.25]) {
+    init(
+        loadedPrefs: PreferencesResponse,
+        sportAffinities: [String: Double] = ["nba": 1.0, "nfl": 0.75, "ncaab": 0.5, "soccer": 0.25],
+        favoriteRemover: @escaping FavoriteRemover = { teamId, relationType in
+            _ = try await APIClient.shared.removeFavorite(teamId: teamId, relationType: relationType)
+        }
+    ) {
         self.morningDigestUpdater = { enabled in enabled }
+        self.favoriteRemover = favoriteRemover
         self.prefs = loadedPrefs
         self.sportAffinities = sportAffinities
         self.loading = false
@@ -49,6 +67,9 @@ final class PreferencesViewModel: ObservableObject {
     #endif
 
     // MARK: - Computed: Teams grouped by relation type
+
+    /// Relation types combined into the single "Teams" section (Call 277 / `#15323` part 2).
+    static let mergedTeamRelationTypes = ["follow", "local", "alma_mater"]
 
     var followTeams: [FavoriteItem] {
         prefs?.favorites.filter { $0.relationType == "follow" } ?? []
@@ -66,12 +87,25 @@ final class PreferencesViewModel: ObservableObject {
         prefs?.favorites.filter { $0.relationType == "rival" } ?? []
     }
 
+    /// Followed, local, and alma-mater teams merged into one list, deduplicated by `teamId`
+    /// with followed teams kept first in their existing order and others appended after.
+    var unifiedTeams: [FavoriteItem] {
+        var seen = Set<Int>()
+        var result: [FavoriteItem] = []
+        for item in followTeams + localTeams + almaMaterTeams {
+            if seen.insert(item.teamId).inserted {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
     var uniqueTeamCount: Int {
         Set((followTeams + localTeams + almaMaterTeams + rivalTeams).map(\.teamId)).count
     }
 
     var hasAnyTeams: Bool {
-        prefs?.favorites.isEmpty == false
+        !unifiedTeams.isEmpty || !rivalTeams.isEmpty
     }
 
     // MARK: - Load
@@ -113,37 +147,79 @@ final class PreferencesViewModel: ObservableObject {
     // MARK: - Remove Favorite
 
     func removeFavorite(teamId: Int, relationType: String) {
-        let removedSport = prefs?.favorites.first(where: {
-            $0.teamId == teamId && $0.relationType == relationType
-        })?.sportKey
-        // Optimistic: remove from local state immediately
+        let toDelete = applyOptimisticRemoval(teamId: teamId, relationTypes: [relationType])
+        guard !toDelete.isEmpty else { return }
+        Task { await performFavoriteRemovals(teamId: teamId, entries: toDelete) }
+    }
+
+    /// Removes a team from every non-rival list (`follow`, `local`, `alma_mater`) so removing
+    /// a unified row does not reappear from another list while leaving `rival` untouched.
+    func removeFromUnifiedTeams(teamId: Int) {
+        let toDelete = applyOptimisticRemoval(teamId: teamId, relationTypes: Self.mergedTeamRelationTypes)
+        guard !toDelete.isEmpty else { return }
+        Task { await performFavoriteRemovals(teamId: teamId, entries: toDelete) }
+    }
+
+    func removeFromUnifiedTeamsAsync(teamId: Int) async {
+        let toDelete = applyOptimisticRemoval(teamId: teamId, relationTypes: Self.mergedTeamRelationTypes)
+        guard !toDelete.isEmpty else { return }
+        await performFavoriteRemovals(teamId: teamId, entries: toDelete)
+    }
+
+    private func applyOptimisticRemoval(
+        teamId: Int,
+        relationTypes: [String]
+    ) -> [(relationType: String, sportKey: String?)] {
+        let relationSet = Set(relationTypes)
+        let existing = (prefs?.favorites ?? []).filter {
+            $0.teamId == teamId && relationSet.contains($0.relationType)
+        }
+        guard !existing.isEmpty else { return [] }
+
+        // Preserve request order (`follow` -> `local` -> `alma_mater` -> others) and dedupe relationType.
+        var seenRelations = Set<String>()
+        var toDelete: [(relationType: String, sportKey: String?)] = []
+        for type in relationTypes {
+            if let hit = existing.first(where: { $0.relationType == type }),
+               seenRelations.insert(type).inserted {
+                toDelete.append((type, hit.sportKey))
+            }
+        }
+
+        // Optimistic: remove matching rows synchronously so withAnimation captures the change.
         prefs = prefs.map { current in
             PreferencesResponse(
                 homeLocation: current.homeLocation,
                 sportAffinities: current.sportAffinities,
                 onboardingCompleted: current.onboardingCompleted,
                 favorites: current.favorites.filter {
-                    !($0.teamId == teamId && $0.relationType == relationType)
+                    !($0.teamId == teamId && relationSet.contains($0.relationType))
                 },
                 pushPreferences: current.pushPreferences
             )
         }
+        return toDelete
+    }
 
-        Task {
-            do {
-                _ = try await APIClient.shared.removeFavorite(teamId: teamId, relationType: relationType)
-                logger.info("Removed favorite: team \(teamId) (\(relationType))")
+    private func performFavoriteRemovals(
+        teamId: Int,
+        entries: [(relationType: String, sportKey: String?)]
+    ) async {
+        do {
+            for entry in entries {
+                try await favoriteRemover(teamId, entry.relationType)
+                logger.info("Removed favorite: team \(teamId) (\(entry.relationType))")
                 AnalyticsService.trackFollowTeam(
                     action: "unfollow",
-                    sport: removedSport,
-                    relationType: relationType,
+                    sport: entry.sportKey,
+                    relationType: entry.relationType,
                     surface: "preferences"
                 )
-            } catch {
-                logger.error("Remove favorite failed: \(error)")
-                // Reload to restore correct state
-                await load()
             }
+        } catch {
+            logger.error("Remove favorite failed: \(error)")
+            // Reload to restore correct state
+            await load()
         }
     }
 

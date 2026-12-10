@@ -64,6 +64,7 @@ private let affinityColor: [AffinityLevel: Color] = [
 // MARK: - Relation type display
 
 private let relationEmoji: [String: String] = [
+    "teams": "\u{2764}\u{FE0F}",       // heart
     "follow": "\u{2764}\u{FE0F}",      // heart
     "local": "\u{1F3E0}",              // house
     "alma_mater": "\u{1F393}",         // grad cap
@@ -71,6 +72,7 @@ private let relationEmoji: [String: String] = [
 ]
 
 private let relationLabel: [String: String] = [
+    "teams": "Teams",
     "follow": "Following",
     "local": "Local",
     "alma_mater": "Alma Maters",
@@ -542,9 +544,7 @@ struct PreferencesView: View {
                 emptyTeamsCard
             } else {
                 VStack(spacing: 10) {
-                    teamGroupCard(type: "follow", items: viewModel.followTeams)
-                    teamGroupCard(type: "local", items: viewModel.localTeams)
-                    teamGroupCard(type: "alma_mater", items: viewModel.almaMaterTeams)
+                    teamGroupCard(type: "teams", items: viewModel.unifiedTeams)
                     teamGroupCard(type: "rival", items: viewModel.rivalTeams)
                 }
                 .padding(.horizontal)
@@ -609,13 +609,13 @@ struct PreferencesView: View {
                 .padding(.leading, 4)
 
                 ForEach(items) { item in
-                    teamCard(item)
+                    teamCard(item, clearsMergedLists: type == "teams")
                 }
             }
         }
     }
 
-    private func teamCard(_ item: FavoriteItem) -> some View {
+    private func teamCard(_ item: FavoriteItem, clearsMergedLists: Bool) -> some View {
         let logo = TeamLogoView(
             url: item.logoUrl,
             teamName: item.teamName,
@@ -639,7 +639,11 @@ struct PreferencesView: View {
         }
         let removeButton = Button(role: .destructive) {
             ReduceMotionSupport.withMotion(.easeInOut(duration: 0.25), reduceMotion: accessibilityReduceMotion) {
-                viewModel.removeFavorite(teamId: item.teamId, relationType: item.relationType)
+                if clearsMergedLists {
+                    viewModel.removeFromUnifiedTeams(teamId: item.teamId)
+                } else {
+                    viewModel.removeFavorite(teamId: item.teamId, relationType: item.relationType)
+                }
             }
         } label: {
             Image(systemName: "xmark.circle.fill")
