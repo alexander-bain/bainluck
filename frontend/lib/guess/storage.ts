@@ -35,9 +35,11 @@ const BET_CHECK_SLOT = "bainluck_guess_bet_check_v1";
 const FINISHED_ANY_SLOT = "bainluck_guess_finished_any_v1";
 const PENDING_GROUP_PREFIX = "bainluck_guess_group_v1:";
 const REPORTED_ENTRIES_PREFIX = "bainluck_guess_reported_v1:";
+const OWN_ENTRIES_PREFIX = "bainluck_guess_own_entries_v1:";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
 const pendingGroupSlotFor = (day: string) => `${PENDING_GROUP_PREFIX}${day.trim()}`;
 const reportedEntriesSlotFor = (day: string) => `${REPORTED_ENTRIES_PREFIX}${day.trim()}`;
+const ownEntriesSlotFor = (day: string) => `${OWN_ENTRIES_PREFIX}${day.trim()}`;
 
 export const GUESS_STORAGE_CHANGED_EVENT = "bainluck:guess:storage-changed";
 
@@ -266,7 +268,7 @@ export function loadTodayPendingPlayHref(now: Date = new Date()): string {
   if (typeof window === "undefined") return "/guess/start";
   const todayDay = pacificTodayPackId(now);
   const group = loadPendingGroup(todayDay);
-  if (group) return `/guess?group=${encodeURIComponent(group)}&day=${encodeURIComponent(todayDay)}`;
+  if (group) return `/guess?group=${encodeURIComponent(group)}`;
   return hasPlayedTodayGame(now) ? "/guess" : "/guess/start";
 }
 
@@ -476,11 +478,10 @@ export function clearGame(packId?: string): void {
   }
 }
 
-export function loadReportedBoardEntryIds(day: string): number[] {
-  const cleanDay = day.trim();
-  if (!cleanDay || typeof window === "undefined") return [];
+function loadDayEntryIdList(slotKey: string): number[] {
+  if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(reportedEntriesSlotFor(cleanDay));
+    const raw = window.localStorage.getItem(slotKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -496,17 +497,38 @@ export function loadReportedBoardEntryIds(day: string): number[] {
   }
 }
 
-export function saveReportedBoardEntryId(day: string, entryId: number): number[] {
-  const cleanDay = day.trim();
-  if (!cleanDay || !Number.isInteger(entryId) || entryId <= 0) {
-    return cleanDay ? loadReportedBoardEntryIds(cleanDay) : [];
+function saveDayEntryIdToList(slotKey: string, entryId: number): number[] {
+  if (!Number.isInteger(entryId) || entryId <= 0) {
+    return loadDayEntryIdList(slotKey);
   }
-  const existing = loadReportedBoardEntryIds(cleanDay);
+  const existing = loadDayEntryIdList(slotKey);
   const next = existing.includes(entryId) ? existing : [...existing, entryId];
   try {
-    window.localStorage.setItem(reportedEntriesSlotFor(cleanDay), JSON.stringify(next));
+    window.localStorage.setItem(slotKey, JSON.stringify(next));
   } catch {
-    // Storage is a convenience. Reporting still works on this screen.
+    // Storage is a convenience. The current screen keeps working without it.
   }
   return next;
+}
+
+export function loadReportedBoardEntryIds(day: string): number[] {
+  const cleanDay = day.trim();
+  return cleanDay ? loadDayEntryIdList(reportedEntriesSlotFor(cleanDay)) : [];
+}
+
+export function saveReportedBoardEntryId(day: string, entryId: number): number[] {
+  const cleanDay = day.trim();
+  if (!cleanDay) return [];
+  return saveDayEntryIdToList(reportedEntriesSlotFor(cleanDay), entryId);
+}
+
+export function loadOwnBoardEntryIds(day: string): number[] {
+  const cleanDay = day.trim();
+  return cleanDay ? loadDayEntryIdList(ownEntriesSlotFor(cleanDay)) : [];
+}
+
+export function saveOwnBoardEntryId(day: string, entryId: number): number[] {
+  const cleanDay = day.trim();
+  if (!cleanDay) return [];
+  return saveDayEntryIdToList(ownEntriesSlotFor(cleanDay), entryId);
 }
