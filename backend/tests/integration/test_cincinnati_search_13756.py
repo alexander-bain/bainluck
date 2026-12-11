@@ -1,10 +1,17 @@
 """Cincinnati Search finds the reviewed relationships, with real local SQL."""
 
+from functools import partial
+
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Entity, FuturesMarket, FuturesOutcome, MarketEntity
-from app.utils.city_entity_ties import CITY_TIE_KEY, reviewed_cincinnati_ties
+from app.utils.city_entity_ties import (
+    CITY_TIE_KEY,
+    CitySearchScope,
+    city_market_connections,
+    reviewed_cincinnati_ties,
+)
 from tests.integration import test_search_recall_contract as recall
 
 search = recall.search
@@ -135,4 +142,81 @@ async def test_city_ties_exclude_namesakes_and_closed_markets_and_scope_to_city_
 
     normal = await search("Mara Quill", debug_timing=True)
     assert normal["futures"]
+    assert "city_ties" not in normal
     assert all("city_connections" not in row for row in normal["futures"])
+
+
+async def test_shared_cities_report_their_own_ties_and_the_entities_beyond_the_page(
+    seeded_db, search, monkeypatch
+):
+    _engine, maker = seeded_db
+    scopes = []
+    cities = ("Q910000000", "Q920000000")
+    busiest = "Q911000011"
+    async with maker() as db:
+        for city_index, city_id in enumerate(cities, start=1):
+            records = {}
+            tie = {
+                "city_id": city_id,
+                "city": "Port Quill",
+                "connection": "Born in Port Quill",
+                "source": "https://example.test/archive",
+                "as_of": "2026-12-09",
+            }
+            total = 12 if city_index == 1 else 2
+            for index in range(total):
+                item_id = f"Q9{city_index}10000{index:02}"
+                name = f"Pilot Merrow {city_index}-{index}"
+                entity = Entity(
+                    kind="person",
+                    canonical_name=name,
+                    wikidata_id=item_id,
+                    entity_metadata={CITY_TIE_KEY: tie},
+                )
+                records[item_id] = {"kind": "person", CITY_TIE_KEY: tie}
+                await _market(db, entity, f"{name} flight record")
+                if item_id == busiest:
+                    await _market(db, entity, f"{name} coral medal")
+                    await _market(db, entity, f"{name} flint finish")
+            scopes.append(
+                CitySearchScope(city_id, f"Port Quill, Shore {city_index}", records)
+            )
+        await db.commit()
+
+    monkeypatch.setattr(
+        "app.utils.city_entity_ties.city_search_scopes",
+        lambda: {"port quill": tuple(scopes)},
+    )
+
+    together = await search("Port Quill", debug_timing=True)
+    assert "city_ties" not in together.get("degraded", [])
+    assert len(together["futures"]) == 10
+    assert together["futures"][0]["city_connections"][0]["wikidata_id"] == busiest
+    groups = together["city_ties"]
+    assert [g["label"] for g in groups] == [
+        "Port Quill, Shore 1",
+        "Port Quill, Shore 2",
+    ]
+    assert [g["eligible_entities"] for g in groups] == [12, 2]
+    assert all(g["market_ids"] for g in groups)
+    for group in groups:
+        shown = {
+            tie["wikidata_id"]
+            for row in together["futures"]
+            for tie in row["city_connections"]
+            if tie["city_id"] == group["city_id"]
+        }
+        assert group["returned_entities"] == len(shown)
+        assert group["remaining_entities"] == group["eligible_entities"] - len(shown)
+
+    monkeypatch.setattr(
+        "app.routes.events.city_market_connections",
+        partial(city_market_connections, largest_city_only=True),
+    )
+    largest = await search("Port Quill", debug_timing=True)
+    assert len(largest["city_ties"]) == 1
+    assert largest["city_ties"][0]["city_id"] == cities[0]
+    assert largest["city_ties"][0]["remaining_entities"] == 2
+    assert {
+        tie["city_id"] for row in largest["futures"] for tie in row["city_connections"]
+    } == {cities[0]}

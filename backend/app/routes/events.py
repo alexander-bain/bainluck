@@ -11885,8 +11885,8 @@ async def search_events(
     )
     if _explicit_search:
         _search_cache_key += ":explicit-v1"
-    if _city_scope is not None:
-        _search_cache_key += ":city-ties-v1"
+    if _city_scope:
+        _search_cache_key += ":city-ties-v2"
     # #3526: `_force_search_cache_rebuild` joins the READ condition and ONLY the
     # read. The warmer sets it so this call skips the cached body and rebuilds,
     # while the write below still fires — which is what lets the warmer refresh
@@ -12719,21 +12719,28 @@ async def search_events(
             return FuturesMarket.id.in_(select(union(*_selects).subquery().c.id))
         return FuturesMarket.id.in_(_selects[0])
 
+    _city_result = None
     _city_ranks: dict[int, int] = {}
     _city_connections: dict[int, list[dict]] = {}
     _city_arm = None
     _city_order = []
-    if _city_scope is not None:
+    if _city_scope:
         try:
             async with db.begin_nested():
                 await _apply_search_statement_timeout(
                     db, _deadline, bound_ms=min(500, _stage_timeout_ms(_deadline))
                 )
-                _city_ranks, _city_connections = await city_market_connections(
-                    db, _city_scope, _futures_open_now, per_identity=_SEARCH_FUTURES_WINDOW
+                _city_open_now = _futures_open_now
+                if sport:
+                    _city_open_now += (FuturesMarket.sport.has(Sport.key == sport),)
+                _city_result = await city_market_connections(
+                    db, _city_scope, _city_open_now,
+                    per_identity=_SEARCH_FUTURES_WINDOW,
                 )
+                _city_ranks = _city_result.ranks
+                _city_connections = _city_result.connections
         except Exception:
-            logger.warning("Search could not read city connections for %s", _city_scope.city_id, exc_info=True)
+            logger.warning("Search could not read city connections for %s", q, exc_info=True)
             degraded.append("city_ties")
         finally:
             await _apply_search_statement_timeout(db, _deadline)
@@ -12741,11 +12748,16 @@ async def search_events(
         if _city_ranks:
             _city_arm = FuturesMarket.id.in_(tuple(_city_ranks))
             _futures_where_or.append(_city_arm)
-            # Reserve room for one open result per reviewed identity in the window.
-            _city_leaders = [mid for mid, seat in _city_ranks.items() if seat == 1]
+            # Apply the bounded city priority before the SQL limit, then
+            # reuse the same ranks at each post-filter page selection.
+            _city_priority = dict(
+                list(_city_ranks.items())[:_SEARCH_FUTURES_WINDOW]
+            )
             _city_order = [
                 case(
-                    (FuturesMarket.id.in_(_city_leaders), 0), (_city_arm, 1), else_=2
+                    _city_priority,
+                    value=FuturesMarket.id,
+                    else_=len(_city_priority),
                 ).asc()
             ]
 
@@ -14627,7 +14639,7 @@ async def search_events(
     )
     if _city_ranks:
         reranked_futures.sort(
-            key=lambda market: _city_ranks.get(market.id, _SEARCH_FUTURES_WINDOW + 1)
+            key=lambda market: _city_ranks.get(market.id, len(_city_ranks))
         )
     seen_search_keys: set[str] = set()
     # #8378/#8410: question key -> (venue, person-series) kept, so a second venue's copy of a question
@@ -15067,7 +15079,7 @@ async def search_events(
     ]
     if _city_ranks:
         _surviving_futures.sort(
-            key=lambda market: _city_ranks.get(market.id, _SEARCH_FUTURES_WINDOW + 1)
+            key=lambda market: _city_ranks.get(market.id, len(_city_ranks))
         )
     # #14658: fold container_member single-date markets when their same-group
     # `field` ladder is listed in the same results (filter-then-slice).
@@ -15487,6 +15499,10 @@ async def search_events(
         if _mid in _formatted_by_id:
             _formatted_by_id[_mid]["city_connections"] = _connections
     formatted_futures = [_formatted_by_id[m.id] for m in futures_markets]
+    _city_groups = (
+        _city_result.page_groups([row["id"] for row in formatted_futures])
+        if _city_result is not None else []
+    )
 
     # #6447 RESIDUAL — THE RESULTS STOP NAMING A CLUB THAT DOES NOT EXIST.
     #
@@ -15886,6 +15902,7 @@ async def search_events(
         "event_concepts": event_concepts,
         "results": formatted_results,
         "futures": formatted_futures,
+        **({"city_ties": _city_groups} if _city_groups else {}),
         "futures_families": futures_families,
         "pagination": {
             "page": page,

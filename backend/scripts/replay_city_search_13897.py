@@ -10,6 +10,7 @@ import json
 import sys
 from collections import Counter, defaultdict
 from decimal import Decimal
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
@@ -23,7 +24,11 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from app.utils.city_entity_ties import CITY_TIE_KEY, CitySearchScope  # noqa: E402
+from app.utils.city_entity_ties import (  # noqa: E402
+    CITY_TIE_KEY,
+    CitySearchScope,
+    city_market_connections,
+)
 
 ARCHIVE_DAY = "2026-12-09"
 FACT_FIELDS = {
@@ -35,10 +40,15 @@ FACT_FIELDS = {
 
 def _city_candidates(path: Path, loaded: dict[str, str]) -> dict[str, dict]:
     cities = {}
+    countries = {}
     with gzip.open(path, "rt", encoding="utf-8") as stream:
         for line in stream:
             row = json.loads(line)
             item_id = row.get("wikidata_id")
+            if row.get("kind") == "place":
+                country = row.get("facts", {}).get("country")
+                if isinstance(country, dict) and country.get("label"):
+                    countries[item_id] = country["label"]
             kind = loaded.get(item_id)
             if kind is None or kind != row.get("kind"):
                 continue
@@ -63,6 +73,19 @@ def _city_candidates(path: Path, loaded: dict[str, str]) -> dict[str, dict]:
                     "as_of": ARCHIVE_DAY,
                 },
             }
+    labels = Counter(city["name"].strip().casefold() for city in cities.values())
+    proposed_labels = {
+        city_id: (
+            f'{city["name"]}, {countries[city_id]}'
+            if city_id in countries and labels[city["name"].strip().casefold()] > 1
+            else city["name"]
+        )
+        for city_id, city in cities.items()
+    }
+    same_label = Counter(proposed_labels.values())
+    for city_id, city in cities.items():
+        label = proposed_labels[city_id]
+        city["label"] = label if same_label[label] == 1 else f"{label} ({city_id})"
     return cities
 
 
@@ -150,7 +173,29 @@ async def replay(args: argparse.Namespace) -> dict:
         )[:20]
         if len(selected) != 20:
             raise ValueError("There are fewer than twenty archived cities in the load")
-        await _write_local_fixtures(connection, selected, markets)
+        by_name = defaultdict(list)
+        for city_id, city in catalog.items():
+            by_name[city["name"].strip().casefold()].append((city_id, city))
+        base_queries = sorted({city["name"].strip().casefold() for _, city in selected})
+        extra_queries = sorted(
+            (
+                name
+                for name, cities in by_name.items()
+                if len(cities) > 1 and name not in base_queries
+            ),
+            key=lambda name: (
+                -sum(len(city["entities"]) for _, city in by_name[name]),
+                name,
+            ),
+        )[:5]
+        if len(extra_queries) != 5:
+            raise ValueError("Expected five additional shared names")
+        benchmark = {name: by_name[name] for name in (*base_queries, *extra_queries)}
+        await _write_local_fixtures(
+            connection,
+            [pair for cities in benchmark.values() for pair in cities],
+            markets,
+        )
     finally:
         await connection.close()
 
@@ -158,21 +203,24 @@ async def replay(args: argparse.Namespace) -> dict:
         "archive_day": ARCHIVE_DAY,
         "archive_sha256": sha256(args.entities.read_bytes()).hexdigest(),
         "eligible_cities": len(catalog),
-        "rows": await _search_selected(socket, settings, catalog, selected, markets),
+        "original_city_ids": [city_id for city_id, _ in selected],
+        "extra_queries": extra_queries,
+        "queries": await _search_selected(socket, settings, benchmark, markets),
     }
 
 
-async def _search_selected(socket, settings, catalog, selected, markets) -> list[dict]:
+async def _search_selected(socket, settings, benchmark, markets) -> dict:
     from app.dependencies.auth import get_optional_user
     from app.main import app
     from app.routes.events import _SEARCH_FUTURES_PAGE
     from app.services.database import get_db, get_db_rw
 
-    name_counts = Counter(city["name"].strip().casefold() for city in catalog.values())
     scopes = {
-        city["name"].strip().casefold(): CitySearchScope(city_id, city["entities"])
-        for city_id, city in selected
-        if name_counts[city["name"].strip().casefold()] == 1
+        query: tuple(
+            CitySearchScope(city_id, city["label"], city["entities"])
+            for city_id, city in cities
+        )
+        for query, cities in benchmark.items()
     }
     url = URL.create(
         "postgresql+asyncpg",
@@ -188,7 +236,7 @@ async def _search_selected(socket, settings, catalog, selected, markets) -> list
             yield session
 
     overrides = {get_db: db, get_db_rw: db, get_optional_user: lambda: None}
-    rows = []
+    report = {}
     try:
         with (
             patch.dict(app.dependency_overrides, overrides),
@@ -197,66 +245,83 @@ async def _search_selected(socket, settings, catalog, selected, markets) -> list
             async with AsyncClient(
                 transport=ASGITransport(app=app), base_url="http://test"
             ) as client:
-                for city_id, city in selected:
-                    response = await client.get(
-                        "/api/events/search",
-                        params={"q": city["name"], "debug_timing": "true"},
-                    )
-                    response.raise_for_status()
-                    seen, false_rows, tied_rows = _result_links(
-                        response.json(), city_id, city["entities"], markets
-                    )
-                    n = len(city["entities"])
-                    rows.append(
-                        {
-                            "city": city["name"],
-                            "city_id": city_id,
-                            "eligible_entities": n,
-                            "returned_entities": len(seen),
-                            "false_tied_results": false_rows,
-                            "tied_result_rows": tied_rows,
-                            "flat_page_limit": _SEARCH_FUTURES_PAGE,
-                            "ambiguous_city_name": name_counts[
-                                city["name"].strip().casefold()
-                            ]
-                            > 1,
-                        }
-                    )
+                for query, cities in benchmark.items():
+                    report[query] = {}
+                    for mode in ("all", "largest"):
+                        draw = partial(
+                            city_market_connections,
+                            largest_city_only=(mode == "largest"),
+                        )
+                        with patch(
+                            "app.routes.events.city_market_connections", new=draw
+                        ):
+                            response = await client.get(
+                                "/api/events/search",
+                                params={
+                                    "q": cities[0][1]["name"],
+                                    "debug_timing": "true",
+                                },
+                            )
+                        response.raise_for_status()
+                        report[query][mode] = _result_links(
+                            response.json(),
+                            dict(cities),
+                            markets,
+                            page_size=_SEARCH_FUTURES_PAGE,
+                        )
     finally:
         await engine.dispose()
-
-    return sorted(
-        rows,
-        key=lambda row: (
-            row["returned_entities"] / row["eligible_entities"],
-            row["city"],
-        ),
-    )
+    return report
 
 
-def _result_links(payload, city_id, expected, markets) -> tuple[set[str], int, int]:
+def _result_links(payload, cities, markets, *, page_size: int) -> dict:
     if "city_ties" in payload.get("degraded", []):
-        raise RuntimeError(f"City connection lookup was degraded for {city_id}")
-    found = set()
-    false_rows = tied_rows = 0
+        raise RuntimeError("City connection lookup was degraded")
+    found = defaultdict(set)
+    false_rows = 0
     for result in payload["futures"]:
-        ties = result.get("city_connections", [])
-        if not ties:
-            continue
-        tied_rows += 1
         false_row = False
-        for tie in ties:
-            item_id = tie["wikidata_id"]
+        for tie in result.get("city_connections", []):
+            city_id, item_id = tie["city_id"], tie["wikidata_id"]
+            expected = cities.get(city_id, {}).get("entities", {}).get(item_id)
             if (
-                tie["city_id"] == city_id
-                and item_id in expected
+                expected is not None
                 and result["id"] in markets[item_id]
+                and all(tie[k] == v for k, v in expected[CITY_TIE_KEY].items())
             ):
-                found.add(item_id)
+                found[city_id].add(item_id)
             else:
                 false_row = True
         false_rows += false_row
-    return found, false_rows, tied_rows
+    groups = {row["city_id"]: row for row in payload.get("city_ties", [])}
+    stats = {}
+    for city_id, city in cities.items():
+        top = sorted(
+            city["entities"], key=lambda item_id: (-len(markets[item_id]), item_id)
+        )[:page_size]
+        group = groups.get(city_id)
+        if group and (
+            group["label"] != city["label"]
+            or group["returned_entities"] != len(found[city_id])
+            or group["eligible_entities"] != len(city["entities"])
+            or group["remaining_entities"]
+            != len(city["entities"]) - len(found[city_id])
+        ):
+            raise ValueError(f"Wrong city group counts for {city_id}: {group}")
+        stats[city_id] = {
+            "city": city["name"],
+            "label": city["label"],
+            "eligible_entities": len(city["entities"]),
+            "returned_entities": len(found[city_id]),
+            "top_entities": len(top),
+            "top_returned": len(found[city_id].intersection(top)),
+            "included": group is not None,
+        }
+    return {
+        "cities": stats,
+        "false_tied_results": false_rows,
+        "groups": list(groups.values()),
+    }
 
 
 def main() -> int:
