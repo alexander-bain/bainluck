@@ -3450,6 +3450,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             create_github_issue, format_issue_body, format_issue_title,
             add_to_project_board, is_server_testflight_session_id,
             should_file_individual_issue, compute_fingerprint, comment_on_issue, FRONTEND_URL,
+            resolve_public_report_screen,
         )
         from app.tasks.bug_report_owner_email import send_owner_bug_report_email
         from app.utils.bug_report_privacy import is_private_only_bug_report
@@ -3559,6 +3560,11 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
 
             severity = compute_severity(report.description)
             is_testflight = is_server_testflight_session_id(getattr(report, "session_id", None))
+            verified_screen = await resolve_public_report_screen(
+                report.app_state,
+                db=db,
+                is_admin=is_owner,
+            )
             title = format_issue_title(
                 report.description,
                 category=report.category,
@@ -3566,6 +3572,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 report_id=report.id,
                 is_admin=is_owner,
                 is_testflight=is_testflight,
+                verified_screen=verified_screen,
             )
 
             screenshot_summary = None
@@ -3602,6 +3609,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 is_admin=is_owner,
                 is_signed_in=getattr(report, "user_id", None) is not None,
                 is_testflight=is_testflight,
+                verified_screen=verified_screen,
             )
             labels = build_labels(report.category, severity, is_owner=is_owner)
 
@@ -3648,10 +3656,10 @@ def digest_external_feature_requests_task(self):
         from app.tasks.base import get_task_session
         from app.tasks.bug_report_github import (
             GITHUB_TOKEN,
-            _report_screen,
             create_github_issue,
             format_digest_body,
             is_server_testflight_session_id,
+            resolve_public_report_screen,
         )
         from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.utils.issue_labels import priority_label
@@ -3688,19 +3696,27 @@ def digest_external_feature_requests_task(self):
                 logger.info("Feature-request digest: nothing external this week")
                 return {"digested": 0}
 
-            reports = [
-                {
-                    "id": r.id,
-                    "page": _report_screen(getattr(r, "app_state", None), is_admin=False),
-                    "category": getattr(r, "category", None),
-                    "app_state": getattr(r, "app_state", None),
-                    "description": r.description,
-                    "is_admin": False,
-                    "is_signed_in": getattr(r, "user_id", None) is not None,
-                    "is_testflight": is_server_testflight_session_id(getattr(r, "session_id", None)),
-                }
-                for r in external
-            ]
+            reports = []
+            for r in external:
+                state = getattr(r, "app_state", None)
+                resolved_screen = await resolve_public_report_screen(
+                    state,
+                    db=db,
+                    is_admin=False,
+                )
+                reports.append(
+                    {
+                        "id": r.id,
+                        "page": resolved_screen,
+                        "verified_screen": resolved_screen,
+                        "category": getattr(r, "category", None),
+                        "app_state": state,
+                        "description": r.description,
+                        "is_admin": False,
+                        "is_signed_in": getattr(r, "user_id", None) is not None,
+                        "is_testflight": is_server_testflight_session_id(getattr(r, "session_id", None)),
+                    }
+                )
             week_label = now.strftime("%Y-%m-%d")
             body = format_digest_body(reports, week_label)
             title = f"Weekly external feature-request digest — {week_label} ({len(reports)})"
