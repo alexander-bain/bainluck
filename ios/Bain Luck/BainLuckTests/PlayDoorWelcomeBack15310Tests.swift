@@ -390,6 +390,76 @@ final class PlayDoorWelcomeBack15310Tests: XCTestCase {
             offlinePackVM.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"),
             PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 9, streakDays: 0)
         )
+
+        // 5b (Checker finding 3): Even when today's edition is unavailable and cached count is non-empty,
+        // moving to the next Pacific day still refreshes the account summary rather than staying stale.
+        let dec11 = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-11T20:00:00Z"))
+        AccountWelcomeBackStubProtocol15310.replyJSON = [
+            "day_pt": "2026-12-11",
+            "daily_played": false,
+            "daily_game": NSNull(),
+            "daily_days_played": 10,
+            "daily_streak": 1,
+        ]
+        await offlinePackVM.refreshForPlayDoor(accountUserID: "acct-offline-pack", date: dec11, api: api)
+        XCTAssertEqual(
+            offlinePackVM.returningPlayDoorSummary(date: dec11, playerGivenName: "Jordan"),
+            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 10, streakDays: 1)
+        )
+
+        // 6 (Checker findings 1 & 2): Local today finish must not speculatively double-count an already-counted
+        // day or split count vs streak when server answers daily_played=false with daily_days_played=15.
+        let raceTracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        raceTracker.saveLocalCompletion(
+            DailyGameReturnPing12619.CompletionSnapshot(dayPT: "2026-12-10", answers: [0], timedOutIndices: [])
+        )
+        let raceVM = DailyGameViewModel12619(loader: { edition }, tracker: raceTracker, runClockLoop: false)
+        AccountWelcomeBackStubProtocol15310.replyJSON = [
+            "day_pt": "2026-12-10",
+            "daily_played": false,
+            "daily_game": NSNull(),
+            "daily_days_played": 15,
+            "daily_streak": 3,
+        ]
+        await raceVM.refreshForPlayDoor(accountUserID: "acct-race", date: dec10, api: api)
+        XCTAssertEqual(
+            raceVM.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"),
+            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 15, streakDays: 3)
+        )
+
+        // 7 (Checker finding 4): An unusable saved result for today must not inflate Games played while
+        // the Play door cannot restore today's result.
+        let unusableSuite = "PlayDoorUnusable.\(UUID().uuidString)"
+        let unusableDefaults = try XCTUnwrap(UserDefaults(suiteName: unusableSuite))
+        unusableDefaults.removePersistentDomain(forName: unusableSuite)
+        defer { unusableDefaults.removePersistentDomain(forName: unusableSuite) }
+        let emptyTracker = DailyGameReturnPing12619(defaults: unusableDefaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let unusableVM = DailyGameViewModel12619(loader: { edition }, tracker: emptyTracker, runClockLoop: false)
+        AccountWelcomeBackStubProtocol15310.replyJSON = [
+            "day_pt": "2026-12-10",
+            "daily_played": true,
+            "daily_game": [
+                "day_pt": "2026-12-10",
+                "client_game_id": "web-daily-2026-12-10",
+                "edition_code": "OLD",
+                "step_times": [10],
+                "answers": [["card_index": 0, "card_id": "c1", "guess_value": 0]],
+            ],
+            "daily_days_played": 1,
+            "daily_streak": 1,
+        ]
+        await unusableVM.refreshForPlayDoor(accountUserID: "acct-unusable-only", date: dec10, api: api)
+        XCTAssertFalse(unusableVM.hasCompletedTodayOnDevice(date: dec10))
+        XCTAssertFalse(unusableVM.hasFinishedAnyGame(date: dec10))
+        XCTAssertNil(unusableVM.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"))
+
+        AccountWelcomeBackStubProtocol15310.replyJSON["daily_days_played"] = 15
+        await unusableVM.refreshForPlayDoor(accountUserID: "acct-unusable-prior", date: dec10, api: api)
+        XCTAssertFalse(unusableVM.hasCompletedTodayOnDevice(date: dec10))
+        XCTAssertEqual(
+            unusableVM.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"),
+            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 14, streakDays: 1)
+        )
     }
 }
 

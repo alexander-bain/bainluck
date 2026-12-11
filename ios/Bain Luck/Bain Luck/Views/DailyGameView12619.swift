@@ -3833,6 +3833,11 @@ struct DailyGameTabHost12619: View {
         .onChange(of: authManager.user?.id) { _, _ in
             Task { await reloadIfPacificDayChanged() }
         }
+        .onChange(of: accountSyncController.state) { _, newState in
+            if newState == .saved {
+                Task { await reloadIfPacificDayChanged() }
+            }
+        }
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }
         }
