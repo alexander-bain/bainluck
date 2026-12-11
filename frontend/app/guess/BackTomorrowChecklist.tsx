@@ -1,6 +1,11 @@
 "use client";
 
+import { useState } from "react";
+
+import { preloadFirebaseAuth } from "@/lib/firebase";
+
 import { VerdictCircleMark } from "./CardReveal";
+import SignInProviderButtons from "./SignInProviderButtons";
 
 /**
  * Call 252 (#15229): kept off until the App Store's version carries the game.
@@ -110,6 +115,9 @@ export function BackTomorrowChecklist({
   reminderStatus = "unknown",
   reminderError = null,
   onSignIn,
+  onSignInWithApple,
+  onSignInWithGoogle,
+  signInError = null,
   onGetApp,
   onSendChallenge,
   onRemindWithApple,
@@ -126,7 +134,10 @@ export function BackTomorrowChecklist({
   showDailyEmailReminder?: boolean;
   reminderStatus?: ReminderEmailStatus;
   reminderError?: string | null;
-  onSignIn: () => void;
+  onSignIn?: () => void;
+  onSignInWithApple?: () => void;
+  onSignInWithGoogle?: () => void;
+  signInError?: string | null;
   onGetApp?: () => void;
   onSendChallenge: () => void;
   onRemindWithApple?: () => void;
@@ -134,11 +145,20 @@ export function BackTomorrowChecklist({
   onTurnOnReminder?: () => void;
   onTurnOffReminder?: () => void;
 }) {
+  const [signInChoicesOpen, setSignInChoicesOpen] = useState(false);
+  const supportsSignInChoices = Boolean(onSignInWithApple && onSignInWithGoogle);
   const rows = [
     {
       ...BACK_TOMORROW_CHECKLIST_COPY.signIn,
       done: isAuthenticated,
-      onAction: onSignIn,
+      onAction: () => {
+        if (supportsSignInChoices) {
+          void preloadFirebaseAuth().catch(() => {});
+          setSignInChoicesOpen(true);
+          return;
+        }
+        onSignIn?.();
+      },
     },
     ...(showGetAppRow
       ? [
@@ -204,7 +224,7 @@ export function BackTomorrowChecklist({
                   </p>
                 </div>
               </div>
-              {!row.done ? (
+              {!row.done && !(row.id === "sign-in" && supportsSignInChoices && signInChoicesOpen) ? (
                 <button
                   type="button"
                   onClick={row.onAction}
@@ -213,7 +233,7 @@ export function BackTomorrowChecklist({
                 >
                   {row.button}
                 </button>
-              ) : row.id === "challenge" && challengeCopied ? (
+              ) : row.done && row.id === "challenge" && challengeCopied ? (
                 <span
                   className="shrink-0 text-sm font-black text-accent-brand"
                   data-testid="checklist-copied-challenge"
@@ -222,6 +242,14 @@ export function BackTomorrowChecklist({
                 </span>
               ) : null}
             </div>
+            {row.id === "sign-in" && !row.done && supportsSignInChoices && signInChoicesOpen && (
+              <SignInProviderButtons
+                testIdPrefix="checklist-sign-in"
+                errorText={signInError}
+                onApple={onSignInWithApple!}
+                onGoogle={onSignInWithGoogle!}
+              />
+            )}
             {row.id === "challenge" && !row.done && manualLink && <ManualChallengeLink url={manualLink} />}
             {row.id === "sign-in" && showDailyEmailReminder && (
               <div

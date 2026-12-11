@@ -4775,7 +4775,13 @@ export default function ChanceGame({
                   showDailyEmailReminder={showDailyEmailReminder}
                   reminderStatus={reminderStatus}
                   reminderError={reminderError}
-                  onSignIn={() => {
+                  signInError={auth?.authError ?? null}
+                  onSignInWithApple={() => {
+                    acceptReturnAsk("account");
+                    void auth?.signInWithApple();
+                  }}
+                  onSignInWithGoogle={() => {
+                    acceptReturnAsk("account");
                     void auth?.signInWithGoogle();
                   }}
                   onSendChallenge={() => {
