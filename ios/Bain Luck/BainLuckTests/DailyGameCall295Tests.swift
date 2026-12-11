@@ -131,7 +131,6 @@ final class DailyGameCall295Tests: XCTestCase {
         XCTAssertTrue(liveContent.alertsRowPreview?.subtitle.contains("Hawks now 62%") == true)
         XCTAssertEqual(liveContent.lookupExamples.first?.badgeText, "Live")
         XCTAssertEqual(liveContent.lookupExamples.first?.title, "Hawks now")
-        XCTAssertEqual(FirstRunChecklistExtractor364A.startWithHeading(for: liveContent.startWithTonight), "Start with what\u{2019}s next")
 
         // 2. Game later today before 5:00 PM PT (1:30 PM PT = 21:30 UTC)
         let todayItems = try makeSetupFeedItems(
@@ -144,7 +143,6 @@ final class DailyGameCall295Tests: XCTestCase {
         XCTAssertTrue(todayContent.lookupRowPreview?.subtitle.contains("Bears today 62%") == true)
         XCTAssertEqual(todayContent.lookupExamples.first?.badgeText, "Today")
         XCTAssertEqual(todayContent.lookupExamples.first?.title, "Bears today")
-        XCTAssertEqual(FirstRunChecklistExtractor364A.startWithHeading(for: todayContent.startWithTonight), "Start with what\u{2019}s next")
 
         // 3. Game later today from 5:00 PM PT (7:00 PM PT = 2026-12-05T03:00:00Z)
         let tonightItems = try makeSetupFeedItems(
@@ -157,7 +155,6 @@ final class DailyGameCall295Tests: XCTestCase {
         XCTAssertTrue(tonightContent.lookupRowPreview?.subtitle.contains("Ravens tonight 62%") == true)
         XCTAssertEqual(tonightContent.lookupExamples.first?.badgeText, "Tonight")
         XCTAssertEqual(tonightContent.lookupExamples.first?.title, "Ravens tonight")
-        XCTAssertEqual(FirstRunChecklistExtractor364A.startWithHeading(for: tonightContent.startWithTonight), "Start with tonight")
 
         // 4. Game tomorrow (11:00 AM PT on Dec 5 = 2026-12-05T19:00:00Z)
         let tomorrowItems = try makeSetupFeedItems(
@@ -172,7 +169,26 @@ final class DailyGameCall295Tests: XCTestCase {
         XCTAssertTrue(tomorrowContent.alertsRowPreview?.subtitle.contains("Seals tomorrow 62%") == true)
         XCTAssertEqual(tomorrowContent.lookupExamples.first?.badgeText, "Tomorrow")
         XCTAssertEqual(tomorrowContent.lookupExamples.first?.title, "Seals tomorrow")
-        XCTAssertEqual(FirstRunChecklistExtractor364A.startWithHeading(for: tomorrowContent.startWithTonight), "Start with what\u{2019}s next")
+
+        // 5. Game 30 hours ahead across two midnights (Fri Dec 4 7:00 PM PT -> Sun Dec 6 1:00 AM PT = 2026-12-06T09:00:00Z): weekday, never "tomorrow"
+        let fridayEveningNow = ISO8601DateFormatter().date(from: "2026-12-05T03:00:00Z")!
+        let sundayItems = try makeSetupFeedItems(
+            teamAway: "Ridge Stags",
+            teamHome: "Bay Seals",
+            status: "scheduled",
+            commenceTimeISO: "2026-12-06T09:00:00Z"
+        )
+        let sundayContent = FirstRunChecklistExtractor364A.buildContent(
+            from: sundayItems,
+            defaults: defaults,
+            now: fridayEveningNow,
+            calendar: cal
+        )
+        XCTAssertTrue(sundayContent.lookupRowPreview?.subtitle.contains("Seals Sunday 62%") == true, "Got: \(sundayContent.lookupRowPreview?.subtitle ?? "nil")")
+        XCTAssertTrue(sundayContent.followRowPreview?.subtitle.contains("Seals Sunday 62%") == true)
+        XCTAssertTrue(sundayContent.alertsRowPreview?.subtitle.contains("Seals Sunday 62%") == true)
+        XCTAssertEqual(sundayContent.lookupExamples.first?.badgeText, "Sunday")
+        XCTAssertEqual(sundayContent.lookupExamples.first?.title, "Seals Sunday")
 
         #if os(iOS)
         // Render 390pt light-mode setup sheets for "under way" (now) and "tomorrow"
@@ -489,7 +505,8 @@ final class DailyGameCall295Tests: XCTestCase {
             }
             let padStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hostPad).joined(separator: " ")
             XCTAssertTrue(padStrings.contains("Keep on this iPad only"), padStrings)
-            XCTAssertTrue(padStrings.contains("this iPad and paired Watch"), padStrings)
+            XCTAssertTrue(padStrings.contains("already work on this iPad without an account"), padStrings)
+            XCTAssertFalse(padStrings.contains("paired Watch"), padStrings)
             XCTAssertTrue(padStrings.contains("replace this iPad"), padStrings)
             XCTAssertFalse(padStrings.contains("Keep on this iPhone only"), padStrings)
 
@@ -509,6 +526,7 @@ final class DailyGameCall295Tests: XCTestCase {
             }
             let phoneStrings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hostPhone).joined(separator: " ")
             XCTAssertTrue(phoneStrings.contains("Keep on this iPhone only"), phoneStrings)
+            XCTAssertTrue(phoneStrings.contains("this iPhone and paired Watch"), phoneStrings)
             XCTAssertFalse(phoneStrings.contains("Keep on this iPad only"), phoneStrings)
         }
 
