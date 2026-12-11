@@ -4347,18 +4347,29 @@ export default function ChanceGame({
         ? inviteSenderFromUrl
         : null;
     const otherPeople = people.filter((p) => p.from !== "here" && p.from !== "house");
+    const cleanLinkSender = linkSenderName?.trim().toLowerCase() ?? null;
+    const linkSenderIsSelf = Boolean(
+      cleanLinkSender &&
+        (accountMatchedOwnNames.has(cleanLinkSender) ||
+          (boardNickname && cleanLinkSender === boardNickname.trim().toLowerCase()) ||
+          (auth?.user?.displayName &&
+            cleanLinkSender === cleanDailyNickname(auth.user.displayName).toLowerCase())),
+    );
+    const hasNamedInviteSender = Boolean(linkSenderName && !linkSenderIsSelf);
     const matchedInviteSender = linkSenderName
       ? (otherPeople.find(
           (p) => p.name.trim().toLowerCase() === linkSenderName.trim().toLowerCase(),
         ) ?? null)
       : null;
     const senderEntry =
-      game.here.length === 1 && me ? (matchedInviteSender ?? game.link[0] ?? null) : null;
-    const inviteSenderName =
-      senderEntry?.name ??
-      matchedInviteSender?.name ??
-      otherPeople[0]?.name ??
-      safeUrlInviteSender;
+      game.here.length === 1 && me
+        ? hasNamedInviteSender
+          ? matchedInviteSender
+          : (game.link[0] ?? null)
+        : null;
+    const inviteSenderName = hasNamedInviteSender
+      ? (matchedInviteSender?.name ?? safeUrlInviteSender)
+      : (senderEntry?.name ?? game.link[0]?.name ?? otherPeople[0]?.name ?? safeUrlInviteSender);
     const handleSendChallenge = async () => {
       setManualChallengeLink(undefined);
       let method: "native_share" | "copy" | null = null;
