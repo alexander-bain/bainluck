@@ -39380,11 +39380,7 @@ async def get_event_odds_history(
             or "sportsbook" in (projected.get("spread_sources") or ())
             or "sportsbook" in (projected.get("total_sources") or ())
         ):
-            _pm_blend_view = event
-            _pm_sit_out = sportsbooks_sitting_out_live_blend(
-                _pm_blend_view, event.status
-            )
-            if not _pm_sit_out and len(series_event_ids) > 1:
+            if len(series_event_ids) > 1:
                 if folded_blend_view is None:
                     folded_sources, folded_blend_revision = (
                         await folded_probability_sources_with_revision(db, event, absorbed)
@@ -39392,6 +39388,10 @@ async def get_event_odds_history(
                     folded_blend_view = FoldedBlendView(event, folded_sources)
                 _pm_sit_out = sportsbooks_sitting_out_live_blend(
                     folded_blend_view, event.status
+                )
+            else:
+                _pm_sit_out = sportsbooks_sitting_out_live_blend(
+                    event, event.status
                 )
             if _pm_sit_out:
                 projected = None
@@ -39637,15 +39637,28 @@ async def get_event_odds_history(
 
         # Add each win_prob source
         for source_key, points in win_prob_history.items():
-            source_points = [
-                TimestampedProb(
-                    timestamp=datetime.fromisoformat(p["timestamp"]),
-                    home_probability=p["home_probability"],
+            last_obs_ts: Optional[datetime] = None
+            source_points = []
+            for p in points:
+                if (
+                    p.get("home_probability") is None
+                    and p.get("_explicit_source_withdrawal") is not True
+                ):
+                    continue
+                point_ts = datetime.fromisoformat(p["timestamp"])
+                if not p.get("live_edge"):
+                    if last_obs_ts is None or point_ts > last_obs_ts:
+                        last_obs_ts = point_ts
+                    obs_ts = None
+                else:
+                    obs_ts = last_obs_ts if last_obs_ts is not None else point_ts
+                source_points.append(
+                    TimestampedProb(
+                        timestamp=point_ts,
+                        home_probability=p["home_probability"],
+                        observed_timestamp=obs_ts,
+                    )
                 )
-                for p in points
-                if p.get("home_probability") is not None
-                or p.get("_explicit_source_withdrawal") is True
-            ]
             if source_points:
                 agg_sources[source_key] = source_points
 

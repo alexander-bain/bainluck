@@ -251,6 +251,11 @@ class TimestampedProb:
     # to say "stopped" a source the hero has refused keeps deciding the chart's
     # right edge for as long as the series runs.
     home_probability: Optional[float]
+    # Real observation time when ``timestamp`` is a synthetic chart extension
+    # (such as ``_extend_win_prob_history_to_live_edge``). Leaves chart decay
+    # aligned with ``timestamp`` while keeping consensus freshness anchored to
+    # when the source actually spoke.
+    observed_timestamp: Optional[datetime] = None
 
 
 @dataclass
@@ -1357,13 +1362,17 @@ def compute_aggregated_probability(
     # asserted: ``test_event_history_aggregation_is_linear_6546.py`` runs the
     # previous implementation, kept verbatim as an oracle, against this one on
     # randomised multi-source series and requires identical output.
-    source_scan: dict[str, tuple[list[float], list[TimestampedProb]]] = {}
+    source_scan: dict[str, tuple[list[float], list[float], list[TimestampedProb]]] = {}
     for source_key, points in sources.items():
         ordered = sorted(points, key=lambda p: p.timestamp)
-        source_scan[source_key] = (
-            [p.timestamp.timestamp() for p in ordered],
-            ordered,
-        )
+        epochs = [p.timestamp.timestamp() for p in ordered]
+        obs_epochs = [
+            obs_ts.timestamp()
+            if (obs_ts := getattr(p, "observed_timestamp", None)) is not None
+            else epoch
+            for p, epoch in zip(ordered, epochs)
+        ]
+        source_scan[source_key] = (epochs, obs_epochs, ordered)
     cursors: dict[str, int] = {source_key: 0 for source_key in source_scan}
 
     # The bucket's timezone came from the first non-empty source, re-derived
@@ -1393,9 +1402,9 @@ def compute_aggregated_probability(
         # Pass 1: what each source is saying in this bucket, and WHEN it said
         # it. No weighting yet — the reference the weights are measured against
         # is not known until every candidate has been collected.
-        candidates: list[tuple[str, TimestampedProb, float]] = []
+        candidates: list[tuple[str, TimestampedProb, float, float]] = []
 
-        for source_key, (epochs, ordered) in source_scan.items():
+        for source_key, (epochs, obs_epochs, ordered) in source_scan.items():
             # Find the latest reading before this bucket ENDS. The cursor only
             # ever moves forward, so across all buckets each point is visited
             # once.
@@ -1417,7 +1426,9 @@ def compute_aggregated_probability(
             # #9081: the newest thing this source said is that it stopped.
             if ordered[index - 1].home_probability is None:
                 continue
-            candidates.append((source_key, ordered[index - 1], epochs[index - 1]))
+            candidates.append(
+                (source_key, ordered[index - 1], epochs[index - 1], obs_epochs[index - 1])
+            )
 
         if not candidates:
             continue
@@ -1430,7 +1441,7 @@ def compute_aggregated_probability(
         # source against a result.
         decay_epochs = [
             epoch
-            for source_key, _point, epoch in candidates
+            for source_key, _point, epoch, _obs_epoch in candidates
             if source_key not in _UNCAPPED_SOURCES
         ]
         reference_epoch = max(decay_epochs) if decay_epochs else None
@@ -1438,8 +1449,8 @@ def compute_aggregated_probability(
         # Pass 2: weight each candidate by how far behind that reference it is.
         # A live bucket weighs the live markets as the hero does (`_live_base_weight`).
         live_bucket = (live_blend and not bucket_is_pregame
-                       and not any(key == "final_result" for key, _p, _e in candidates))
-        for source_key, latest, latest_epoch in candidates:
+                       and not any(key == "final_result" for key, _p, _e, _o in candidates))
+        for source_key, latest, latest_epoch, _obs_epoch in candidates:
             base_weight = (
                 _live_base_weight(source_key, weights) if live_bucket
                 else weights.get(source_key, 0.5)
@@ -1501,13 +1512,20 @@ def compute_aggregated_probability(
             live_blend and not bucket_is_pregame and "final_result" not in keys
         )
         if live_bucket_active:
+            active_keys = set(keys)
+            obs_epochs = [
+                obs_epoch
+                for source_key, _point, _epoch, obs_epoch in candidates
+                if source_key not in _UNCAPPED_SOURCES and source_key in active_keys
+            ]
+            reference_obs_epoch = max(obs_epochs) if obs_epochs else None
             bucket_lags = (
                 {
-                    r.source: r.stale_seconds
-                    for r in readings
-                    if r.source not in _UNCAPPED_SOURCES
+                    source_key: reference_obs_epoch - obs_epoch
+                    for source_key, _point, _epoch, obs_epoch in candidates
+                    if source_key not in _UNCAPPED_SOURCES and source_key in active_keys
                 }
-                if reference_epoch is not None
+                if reference_obs_epoch is not None
                 else {}
             )
             outliers = live_market_consensus_outliers(

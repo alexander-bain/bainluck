@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.models.models import Event, OddsSnapshot, Sport
+from app.models.models import Event, OddsSnapshot, Sport, WinProbSnapshot
 from app.routes import events as events_route
 from app.utils import aggregation as agg
 from app.utils.card_projected_pair import (
@@ -546,3 +546,244 @@ class TestCall298ProjectionWithheldWhileBooksSitOut:
         proj_back = payload_back["pm_spread_data"]["projected_final"]
         assert proj_back is not None
         assert proj_back["spread_source"] == "sportsbook"
+
+    @pytest.mark.asyncio
+    async def test_history_route_keeps_extended_live_edge_observation_age_for_consensus(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_now(monkeypatch, T0)
+        from app.routes import events as ev_mod
+        from app.utils import live_line_clock as llc
+
+        class _FixedDt(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return T0 if tz is not None else T0.replace(tzinfo=None)
+
+        monkeypatch.setattr(ev_mod, "datetime", _FixedDt)
+        monkeypatch.setattr(llc, "projected_final_blend_enabled", lambda: False, raising=False)
+
+        # Markets last updated 5 min ago (> 120s behind fresh espn/betting).
+        # _extend_win_prob_history_to_live_edge carries them forward to T0 with
+        # live_edge=True, which must keep their real observation timestamp (-300s)
+        # so the chart blend keeps betting/espn/model in like the hero (~17.89%).
+        sources = {
+            "kalshi": _stamped(0.010, -300),
+            "polymarket": _stamped(0.005, -300),
+            "betting": _stamped(0.435, -60),
+            "espn": _stamped(0.309, -26),
+            "stat_model": _stamped(0.244, -26),
+        }
+        ev = _real_event(sources)
+        formatted = events_route._format_event_with_aggregated_odds(ev, _odds_data(0.435))
+        hero_prob = formatted["current_odds"]["home_probability"]
+        assert hero_prob == pytest.approx(0.178913, abs=0.002)
+
+        odds_snaps = [
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="fanduel",
+                captured_at=T0 - timedelta(seconds=60),
+                valid_until=T0 - timedelta(seconds=60),
+                home_moneyline=130,
+                away_moneyline=-150,
+                home_win_probability=0.435,
+                away_win_probability=0.565,
+                home_spread=1.5,
+                over_under=20.5,
+                projected_home_score=9.5,
+                projected_away_score=11.0,
+            ),
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="draftkings",
+                captured_at=T0 - timedelta(seconds=30),
+                valid_until=T0 - timedelta(seconds=30),
+                home_moneyline=130,
+                away_moneyline=-150,
+                home_win_probability=0.435,
+                away_win_probability=0.565,
+                home_spread=1.5,
+                over_under=20.5,
+                projected_home_score=9.5,
+                projected_away_score=11.0,
+            ),
+        ]
+        wp_snaps = [
+            WinProbSnapshot(
+                event_id=ev.id,
+                source="kalshi",
+                captured_at=T0 - timedelta(seconds=300),
+                home_win_probability=0.010,
+                away_win_probability=0.990,
+            ),
+            WinProbSnapshot(
+                event_id=ev.id,
+                source="polymarket",
+                captured_at=T0 - timedelta(seconds=300),
+                home_win_probability=0.005,
+                away_win_probability=0.995,
+            ),
+            WinProbSnapshot(
+                event_id=ev.id,
+                source="espn",
+                captured_at=T0 - timedelta(seconds=26),
+                home_win_probability=0.309,
+                away_win_probability=0.691,
+            ),
+            WinProbSnapshot(
+                event_id=ev.id,
+                source="stat_model",
+                captured_at=T0 - timedelta(seconds=26),
+                home_win_probability=0.244,
+                away_win_probability=0.756,
+            ),
+        ]
+
+        class _Result:
+            def __init__(self, rows):
+                self._rows = list(rows)
+
+            def scalars(self):
+                return self
+
+            def all(self):
+                return list(self._rows)
+
+            def first(self):
+                return self._rows[0] if self._rows else None
+
+            def scalar(self):
+                return self._rows[0] if self._rows else None
+
+            def scalar_one_or_none(self):
+                return self._rows[0] if self._rows else None
+
+        from tests.test_series_fold_3810 import (
+            blend_fold_row,
+            fold_row,
+            is_blend_fold,
+            is_series_fold,
+        )
+
+        class _Session:
+            async def execute(self, statement, *_a, **_kw):
+                sql = str(statement)
+                if is_series_fold(sql):
+                    return _Result([fold_row(ev)])
+                if is_blend_fold(sql):
+                    return _Result([blend_fold_row(ev)])
+                if "FROM events" in sql:
+                    return _Result([ev])
+                if "FROM odds_snapshots" in sql:
+                    return _Result(odds_snaps)
+                if "FROM win_prob_snapshots" in sql:
+                    return _Result(wp_snaps)
+                return _Result([])
+
+        payload = await events_route.get_event_odds_history(
+            event_id=ev.id,
+            hours=720,
+            response=MagicMock(headers={}),
+            db=_Session(),
+        )
+        assert payload["win_prob_history"]["kalshi"][-1]["live_edge"] is True
+        assert payload["aggregate_line"]
+        assert payload["aggregate_line"][-1]["home_probability"] == pytest.approx(
+            hero_prob, abs=0.002
+        )
+
+    @pytest.mark.asyncio
+    async def test_history_route_evaluates_folded_blend_before_withholding_sportsbook_pair(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_now(monkeypatch, T0)
+        from app.routes import events as ev_mod
+        from app.utils import live_line_clock as llc
+
+        class _FixedDt(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return T0 if tz is not None else T0.replace(tzinfo=None)
+
+        monkeypatch.setattr(ev_mod, "datetime", _FixedDt)
+        monkeypatch.setattr(llc, "projected_final_blend_enabled", lambda: False, raising=False)
+
+        # Canonical row alone has only stale betting + markets at -200s/-203s, so raw
+        # evaluation sits sportsbooks out. A folded twin holds fresh espn at T0 (0s),
+        # putting markets 200s behind the freshest folded source so folded blend keeps books.
+        ev_canon = _real_event(
+            {
+                "kalshi": _stamped(0.010, -200),
+                "polymarket": _stamped(0.005, -203),
+                "betting": _stamped(0.435, -260),
+            }
+        )
+        ev_twin = _real_event({"espn": _stamped(0.309, 0)})
+        ev_twin.id = 990002
+
+        assert agg.sportsbooks_sitting_out_live_blend(ev_canon, "live") is True
+
+        snap = OddsSnapshot(
+            event_id=ev_canon.id,
+            bookmaker="fanduel",
+            captured_at=T0 - timedelta(seconds=260),
+            valid_until=T0 - timedelta(seconds=260),
+            home_moneyline=130,
+            away_moneyline=-150,
+            home_win_probability=0.435,
+            away_win_probability=0.565,
+            home_spread=1.5,
+            over_under=20.5,
+            projected_home_score=9.5,
+            projected_away_score=11.0,
+        )
+
+        class _Result:
+            def __init__(self, rows):
+                self._rows = list(rows)
+
+            def scalars(self):
+                return self
+
+            def all(self):
+                return list(self._rows)
+
+            def first(self):
+                return self._rows[0] if self._rows else None
+
+            def scalar(self):
+                return self._rows[0] if self._rows else None
+
+            def scalar_one_or_none(self):
+                return self._rows[0] if self._rows else None
+
+        from tests.test_series_fold_3810 import (
+            blend_fold_row,
+            fold_row,
+            is_blend_fold,
+            is_series_fold,
+        )
+
+        class _Session:
+            async def execute(self, statement, *_a, **_kw):
+                sql = str(statement)
+                if is_series_fold(sql):
+                    return _Result([fold_row(ev_canon), fold_row(ev_twin)])
+                if is_blend_fold(sql):
+                    return _Result([blend_fold_row(ev_canon), blend_fold_row(ev_twin)])
+                if "FROM events" in sql:
+                    return _Result([ev_canon])
+                if "FROM odds_snapshots" in sql:
+                    return _Result([snap])
+                return _Result([])
+
+        payload = await events_route.get_event_odds_history(
+            event_id=ev_canon.id,
+            hours=720,
+            response=MagicMock(headers={}),
+            db=_Session(),
+        )
+        proj = payload["pm_spread_data"]["projected_final"]
+        assert proj is not None
+        assert proj["spread_source"] == "sportsbook"
