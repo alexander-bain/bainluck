@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import GuessShowdownRound, GuessShowdownSeat
@@ -734,21 +734,31 @@ async def sweep_expired_showdown_rounds(
     played_cutoff = now - timedelta(days=SHOWDOWN_RETENTION_DAYS)
     unplayed_cutoff = now - timedelta(days=SHOWDOWN_PLAY_WINDOW_DAYS)
 
-    expired_ids = (
-        await db.scalars(
-            select(GuessShowdownRound.id)
-            .where(
-                or_(
-                    (GuessShowdownRound.last_submitted_at.is_not(None))
-                    & (GuessShowdownRound.last_submitted_at <= played_cutoff),
-                    (GuessShowdownRound.last_submitted_at.is_(None))
-                    & (GuessShowdownRound.expires_at <= unplayed_cutoff),
+    try:
+        expired_ids = (
+            await db.scalars(
+                select(GuessShowdownRound.id)
+                .where(
+                    or_(
+                        (GuessShowdownRound.last_submitted_at.is_not(None))
+                        & (GuessShowdownRound.last_submitted_at <= played_cutoff),
+                        (GuessShowdownRound.last_submitted_at.is_(None))
+                        & (GuessShowdownRound.expires_at <= unplayed_cutoff),
+                    )
                 )
+                .order_by(GuessShowdownRound.id.asc())
+                .limit(batch_size)
             )
-            .order_by(GuessShowdownRound.id.asc())
-            .limit(batch_size)
+        ).all()
+    except (OperationalError, ProgrammingError) as exc:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        logger.warning(
+            "sweep_expired_showdown_rounds skipped (table unavailable): %s",
+            type(exc).__name__,
         )
-    ).all()
+        return {"deleted_showdown_rounds": 0}
 
     if not expired_ids:
         return {"deleted_showdown_rounds": 0}
