@@ -38,7 +38,7 @@ struct TelemetryConsentPrompt: View {
                             .accessibilityAddTraits(.isHeader)
 
                         Text(
-                            "We can collect anonymous usage stats \u{2014} which screens are slow, "
+                            "We can collect usage stats: which screens are slow, "
                             + "what crashes. No names, no emails, and never what you search for."
                         )
                         .font(.subheadline)
