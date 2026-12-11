@@ -67,7 +67,15 @@ MIN_ROWS: int = int(_KIND_DEFINITION["min_rows"])
 MAX_ROWS: int = int(_KIND_DEFINITION["max_rows"])
 
 TRANSIENT_REVERSION_WINDOW_SECONDS = 3600
-NOW_OBSERVATION_MAX_AGE_SECONDS = 12 * 3600
+# Window-specific freshness ceiling for the latest reading so stale series cannot qualify:
+# - today (24h): 3h covers one 2h Kalshi + 1h Polymarket poll cycle with lag buffer (<=12.5% of day)
+# - this_week (168h): 6h covers three poll cycles without serving day-old prices (~3.6% of week)
+# - this_month (720h): 12h covers an overnight cycle while refusing day-old prices (~1.7% of month)
+MAX_RECENT_OBSERVATION_AGE_HOURS_BY_WINDOW: dict[str, int] = {
+    "today": 3,
+    "this_week": 6,
+    "this_month": 12,
+}
 
 _OPEN_MARKET_STATUSES = frozenset({"open", "active"})
 _SETTLED_MARKET_STATUSES = frozenset(
@@ -217,10 +225,17 @@ def _safe_int(value: Any) -> Optional[int]:
         return None
     if isinstance(value, int):
         return value
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _max_recent_age_seconds(defn: BiggestMoverWindowDefinition) -> int:
+    hours = MAX_RECENT_OBSERVATION_AGE_HOURS_BY_WINDOW.get(defn.window_key, 3)
+    return hours * 3600
 
 
 def _valid_probability(value: Any) -> Optional[float]:
@@ -319,16 +334,6 @@ def _strip_transient_spikes(
             saw_transient = True
 
     n = len(ordered)
-    if n >= 3:
-        # Check initial boundary spike: [0] jumps >= min_move away from [1] within 1h
-        # while [2:] holds cleanly near [1].
-        dt01 = (ordered[1].observed_at - ordered[0].observed_at).total_seconds()
-        jump01 = abs(ordered[0].probability - ordered[1].probability)
-        if 0 < dt01 <= TRANSIENT_REVERSION_WINDOW_SECONDS and jump01 >= min_move_prob:
-            if abs(ordered[2].probability - ordered[1].probability) < min(0.03, jump01 * 0.4):
-                spike_indices.add(0)
-                saw_transient = True
-
     i = 0
     while i < n:
         if i in spike_indices:
@@ -509,7 +514,7 @@ def _resolve_candidate_pair(
             )
             if not valid_cover:
                 return None, "missing_window_start_observation"
-        max_now_age = max(NOW_OBSERVATION_MAX_AGE_SECONDS, defn.start_tolerance_hours * 3600)
+        max_now_age = _max_recent_age_seconds(defn)
         if (now - now_obs.observed_at).total_seconds() > max_now_age or now_obs.observed_at > now:
             return None, "missing_recent_observation"
         if now_obs.observed_at <= start_obs.observed_at:
@@ -596,7 +601,7 @@ def _resolve_candidate_pair(
         key=lambda o: (abs((o.observed_at - window_start).total_seconds()), o.observed_at),
     )
 
-    max_now_age = max(NOW_OBSERVATION_MAX_AGE_SECONDS, defn.start_tolerance_hours * 3600)
+    max_now_age = _max_recent_age_seconds(defn)
     recent_now = [
         o
         for o in cleaned
@@ -1042,25 +1047,34 @@ def select_biggest_movers(
 
     selected, select_status = _select_diverse_rows(ranked, min_rows=MIN_ROWS, max_rows=MAX_ROWS)
 
+    events_by_id: dict[int, Mapping[str, Any]] = {}
+    events_list: list[Mapping[str, Any]] = []
     if isinstance(linked_events, Mapping):
-        events_by_id = {}
-        events_list = []
         for k, v in linked_events.items():
-            if not isinstance(v, Mapping):
+            try:
+                if not isinstance(v, Mapping):
+                    continue
+                eid_parsed = _safe_int(k)
+                if eid_parsed is None:
+                    eid_parsed = _safe_int(v.get("id"))
+                if eid_parsed is not None:
+                    events_by_id[eid_parsed] = v
+                events_list.append(v)
+            except (TypeError, ValueError, OverflowError, KeyError, AttributeError):
+                logger.warning("Skipping malformed linked event entry", exc_info=True)
                 continue
-            eid_parsed = _safe_int(k)
-            if eid_parsed is None:
-                eid_parsed = _safe_int(v.get("id"))
-            if eid_parsed is not None:
-                events_by_id[eid_parsed] = v
-            events_list.append(v)
     else:
-        events_list = [ev for ev in linked_events if isinstance(ev, Mapping)]
-        events_by_id = {
-            eid_parsed: ev
-            for ev in events_list
-            if (eid_parsed := _safe_int(ev.get("id"))) is not None
-        }
+        for ev in linked_events:
+            try:
+                if not isinstance(ev, Mapping):
+                    continue
+                events_list.append(ev)
+                eid_parsed = _safe_int(ev.get("id"))
+                if eid_parsed is not None:
+                    events_by_id[eid_parsed] = ev
+            except (TypeError, ValueError, OverflowError, KeyError, AttributeError):
+                logger.warning("Skipping malformed linked event entry", exc_info=True)
+                continue
 
     if diagnostics is not None:
         diagnostics.update(
@@ -1347,9 +1361,7 @@ async def _load_db_inputs(
     window_start = now_utc - timedelta(hours=defn.window_hours)
     earliest = window_start - timedelta(hours=defn.start_tolerance_hours)
     start_band_end = window_start + timedelta(hours=defn.start_tolerance_hours)
-    recent_cutoff = now_utc - timedelta(
-        seconds=max(NOW_OBSERVATION_MAX_AGE_SECONDS, defn.start_tolerance_hours * 3600)
-    )
+    recent_cutoff = now_utc - timedelta(seconds=_max_recent_age_seconds(defn))
 
     eligible_filter = (
         FuturesMarket.status.in_(tuple(_OPEN_MARKET_STATUSES)),

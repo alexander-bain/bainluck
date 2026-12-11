@@ -578,13 +578,16 @@ final class VoiceOverWeekScreensSweep13662Tests: XCTestCase {
             let originalRow = try XCTUnwrap(leaves.first(where: { $0.identifier == "appIconPicker.option.original" }))
             let winterRow = try XCTUnwrap(leaves.first(where: { $0.identifier == "appIconPicker.option.winter" }))
             let nyeRow = try XCTUnwrap(leaves.first(where: { $0.identifier == "appIconPicker.option.newYearsEve" }))
+            let lucyRow = try XCTUnwrap(leaves.first(where: { $0.identifier == "appIconPicker.option.lucy" }))
 
             XCTAssertEqual(originalRow.label, AppIconChoice423A.original.displayName)
             XCTAssertEqual(winterRow.label, AppIconChoice423A.winter.displayName)
             XCTAssertEqual(nyeRow.label, AppIconChoice423A.newYearsEve.displayName)
+            XCTAssertEqual(lucyRow.label, AppIconChoice423A.lucy.displayName)
             XCTAssertTrue(winterRow.traits.contains(.selected), "Active Winter row must carry .selected trait at \(dt)")
             XCTAssertFalse(originalRow.traits.contains(.selected))
             XCTAssertFalse(nyeRow.traits.contains(.selected))
+            XCTAssertFalse(lucyRow.traits.contains(.selected))
         }
     }
 

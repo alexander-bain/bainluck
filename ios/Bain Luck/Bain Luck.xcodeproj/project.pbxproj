@@ -1271,6 +1271,7 @@
 					AppIconWinter,
 					AppIconNewYearsEve,
 					AppIconHappy,
+					AppIconLucy,
 					AppIconCrownWinner,
 				);
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -1326,6 +1327,7 @@
 					AppIconWinter,
 					AppIconNewYearsEve,
 					AppIconHappy,
+					AppIconLucy,
 					AppIconCrownWinner,
 				);
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;

@@ -200,7 +200,11 @@ async def test_apple_rest_transport_invalid_grant_and_roundtrip(monkeypatch):
     monkeypatch.setattr(
         grants.firebase_auth,
         "verify_apple_id_token",
-        lambda _tok, _aud: {"sub": "apple-sub-1", "email_verified": True, "email": "u@x.invalid"},
+        lambda _tok, _aud, raise_on_jwks_error=False: {
+            "sub": "apple-sub-1",
+            "email_verified": True,
+            "email": "u@x.invalid",
+        },
     )
 
     with pytest.raises(HTTPException) as exc:
@@ -511,6 +515,212 @@ async def test_retry_pending_deletions_isolates_failed_24h_recovery_per_account(
         if retry_at.tzinfo is None:
             retry_at = retry_at.replace(tzinfo=timezone.utc)
         assert retry_at > now
+
+
+@pytest.mark.asyncio
+async def test_deletion_in_progress_rejects_ordinary_requests_while_retry_route_works(
+    monkeypatch,
+):
+    """#15370 follow-up (a): once deletion starts, other devices sign out while retry works."""
+    import httpx
+    from fastapi import HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials
+
+    from app.dependencies import auth as auth_deps
+    from app.main import app
+    from app.services.database import get_db_rw
+
+    engine, factory, _ = _make_sqlite_sessions()
+    now = datetime.now(timezone.utc)
+    with factory() as s:
+        s.add(
+            User(
+                firebase_uid="uid-deleting",
+                email="del@x.invalid",
+                access_level="user",
+                deletion_retry_at=now,
+            )
+        )
+        s.commit()
+
+    sess = factory()
+    async_db = _SyncSessionAsyncAdapter(sess)
+
+    async def _override_rw():
+        yield async_db
+
+    monkeypatch.setattr(auth_deps, "verify_id_token", lambda tok: {"uid": "uid-deleting"})
+    monkeypatch.setattr(grants, "delete_firebase_user", lambda uid: None)
+    monkeypatch.setattr(grants, "revoke", AsyncMock(return_value=None))
+    app.dependency_overrides[get_db_rw] = _override_rw
+    try:
+        creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="tok-deleting")
+        assert await auth_deps.get_optional_user(creds, async_db) is None
+        with pytest.raises(HTTPException) as exc_info:
+            await auth_deps.get_current_user(creds, async_db)
+        assert exc_info.value.status_code == 401
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_me = await client.get(
+                "/api/auth/me",
+                headers={"Authorization": "Bearer tok-deleting"},
+            )
+            assert r_me.status_code == 401
+
+            r_retry = await client.post(
+                "/api/auth/me/deletion",
+                headers={"Authorization": "Bearer tok-deleting"},
+                json={},
+            )
+            assert r_retry.status_code == 200
+            assert r_retry.json()["status"] == "deleted"
+    finally:
+        app.dependency_overrides.clear()
+        sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_apple_jwks_fetch_failure_returns_503_apple_unavailable(monkeypatch):
+    """#15370 follow-up (b): Apple signing key fetch failure answers 503, never 403."""
+    import jwt as pyjwt
+    from cryptography.fernet import Fernet
+    from fastapi import HTTPException
+
+    from app.services import firebase_auth
+
+    monkeypatch.setenv("APPLE_GRANT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+    class _FakeResp:
+        def json(self):
+            return {"id_token": "hdr.payload.sig", "refresh_token": "rtok"}
+
+    class _BrokenJWKS:
+        def get_signing_key_from_jwt(self, _tok):
+            raise pyjwt.PyJWKClientConnectionError("network timeout")
+
+    monkeypatch.setattr(grants, "_post", AsyncMock(return_value=_FakeResp()))
+    monkeypatch.setattr(firebase_auth, "_apple_jwks_client", _BrokenJWKS())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await grants.capture(
+            "auth-code",
+            "com.bainluck.Bain-Luck",
+            subject="apple-sub-1",
+            email="u@x.invalid",
+        )
+    assert exc_info.value.status_code == 503
+    assert "Apple is unavailable" in str(exc_info.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_apple_jwks_unreadable_reply_returns_503_and_bad_token_returns_403(monkeypatch):
+    """#15370 follow-up: unreadable JWKS reply -> 503; verified key + bad token -> 403."""
+    import json
+    from types import SimpleNamespace
+    from cryptography.fernet import Fernet
+    from fastapi import HTTPException
+
+    from app.services import firebase_auth
+
+    monkeypatch.setenv("APPLE_GRANT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+    class _FakeResp:
+        def json(self):
+            return {"id_token": "hdr.payload.sig", "refresh_token": "rtok"}
+
+    class _UnreadableJWKS:
+        def get_signing_key_from_jwt(self, _tok):
+            raise json.JSONDecodeError("Expecting value", "<html>bad gateway</html>", 0)
+
+    monkeypatch.setattr(grants, "_post", AsyncMock(return_value=_FakeResp()))
+    monkeypatch.setattr(firebase_auth, "_apple_jwks_client", _UnreadableJWKS())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await grants.capture(
+            "auth-code",
+            "com.bainluck.Bain-Luck",
+            subject="apple-sub-1",
+            email="u@x.invalid",
+        )
+    assert exc_info.value.status_code == 503
+    assert "Apple is unavailable" in str(exc_info.value.detail)
+
+    class _ReadableKeyJWKS:
+        def get_signing_key_from_jwt(self, _tok):
+            return SimpleNamespace(key="not-a-valid-key-for-this-token")
+
+    monkeypatch.setattr(firebase_auth, "_apple_jwks_client", _ReadableKeyJWKS())
+
+    with pytest.raises(HTTPException) as exc_mismatch:
+        await grants.capture(
+            "auth-code",
+            "com.bainluck.Bain-Luck",
+            subject="apple-sub-1",
+            email="u@x.invalid",
+        )
+    assert exc_mismatch.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_pending_deletion_rejected_by_admin_utils_resolvers_15370(monkeypatch):
+    """#15370 follow-up: admin/access/ownership resolvers share pending-deletion refusal."""
+    from types import SimpleNamespace
+
+    from app.routes import admin_utils
+
+    engine, factory, _ = _make_sqlite_sessions()
+    now = datetime.now(timezone.utc)
+    with factory() as s:
+        s.add(
+            User(
+                firebase_uid="uid-admin-deleting",
+                email="admin-del@x.invalid",
+                access_level="admin",
+                deletion_retry_at=now,
+            )
+        )
+        s.add(
+            User(
+                firebase_uid="uid-admin-active",
+                email="admin-live@x.invalid",
+                access_level="admin",
+                deletion_retry_at=None,
+            )
+        )
+        s.commit()
+
+    sess = factory()
+    async_db = _SyncSessionAsyncAdapter(sess)
+    monkeypatch.setenv("ADMIN_USER_EMAILS", "admin-del@x.invalid,admin-live@x.invalid")
+
+    def _req(tok):
+        return SimpleNamespace(
+            headers={"authorization": f"Bearer {tok}"},
+            method="GET",
+            url=SimpleNamespace(path="/api/admin/dashboard", query=""),
+            state=SimpleNamespace(),
+        )
+
+    monkeypatch.setattr(
+        "app.services.firebase_auth.verify_id_token",
+        lambda tok: {"uid": tok},
+    )
+    try:
+        # Pending deletion account is rejected by all three resolvers.
+        assert await admin_utils._check_admin_auth(None, _req("uid-admin-deleting"), async_db) is False
+        assert await admin_utils._resolve_account_identity(_req("uid-admin-deleting"), db=async_db) is None
+        assert await admin_utils.resolve_bearer_user_email(_req("uid-admin-deleting"), db=async_db) is None
+
+        # Active account is accepted by all three resolvers.
+        assert await admin_utils._check_admin_auth(None, _req("uid-admin-active"), async_db) is True
+        ident = await admin_utils._resolve_account_identity(_req("uid-admin-active"), db=async_db)
+        assert ident is not None and ident[1] == "admin-live@x.invalid"
+        assert await admin_utils.resolve_bearer_user_email(_req("uid-admin-active"), db=async_db) == "admin-live@x.invalid"
+    finally:
+        sess.close()
+        engine.dispose()
 
 
 
