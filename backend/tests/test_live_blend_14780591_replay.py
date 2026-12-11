@@ -12,6 +12,8 @@ out under this rule, ``current_odds`` (and `/history`
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import asyncio
+import gc
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -34,6 +36,35 @@ from app.utils.probability_eligibility import (
     INELIGIBLE,
 )
 from app.utils.proven_duplicates import FoldedBlendView
+from tests.test_series_fold_3810 import (
+    blend_fold_row,
+    fold_row,
+    is_blend_fold,
+    is_series_fold,
+)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _leave_event_loop_and_caches_as_found():
+    """Dispose/reset any loop or process-level route cache touched by this module."""
+    prior_policy = asyncio.get_event_loop_policy()
+    prior_detail_keys = set(getattr(events_route, "_event_detail_cache", {}).keys())
+    try:
+        yield
+    finally:
+        detail_cache = getattr(events_route, "_event_detail_cache", None)
+        if isinstance(detail_cache, dict):
+            for key in set(detail_cache.keys()) - prior_detail_keys:
+                detail_cache.pop(key, None)
+        try:
+            loop = prior_policy.get_event_loop()
+            if loop is not None and not loop.is_closed():
+                loop.close()
+        except RuntimeError:
+            pass
+        asyncio.set_event_loop(None)
+        asyncio.set_event_loop_policy(prior_policy)
+        gc.collect()
 
 
 T0 = datetime(2026, 12, 11, 4, 19, 0, tzinfo=timezone.utc)
@@ -505,13 +536,6 @@ class TestCall298ProjectionWithheldWhileBooksSitOut:
             def scalar_one_or_none(self):
                 return self._rows[0] if self._rows else None
 
-        from tests.test_series_fold_3810 import (
-            blend_fold_row,
-            fold_row,
-            is_blend_fold,
-            is_series_fold,
-        )
-
         class _Session:
             def __init__(self, ev):
                 self._ev = ev
@@ -688,13 +712,6 @@ class TestCall298ProjectionWithheldWhileBooksSitOut:
             def scalar_one_or_none(self):
                 return self._rows[0] if self._rows else None
 
-        from tests.test_series_fold_3810 import (
-            blend_fold_row,
-            fold_row,
-            is_blend_fold,
-            is_series_fold,
-        )
-
         class _Session:
             async def execute(self, statement, *_a, **_kw):
                 sql = str(statement)
@@ -795,13 +812,6 @@ class TestCall298ProjectionWithheldWhileBooksSitOut:
 
             def scalar_one_or_none(self):
                 return self._rows[0] if self._rows else None
-
-        from tests.test_series_fold_3810 import (
-            blend_fold_row,
-            fold_row,
-            is_blend_fold,
-            is_series_fold,
-        )
 
         class _Session:
             async def execute(self, statement, *_a, **_kw):
