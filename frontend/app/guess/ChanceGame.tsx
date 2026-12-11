@@ -4604,7 +4604,7 @@ export default function ChanceGame({
                 {winners.length === 1 && winners[0] === COIN_NAME
                   ? "Pure Luck wins. Ouch."
                   : winners.length === 1 && winners[0] === "You"
-                    ? "You beat Pure Luck."
+                    ? "You win."
                     : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
               </h2>
             </div>

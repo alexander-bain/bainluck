@@ -190,6 +190,49 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     expect(Boolean(boardEl.compareDocumentPosition(returnCard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
+  it("keeps 'You win.' when a multi-player game ends with You as the sole winner", async () => {
+    const me = makePlayerScore("You", "here", 14);
+    const friend = makePlayerScore("Maya", "here", 2);
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const s = String(url);
+      if (s.includes("/api/guess/board")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: GUESS_PACK.id,
+            edition_code: GUESS_PACK.code,
+            steps: GUESS_PACK.steps.map((st) => ({ name: st.name })),
+            total_count: 0,
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            entries: [],
+            me: null,
+          }),
+        } as unknown as Response;
+      }
+      return baseFetch(url, init);
+    }) as typeof fetch;
+    saveGame({
+      packId: GUESS_PACK.id,
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [me, friend],
+      link: [],
+    });
+
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(<ChanceGame pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You win.");
+  });
+
   it("picks the actual invite sender when stored group entries exist and ignores non-invite stored entries", async () => {
     const me = makePlayerScore("You", "here", 10);
     const maya = makePlayerScore("Maya", "link", 14);
