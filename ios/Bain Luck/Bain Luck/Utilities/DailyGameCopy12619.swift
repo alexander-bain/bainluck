@@ -19,6 +19,7 @@ enum DailyGameCopy12619 {
     #else
     static let keptOnPhoneNote = "Kept on this phone for now"
     #endif
+    static let boardSentReadFailedNote = "Your score is on today's board. It could not be loaded just now."
 
     static func editionSubtitle(asOf: String) -> String {
         let trimmed = asOf.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -134,8 +135,8 @@ enum DailyGameCopy12619 {
         "See \(stepName) summary"
     }
 
-    static func seeFinalRecapButton() -> String {
-        "See today's result"
+    static func seeFinalRecapButton(isTodaysDaily: Bool = true) -> String {
+        isTodaysDaily ? "See today's result" : "See your result"
     }
 
     static func pointsEarnedBadge(_ points: Int) -> String {
@@ -215,6 +216,10 @@ enum DailyGameCopy12619 {
 
     // MARK: - Finished Recap
     static let finishedTitle = "Today's Result"
+    static let finishedEarlierTitle = "Your Result"
+    static func finishedTitle(isTodaysDaily: Bool) -> String {
+        isTodaysDaily ? finishedTitle : finishedEarlierTitle
+    }
     static let finishedSubtitle = "All 15 cards finished"
     // Draft D4: say on the finished Daily when new cards arrive.
     static let newCardsMidnightPacificLine = "New cards at midnight Pacific."
