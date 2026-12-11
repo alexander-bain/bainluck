@@ -327,6 +327,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     setServerRound(updatedServerRound);
     setSubmitting(true);
     setSubmitError(null);
+    saveShowdownSeatToken(serverRound.roundCode, serverRound.seatTokens[0]);
     try {
       let latestView: ShowdownSubmittedRoundView | null = null;
       for (let sIdx = 0; sIdx < names.length; sIdx += 1) {

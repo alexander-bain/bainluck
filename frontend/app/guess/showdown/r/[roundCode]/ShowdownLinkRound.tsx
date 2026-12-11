@@ -29,6 +29,7 @@ import { loadShowdownSeatToken, saveShowdownSeatToken } from "@/lib/guess/showdo
 
 import {
   buildServerRoundState,
+  buildServerSeatDisplayNames,
   SHOWDOWN_PANEL,
   SHOWDOWN_PRIMARY,
   SHOWDOWN_QUIET,
@@ -115,6 +116,8 @@ export default function ShowdownLinkRound({
   const handleOpenNextRound = useCallback(
     (nextCode: string) => {
       setActiveCode(nextCode);
+      setOpenRound(null);
+      setSubmittedRound(null);
       setCardIndex(0);
       setGuesses([]);
       setCurrentGuess(PURE_LUCK_GUESS);
@@ -256,7 +259,7 @@ export default function ShowdownLinkRound({
           </p>
           {openRound.seats.length > 0 ? (
             <p className="text-base font-bold text-text-primary" data-testid="showdown-link-inviter">
-              {openRound.seats.map((s) => s.nickname).join(" and ")} already played. Play the same ten cards to see who won.
+              {buildServerSeatDisplayNames(openRound.seats).join(" and ")} already played. Play the same ten cards to see who won.
             </p>
           ) : (
             <p className="text-base font-bold text-text-primary" data-testid="showdown-link-inviter">
