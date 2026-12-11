@@ -1464,7 +1464,7 @@ def test_admin_report_and_crash_log_strip_email_before_truncation_or_digest():
                 "is_testflight": True,
             }
         ],
-        "2026-12-11",
+        "2025-01-15",
     )
 
     for text in (title, body, digest):
