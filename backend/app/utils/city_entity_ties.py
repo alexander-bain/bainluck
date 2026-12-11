@@ -17,6 +17,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.models import Entity, FuturesMarket, MarketEntity
 
 CITY_TIE_KEY = "city_tie"
+CITY_DOMINANCE_PERCENT = 70
 CINCINNATI_CITY_ID = "Q43196"
 CINCINNATI_TIES_PATH = (
     Path(__file__).resolve().parents[2] / "data" / "cu_cincinnati_city_ties.json"
@@ -101,6 +102,7 @@ async def city_market_connections(
     *,
     per_identity: int,
     largest_city_only: bool = False,
+    dominance_percent: int | None = CITY_DOMINANCE_PERCENT,
 ) -> CityMarketConnections:
     """Rank reviewed city ties by distinct open markets, within the search budget."""
     reviewed = [
@@ -146,17 +148,30 @@ async def city_market_connections(
     ordered_scopes = sorted(
         scopes, key=lambda scope: (-len(activity[scope.city_id]), scope.city_id)
     )
+    winner = ordered_scopes[0].city_id
+    counts = {scope.city_id: len(activity[scope.city_id]) for scope in ordered_scopes}
+    has_dominant_city = (
+        dominance_percent is not None
+        and len(ordered_scopes) > 1
+        and counts[winner] > counts[ordered_scopes[1].city_id]
+        and 100 * counts[winner] >= dominance_percent * sum(counts.values())
+    )
     if largest_city_only:
         ordered_scopes = ordered_scopes[:1]
     groups = [
         {
             "city_id": scope.city_id,
             "label": scope.label,
-            "eligible_entities": len(activity[scope.city_id]),
+            "eligible_entities": counts[scope.city_id],
+            **(
+                {"count_only": True}
+                if has_dominant_city and scope.city_id != winner
+                else {}
+            ),
         }
         for scope in ordered_scopes
     ]
-    city_ids = {group["city_id"] for group in groups}
+    city_ids = {group["city_id"] for group in groups if not group.get("count_only")}
     # A shared name gets the busiest entity from each city first, when the
     # page has room. Remaining seats go to the busiest eligible entities.
     representatives = {

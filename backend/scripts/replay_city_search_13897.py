@@ -190,7 +190,15 @@ async def replay(args: argparse.Namespace) -> dict:
         )[:5]
         if len(extra_queries) != 5:
             raise ValueError("Expected five additional shared names")
-        benchmark = {name: by_name[name] for name in (*base_queries, *extra_queries)}
+        shared_queries = sorted(
+            name
+            for name, cities in by_name.items()
+            if len(cities) > 1 and sum(len(city["entities"]) for _, city in cities) >= 5
+        )
+        picked = shared_queries if args.dominance_sweep else extra_queries
+        benchmark = {
+            name: by_name[name] for name in dict.fromkeys((*base_queries, *picked))
+        }
         await _write_local_fixtures(
             connection,
             [pair for cities in benchmark.values() for pair in cities],
@@ -199,17 +207,27 @@ async def replay(args: argparse.Namespace) -> dict:
     finally:
         await connection.close()
 
+    modes = {
+        "all": {"dominance_percent": None},
+        "largest": {"largest_city_only": True, "dominance_percent": None},
+    }
+    if args.dominance_sweep:
+        modes = {
+            str(percent): {"dominance_percent": percent} for percent in (50, 60, 70, 80)
+        }
+
     return {
         "archive_day": ARCHIVE_DAY,
         "archive_sha256": sha256(args.entities.read_bytes()).hexdigest(),
         "eligible_cities": len(catalog),
         "original_city_ids": [city_id for city_id, _ in selected],
         "extra_queries": extra_queries,
-        "queries": await _search_selected(socket, settings, benchmark, markets),
+        "shared_queries": shared_queries if args.dominance_sweep else [],
+        "queries": await _search_selected(socket, settings, benchmark, markets, modes),
     }
 
 
-async def _search_selected(socket, settings, benchmark, markets) -> dict:
+async def _search_selected(socket, settings, benchmark, markets, modes) -> dict:
     from app.dependencies.auth import get_optional_user
     from app.main import app
     from app.routes.events import _SEARCH_FUTURES_PAGE
@@ -247,11 +265,8 @@ async def _search_selected(socket, settings, benchmark, markets) -> dict:
             ) as client:
                 for query, cities in benchmark.items():
                     report[query] = {}
-                    for mode in ("all", "largest"):
-                        draw = partial(
-                            city_market_connections,
-                            largest_city_only=(mode == "largest"),
-                        )
+                    for mode, options in modes.items():
+                        draw = partial(city_market_connections, **options)
                         with patch(
                             "app.routes.events.city_market_connections", new=draw
                         ):
@@ -306,6 +321,7 @@ def _result_links(payload, cities, markets, *, page_size: int) -> dict:
             or group["eligible_entities"] != len(city["entities"])
             or group["remaining_entities"]
             != len(city["entities"]) - len(found[city_id])
+            or (group.get("count_only") and group["market_ids"])
         ):
             raise ValueError(f"Wrong city group counts for {city_id}: {group}")
         stats[city_id] = {
@@ -328,6 +344,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--entities", type=Path, required=True)
     parser.add_argument("--socket", type=Path, required=True)
+    parser.add_argument("--dominance-sweep", action="store_true")
     parser.add_argument("--port", type=int, default=55463)
     parser.add_argument("--user", default="bainluck_fixture")
     args = parser.parse_args()

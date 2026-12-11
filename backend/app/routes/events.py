@@ -11886,7 +11886,7 @@ async def search_events(
     if _explicit_search:
         _search_cache_key += ":explicit-v1"
     if _city_scope:
-        _search_cache_key += ":city-ties-v2"
+        _search_cache_key += ":city-ties-v3"
     # #3526: `_force_search_cache_rebuild` joins the READ condition and ONLY the
     # read. The warmer sets it so this call skips the cached body and rebuilds,
     # while the write below still fires — which is what lets the warmer refresh

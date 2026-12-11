@@ -163,7 +163,7 @@ async def test_shared_cities_report_their_own_ties_and_the_entities_beyond_the_p
                 "source": "https://example.test/archive",
                 "as_of": "2026-12-09",
             }
-            total = 12 if city_index == 1 else 2
+            total = 12 if city_index == 1 else 4
             for index in range(total):
                 item_id = f"Q9{city_index}10000{index:02}"
                 name = f"Pilot Merrow {city_index}-{index}"
@@ -188,6 +188,10 @@ async def test_shared_cities_report_their_own_ties_and_the_entities_beyond_the_p
         lambda: {"port quill": tuple(scopes)},
     )
 
+    monkeypatch.setattr(
+        "app.routes.events.city_market_connections",
+        partial(city_market_connections, dominance_percent=76),
+    )
     together = await search("Port Quill", debug_timing=True)
     assert "city_ties" not in together.get("degraded", [])
     assert len(together["futures"]) == 10
@@ -197,7 +201,7 @@ async def test_shared_cities_report_their_own_ties_and_the_entities_beyond_the_p
         "Port Quill, Shore 1",
         "Port Quill, Shore 2",
     ]
-    assert [g["eligible_entities"] for g in groups] == [12, 2]
+    assert [g["eligible_entities"] for g in groups] == [12, 4]
     assert all(g["market_ids"] for g in groups)
     for group in groups:
         shown = {
@@ -220,3 +224,21 @@ async def test_shared_cities_report_their_own_ties_and_the_entities_beyond_the_p
     assert {
         tie["city_id"] for row in largest["futures"] for tie in row["city_connections"]
     } == {cities[0]}
+
+    monkeypatch.setattr(
+        "app.routes.events.city_market_connections",
+        partial(city_market_connections, dominance_percent=75),
+    )
+    dominant = await search("Port Quill", debug_timing=True)
+    assert dominant["futures"] == largest["futures"]
+    lead, summary = dominant["city_ties"]
+    assert lead == largest["city_ties"][0]
+    assert summary == {
+        "city_id": cities[1],
+        "label": "Port Quill, Shore 2",
+        "eligible_entities": 4,
+        "market_ids": [],
+        "returned_entities": 0,
+        "remaining_entities": 4,
+        "count_only": True,
+    }
