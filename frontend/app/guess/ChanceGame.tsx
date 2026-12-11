@@ -1751,6 +1751,7 @@ export default function ChanceGame({
   const [boardEntryId, setBoardEntryId] = useState<number | null>(null);
   const [boardEntryKey, setBoardEntryKey] = useState<string | null>(null);
   const [linkSenderName, setLinkSenderName] = useState<string | null>(null);
+  const [linkSenderEntryId, setLinkSenderEntryId] = useState<number | null>(null);
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [publicBoard, setPublicBoard] = useState<PublicBoardResponse | null>(null);
@@ -2128,8 +2129,16 @@ export default function ChanceGame({
     const validSender =
       cleanedSender && cleanedSender.toLowerCase() !== "you" ? cleanedSender : null;
     setInviteSenderFromUrl(validSender);
+    const rawSenderEntry = searchParams.get("e");
+    const parsedSenderEntry =
+      rawSenderEntry && /^\d+$/.test(rawSenderEntry.trim()) ? Number(rawSenderEntry.trim()) : null;
+    const validSenderEntryId =
+      parsedSenderEntry !== null && Number.isSafeInteger(parsedSenderEntry) && parsedSenderEntry > 0
+        ? parsedSenderEntry
+        : null;
     if (!decoded.ok && decoded.reason !== "none") setLinkNote(decoded.reason);
     const urlSender = initialGroupCode ? validSender : null;
+    const urlSenderEntryId = initialGroupCode ? validSenderEntryId : null;
     const local = loadGame(pack);
     const priorJoined = Array.from(new Set(local?.joinedGroups ?? []));
     setJoinedGroups(priorJoined);
@@ -2160,7 +2169,12 @@ export default function ChanceGame({
             ...(nickKey ? { [nickKey]: local.boardEntryId as number } : {}),
           }));
         }
-        setLinkSenderName(urlSender ?? local.linkSenderName ?? null);
+        const nextSenderName = urlSender ?? (urlSenderEntryId ? null : (local.linkSenderName ?? null));
+        const nextSenderEntryId =
+          urlSenderEntryId ??
+          (urlSender && urlSender !== local.linkSenderName ? null : (local.linkSenderEntryId ?? null));
+        setLinkSenderName(nextSenderName);
+        setLinkSenderEntryId(nextSenderEntryId);
         if (!initialGroupCode && local.groupCode) {
           setGroupCode(local.groupCode);
           replaceGroupShareAddress(local.groupCode, pack.id, !isTodayRef.current);
@@ -2168,11 +2182,17 @@ export default function ChanceGame({
         }
       } else {
         setSaved({ ...local, link: localLinks });
-        setLinkSenderName(urlSender ?? local.linkSenderName ?? null);
+        const nextSenderName = urlSender ?? (urlSenderEntryId ? null : (local.linkSenderName ?? null));
+        const nextSenderEntryId =
+          urlSenderEntryId ??
+          (urlSender && urlSender !== local.linkSenderName ? null : (local.linkSenderEntryId ?? null));
+        setLinkSenderName(nextSenderName);
+        setLinkSenderEntryId(nextSenderEntryId);
         setGame((g) => ({ ...g, link: fromLink }));
       }
     } else {
       setLinkSenderName(urlSender);
+      setLinkSenderEntryId(urlSenderEntryId);
       if (autoStartFromDoor && !initialGroupCode && fromLink.length === 0) {
         setBetCheckAnswer(null);
         setBetCheckStage(hasAnsweredBetCheck() ? "hidden" : "ask");
@@ -2224,13 +2244,14 @@ export default function ChanceGame({
           boardEntryId,
           boardEntryKey,
           linkSenderName,
+          linkSenderEntryId,
           ...game,
         }),
       );
     } else {
       setBrowserSaved(false);
     }
-  }, [game, pack.id, groupCode, joinedGroups, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName]);
+  }, [game, pack.id, groupCode, joinedGroups, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId]);
 
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
@@ -2312,22 +2333,29 @@ export default function ChanceGame({
     if (isUnnamedSolo && typeof boardEntryId === "number" && boardEntryId > 0) {
       hereIds.add(boardEntryId);
     }
-    const filteredStored = storedEntries.filter((s) => {
+    const priorFilteredStored = storedEntries.filter((s) => {
       if (typeof s.entryId === "number" && hereIds.has(s.entryId)) return false;
       if (isUnnamedSolo && boardNickname && s.name.trim().toLowerCase() === boardNickname.trim().toLowerCase()) {
         return false;
       }
       return true;
     });
+    const orderedStored =
+      linkSenderEntryId !== null
+        ? [
+            ...priorFilteredStored.filter((s) => s.entryId === linkSenderEntryId),
+            ...priorFilteredStored.filter((s) => s.entryId !== linkSenderEntryId),
+          ]
+        : priorFilteredStored;
     const storedIds = new Set(
-      filteredStored.map((s) => s.entryId).filter((id): id is number => typeof id === "number" && id > 0),
+      orderedStored.map((s) => s.entryId).filter((id): id is number => typeof id === "number" && id > 0),
     );
     const filteredLink = game.link.filter((l) => {
       if (typeof l.entryId === "number" && (hereIds.has(l.entryId) || storedIds.has(l.entryId))) {
         return false;
       }
       if (l.from === "link" && l.name.trim().toLowerCase() === "you") {
-        const sameGuessesOnServer = filteredStored.some((s) => entriesShareAllGuesses(s, l));
+        const sameGuessesOnServer = orderedStored.some((s) => entriesShareAllGuesses(s, l));
         if (sameGuessesOnServer) return false;
       }
       if (
@@ -2339,6 +2367,27 @@ export default function ChanceGame({
       }
       return true;
     });
+    // When a board loads late, do not let an earlier stored entry with the same nickname
+    // replace a `#g=` link entry unless it matches the sender's `entry_id` or answered picks.
+    const shadowedNickKeys = new Set<string>();
+    for (const l of filteredLink) {
+      const lKey = l.name.trim().toLowerCase();
+      if (!lKey) continue;
+      const sameNickStored = orderedStored.find((s) => s.name.trim().toLowerCase() === lKey);
+      if (!sameNickStored) continue;
+      const storedMatchesLinkByEntry =
+        linkSenderEntryId !== null && sameNickStored.entryId === linkSenderEntryId;
+      const storedMatchesLinkByPicks =
+        linkSenderEntryId === null &&
+        l.guesses.every((val, idx) => typeof val !== "number" || val === sameNickStored.guesses[idx]);
+      if (!storedMatchesLinkByEntry && !storedMatchesLinkByPicks) {
+        shadowedNickKeys.add(lKey);
+      }
+    }
+    const filteredStored =
+      shadowedNickKeys.size > 0
+        ? orderedStored.filter((s) => !shadowedNickKeys.has(s.name.trim().toLowerCase()))
+        : orderedStored;
     const merged = mergeGroupPlayers(game.here, filteredStored, filteredLink);
     if (!adminToken || hiddenIdSet.size === 0) return merged;
     return merged.filter((p) => {
@@ -2353,6 +2402,7 @@ export default function ChanceGame({
     isUnnamedSolo,
     boardEntryId,
     boardNickname,
+    linkSenderEntryId,
     hydratedFromAccount,
     accountMatchedOwnServerIds,
     accountMatchedOwnNames,
@@ -2417,8 +2467,13 @@ export default function ChanceGame({
       const isEarlier = s.entry.from === "link" || s.entry.from === "server";
       const isSender = Boolean(
         isEarlier &&
-          linkSenderName &&
-          displayName.trim().toLowerCase() === linkSenderName.trim().toLowerCase(),
+          (linkSenderEntryId !== null
+            ? resolvedId === linkSenderEntryId ||
+              (s.entry.from === "link" &&
+                Boolean(linkSenderName) &&
+                displayName.trim().toLowerCase() === linkSenderName!.trim().toLowerCase())
+            : linkSenderName &&
+              displayName.trim().toLowerCase() === linkSenderName.trim().toLowerCase()),
       );
       return {
         entryId: resolvedId,
@@ -2434,7 +2489,7 @@ export default function ChanceGame({
         chance: chanceOf.get(s.entry.name) ?? null,
       };
     });
-  }, [pack, board, done, dotOf, rows, savedEntryIds, ownEntryIdSet, boardNickname, boardEntryId, linkSenderName]);
+  }, [pack, board, done, dotOf, rows, savedEntryIds, ownEntryIdSet, boardNickname, boardEntryId, linkSenderName, linkSenderEntryId]);
 
   const line: RoastLine | null = useMemo(() => {
     if (game.phase !== "reveal") return null;
@@ -3502,6 +3557,13 @@ export default function ChanceGame({
       ? boardNickname
       : undefined;
   const shareSenderScorePlayer = finishedNamedPlayer ?? (shareSenderName ? game.here[0] : null);
+  const shareSenderEntryId = finishedNamedPlayer
+    ? (finishedNamedPlayer.entryId ??
+      savedEntryIds[cleanDraftName(finishedNamedPlayer.name).toLowerCase()] ??
+      null)
+    : !isLegacyPack && game.phase === "results" && isUnnamedSolo
+      ? boardEntryId
+      : null;
   const url = (() => {
     if (typeof window === "undefined") return "";
     return buildOutgoingShareUrl({
@@ -3514,6 +3576,10 @@ export default function ChanceGame({
         group: !isLegacyPack && groupCode ? groupCode : undefined,
         day: !isLegacyPack ? pack.id : undefined,
         n: shareSenderName,
+        e:
+          !isLegacyPack && groupCode && typeof shareSenderEntryId === "number" && shareSenderEntryId > 0
+            ? String(shareSenderEntryId)
+            : undefined,
         s: shareSenderScorePlayer ? String(totalPoints(pack, shareSenderScorePlayer)) : undefined,
       },
       hash: !isLegacyPack && groupCode && game.phase === "results" ? undefined : hashPart || (isLegacyPack ? `#g=${pack.code}` : undefined),
@@ -4365,6 +4431,7 @@ export default function ChanceGame({
       cleanUrlInviteSender &&
       Boolean(groupCode) &&
       !boardLoading &&
+      !(linkSenderEntryId !== null && ownEntryIdSet.has(linkSenderEntryId)) &&
       !accountMatchedOwnNames.has(cleanUrlInviteSender) &&
       !(boardNickname && cleanUrlInviteSender === boardNickname.trim().toLowerCase()) &&
       !urlSenderMatchesAccountName &&
@@ -4372,18 +4439,40 @@ export default function ChanceGame({
         ? inviteSenderFromUrl
         : null;
     const otherPeople = people.filter((p) => p.from !== "here" && p.from !== "house");
-    const matchedInviteSender = linkSenderName
-      ? (otherPeople.find(
-          (p) => p.name.trim().toLowerCase() === linkSenderName.trim().toLowerCase(),
-        ) ?? null)
-      : null;
+    const cleanLinkSender = linkSenderName?.trim().toLowerCase() ?? null;
+    const linkSenderIsSelf = Boolean(
+      (linkSenderEntryId !== null && ownEntryIdSet.has(linkSenderEntryId)) ||
+        (cleanLinkSender &&
+          (accountMatchedOwnNames.has(cleanLinkSender) ||
+            (boardNickname && cleanLinkSender === boardNickname.trim().toLowerCase()) ||
+            (auth?.user?.displayName &&
+              cleanLinkSender === cleanDailyNickname(auth.user.displayName).toLowerCase()))),
+    );
+    const hasNamedInviteSender = Boolean((linkSenderName || linkSenderEntryId !== null) && !linkSenderIsSelf);
+    const matchedInviteSender =
+      linkSenderEntryId !== null
+        ? (otherPeople.find((p) => p.entryId === linkSenderEntryId) ??
+          otherPeople.find(
+            (p) =>
+              p.from === "link" &&
+              (p.entryId == null) &&
+              (!cleanLinkSender || p.name.trim().toLowerCase() === cleanLinkSender),
+          ) ??
+          null)
+        : linkSenderName
+          ? (otherPeople.find(
+              (p) => p.name.trim().toLowerCase() === linkSenderName.trim().toLowerCase(),
+            ) ?? null)
+          : null;
     const senderEntry =
-      game.here.length === 1 && me ? (matchedInviteSender ?? game.link[0] ?? null) : null;
-    const inviteSenderName =
-      senderEntry?.name ??
-      matchedInviteSender?.name ??
-      otherPeople[0]?.name ??
-      safeUrlInviteSender;
+      game.here.length === 1 && me
+        ? hasNamedInviteSender
+          ? matchedInviteSender
+          : (game.link[0] ?? null)
+        : null;
+    const inviteSenderName = hasNamedInviteSender
+      ? (matchedInviteSender?.name ?? safeUrlInviteSender)
+      : (senderEntry?.name ?? game.link[0]?.name ?? otherPeople[0]?.name ?? safeUrlInviteSender);
     const handleSendChallenge = async () => {
       setManualChallengeLink(undefined);
       let method: "native_share" | "copy" | null = null;

@@ -17,6 +17,7 @@ export interface SavedGame {
   boardEntryId?: number | null;
   boardEntryKey?: string | null;
   linkSenderName?: string | null;
+  linkSenderEntryId?: number | null;
   phase: Phase;
   index: number;
   turn: number;
@@ -381,6 +382,12 @@ export function loadGame(pack: GamePack): SavedGame | null {
       typeof raw.linkSenderName === "string" && raw.linkSenderName.trim()
         ? raw.linkSenderName.trim().slice(0, 12)
         : null;
+    const linkSenderEntryId =
+      typeof raw.linkSenderEntryId === "number" &&
+      Number.isInteger(raw.linkSenderEntryId) &&
+      raw.linkSenderEntryId > 0
+        ? raw.linkSenderEntryId
+        : null;
     return {
       packId: pack.id,
       groupCode,
@@ -389,6 +396,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
       boardEntryId,
       boardEntryKey,
       linkSenderName,
+      linkSenderEntryId,
       phase,
       index,
       turn,

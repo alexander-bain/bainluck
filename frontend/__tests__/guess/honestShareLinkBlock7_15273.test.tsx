@@ -10,7 +10,7 @@ jest.mock("@/hooks", () => ({
 
 import ChanceGame from "@/app/guess/ChanceGame";
 import GuessPage from "@/app/guess/GuessPageClient";
-import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import { emptyEntry, fullGuess, totalPoints } from "@/lib/guess/engine";
 import { decodeGroup, encodeGroup, shareMessage } from "@/lib/guess/link";
 import { packForHash } from "@/lib/guess/packs";
 import { GUESS_PACK } from "@/lib/guess/pack";
@@ -327,5 +327,195 @@ describe("#15273 Block 7 — share links keep the game's promises", () => {
     expect(host.querySelector('[data-testid="reveal-send-game"]')?.textContent).toContain(
       "They play the same cards and see your answers if you have played any so far.",
     );
+  });
+
+  it("matches invite sender by entry when a late-loading board carries an earlier player with the same nickname (#14822 #15529)", async () => {
+    saveBetCheckAnswer("no");
+    const mayaSender = emptyEntry(INVENTED_PACK, "Maya", "link");
+    mayaSender.guesses = INVENTED_PACK.cards.map((c) => fullGuess(c));
+    const earlierSameNick = emptyEntry(INVENTED_PACK, "Maya", "server");
+    earlierSameNick.guesses = INVENTED_PACK.cards.map((c) =>
+      c.kind === "side" ? (fullGuess(c) === 1 ? 0 : 1) : 0,
+    );
+    const me = emptyEntry(INVENTED_PACK, "Devon", "here");
+    me.guesses = INVENTED_PACK.cards.map((c) => fullGuess(c));
+    const senderTotal = totalPoints(INVENTED_PACK, mayaSender);
+    const earlierTotal = totalPoints(INVENTED_PACK, earlierSameNick);
+    expect(senderTotal).not.toBe(earlierTotal);
+
+    let resolveBoard!: (value: Response) => void;
+    const boardDeferred = new Promise<Response>((res) => {
+      resolveBoard = res;
+    });
+
+    // 1. Invite with #g= sender picks + late-loading board carrying an earlier different entry named "Maya" (801)
+    window.history.replaceState(
+      null,
+      "",
+      `/guess?c=invite&group=grp702&n=Maya&e=805#${encodeGroup(INVENTED_PACK, [mayaSender])}`,
+    );
+    saveGame({
+      packId: INVENTED_PACK.id,
+      groupCode: "grp702",
+      joinedGroups: ["grp702"],
+      linkSenderName: "Maya",
+      phase: "results",
+      index: INVENTED_PACK.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [mayaSender],
+    });
+    globalThis.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/guess/groups/grp702")) {
+        return boardDeferred;
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ entries: [], total_count: 0 }) } as unknown as Response);
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={INVENTED_PACK} initialGroupCode="grp702" isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi(10);
+
+    // Late board load returns earlier same-nickname player 801 BEFORE sender 805 -> recipient still compares with sender (805 / #g=), never 801
+    await act(async () => {
+      resolveBoard({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          group_code: "grp702",
+          day: INVENTED_PACK.id,
+          edition_code: INVENTED_PACK.code,
+          entries: [
+            {
+              entry_id: 801,
+              nickname: "Maya",
+              answers: earlierSameNick.guesses.map((g) => g ?? 0),
+              step_times: [10, 10, 10],
+            },
+            {
+              entry_id: 805,
+              nickname: "Maya",
+              answers: mayaSender.guesses.map((g) => g ?? 0),
+              step_times: [10, 10, 10],
+            },
+          ],
+        }),
+      } as unknown as Response);
+    });
+    await flushUi(20);
+
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe(
+      `You and Maya tied at ${senderTotal}.`,
+    );
+    const senderRows = Array.from(host.querySelectorAll('[data-testid="step-table"] tbody tr[data-sender="yes"]'));
+    expect(senderRows).toHaveLength(1);
+    expect(senderRows[0]?.textContent).toContain(String(senderTotal));
+
+    // 2. When the link carries #g= picks WITHOUT e= and the late board loads an earlier same-nickname row (801) with different picks, #g= stays intact
+    localStorage.clear();
+    saveBetCheckAnswer("no");
+    let resolveNoEntryBoard!: (value: Response) => void;
+    const noEntryBoardDeferred = new Promise<Response>((res) => {
+      resolveNoEntryBoard = res;
+    });
+    window.history.replaceState(
+      null,
+      "",
+      `/guess?c=invite&group=grp702&n=Maya#${encodeGroup(INVENTED_PACK, [mayaSender])}`,
+    );
+    saveGame({
+      packId: INVENTED_PACK.id,
+      groupCode: "grp702",
+      joinedGroups: ["grp702"],
+      linkSenderName: "Maya",
+      phase: "results",
+      index: INVENTED_PACK.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [mayaSender],
+    });
+    globalThis.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/guess/groups/grp702")) {
+        return noEntryBoardDeferred;
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ entries: [], total_count: 0 }) } as unknown as Response);
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame key="no-e-late-board" pack={INVENTED_PACK} initialGroupCode="grp702" isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi(10);
+    await act(async () => {
+      resolveNoEntryBoard({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          group_code: "grp702",
+          day: INVENTED_PACK.id,
+          edition_code: INVENTED_PACK.code,
+          entries: [
+            {
+              entry_id: 801,
+              nickname: "Maya",
+              answers: earlierSameNick.guesses.map((g) => g ?? 0),
+              step_times: [10, 10, 10],
+            },
+          ],
+        }),
+      } as unknown as Response);
+    });
+    await flushUi(20);
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe(
+      `You and Maya tied at ${senderTotal}.`,
+    );
+
+    // 3. When the board has only earlier entry 801 with nickname "Maya" (805 missing) and the link names e=805, 801 must NOT stand in as sender
+    localStorage.clear();
+    saveBetCheckAnswer("no");
+    window.history.replaceState(null, "", "/guess?c=invite&group=grp702&n=Maya&e=805");
+    saveGame({
+      packId: INVENTED_PACK.id,
+      groupCode: "grp702",
+      joinedGroups: ["grp702"],
+      linkSenderName: "Maya",
+      phase: "results",
+      index: INVENTED_PACK.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+    });
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/guess/groups/grp702")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            group_code: "grp702",
+            day: INVENTED_PACK.id,
+            edition_code: INVENTED_PACK.code,
+            entries: [
+              {
+                entry_id: 801,
+                nickname: "Maya",
+                answers: earlierSameNick.guesses.map((g) => g ?? 0),
+                step_times: [10, 10, 10],
+              },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ entries: [], total_count: 0 }) } as unknown as Response;
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame key="missing-805" pack={INVENTED_PACK} initialGroupCode="grp702" isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi(20);
+    expect(host.querySelector('[data-testid="winner"]')?.textContent ?? "").not.toContain(`to ${earlierTotal}`);
+    expect(host.querySelector('[data-testid="step-table"] tbody tr[data-sender="yes"]')).toBeNull();
   });
 });
