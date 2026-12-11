@@ -67,7 +67,6 @@ MIN_ROWS: int = int(_KIND_DEFINITION["min_rows"])
 MAX_ROWS: int = int(_KIND_DEFINITION["max_rows"])
 
 TRANSIENT_REVERSION_WINDOW_SECONDS = 3600
-NOW_OBSERVATION_MAX_AGE_SECONDS = 3 * 3600
 # Window-specific freshness ceiling for the latest reading so stale series cannot qualify:
 # - today (24h): 3h covers one 2h Kalshi + 1h Polymarket poll cycle with lag buffer (<=12.5% of day)
 # - this_week (168h): 6h covers three poll cycles without serving day-old prices (~3.6% of week)
