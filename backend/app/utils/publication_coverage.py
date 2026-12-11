@@ -85,18 +85,41 @@ def coverage_summary(
     coverage: dict, table_bytes: int, projected: Optional[float]
 ) -> dict[str, Any]:
     """Pure: the reads → the gauge. Shares are ``None`` (UNKNOWN) with no
-    events, never 0 or 100 %; growth is ``None`` without a previous sample."""
+    events, never 0 or 100 %; growth is ``None`` without a previous sample.
+    Raises ``status='alarm'`` for either projected monthly growth above
+    :data:`MONTHLY_ALARM_BYTES` or a non-empty cohort missing :data:`COVERAGE_TARGET`.
+    """
     events = int(coverage.get("events_with_line") or 0)
     by_t1h = int(coverage.get("with_row_by_t_minus_1h") or 0)
     by_start = int(coverage.get("with_row_by_start") or 0)
-    alarm = projected is not None and projected > MONTHLY_ALARM_BYTES
+    share_t1h = _share(by_t1h, events)
+    share_start = _share(by_start, events)
+    growth_alarm = projected is not None and projected > MONTHLY_ALARM_BYTES
+    coverage_alarm = events > 0 and (
+        (share_t1h is not None and share_t1h < COVERAGE_TARGET)
+        or (share_start is not None and share_start < COVERAGE_TARGET)
+    )
+    alarm_reasons: list[str] = []
+    if coverage_alarm:
+        alarm_reasons.append("coverage_below_target")
+    if growth_alarm:
+        alarm_reasons.append("monthly_growth_above_limit")
+    if coverage_alarm:
+        status = "alarm"
+    elif growth_alarm:
+        status = "degraded"
+    else:
+        status = "ok"
     return {
-        "status": "alarm" if alarm else "ok",
+        "status": status,
+        "coverage_alarm": coverage_alarm,
+        "growth_alarm": growth_alarm,
+        "alarm_reasons": alarm_reasons,
         "events_with_line": events,
         "with_row_by_t_minus_1h": by_t1h,
         "with_row_by_start": by_start,
-        "share_by_t_minus_1h": _share(by_t1h, events),
-        "share_by_start": _share(by_start, events),
+        "share_by_t_minus_1h": share_t1h,
+        "share_by_start": share_start,
         "coverage_target": COVERAGE_TARGET,
         "table_bytes": int(table_bytes),
         "projected_month_bytes": int(projected) if projected is not None else None,
@@ -104,7 +127,9 @@ def coverage_summary(
     }
 
 
-def _swap_size_sample(table_bytes: int, now: datetime, client: Any = None) -> Optional[dict]:
+def _swap_size_sample(
+    table_bytes: int, now: datetime, client: Any = None
+) -> Optional[dict]:
     """Store this run's size sample; return the previous one (or ``None``).
     A Redis failure costs only the growth figure, never the gauge."""
     try:
@@ -120,7 +145,9 @@ def _swap_size_sample(table_bytes: int, now: datetime, client: Any = None) -> Op
         )
         return json.loads(raw) if raw else None
     except Exception as exc:  # noqa: BLE001 — growth is optional, coverage is not
-        logger.warning("publication coverage: size sample unavailable: %s", str(exc)[:200])
+        logger.warning(
+            "publication coverage: size sample unavailable: %s", str(exc)[:200]
+        )
         return None
 
 
@@ -137,10 +164,21 @@ async def publication_coverage(
     coverage = (await db.execute(text(COVERAGE_SQL), {"now": now})).mappings().one()
     table_bytes = int((await db.execute(text(SIZE_SQL))).scalar() or 0)
     previous = _swap_size_sample(table_bytes, now, redis)
-    summary = coverage_summary(dict(coverage), table_bytes, projected_month_bytes(table_bytes, now, previous))
-    if summary["status"] == "alarm":
+    summary = coverage_summary(
+        dict(coverage), table_bytes, projected_month_bytes(table_bytes, now, previous)
+    )
+    if summary.get("growth_alarm"):
         logger.error(
             "probability_publications growth alarm: projected %s bytes/month (alarm %s)",
-            summary["projected_month_bytes"], MONTHLY_ALARM_BYTES,
+            summary["projected_month_bytes"],
+            MONTHLY_ALARM_BYTES,
+        )
+    if summary.get("coverage_alarm"):
+        logger.error(
+            "probability_publications coverage alarm: share_by_t_minus_1h=%s share_by_start=%s below target %.2f (events_with_line=%d)",
+            summary["share_by_t_minus_1h"],
+            summary["share_by_start"],
+            COVERAGE_TARGET,
+            summary["events_with_line"],
         )
     return summary
