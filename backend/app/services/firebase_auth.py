@@ -263,7 +263,16 @@ def is_configured() -> bool:
 _apple_jwks_client = None
 
 
-def verify_apple_id_token(id_token: str, client_id: Union[str, List[str]]) -> Optional[dict]:
+class AppleSigningKeysUnavailableError(RuntimeError):
+    """Raised when Apple's JWKS signing keys cannot be fetched."""
+
+
+def verify_apple_id_token(
+    id_token: str,
+    client_id: Union[str, List[str]],
+    *,
+    raise_on_jwks_error: bool = False,
+) -> Optional[dict]:
     """
     Verify an Apple id_token JWT against Apple's JWKS endpoint.
 
@@ -287,7 +296,16 @@ def verify_apple_id_token(id_token: str, client_id: Union[str, List[str]]) -> Op
                 "https://appleid.apple.com/auth/keys", cache_keys=True
             )
 
-        signing_key = _apple_jwks_client.get_signing_key_from_jwt(id_token)
+        try:
+            signing_key = _apple_jwks_client.get_signing_key_from_jwt(id_token)
+        except pyjwt.InvalidTokenError:
+            raise
+        except Exception as e:
+            logger.warning(f"Apple signing keys fetch failed: {e}")
+            if raise_on_jwks_error:
+                raise AppleSigningKeysUnavailableError(str(e)) from e
+            return None
+
         decoded = pyjwt.decode(
             id_token,
             signing_key.key,
@@ -296,6 +314,8 @@ def verify_apple_id_token(id_token: str, client_id: Union[str, List[str]]) -> Op
             issuer="https://appleid.apple.com",
         )
         return decoded
+    except AppleSigningKeysUnavailableError:
+        raise
     except Exception as e:
         logger.warning(f"Apple id_token verification failed: {e}")
         return None
