@@ -160,7 +160,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     }
   });
 
-  it("keeps direct solo player headline unchanged and moves Back tomorrow? after the public board", async () => {
+  it("keeps solo Pure Luck heading unchanged when a higher public board score loads (Call 297)", async () => {
     const me = makePlayerScore("You", "here", 14);
     const myTotal = totalPoints(GUESS_PACK, me);
     const coinTotal = totalPoints(GUESS_PACK, coinEntry(GUESS_PACK));
@@ -179,7 +179,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You beat Pure Luck.");
     expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toBe(
       `You ${myTotal} of ${packMax(GUESS_PACK)}, Pure Luck ${coinTotal}. You beat Pure Luck by ${myTotal - coinTotal}.`,
     );

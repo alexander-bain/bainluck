@@ -289,7 +289,7 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     const publicBoardEl = host.querySelector('[data-testid="public-board"]') as HTMLElement;
     const funVoteEl = host.querySelector('[data-testid="fun-vote"]') as HTMLElement;
     const checkInEl = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
-    expect(winnerEl.textContent ?? "").toBe("You win.");
+    expect(winnerEl.textContent ?? "").toBe("You beat Pure Luck.");
     expect(winnerEl.textContent ?? "").not.toContain("You wins");
     expect(shareEl.textContent).toMatch(/Which friend could beat \d+\? 🤔/);
     expect(shareEl.textContent).not.toContain("You set the bar. Send it.");

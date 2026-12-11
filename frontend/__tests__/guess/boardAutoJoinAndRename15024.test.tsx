@@ -416,7 +416,7 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     );
     expect(dayTwoPosts).toHaveLength(1);
     expect(dayTwoPosts[0].body?.nickname).toBe(assignedNick);
-    expect(host.querySelector('[data-testid="winner"]')?.textContent ?? "").toBe("You win.");
+    expect(host.querySelector('[data-testid="winner"]')?.textContent ?? "").toBe("You beat Pure Luck.");
     expect(host.querySelector('[data-testid="results"]')?.textContent ?? "").toContain("You beat Pure Luck");
   });
 
