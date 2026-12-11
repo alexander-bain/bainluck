@@ -661,4 +661,104 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
       "See how you and Mara",
     );
   }, 15_000);
+
+  it("never falls back to the URL ?n= sender for an account-restored game even when the group request fails", async () => {
+    const maraGuesses = DAY_TEST.cards.map((c) => fullGuess(c));
+    const maraAnswers = DAY_TEST.cards.map((card, idx) => ({
+      card_index: idx,
+      card_id: card.id,
+      card_kind: card.kind,
+      market_id: null,
+      outcome_id: null,
+      topic: card.topic,
+      categories_snapshot: [],
+      guess_value: maraGuesses[idx],
+      answer_value: 50,
+      abs_error: 0,
+      signed_bias: 0,
+      is_correct: true,
+      points: 20,
+      answered_at: "2025-11-18T18:30:00Z",
+    }));
+
+    window.history.replaceState(null, "", "/guess?group=grpfail1&n=BrightCedar");
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/guess/me/games")) {
+        return mockJsonResponse(200, {
+          day_pt: DAY_TEST.id,
+          daily_played: true,
+          daily_streak: 1,
+          daily_days_played: 1,
+          games: [],
+          daily_game: {
+            id: 23,
+            game_kind: "daily",
+            day_pt: DAY_TEST.id,
+            client_game_id: "cg-15493-fail",
+            edition_code: DAY_TEST.code,
+            board_entry_id: 9521,
+            score: 180,
+            correct_count: 9,
+            cards_count: DAY_TEST.cards.length,
+            avg_miss: 4,
+            step_times: [10, 10, 10],
+            meta_json: { group_code: "grpfail1" },
+            completed_at: "2025-11-18T18:31:00Z",
+            answers: maraAnswers,
+          },
+        });
+      }
+      if (url.includes("/api/guess/groups/grpfail1")) {
+        return mockJsonResponse(500, { detail: "group unavailable" });
+      }
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          edition_code: DAY_TEST.code,
+          steps: DAY_TEST.steps.map((s) => ({ name: s.name })),
+          total_count: 1,
+          page: 1,
+          page_size: 20,
+          total_pages: 1,
+          entries: [
+            {
+              entry_id: 9521,
+              rank: 1,
+              nickname: "Quiet Harbor",
+              points: 180,
+              step_points: [60, 60, 60],
+              step_labels: ["4 of 5", "4 of 5", "60"],
+              total_time_seconds: 30,
+            },
+          ],
+          me: {
+            entry_id: 9521,
+            rank: 1,
+            nickname: "Quiet Harbor",
+            points: 180,
+            step_points: [60, 60, 60],
+            step_labels: ["4 of 5", "4 of 5", "60"],
+            total_time_seconds: 30,
+          },
+        });
+      }
+      return mockJsonResponse(200, {});
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAY_TEST} isToday={true} initialGroupCode="grpfail1" />);
+    });
+
+    await waitForCondition(
+      () =>
+        host.querySelector('[data-testid="public-board-you-badge"]') !== null &&
+        host.querySelector('[data-testid="results-board-context"]') !== null,
+    );
+
+    const ctx = host.querySelector('[data-testid="results-board-context"]')?.textContent ?? "";
+    expect(ctx).not.toContain("See how you and BrightCedar");
+    expect(ctx).toBe("Your score is on today's board.");
+  }, 15_000);
 });

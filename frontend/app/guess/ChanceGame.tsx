@@ -4343,7 +4343,7 @@ export default function ChanceGame({
       !accountMatchedOwnNames.has(cleanUrlInviteSender) &&
       !(boardNickname && cleanUrlInviteSender === boardNickname.trim().toLowerCase()) &&
       !urlSenderMatchesAccountName &&
-      !(hydratedFromAccount && !boardError)
+      !hydratedFromAccount
         ? inviteSenderFromUrl
         : null;
     const inviteSenderName =
