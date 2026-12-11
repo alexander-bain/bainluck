@@ -3751,7 +3751,9 @@ export default function ChanceGame({
                   <div className={PANEL} data-testid="start-panel">
                     <div>
                       <label htmlFor="guess-name" className="block text-sm font-bold text-text-secondary">
-                        Your name on the board (optional)
+                        {!isLegacyPack && groupCode
+                          ? "Your name on this group's board (optional)"
+                          : "Your name on the board (optional)"}
                       </label>
                     {names.length > 0 && (
                       <ul className="mt-2 flex flex-wrap gap-2">
@@ -3804,9 +3806,13 @@ export default function ChanceGame({
                         ? isDesktop
                           ? "One name to play alone. Add more to take turns."
                           : "One name to play alone. Add more to pass one phone around."
-                        : isDesktop
-                          ? "A nickname is fine. Add more names to take turns."
-                          : "A nickname is fine. Add more names to pass one phone around."}
+                        : groupCode
+                          ? isDesktop
+                            ? "Finishing adds your score to this group's board. A nickname is fine. Add more names to take turns."
+                            : "Finishing adds your score to this group's board. A nickname is fine. Add more names to pass one phone around."
+                          : isDesktop
+                            ? "A nickname is fine. Add more names to take turns."
+                            : "A nickname is fine. Add more names to pass one phone around."}
                     </p>
                     {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
                       <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
@@ -4790,7 +4796,10 @@ export default function ChanceGame({
         {!isLegacyPack && isUnnamedSolo && boardNickname && groupCode && boardEntryId && boardEntryKey && (
           <section className={PANEL} data-testid="unnamed-board-rename">
             <p className="text-sm font-bold text-text-primary">
-              You are on {dayPossessive} board as {boardNickname}
+              You are on this group&apos;s board as {boardNickname}
+            </p>
+            <p className="mt-0.5 text-xs text-text-secondary">
+              {isToday ? "Today's public board" : `${dayPossessive} public board`} assigns a separate name.
             </p>
             <div className="mt-2 flex gap-2">
               <input
