@@ -335,6 +335,25 @@ final class DailyGameCall295Tests: XCTestCase {
         DailyGameAXTreeCall227.ensureAutomationEnabled()
         let edition = try makeSyntheticEdition(day: "2026-12-07", todayDay: "2026-12-07", isToday: true)
 
+        // 0. Exact copy-rule check: today's solo public board keeps "today's board";
+        // inside a group or on an earlier day says "this game's board".
+        XCTAssertEqual(
+            DailyGameCopy12619.boardSentReadFailedNote(isTodaysDaily: true, isGroupBoard: false),
+            "Your score is on today's board. It could not be loaded just now."
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.boardSentReadFailedNote(isTodaysDaily: true, isGroupBoard: true),
+            "Your score is on this game's board. It could not be loaded just now."
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.boardSentReadFailedNote(isTodaysDaily: false, isGroupBoard: false),
+            "Your score is on this game's board. It could not be loaded just now."
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.boardSentReadFailedNote(isTodaysDaily: false, isGroupBoard: true),
+            "Your score is on this game's board. It could not be loaded just now."
+        )
+
         // 1. Not sent + board failed -> shows "Kept on this phone for now".
         do {
             let suite = "Call295.Row7.Unsent.\(UUID().uuidString)"
@@ -376,9 +395,10 @@ final class DailyGameCall295Tests: XCTestCase {
             let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
             XCTAssertTrue(strings.contains(DailyGameCopy12619.keptOnPhoneNote), "Expected keptOnPhoneNote when not sent: \(strings)")
             XCTAssertFalse(strings.contains(DailyGameCopy12619.boardSentReadFailedNote))
+            XCTAssertFalse(strings.contains(DailyGameCopy12619.boardSentReadFailedThisGameNote))
         }
 
-        // 2. Sent on this device + board read failed -> shows "Your score is on today's board. It could not be loaded just now." and NEVER keptOnPhoneNote.
+        // 2. Sent inside a group + board read failed -> shows "Your score is on this game's board. It could not be loaded just now." and NEVER today's board or keptOnPhoneNote.
         do {
             let suite = "Call295.Row7.Sent.\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -419,8 +439,68 @@ final class DailyGameCall295Tests: XCTestCase {
             }
             let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
             XCTAssertTrue(
-                strings.contains("Your score is on today's board. It could not be loaded just now."),
-                "Expected sent-but-unreadable line: \(strings)"
+                strings.contains("Your score is on this game's board. It could not be loaded just now."),
+                "Expected sent-but-unreadable group line: \(strings)"
+            )
+            XCTAssertFalse(
+                strings.contains(DailyGameCopy12619.boardSentReadFailedNote),
+                "Group board read failed must not say today's board note: \(strings)"
+            )
+            XCTAssertFalse(
+                strings.contains(DailyGameCopy12619.keptOnPhoneNote),
+                "Sent score must never claim keptOnPhoneNote when board read failed: \(strings)"
+            )
+        }
+
+        // 3. Earlier day's Daily (isShowingTodaysDaily == false) + sent + board read failed -> says "this game's board", never today's board note.
+        do {
+            let earlier = try makeSyntheticEdition(day: "2026-12-03", todayDay: "2026-12-04", isToday: false)
+            let suite = "Call295.Row7.Earlier.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+            tracker.recordBetCheckAnswered()
+            let groupStore = DailyGameGroupStore12619(defaults: defaults)
+            groupStore.saveKeptGroupCode("sample0003")
+            groupStore.recordSubmitted(groupCode: "sample0003", dayPT: "2026-12-03", nickname: "Sam", entryId: 9002)
+            let boardVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in
+                throw APIError.httpError(statusCode: 503, body: "unavailable")
+            })
+            await boardVM.load(groupCode: "sample0003", day: "2026-12-03")
+            let autoSender = DailyGameBoardAutoSenderCall211(
+                store: groupStore,
+                tracker: tracker,
+                submitter: { _, _ in throw APIError.httpError(statusCode: 503, body: "unused") }
+            )
+            let vm = DailyGameViewModel12619(loader: { earlier }, tracker: tracker, runClockLoop: false)
+            vm.seedForTesting(earlier, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished)
+            XCTAssertFalse(vm.isShowingTodaysDaily)
+
+            let (host, window) = Self.mountWindow(
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        isSignedIn: false,
+                        groupBoardVM: boardVM,
+                        groupStore: groupStore,
+                        boardAutoSender: autoSender
+                    )
+                },
+                width: 390,
+                height: 844
+            )
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
+            XCTAssertTrue(
+                strings.contains("Your score is on this game's board. It could not be loaded just now."),
+                "Expected sent-but-unreadable earlier-day line: \(strings)"
+            )
+            XCTAssertFalse(
+                strings.contains(DailyGameCopy12619.boardSentReadFailedNote),
+                "Earlier day's Daily must not say today's board note when board read failed: \(strings)"
             )
             XCTAssertFalse(
                 strings.contains(DailyGameCopy12619.keptOnPhoneNote),
