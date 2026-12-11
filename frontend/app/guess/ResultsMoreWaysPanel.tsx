@@ -31,9 +31,11 @@ const TWO_WAYS = [
 export default function ResultsMoreWaysPanel({
   onBeforeSignIn,
   hideSignInAsk = false,
+  dayPossessive = "today's",
 }: {
   onBeforeSignIn?: () => void;
   hideSignInAsk?: boolean;
+  dayPossessive?: string;
 }) {
   const auth = useOptionalAuthContext();
   const [choicesOpen, setChoicesOpen] = useState(false);
@@ -61,7 +63,7 @@ export default function ResultsMoreWaysPanel({
       {showAsk && auth && (
         <div className="space-y-2 border-t border-surface-border pt-3" data-testid="results-sign-in-ask">
           <p className="text-sm font-bold text-text-primary" data-testid="results-sign-in-profile-line">
-            Add today&apos;s answers to your profile. Free.
+            Add {dayPossessive} answers to your profile. Free.
           </p>
           {!choicesOpen ? (
             <button

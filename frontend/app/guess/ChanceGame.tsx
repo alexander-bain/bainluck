@@ -143,6 +143,7 @@ import {
 } from "@/lib/guess/analytics";
 import {
   dailyCheckInForPack,
+  dailyCheckInPrompt,
   loadDailyCheckInState,
   saveDailyCheckInState,
   type DailyCheckInState,
@@ -4946,6 +4947,7 @@ export default function ChanceGame({
 
         <ResultsMoreWaysPanel
           onBeforeSignIn={() => acceptReturnAsk("account")}
+          dayPossessive={isToday ? "today's" : isLegacyPack ? "this game's" : dayPossessive}
           hideSignInAsk={
             showDailyEmailReminder &&
             !isLegacyPack &&
@@ -4983,7 +4985,7 @@ export default function ChanceGame({
         {checkInState.status !== "skipped" && (
           <section className={PANEL} data-testid="daily-check-in">
             <div className="flex items-start justify-between gap-2">
-              <div className="text-sm font-black text-text-primary">{dailyCheckIn.prompt}</div>
+              <div className="text-sm font-black text-text-primary">{dailyCheckInPrompt(dailyCheckIn, isToday)}</div>
               {checkInState.status === "open" && (
                 <button
                   type="button"
@@ -5021,7 +5023,9 @@ export default function ChanceGame({
             </div>
             <p className="mt-2 text-sm text-text-secondary" data-testid="daily-check-in-note">
               {checkInState.status === "answered"
-                ? "Thanks — noted for today."
+                ? isToday
+                  ? "Thanks — noted for today."
+                  : "Thanks — noted."
                 : "One quick tap, optional."}
             </p>
           </section>
