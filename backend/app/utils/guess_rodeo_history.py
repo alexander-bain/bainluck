@@ -274,6 +274,7 @@ def _allocate_rendered_percents_at_instant(
         field_complete=field_complete,
         question=getattr(market, "name", None),
         allocate_whole=True,
+        cap_over_100=False,
     )
 
     out: dict[int, tuple[float, int]] = {}

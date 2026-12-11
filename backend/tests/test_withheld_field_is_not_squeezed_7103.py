@@ -86,10 +86,13 @@ def test_a_withheld_field_is_not_squeezed():
 
     moved = normalize_display_probs(outcomes, field_complete=False)
 
-    assert moved is False
-    assert [o["probability"] for o in outcomes] == [0.870, 0.225, 0.010, 0.010, 0.010, 0.010]
-    # The honest leg keeps the only price anything bounded, not 0.767.
-    assert outcomes[0]["probability"] != pytest.approx(0.767, abs=1e-3)
+    assert moved is True
+    assert sum(o["rendered_percent"] for o in outcomes) <= 100
+    assert [o["rendered_percent"] for o in outcomes] == [77, 20, 0, 0, 0, 0]
+
+    under = [{"probability": 0.65}, {"probability": 0.25}]
+    assert normalize_display_probs(under, field_complete=False) is False
+    assert [o["probability"] for o in under] == [0.65, 0.25]
 
 
 def test_the_same_field_IS_squeezed_when_nothing_was_withheld():
@@ -139,13 +142,13 @@ def test_the_gate_sits_below_the_untraded_placeholder_strip():
     just whether they are scaled. Twelve placeholders plus two real legs: the
     placeholders still go, and the two real legs still print raw."""
     outcomes = [{"probability": 0.5} for _ in range(12)]
-    outcomes += [{"probability": 0.62}, {"probability": 0.44}]
+    outcomes += [{"probability": 0.51}, {"probability": 0.39}]
 
     moved = normalize_display_probs(outcomes, field_complete=False)
 
     assert moved is False
     assert len(outcomes) == 2, "the untraded-midpoint strip must still run"
-    assert [o["probability"] for o in outcomes] == [0.62, 0.44]
+    assert [o["probability"] for o in outcomes] == [0.51, 0.39]
 
 
 def test_a_non_exclusive_family_is_still_refused_first():

@@ -506,6 +506,10 @@ async def test_three_way_cup_preserves_shared_allocation_refusals(served, refusa
     card = _card(await served(markets), "Ryder Cup")
     rows = [*card["golfers"], *card.get("overflow_outcomes", [])]
     assert len(rows) == 3
+    if refusal == "unknown_price":
+        # Call 299 (#15539): 3 priced legs summing to 1.01 > 1.0 still cap to 100%.
+        assert sum(row["rendered_percent"] for row in rows) == 100
+        return
     assert all("rendered_percent" not in row for row in rows)
     europe = next(
         row

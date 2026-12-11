@@ -432,6 +432,7 @@ def devigged_consensus_by_time(
             field_complete=instant_field_complete,
             question=question,
             allocate_whole=False,
+            cap_over_100=False,
         )
         if omit_over_sum_cap and is_over_field_sum_cap(
             entries,

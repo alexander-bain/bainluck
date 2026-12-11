@@ -159,18 +159,12 @@ def test_detail_set_and_card_distinguish_zero_bid_from_unknown_mass(book, diviso
         card_outcomes, market=market, mutually_exclusive=True,
         field_complete=not _field_has_withheld_legs(market, market.outcomes, withheld),
     )
-    expected_divisor = sum(
-        o.current_probability
-        for o in market.outcomes
-        if o.id not in withheld and o.current_probability is not None
-    )
-    if expected_divisor <= 1.0:
-        expected_divisor = divisor
-    assert card_divisor == pytest.approx(expected_divisor)
-    for surface in (detail["outcomes"], set_rows):
+    expected_card_divisor = 1.0 if book == "unknown residual" else 1.1
+    assert card_divisor == pytest.approx(expected_card_divisor)
+    for surface, expected_scale in ((detail["outcomes"], divisor), (set_rows, 1.1)):
         by_id = {row["id"]: row["probability"] for row in surface}
         for outcome in market.outcomes[:2]:
-            assert by_id[outcome.id] == pytest.approx(outcome.current_probability / expected_divisor)
+            assert by_id[outcome.id] == pytest.approx(outcome.current_probability / expected_scale)
 
 
 @pytest.mark.parametrize(

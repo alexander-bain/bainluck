@@ -570,6 +570,7 @@ def display_probability_divisor(
     *,
     field_complete: bool = True,
     question: str | None = None,
+    cap_over_100: bool = True,
 ) -> float | None:
     """One venue-blind served-number rule; never turn unknown mass into zero.
 
@@ -592,7 +593,8 @@ def display_probability_divisor(
         import math
 
         if (
-            mutually_exclusive is True
+            cap_over_100
+            and mutually_exclusive is True
             and not _field_has_result(outcomes)
             and not cumulative_outcome_ladder(
                 [
@@ -603,17 +605,17 @@ def display_probability_divisor(
                 question=question,
             )
         ):
-            over_values = [
-                float(o.get(key))
-                for o in outcomes
-                if not o.get("kalshi_no_bid")
-                and o.get(key) is not None
-                and math.isfinite(float(o.get(key)))
-                and 0 <= float(o.get(key)) <= 1
-            ]
-            over_mass = math.fsum(over_values)
-            if len(over_values) >= 2 and 1.0 < over_mass <= _FIELD_SUM_MAX:
-                return over_mass
+            non_no_bid = [o.get(key) for o in outcomes if not o.get("kalshi_no_bid")]
+            if (
+                len(non_no_bid) >= 2
+                and not any(
+                    p is None or not math.isfinite(float(p)) or not 0 <= float(p) <= 1
+                    for p in non_no_bid
+                )
+            ):
+                over_mass = math.fsum(float(p) for p in non_no_bid)
+                if 1.0 < over_mass <= _FIELD_SUM_MAX:
+                    return over_mass
         return None
     values, raw_mass = eligible
     book_backed = any("kalshi_no_bid" in row for row in outcomes)
@@ -677,6 +679,7 @@ def normalize_display_probs(
     field_complete: bool = True,
     question: str | None = None,
     allocate_whole: bool = True,
+    cap_over_100: bool = True,
 ) -> bool:
     """Serve a one-winner distribution and its whole percentages (#11995).
 
@@ -707,6 +710,7 @@ def normalize_display_probs(
         mutually_exclusive,
         field_complete=field_complete,
         question=question,
+        cap_over_100=cap_over_100,
     )
     priced_rows = [o for o in outcomes if not o.get("kalshi_no_bid")]
     before = [o.get(key) for o in priced_rows]
