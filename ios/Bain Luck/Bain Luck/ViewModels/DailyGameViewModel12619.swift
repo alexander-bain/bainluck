@@ -87,7 +87,9 @@ final class DailyGameViewModel12619: ObservableObject {
     @Published private(set) var isPracticeReplay: Bool = false
 
     private(set) var restoredAccountGame: DailyGameAccountRead15290.Game?
-    private var restoredAccountStreak = 0
+    @Published private(set) var restoredAccountDaysPlayed: Int?
+    @Published private(set) var restoredAccountStreak = 0
+    private var restoredAccountIncludesDayPT: String?
     private var accountUserID: String?
     private var accountAPI = APIClient.shared
     private var midnightTask: Task<Void, Never>?
@@ -415,13 +417,37 @@ final class DailyGameViewModel12619: ObservableObject {
         hasCompletedTodayOnDevice(date: date) || tracker.hasFinishedAnyGame()
     }
 
+    /// True when the active signed-in account or this device has finished at least one Daily game (`#15310`).
+    func hasFinishedAnyGame(date: Date = Date()) -> Bool {
+        hasFinishedAnyGameOnDevice(date: date)
+            || (accountUserID != nil && (restoredAccountDaysPlayed ?? 0) > 0)
+    }
+
     /// Returning-player summary on the Play door for signed-in players with finished Daily history (`#15310`).
+    /// Prefers account-backed counts from `GET /api/guess/me/games` when signed in so history across
+    /// the website or prior devices appears on a new phone, falling back to device stats when offline.
     func returningPlayDoorSummary(
         date: Date = Date(),
         playerGivenName: String?
     ) -> PlayDoorWelcomeBackSummary15310? {
-        guard hasFinishedAnyGameOnDevice(date: date) else { return nil }
         let day = DailyGameBadge625A.pacificDayString(for: date)
+        if accountUserID != nil, let accountDays = restoredAccountDaysPlayed {
+            let localPlayedToday = hasCompletedTodayOnDevice(date: date)
+            if accountDays > 0 {
+                let uncountedToday = (localPlayedToday && restoredAccountIncludesDayPT != day) ? 1 : 0
+                let gamesPlayed = max(1, accountDays + uncountedToday)
+                let streakDays = uncountedToday > 0
+                    ? max(restoredAccountStreak, tracker.currentStreak(on: day))
+                    : max(0, restoredAccountStreak)
+                return PlayDoorWelcomeBackSummary15310(
+                    givenName: playerGivenName,
+                    gamesPlayed: gamesPlayed,
+                    streakDays: streakDays
+                )
+            }
+            guard hasFinishedAnyGameOnDevice(date: date) else { return nil }
+        }
+        guard hasFinishedAnyGameOnDevice(date: date) else { return nil }
         let gamesPlayed = max(1, tracker.playedDaysCount())
         let streakDays = tracker.currentStreak(on: day)
         return PlayDoorWelcomeBackSummary15310(
@@ -458,19 +484,58 @@ final class DailyGameViewModel12619: ObservableObject {
         accountUserID = userID
         accountAPI = api
         let day = DailyGameBadge625A.pacificDayString(for: date)
+        if changedOwner || userID == nil {
+            restoredAccountDaysPlayed = nil
+            restoredAccountStreak = 0
+            restoredAccountIncludesDayPT = nil
+        }
         if changedOwner, restoredAccountGame != nil {
             restoredAccountGame = nil
             await load(restoreSavedCompletion: true, expectedDayPT: day)
+            if userID != nil, restoredAccountDaysPlayed == nil {
+                await refreshAccountSummaryOnly(dayPT: day)
+            }
             return
         }
         if edition?.pack.id == day,
            phase != .loading,
-           restoredAccountGame == nil,
            !isPracticeReplay,
            let pack {
-            _ = await restoreAccountResult(for: pack)
+            let needsAccountRead = restoredAccountGame == nil
+                || restoredAccountDaysPlayed == nil
+                || (hasCompletedTodayOnDevice(date: date) && restoredAccountIncludesDayPT != day)
+            if needsAccountRead {
+                _ = await restoreAccountResult(for: pack)
+            }
         } else {
             await reloadIfPacificDayChanged(date: date)
+            if userID != nil, restoredAccountDaysPlayed == nil {
+                await refreshAccountSummaryOnly(dayPT: day)
+            }
+        }
+    }
+
+    private func applyAccountStats(from response: DailyGameAccountRead15290, defaultDayPT: String) {
+        let inferredDays = response.dailyDaysPlayed ?? (response.dailyGame != nil ? 1 : nil)
+        if let inferredDays {
+            restoredAccountDaysPlayed = max(0, inferredDays)
+        }
+        restoredAccountStreak = max(0, response.dailyStreak)
+        if response.dailyPlayed == true || response.dailyGame != nil {
+            restoredAccountIncludesDayPT = response.dayPt ?? defaultDayPT
+        } else {
+            restoredAccountIncludesDayPT = nil
+        }
+    }
+
+    private func refreshAccountSummaryOnly(dayPT: String) async {
+        while let owner = accountUserID {
+            let response = try? await accountAPI.fetchAccountDaily15290(dayPT: dayPT)
+            guard !Task.isCancelled else { return }
+            guard accountUserID == owner else { continue }
+            guard let response else { return }
+            applyAccountStats(from: response, defaultDayPT: dayPT)
+            return
         }
     }
 
@@ -480,8 +545,11 @@ final class DailyGameViewModel12619: ObservableObject {
             let response = try? await accountAPI.fetchAccountDaily15290(dayPT: pack.id)
             guard loadID == capturedLoadID, edition?.pack.id == pack.id, !Task.isCancelled, !isPracticeReplay else { return false }
             guard accountUserID == owner else { continue }
-            guard let response,
-                  let result = response.dailyGame,
+            guard let response else {
+                return false
+            }
+            applyAccountStats(from: response, defaultDayPT: pack.id)
+            guard let result = response.dailyGame,
                   let saved = result.completion(for: pack) else {
                 return false
             }
@@ -490,7 +558,6 @@ final class DailyGameViewModel12619: ObservableObject {
                local.answers == saved.answers {
                 return false
             }
-            restoredAccountStreak = response.dailyStreak
             restoredAccountGame = result
             restore(saved, pack: pack)
             return true

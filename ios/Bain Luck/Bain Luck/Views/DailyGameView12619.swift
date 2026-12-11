@@ -3775,7 +3775,7 @@ struct DailyGameTabHost12619: View {
             } else {
                 PlayDoorView14973(
                     isPlayedToday: vm.hasCompletedTodayOnDevice(),
-                    hasFinishedAnyGame: vm.hasFinishedAnyGameOnDevice(),
+                    hasFinishedAnyGame: vm.hasFinishedAnyGame(),
                     isSignedIn: authManager.isAuthenticated,
                     returningSummary: authManager.isAuthenticated
                         ? vm.returningPlayDoorSummary(

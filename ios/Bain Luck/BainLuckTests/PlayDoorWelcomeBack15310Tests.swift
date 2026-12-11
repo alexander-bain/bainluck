@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import XCTest
 @testable import Bain_Luck
@@ -241,6 +242,172 @@ final class PlayDoorWelcomeBack15310Tests: XCTestCase {
                 "Free. No account.",
             ]
         )
+
+        // Signed-in returning player back after a gap (streak == 0) hides "Days in a row".
+        try renderAndCheck(
+            view: PlayDoorView14973(
+                isPlayedToday: false,
+                hasFinishedAnyGame: true,
+                isSignedIn: true,
+                returningSummary: PlayDoorWelcomeBackSummary15310(
+                    givenName: "Jordan",
+                    gamesPlayed: 8,
+                    streakDays: 0
+                ),
+                preloadedExamples: syntheticExamples,
+                dailyDestination: { Text("Daily") },
+                rodeoDestination: { Text("Rodeo") },
+                showdownDestination: { Text("Showdown") }
+            ),
+            fileName: "15310-welcome-back-zero-streak-390.png",
+            expected: [
+                "Welcome back, Jordan",
+                "Today’s 15 cards are ready.",
+                "Games played",
+                "8",
+                "Play today's game",
+            ],
+            forbidden: [
+                "Days in a row",
+                "Gambling",
+                "A prediction market",
+                "Free. No account.",
+            ]
+        )
     }
     #endif
+
+    private func makeSyntheticEdition(day: String) throws -> DailyGameEdition12619 {
+        let json = """
+        {
+          "day": "\(day)",
+          "today_day": "\(day)",
+          "is_today": true,
+          "edition_code": "W1",
+          "frozen_at": "\(day)T14:00:00Z",
+          "pack": {
+            "id": "\(day)",
+            "code": "W1",
+            "asOf": "Dec 10, 6:00 AM PT",
+            "perRound": 1,
+            "steps": [
+              {"name": "Easy", "how": "Pick higher or lower."}
+            ],
+            "coinTaps": [0],
+            "topics": ["Odd stuff"],
+            "cards": [
+              {"id":"c1","kind":"side","flavor":"side","ours":false,"topic":"Odd stuff","emoji":"🛰️","extras":["🚀"],"prompt":"Launch occurs before Friday","short":"Rocket launch","context":"Manifest.","answer":42}
+            ]
+          }
+        }
+        """
+        return try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(json.utf8))
+    }
+
+    func testSignedInAccountHistoryFromGetMeGamesDrivesWelcomeBackOnNewPhone() async throws {
+        let suite = "PlayDoorWelcomeBackAccount.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil }, deliveryAllowed: { false })
+        let edition = try makeSyntheticEdition(day: "2026-12-10")
+        let dec10 = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-10T20:00:00Z"))
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [AccountWelcomeBackStubProtocol15310.self]
+        let api = APIClient(session: URLSession(configuration: cfg))
+        await api.setAuthTokenProvider { "stub-session-token" }
+
+        let vm = DailyGameViewModel12619(loader: { edition }, tracker: tracker, runClockLoop: false)
+
+        // 1. Brand-new phone (0 local games), signed-in account has 14 prior Daily games + 3-day streak.
+        AccountWelcomeBackStubProtocol15310.replyJSON = [
+            "day_pt": "2026-12-10",
+            "daily_played": false,
+            "daily_game": NSNull(),
+            "daily_days_played": 14,
+            "daily_streak": 3,
+        ]
+        await vm.refreshForPlayDoor(accountUserID: "acct-web-history", date: dec10, api: api)
+        XCTAssertFalse(vm.hasFinishedAnyGameOnDevice(date: dec10))
+        XCTAssertTrue(vm.hasFinishedAnyGame(date: dec10))
+        XCTAssertEqual(
+            vm.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"),
+            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 14, streakDays: 3)
+        )
+
+        // 2. Signed-in account back after a gap (`daily_streak == 0`, `daily_days_played == 8`).
+        AccountWelcomeBackStubProtocol15310.replyJSON = [
+            "day_pt": "2026-12-10",
+            "daily_played": false,
+            "daily_game": NSNull(),
+            "daily_days_played": 8,
+            "daily_streak": 0,
+        ]
+        await vm.refreshForPlayDoor(accountUserID: "acct-gap", date: dec10, api: api)
+        XCTAssertTrue(vm.hasFinishedAnyGame(date: dec10))
+        XCTAssertEqual(
+            vm.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"),
+            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 8, streakDays: 0)
+        )
+
+        // 3. Brand-new signed-in account with 0 finished games keeps 736: C first-run screen.
+        AccountWelcomeBackStubProtocol15310.replyJSON = [
+            "day_pt": "2026-12-10",
+            "daily_played": false,
+            "daily_game": NSNull(),
+            "daily_days_played": 0,
+            "daily_streak": 0,
+        ]
+        await vm.refreshForPlayDoor(accountUserID: "acct-fresh", date: dec10, api: api)
+        XCTAssertFalse(vm.hasFinishedAnyGame(date: dec10))
+        XCTAssertNil(vm.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"))
+
+        // 4. Sign out clears account history on an empty phone.
+        await vm.refreshForPlayDoor(accountUserID: "acct-web-history", date: dec10, api: api)
+        await vm.refreshForPlayDoor(accountUserID: nil, date: dec10, api: api)
+        XCTAssertNil(vm.restoredAccountDaysPlayed)
+        XCTAssertFalse(vm.hasFinishedAnyGame(date: dec10))
+        XCTAssertNil(vm.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"))
+
+        // 5. Account summary still loads even when today's edition fetch fails on launch.
+        AccountWelcomeBackStubProtocol15310.replyJSON = [
+            "day_pt": "2026-12-10",
+            "daily_played": false,
+            "daily_game": NSNull(),
+            "daily_days_played": 9,
+            "daily_streak": 0,
+        ]
+        let offlinePackVM = DailyGameViewModel12619(
+            loader: { throw URLError(.notConnectedToInternet) },
+            tracker: tracker,
+            runClockLoop: false
+        )
+        await offlinePackVM.refreshForPlayDoor(accountUserID: "acct-offline-pack", date: dec10, api: api)
+        XCTAssertTrue(offlinePackVM.hasFinishedAnyGame(date: dec10))
+        XCTAssertEqual(
+            offlinePackVM.returningPlayDoorSummary(date: dec10, playerGivenName: "Jordan"),
+            PlayDoorWelcomeBackSummary15310(givenName: "Jordan", gamesPlayed: 9, streakDays: 0)
+        )
+    }
+}
+
+private nonisolated final class AccountWelcomeBackStubProtocol15310: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var replyJSON: [String: Any] = [:]
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let isExpected = request.httpMethod == "GET" && request.url?.path == "/api/guess/me/games"
+        let status = isExpected ? 200 : 400
+        let data = (try? JSONSerialization.data(withJSONObject: Self.replyJSON)) ?? Data("{}".utf8)
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
