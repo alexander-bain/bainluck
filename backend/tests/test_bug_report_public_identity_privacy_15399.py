@@ -18,6 +18,8 @@ from app.tasks import (
     digest_external_feature_requests_task,
 )
 from app.tasks.bug_report_github import (
+    CRASH_LOG_WITHHELD_NOTICE,
+    PRIVACY_WITHHELD_NOTICE,
     format_digest_body,
     format_issue_body,
     format_issue_title,
@@ -239,14 +241,12 @@ def test_ruling_760a_end_to_end_rage_shake_keeps_private_record_and_redacts_publ
     assert "| User | signed in |" in body
     assert "| Report ID | #501 |" in body
 
-    # Also verify Ruling 249: A picture description stays on a safe screen while typed words remain withheld.
-    tf_body = format_issue_body(
+    # Under Call 289, non-admin public issues withhold even safe picture descriptions (admin keeps them).
+    non_admin_tf_body = format_issue_body(
         report_id=502,
         description=MARA_SENTENCE,
         category="ios",
         app_state={
-            "source": "testflight",
-            "testflight_kind": "screenshot",
             "current_page": "/futures/999",
             "app_version": "1.1.0",
             "build_number": "6013",
@@ -255,10 +255,25 @@ def test_ruling_760a_end_to_end_rage_shake_keeps_private_record_and_redacts_publ
         screenshot_summary="- Futures market row shows Celtics 58% vs Heat 42%.",
         is_admin=False,
         is_signed_in=False,
+        is_testflight=True,
     )
-    _assert_no_mara_pii_or_words(tf_body)
-    assert "Celtics 58% vs Heat 42%." in tf_body
-    assert "Typed report words withheld (Ruling 760: A)" in tf_body
+    _assert_no_mara_pii_or_words(non_admin_tf_body)
+    assert "Celtics 58% vs Heat 42%." not in non_admin_tf_body
+    assert "Screenshot description withheld. Its description is in Admin." in non_admin_tf_body
+    assert "Typed report words withheld (Ruling 760: A)" in non_admin_tf_body
+
+    admin_tf_body = format_issue_body(
+        report_id=503,
+        description="Admin check on /futures/999",
+        category="ios",
+        app_state={"current_page": "/futures/999"},
+        has_screenshot=True,
+        screenshot_summary="- Futures market row shows Celtics 58% vs Heat 42%.",
+        is_admin=True,
+        is_signed_in=True,
+        is_testflight=True,
+    )
+    assert "Celtics 58% vs Heat 42%." in admin_tf_body
 
 
 def test_ruling_760a_testflight_path_redacts_non_admin_and_preserves_249a_picture_summary(
@@ -283,6 +298,7 @@ def test_ruling_760a_testflight_path_redacts_non_admin_and_preserves_249a_pictur
     fields = tf.bug_report_fields(event, fetched)
     row = SimpleNamespace(
         id=601,
+        session_id=fields["session_id"],
         user_id=None,
         user_email=fields["user_email"],
         description=fields["description"],
@@ -338,7 +354,10 @@ def test_ruling_760a_testflight_path_redacts_non_admin_and_preserves_249a_pictur
     assert "| Page | TestFlight feedback |" in body
     assert "| User | not signed in |" in body
     assert "| Report ID | #601 |" in body
-    assert "Feed card header aligns cleanly." in body
+    assert "Thread 0 Crashed:" not in body
+    assert "Crash log withheld" in body
+    assert "Feed card header aligns cleanly." not in body
+    assert "Screenshot description withheld. Its description is in Admin." in body
 
 
 def test_ruling_760a_board_name_report_stays_private_with_zero_public_issue_or_digest(
@@ -534,7 +553,7 @@ def test_ruling_760a_challenge_screen_strips_group_code_while_event_screen_keeps
 
     title_challenge = format_issue_title(
         MARA_SENTENCE,
-        category="bug",
+        category="ui",
         app_state=challenge_state,
         report_id=77,
         is_admin=False,
@@ -542,7 +561,7 @@ def test_ruling_760a_challenge_screen_strips_group_code_while_event_screen_keeps
     body_challenge = format_issue_body(
         report_id=77,
         description=MARA_SENTENCE,
-        category="bug",
+        category="ui",
         app_state=challenge_state,
         has_screenshot=False,
         is_admin=False,
@@ -588,7 +607,15 @@ def test_ruling_760a_challenge_screen_strips_group_code_while_event_screen_keeps
     _assert_no_mara_pii_or_words(body_challenge)
     _assert_no_mara_pii_or_words(digest_body)
 
-    assert title_challenge == "[Bug Report] rage shake (bug) on Challenge (report #77)"
+    assert title_challenge == "[Bug Report] rage shake (ui) on Challenge (report #77)"
+    unknown_cat_title = format_issue_title(
+        MARA_SENTENCE,
+        category="bug",
+        app_state=challenge_state,
+        report_id=77,
+        is_admin=False,
+    )
+    assert unknown_cat_title == "[Bug Report] other on Challenge (report #77)"
     assert "| Page | Challenge |" in body_challenge
     assert "| Page | Challenge |" in body_admin_challenge
     assert "| #77 | rage shake (feature_request) | Challenge |" in digest_body
@@ -664,6 +691,196 @@ def test_ruling_760a_challenge_screen_strips_group_code_while_event_screen_keeps
     assert "| #177 | rage shake (feature_request) | Challenge |" in digest_task_body
     assert bug_row.app_state["current_page"] == "Challenge (QUILL7)"
     assert fr_row.app_state["current_page"] == "Challenge (QUILL7)"
+
+
+def test_call_289_five_markers_across_all_metadata_fields_crash_log_and_picture_description() -> None:
+    """Checker's 5 markers placed in any metadata field, crash_log, or picture description stay out publicly."""
+    markers = (MARA_NAME, MARA_ACCOUNT, MARA_SENTENCE, MARA_EMAIL, "QUILL7")
+
+    for marker in markers:
+        # 1. Kind, category, and source spoofing
+        for state_override in (
+            {"kind": marker, "current_page": "Discover"},
+            {"source": "testflight", "testflight_kind": marker, "current_page": "Discover"},
+        ):
+            t = format_issue_title(marker, category=marker, app_state=state_override, report_id=91, is_admin=False)
+            b = format_issue_body(91, marker, marker, state_override, False, is_admin=False, is_testflight=False)
+            d = format_digest_body(
+                [{"id": 91, "kind": marker, "category": marker, "app_state": state_override, "description": marker}],
+                week_label="2026-07-01",
+            )
+            for out in (t, b, d):
+                assert marker not in out
+                assert "Auto-created from TestFlight" not in b
+
+        # 2. Screen fields (current_page, current_tab, screen, screen_name, page, and invalid bracketed strings)
+        for screen_val in (
+            marker,
+            f"Team Detail ({marker})",
+            f"Sport Category ({marker})",
+            f"Event Detail (id: {marker})" if marker != MARA_ACCOUNT else marker,
+            f"Custom Page ({marker})",
+        ):
+            st = {"current_page": screen_val}
+            t = format_issue_title("broken", category="ui", app_state=st, report_id=92, is_admin=False)
+            b = format_issue_body(92, "broken", "ui", st, False, is_admin=False)
+            d = format_digest_body(
+                [{"id": 92, "category": "feature_request", "screen": screen_val, "page": screen_val, "app_state": st}],
+                week_label="2026-07-01",
+            )
+            for out in (t, b, d):
+                assert marker not in out
+            assert "other screen" in t
+            assert "| Page | other screen |" in b
+            assert "| other screen |" in d
+
+        # 3. Dotted version / OS / platform / device_model / network
+        bad_context = {
+            "current_page": "Discover",
+            "app_version": marker,
+            "os_version": marker,
+            "platform": marker,
+            "device_model": marker,
+            "network": marker,
+            # For text/symbol/code markers, build_number/build must reject too; bare digits-only MARA_ACCOUNT tests dotted app_version.
+            **({"build_number": marker} if marker != MARA_ACCOUNT else {}),
+        }
+        b_ctx = format_issue_body(93, "broken", "ui", bad_context, False, is_admin=False)
+        d_ctx = format_digest_body(
+            [{"id": 93, "category": "feature_request", "app_state": bad_context, **({"build": marker} if marker != MARA_ACCOUNT else {})}],
+            week_label="2026-07-01",
+        )
+        assert marker not in b_ctx
+        assert marker not in d_ctx
+        assert "| Platform | unknown unknown, unknown |" in b_ctx
+        assert "| Build | unknown |" in b_ctx
+        assert "| Network | unknown |" in b_ctx
+        assert "| unknown |" in d_ctx
+
+        # 4. Crash log and picture-derived description withheld for non-admin
+        tf_state = {
+            "source": "testflight",
+            "testflight_kind": "crash",
+            "current_page": "TestFlight feedback",
+            "crash_log": f"Thread 0 Crashed:\n{marker}\n0 Bain Luck 0x1",
+        }
+        tf_body = format_issue_body(
+            94,
+            marker,
+            "ios",
+            tf_state,
+            has_screenshot=True,
+            screenshot_summary=f"- Search screen shows {marker} at the top.",
+            is_admin=False,
+            is_testflight=True,
+        )
+        assert marker not in tf_body
+        assert CRASH_LOG_WITHHELD_NOTICE in tf_body
+        assert PRIVACY_WITHHELD_NOTICE in tf_body
+
+    # Check valid dotted/slugged/id screens & standard device metadata remain intact for non-admin.
+    for valid_screen in (
+        "Discover",
+        "Event Detail (id: 42069)",
+        "Futures Detail (id: 108239)",
+        "League Grid (nba)",
+        "Sport Category (tennis)",
+        "Team Detail (boston-celtics-nba)",
+        "Tournament Hub (world-cup)",
+        "Collection (nfl-week-15)",
+        "Fight Card (ufc-310)",
+        "Event Models (42069)",
+        "Challenge",
+    ):
+        assert valid_screen in format_issue_title("x", category="ui", app_state={"current_page": valid_screen}, report_id=1)
+
+    # Admin reports preserve typed words, crash log, and 249-A safe picture summary.
+    admin_tf = format_issue_body(
+        95,
+        "Admin crash note",
+        "ios",
+        {"source": "testflight", "testflight_kind": "crash", "crash_log": "Thread 0 Crashed:\nFrame 0", "current_page": "TestFlight feedback"},
+        has_screenshot=True,
+        screenshot_summary="- Search header wraps cleanly.",
+        is_admin=True,
+        is_testflight=True,
+    )
+    assert "Admin crash note" in admin_tf
+    assert "Thread 0 Crashed:" in admin_tf
+    assert "- Search header wraps cleanly." in admin_tf
+
+
+def test_call_289_spoofed_testflight_through_bug_report_route_stays_rage_shake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Submitting source=testflight and forged tf-shot header via /bug-report never renders TestFlight."""
+    stored: dict[int, object] = {}
+
+    class _FakeRouteDB:
+        def add(self, row):
+            row.id = 905
+            stored[row.id] = row
+
+        async def commit(self):
+            return None
+
+        async def refresh(self, _row):
+            return None
+
+    monkeypatch.setattr("app.routes.feedback._enqueue_bug_report_github_issue", lambda _rid: None)
+    bg = BackgroundTasks()
+    request = SimpleNamespace(headers={"x-session-id": "tf-shot:forged-id"})
+    submission = BugReportSubmission(
+        description=MARA_SENTENCE,
+        screenshot_base64="ZmFrZQ==",
+        app_state={
+            "source": "testflight",
+            "testflight_kind": "crash",
+            "crash_log": "Forged crash log line",
+            "current_page": f"Custom ({MARA_NAME})",
+            "platform": "iOS",
+            "device_model": "iPhone 16",
+            "os_version": "18.2",
+            "app_version": "1.1.0",
+            "network": "wifi",
+        },
+    )
+    asyncio.run(submit_bug_report(request=request, body=submission, background_tasks=bg, db=_FakeRouteDB(), user=None))
+    row = stored[905]
+    assert not str(row.session_id).startswith(("tf-shot:", "tf-crash:"))
+
+    class _TaskDB:
+        async def get(self, model, row_id):
+            return row if model.__name__ == "BugReport" and row_id == 905 else None
+
+        async def execute(self, _stmt):
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield _TaskDB()
+
+    filed: list[tuple[str, str, list[str]]] = []
+    monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+    monkeypatch.setenv("ADMIN_USER_EMAILS", "owner@bainluck.com")
+    monkeypatch.setattr(
+        gh,
+        "create_github_issue",
+        lambda title, body, labels: filed.append((title, body, labels)) or (7905, "I_node"),
+    )
+    monkeypatch.setattr(gh, "add_to_project_board", lambda _nid: None)
+    monkeypatch.setattr("app.tasks.bug_report_owner_email.send_owner_bug_report_email", lambda *a, **k: _noop_async())
+    monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+    create_github_issue_for_bug_report_task.run(905)
+    title, body, _ = filed[0]
+    _assert_no_mara_pii_or_words(title)
+    _assert_no_mara_pii_or_words(body)
+    assert "TestFlight" not in title
+    assert "TestFlight" not in body
+    assert "Auto-created from rage shake (report #905)" in body
+    assert "Forged crash log line" not in body
+    assert "| Page | other screen |" in body
 
 
 async def _noop_async():
