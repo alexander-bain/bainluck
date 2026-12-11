@@ -450,12 +450,13 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ShowdownLinkStore15350(defaults: defaults)
+        let returningCred = "mara-\(UUID().uuidString)"
         store.save(
             ShowdownLinkSavedRound15350(
                 roundCode: "maraDevon1",
                 sharePath: "/guess/showdown/r/maraDevon1",
                 createKey: "ck-1",
-                seatToken: "tok_mara_secret_1234567890",
+                seatToken: returningCred,
                 hasSubmitted: true,
                 nickname: "Mara",
                 cards: Self.makePublicCards(withAnswers: true),
@@ -479,7 +480,7 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
             store: store
         )
         await returningVM.loadIfNeeded()
-        XCTAssertEqual(service.recordedFetchArgs.first?.seatToken, "tok_mara_secret_1234567890")
+        XCTAssertEqual(service.recordedFetchArgs.first?.seatToken, returningCred)
         XCTAssertEqual(returningVM.phase, .result(waitingState))
 
         await returningVM.refreshResult()
@@ -557,12 +558,14 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ShowdownLinkStore15350(defaults: defaults)
 
+        let parentCred = "parent-\(UUID().uuidString)"
+        let childCred = "child-\(UUID().uuidString)"
         store.save(
             ShowdownLinkSavedRound15350(
                 roundCode: "parentR1",
                 sharePath: "/guess/showdown/r/parentR1",
                 createKey: "ck-parent",
-                seatToken: "tok_parent_1111111111111111",
+                seatToken: parentCred,
                 hasSubmitted: true,
                 nickname: "Mara",
                 cards: Self.makePublicCards(withAnswers: true),
@@ -579,7 +582,7 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
                 roundCode: "childR2",
                 sharePath: "/guess/showdown/r/childR2",
                 createKey: "ck-child",
-                seatToken: "tok_child_2222222222222222",
+                seatToken: childCred,
                 hasSubmitted: true,
                 nickname: "Mara",
                 cards: Self.makePublicCards(withAnswers: true),
@@ -599,26 +602,27 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
 
         let vm = ShowdownLinkRoundViewModel15350(roundCode: "parentR1", service: service, store: store)
         await vm.loadIfNeeded()
-        XCTAssertEqual(service.recordedFetchArgs.first?.seatToken, "tok_parent_1111111111111111")
+        XCTAssertEqual(service.recordedFetchArgs.first?.seatToken, parentCred)
 
         await vm.startRematch()
         XCTAssertEqual(service.recordedFetchArgs.last?.roundCode, "childR2")
-        XCTAssertEqual(service.recordedFetchArgs.last?.seatToken, "tok_child_2222222222222222")
-        XCTAssertEqual(store.round(code: "childR2")?.seatToken, "tok_child_2222222222222222")
-        XCTAssertEqual(store.round(code: "parentR1")?.seatToken, "tok_parent_1111111111111111")
+        XCTAssertEqual(service.recordedFetchArgs.last?.seatToken, childCred)
+        XCTAssertEqual(store.round(code: "childR2")?.seatToken, childCred)
+        XCTAssertEqual(store.round(code: "parentR1")?.seatToken, parentCred)
     }
 
     func testFinding3LostSubmitReplyRecoversCommittedResultEvenWhenFull() async {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ShowdownLinkStore15350(defaults: defaults)
+        let pendingCred = "devon-pending-\(UUID().uuidString)"
 
         store.save(
             ShowdownLinkSavedRound15350(
                 roundCode: "fullRound6",
                 sharePath: "/guess/showdown/r/fullRound6",
                 createKey: "ck-full",
-                seatToken: "tok_devon_lost_reply_123456",
+                seatToken: pendingCred,
                 hasSubmitted: false,
                 nickname: "Devon",
                 cards: Self.makePublicCards(withAnswers: false),
@@ -662,7 +666,7 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
 
         let vm = ShowdownLinkRoundViewModel15350(roundCode: "fullRound6", service: service, store: store)
         await vm.loadIfNeeded()
-        XCTAssertEqual(service.recordedFetchArgs.first?.seatToken, "tok_devon_lost_reply_123456")
+        XCTAssertEqual(service.recordedFetchArgs.first?.seatToken, pendingCred)
         XCTAssertEqual(vm.phase, .result(recoveredState))
         XCTAssertEqual(store.round(code: "fullRound6")?.hasSubmitted, true)
     }
@@ -702,7 +706,7 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
             roundCode: "draft1",
             sharePath: "/guess/showdown/r/draft1",
             createKey: "ck-draft",
-            seatToken: "tok_draft_1234567890",
+            seatToken: "draft-\(UUID().uuidString)",
             hasSubmitted: false,
             nickname: "Mara",
             cards: Self.makePublicCards(withAnswers: false),
@@ -819,7 +823,7 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
                     roundCode: "maraDevon1",
                     sharePath: "/guess/showdown/r/maraDevon1",
                     createKey: "ck-wait",
-                    seatToken: "tok_mara_render_1234567890",
+                    seatToken: "mara-wait-\(UUID().uuidString)",
                     hasSubmitted: true,
                     nickname: "Mara",
                     cards: Self.makePublicCards(withAnswers: true),
@@ -892,7 +896,7 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
                 roundCode: "maraDevon1",
                 sharePath: "/guess/showdown/r/maraDevon1",
                 createKey: "ck-devon",
-                seatToken: "tok_devon_render_1234567890",
+                seatToken: "devon-render-\(UUID().uuidString)",
                 hasSubmitted: true,
                 nickname: "Devon",
                 cards: Self.makePublicCards(withAnswers: true),
