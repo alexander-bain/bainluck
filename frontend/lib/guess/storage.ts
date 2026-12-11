@@ -17,6 +17,7 @@ export interface SavedGame {
   boardEntryId?: number | null;
   boardEntryKey?: string | null;
   linkSenderName?: string | null;
+  /** Server group-board entry ID from `?e=` so late-loading boards never confuse another player with the same nickname. */
   linkSenderEntryId?: number | null;
   phase: Phase;
   index: number;
