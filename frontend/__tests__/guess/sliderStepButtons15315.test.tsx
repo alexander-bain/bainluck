@@ -30,8 +30,11 @@ jest.mock("@/components/AuthProvider", () => ({
   }),
 }));
 
+import CardFace from "@/app/guess/CardFace";
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
+import { packDuo } from "@/lib/guess/engine";
+import type { DuoCard } from "@/lib/guess/types";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -236,5 +239,50 @@ describe("#15315 Step 1 / Call 269 — −1 and +1 slider step buttons on Rodeo 
         expect(blocked.disabled).toBe(false);
       }
     }
+  });
+
+  it("names each slider subject in the Up 1 and Down 1 button aria-labels on two-slider cards (#14822 finding 10)", async () => {
+    const duoCard: DuoCard = {
+      id: "duo-test-card",
+      kind: "duo",
+      flavor: "duo",
+      ours: true,
+      topic: "Weather",
+      emoji: "🌤️",
+      prompt: "Chance of rain in either town?",
+      short: "Town rain",
+      context: "Sample two-slider test card.",
+      parts: [
+        { label: "North Harbor rain", short: "North Harbor", emoji: "🌧️", answer: 40 },
+        { label: "South Ridge sun", short: "South Ridge", emoji: "☀️", answer: 65 },
+      ],
+      roastFar: "Far off on {part}.",
+    };
+    const onChange = jest.fn();
+    await act(async () => {
+      root?.render(<CardFace card={duoCard} value={packDuo(45, 60)} onChange={onChange} />);
+    });
+
+    const downNorth = host.querySelector<HTMLButtonElement>('button[aria-label="Down 1 for North Harbor rain"]');
+    const upNorth = host.querySelector<HTMLButtonElement>('button[aria-label="Up 1 for North Harbor rain"]');
+    const downSouth = host.querySelector<HTMLButtonElement>('button[aria-label="Down 1 for South Ridge sun"]');
+    const upSouth = host.querySelector<HTMLButtonElement>('button[aria-label="Up 1 for South Ridge sun"]');
+
+    expect(downNorth).not.toBeNull();
+    expect(upNorth).not.toBeNull();
+    expect(downSouth).not.toBeNull();
+    expect(upSouth).not.toBeNull();
+    expect(host.querySelector('button[aria-label="Down 1"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Up 1"]')).toBeNull();
+
+    await act(async () => {
+      downNorth!.click();
+    });
+    expect(onChange).toHaveBeenLastCalledWith(packDuo(44, 60));
+
+    await act(async () => {
+      upSouth!.click();
+    });
+    expect(onChange).toHaveBeenLastCalledWith(packDuo(45, 61));
   });
 });

@@ -133,7 +133,10 @@ nonisolated struct DailyGameAccountRead15290: Decodable, Sendable {
         }
     }
 
+    let dayPt: String?
+    let dailyPlayed: Bool?
     let dailyGame: Game?
+    let dailyDaysPlayed: Int?
     let dailyStreak: Int
 }
 

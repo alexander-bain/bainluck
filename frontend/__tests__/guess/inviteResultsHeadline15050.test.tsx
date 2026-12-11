@@ -160,7 +160,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     }
   });
 
-  it("keeps direct solo player headline unchanged and moves Back tomorrow? after the public board", async () => {
+  it("keeps solo Pure Luck heading unchanged when a higher public board score loads (Call 297)", async () => {
     const me = makePlayerScore("You", "here", 14);
     const myTotal = totalPoints(GUESS_PACK, me);
     const coinTotal = totalPoints(GUESS_PACK, coinEntry(GUESS_PACK));
@@ -179,7 +179,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You beat Pure Luck.");
     expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toBe(
       `You ${myTotal} of ${packMax(GUESS_PACK)}, Pure Luck ${coinTotal}. You beat Pure Luck by ${myTotal - coinTotal}.`,
     );
@@ -188,6 +188,49 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
       host.querySelector('[data-testid="return-forecast-card"]') ??
       host.querySelector('[data-testid="return-self-forecast"]')!;
     expect(Boolean(boardEl.compareDocumentPosition(returnCard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+
+  it("keeps 'You win.' when a multi-player game ends with You as the sole winner", async () => {
+    const me = makePlayerScore("You", "here", 14);
+    const friend = makePlayerScore("Maya", "here", 2);
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const s = String(url);
+      if (s.includes("/api/guess/board")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: GUESS_PACK.id,
+            edition_code: GUESS_PACK.code,
+            steps: GUESS_PACK.steps.map((st) => ({ name: st.name })),
+            total_count: 0,
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            entries: [],
+            me: null,
+          }),
+        } as unknown as Response;
+      }
+      return baseFetch(url, init);
+    }) as typeof fetch;
+    saveGame({
+      packId: GUESS_PACK.id,
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [me, friend],
+      link: [],
+    });
+
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(<ChanceGame pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You win.");
   });
 
   it("picks the actual invite sender when stored group entries exist and ignores non-invite stored entries", async () => {
@@ -287,5 +330,81 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
       "See how you and Maya did.",
     );
     expect(host.querySelector('[data-testid="results-board-context"]')?.textContent).not.toContain("Cedar Wren");
+  });
+
+  it("uses the link's sender name or says nothing when a named sender's row is missing (#14822 #15528 follow-up)", async () => {
+    const me = makePlayerScore("You", "here", 10);
+    const cedar = makePlayerScore("Cedar Wren", "here", 2);
+    const devon = makePlayerScore("Devon", "link", 12);
+    const baseFetch = globalThis.fetch;
+
+    globalThis.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const s = String(url);
+      if (s.includes("/api/guess/groups/testgroup24")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            group_code: "testgroup24",
+            day: GUESS_PACK.id,
+            edition_code: GUESS_PACK.code,
+            entries: [
+              { entry_id: 101, nickname: "Cedar Wren", answers: cedar.guesses.map((g) => g ?? 0), step_times: [10, 10, 10], updated_at: "2025-11-15T18:00:00Z" },
+              { entry_id: 103, nickname: "You", answers: me.guesses.map((g) => g ?? 0), step_times: [10, 10, 10], updated_at: "2025-11-15T18:02:00Z" },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return baseFetch(url, init);
+    }) as typeof fetch;
+
+    root = createRoot(host);
+
+    // 1. Named invite ?n=Maya where Maya is missing from board while Cedar Wren is present -> board line uses "Maya", never "Cedar Wren"
+    window.history.replaceState(null, "", "/guess?group=testgroup24&n=Maya");
+    saveGame({
+      packId: GUESS_PACK.id,
+      groupCode: "testgroup24",
+      joinedGroups: ["testgroup24"],
+      boardNickname: "You",
+      boardEntryId: 103,
+      linkSenderName: "Maya",
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+    });
+    await act(async () => {
+      root!.render(<ChanceGame key="missing-sender-url" pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+    const urlCtx = host.querySelector('[data-testid="results-board-context"]')?.textContent ?? "";
+    expect(urlCtx).toBe("See how you and Maya did.");
+    expect(urlCtx).not.toContain("Cedar Wren");
+
+    // 2. Named invite without URL ?n= when Maya is missing while Cedar Wren (board) and Devon (link) exist -> never names Cedar Wren or Devon
+    window.history.replaceState(null, "", "/guess?group=testgroup24");
+    saveGame({
+      packId: GUESS_PACK.id,
+      groupCode: "testgroup24",
+      joinedGroups: ["testgroup24"],
+      boardNickname: "You",
+      boardEntryId: 103,
+      linkSenderName: "Maya",
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [devon],
+    });
+    await act(async () => {
+      root!.render(<ChanceGame key="missing-sender-no-url" pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+    const fallbackCtx = host.querySelector('[data-testid="results-board-context"]')?.textContent ?? "";
+    expect(fallbackCtx).not.toContain("Cedar Wren");
+    expect(fallbackCtx).not.toContain("Devon");
+    expect(host.querySelector('[data-testid="winner"]')?.textContent ?? "").not.toContain("Devon");
   });
 });

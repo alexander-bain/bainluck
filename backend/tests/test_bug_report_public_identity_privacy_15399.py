@@ -1115,5 +1115,66 @@ def test_call_289_followup_verifies_screen_records_and_tightens_version_and_buil
     assert f"| #954 | rage shake (feature_request) | Event Detail (id: {real_event_id}) | 1.1.0 (6014) |" in d_body
 
 
+def test_held_and_preview_container_slugs_fail_closed_to_kind_only_15399(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checker re-read 15399: held, disabled, preview, and suspended container slugs render kind alone."""
+    held_cases = (
+        ("Collection (biggest-movers-today)", "Collection", "biggest-movers-today"),
+        ("/collections/biggest-movers-this-week", "/collections", "biggest-movers-this-week"),
+        ("Collection (roundup-awards-84th-golden-globe-awards)", "Collection", "roundup-awards-84th-golden-globe-awards"),
+        ("Collection (roundup-cfp-selected-field-2026)", "Collection", "roundup-cfp-selected-field-2026"),
+        ("Collection (machinery-splits)", "Collection", "machinery-splits"),
+        ("/collections/machinery-college-basketball-slate", "/collections", "machinery-college-basketball-slate"),
+    )
+    for raw_screen, expected_fallback, held_slug in held_cases:
+        st = {"current_page": raw_screen, "app_version": "1.1.0", "build_number": "6014"}
+        resolved = asyncio.run(resolve_public_report_screen(st, db=None, is_admin=False))
+        assert resolved == expected_fallback
+        title = format_issue_title("broken", category="ui", app_state=st, report_id=961, is_admin=False)
+        body = format_issue_body(
+            961,
+            "broken",
+            "ui",
+            st,
+            has_screenshot=False,
+            is_admin=False,
+            verified_screen=resolved,
+        )
+        digest = format_digest_body(
+            [{"id": 961, "category": "feature_request", "app_state": st, "verified_screen": resolved}],
+            week_label="2026-07-01",
+        )
+        assert held_slug not in title
+        assert held_slug not in body
+        assert held_slug not in digest
+        assert f"on {expected_fallback} (report #961)" in title
+        assert f"| Page | {expected_fallback} |" in body
+        assert f"| #961 | rage shake (feature_request) | {expected_fallback} |" in digest
+
+    # Unheld, public, enabled collection continues to resolve when not suspended.
+    ok_state = {"current_page": "Collection (golf-this-week)"}
+    assert asyncio.run(resolve_public_report_screen(ok_state, db=None, is_admin=False)) == "Collection (golf-this-week)"
+
+    # Runtime suspension hides a previously served kind immediately (no stale cache).
+    from app.utils import grouping_licence_registry as glr
+
+    orig_load = glr.load_grouping_licences
+    monkeypatch.setattr(
+        glr,
+        "load_grouping_licences",
+        lambda *a, **k: {
+            **(orig_load(*a, **k)),
+            "kinds": {
+                **((orig_load(*a, **k)).get("kinds") or {}),
+                "week_events": {"kind": "week_events", "status": "SUSPENDED"},
+            },
+        },
+    )
+    suspended_screen = asyncio.run(resolve_public_report_screen(ok_state, db=None, is_admin=False))
+    assert suspended_screen == "Collection"
+    assert "golf-this-week" not in format_issue_title("broken", category="ui", app_state=ok_state, report_id=962)
+
+
 async def _noop_async():
     return None

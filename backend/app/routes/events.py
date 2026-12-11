@@ -25177,6 +25177,8 @@ def _squeeze_exclusive_field_markets(other_rows: list, markets: list) -> list:
         copies = [dict(row) for row in rows]
         if normalize_display_probs(copies) and len(copies) == len(rows):
             for row, copy in zip(rows, copies):
+                if row.get("probability") is None:
+                    continue
                 mark = row.get("source_mark") or {}
                 sources = mark.get("sources", [])
                 raw = float(row["probability"])
