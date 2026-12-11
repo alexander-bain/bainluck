@@ -551,25 +551,26 @@ class TestCall298ProjectionWithheldWhileBooksSitOut:
     async def test_history_route_keeps_extended_live_edge_observation_age_for_consensus(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _patch_now(monkeypatch, T0)
+        t_live = T0 + timedelta(seconds=25)  # 04:19:25: pin appends after 04:19:00 bucket
+        _patch_now(monkeypatch, t_live)
         from app.routes import events as ev_mod
         from app.utils import live_line_clock as llc
 
         class _FixedDt(datetime):
             @classmethod
             def now(cls, tz=None):
-                return T0 if tz is not None else T0.replace(tzinfo=None)
+                return t_live if tz is not None else t_live.replace(tzinfo=None)
 
         monkeypatch.setattr(ev_mod, "datetime", _FixedDt)
         monkeypatch.setattr(llc, "projected_final_blend_enabled", lambda: False, raising=False)
 
-        # Markets last updated 5 min ago (> 120s behind fresh espn/betting).
-        # _extend_win_prob_history_to_live_edge carries them forward to T0 with
-        # live_edge=True, which must keep their real observation timestamp (-300s)
-        # so the chart blend keeps betting/espn/model in like the hero (~17.89%).
+        # Both markets last updated >120s before fresher espn/betting, and 5 min old
+        # at t_live. Extending both to t_live must preserve each source's real
+        # observation time so neither the 04:19 chart minute nor any other bucket
+        # draws 0.75%, and the right edge equals the page (~17.89%).
         sources = {
-            "kalshi": _stamped(0.010, -300),
-            "polymarket": _stamped(0.005, -300),
+            "kalshi": {"value": 0.010, "updated_at": (t_live - timedelta(seconds=300)).isoformat()},
+            "polymarket": {"value": 0.005, "updated_at": (t_live - timedelta(seconds=445)).isoformat()},
             "betting": _stamped(0.435, -60),
             "espn": _stamped(0.309, -26),
             "stat_model": _stamped(0.244, -26),
@@ -580,6 +581,20 @@ class TestCall298ProjectionWithheldWhileBooksSitOut:
         assert hero_prob == pytest.approx(0.178913, abs=0.002)
 
         odds_snaps = [
+            OddsSnapshot(
+                event_id=ev.id,
+                bookmaker="fanduel",
+                captured_at=T0 - timedelta(seconds=420),
+                valid_until=T0 - timedelta(seconds=420),
+                home_moneyline=130,
+                away_moneyline=-150,
+                home_win_probability=0.435,
+                away_win_probability=0.565,
+                home_spread=1.5,
+                over_under=20.5,
+                projected_home_score=9.5,
+                projected_away_score=11.0,
+            ),
             OddsSnapshot(
                 event_id=ev.id,
                 bookmaker="fanduel",
@@ -612,17 +627,31 @@ class TestCall298ProjectionWithheldWhileBooksSitOut:
         wp_snaps = [
             WinProbSnapshot(
                 event_id=ev.id,
-                source="kalshi",
-                captured_at=T0 - timedelta(seconds=300),
-                home_win_probability=0.010,
-                away_win_probability=0.990,
+                source="polymarket",
+                captured_at=t_live - timedelta(seconds=445),
+                home_win_probability=0.005,
+                away_win_probability=0.995,
             ),
             WinProbSnapshot(
                 event_id=ev.id,
-                source="polymarket",
-                captured_at=T0 - timedelta(seconds=300),
-                home_win_probability=0.005,
-                away_win_probability=0.995,
+                source="espn",
+                captured_at=T0 - timedelta(seconds=420),
+                home_win_probability=0.309,
+                away_win_probability=0.691,
+            ),
+            WinProbSnapshot(
+                event_id=ev.id,
+                source="stat_model",
+                captured_at=T0 - timedelta(seconds=420),
+                home_win_probability=0.244,
+                away_win_probability=0.756,
+            ),
+            WinProbSnapshot(
+                event_id=ev.id,
+                source="kalshi",
+                captured_at=t_live - timedelta(seconds=300),
+                home_win_probability=0.010,
+                away_win_probability=0.990,
             ),
             WinProbSnapshot(
                 event_id=ev.id,
@@ -689,6 +718,15 @@ class TestCall298ProjectionWithheldWhileBooksSitOut:
         )
         assert payload["win_prob_history"]["kalshi"][-1]["live_edge"] is True
         assert payload["aggregate_line"]
+        # Neither the synthetic 04:19 chart minute nor any bucket draws 0.75%, and
+        # the right-edge pin at 04:19:25 equals the page's hero probability.
+        assert all(pt["home_probability"] > 0.15 for pt in payload["aggregate_line"])
+        synthetic_minute = [
+            pt for pt in payload["aggregate_line"]
+            if pt["timestamp"].startswith("2026-12-11T04:19:00")
+        ]
+        assert len(synthetic_minute) == 1
+        assert synthetic_minute[0]["home_probability"] == pytest.approx(hero_prob, abs=0.002)
         assert payload["aggregate_line"][-1]["home_probability"] == pytest.approx(
             hero_prob, abs=0.002
         )
