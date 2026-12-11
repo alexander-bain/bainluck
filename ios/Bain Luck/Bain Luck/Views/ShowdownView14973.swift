@@ -39,6 +39,13 @@ struct ShowdownView14973: View {
     }
 
     var body: some View {
+        if let linkVM = vm.activeLinkRoundVM, !isSharePlaySessionViewActive {
+            ShowdownLinkRoundView15350(
+                viewModel: linkVM,
+                ratingDay: ratingDay,
+                onStartNewRound: { vm.closeLinkRound() }
+            )
+        } else {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -93,6 +100,7 @@ struct ShowdownView14973: View {
         #endif
         .onAppear {
             AnalyticsService.trackScreen(name: "showdown", type: "guess_showdown")
+            vm.refreshSavedLinkRounds()
         }
         .task {
             await vm.loadIfNeeded()
@@ -137,6 +145,7 @@ struct ShowdownView14973: View {
             GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
         }
         #endif
+        }
     }
 
     // MARK: - Header
@@ -298,6 +307,60 @@ struct ShowdownView14973: View {
                 vm.startRound()
             }
             .accessibilityIdentifier("showdown14973.start")
+
+            secondaryActionButton(
+                title: vm.isStartingLinkRound
+                    ? ShowdownLinkCopy15350.startingLinkRoundButton
+                    : ShowdownLinkCopy15350.playAndSendLinkButton
+            ) {
+                Task { await vm.startLinkRound() }
+            }
+            .frame(maxWidth: .infinity)
+            .disabled(vm.isStartingLinkRound)
+            .accessibilityIdentifier("showdown14973.playByLink")
+
+            Text(ShowdownLinkCopy15350.playByLinkDescription)
+                .font(.footnote)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !vm.savedLinkRounds.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(ShowdownLinkCopy15350.recentLinkRoundsHeading.uppercased())
+                        .font(.caption.weight(.heavy))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .tracking(0.5)
+
+                    ForEach(vm.savedLinkRounds.prefix(5)) { saved in
+                        Button {
+                            vm.openSavedLinkRound(roundCode: saved.roundCode)
+                        } label: {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(saved.nickname.isEmpty ? ShowdownLinkCopy15350.yourNamePlaceholder : saved.nickname)
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(DS.textPrimary)
+                                    Text(ShowdownLinkCopy15350.savedRoundStatusTag(saved))
+                                        .font(.caption)
+                                        .foregroundStyle(DS.textSecondaryReadable)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(DS.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("showdown14973.savedLink.\(saved.roundCode)")
+                    }
+                }
+                .padding(.top, 4)
+            }
         }
         .padding(16)
         .background(DS.cardBg)
@@ -325,6 +388,15 @@ struct ShowdownView14973: View {
 
     @ViewBuilder
     private func inPlaySection(card: RodeoCard14919) -> some View {
+        if let notice = vm.linkFallbackNotice {
+            Text(notice)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("showdown14973.linkFallbackNotice")
+        }
+
         Text(ShowdownCopy14973.cardProgressLabel(current: vm.currentIndex + 1, total: ShowdownRules14919.cardsPerRound))
             .font(.headline.weight(.bold))
             .foregroundStyle(DS.textPrimary)
