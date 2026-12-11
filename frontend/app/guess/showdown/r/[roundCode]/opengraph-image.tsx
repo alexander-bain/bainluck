@@ -5,7 +5,6 @@ import {
   GUESS_IMAGE_WIDTH,
   renderGuessShareCard,
 } from "@/lib/guess/shareCardImage";
-import { unfurlImageOptions } from "@/lib/unfurlImageCache";
 
 export const runtime = "edge";
 export const alt = "Oddly Fun Showdown: Ten cards on Bain Luck. No betting.";
@@ -19,6 +18,6 @@ export default function Image() {
       challengeName: null,
       challengeScore: null,
     }),
-    unfurlImageOptions(size, "settled"),
+    size,
   );
 }

@@ -240,7 +240,12 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     [bank, bankIds, freshAnswers, names, readLabel, rememberShownCard, seen, served, typed.length],
   );
 
-  const start = useCallback(async () => {
+  const start = useCallback(() => {
+    if (dealing) return;
+    startLocalRound(newShowdownToken("s"));
+  }, [dealing, startLocalRound]);
+
+  const startLinkRound = useCallback(async () => {
     if (dealing) return;
     const nextRoundId = newShowdownToken("s");
     if (typeof fetch !== "function") {
@@ -522,15 +527,26 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
               Give each player a different name. {PURE_LUCK} is the house player.
             </p>
           )}
-          <button
-            type="button"
-            className={SHOWDOWN_PRIMARY}
-            onClick={() => void start()}
-            disabled={hasNameConflict || dealing}
-            data-testid="showdown-start"
-          >
-            {dealing ? "Dealing..." : "Deal ten cards"}
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className={`${SHOWDOWN_PRIMARY} px-3 text-sm`}
+              onClick={start}
+              disabled={hasNameConflict || dealing}
+              data-testid="showdown-start"
+            >
+              Deal ten cards
+            </button>
+            <button
+              type="button"
+              className={`${SHOWDOWN_QUIET} min-h-[52px] w-full px-3`}
+              onClick={() => void startLinkRound()}
+              disabled={hasNameConflict || dealing}
+              data-testid="showdown-start-link"
+            >
+              {dealing ? "Dealing..." : "Play and send a link"}
+            </button>
+          </div>
           {auth?.isAuthenticated && accountSyncPending && (
             <button
               type="button"

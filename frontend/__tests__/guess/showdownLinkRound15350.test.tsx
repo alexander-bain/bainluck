@@ -131,7 +131,39 @@ describe("#15350 Step 4 website Showdown by link", () => {
     jest.restoreAllMocks();
   });
 
-  test("server deal hides answers until card 10, submits seat 1, waits for friend, then shows rematch when seat 2 arrives", async () => {
+  test("Deal ten cards makes no showdown/rounds request and reveals card 1's answer immediately", async () => {
+    const fetchMock = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>(async () => {
+      throw new Error("Deal ten cards must not call /api/guess/showdown/rounds");
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownPage />);
+    });
+
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-start"]') as HTMLButtonElement).click();
+    });
+    await flushMicrotasks();
+
+    const roundCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input).includes("/api/guess/showdown/rounds"),
+    );
+    expect(roundCalls).toHaveLength(0);
+    expect(host.querySelector('[data-testid="showdown-count"]')?.textContent).toBe("Card 1 of 10");
+
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-show"]') as HTMLButtonElement).click();
+    });
+    expect(host.querySelector('[data-testid="showdown-answer"]')?.textContent).toMatch(/^\d+%$/);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  test("Play and send a link deals one stored round, hides answers until card 10, waits for friend, then shows rematch when seat 2 arrives", async () => {
     let fetchPhase: "waiting" | "completed" = "waiting";
     const calls: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = [];
 
@@ -206,17 +238,20 @@ describe("#15350 Step 4 website Showdown by link", () => {
     });
 
     await act(async () => {
-      (host.querySelector('[data-testid="showdown-start"]') as HTMLButtonElement).click();
+      (host.querySelector('[data-testid="showdown-start-link"]') as HTMLButtonElement).click();
     });
     await flushMicrotasks();
 
-    // Create call sent X-Showdown-Create-Key
+    // One create request sent with X-Showdown-Create-Key
+    expect(calls.filter((c) => c.url.endsWith("/api/guess/showdown/rounds"))).toHaveLength(1);
     expect(calls[0].url).toMatch(/\/api\/guess\/showdown\/rounds$/);
     expect(calls[0].headers["X-Showdown-Create-Key"]?.length).toBeGreaterThanOrEqual(16);
 
-    // Card 1 of 10 displays Before card 1 board and NO reveal UI mid-round.
+    // Card 1 of 10 displays Before card 1 board and NO reveal UI/answers mid-round.
     expect(host.querySelector('[data-testid="showdown-count"]')?.textContent).toBe("Card 1 of 10");
     expect(host.textContent).toContain("Before card 1");
+    expect(host.querySelector('[data-testid="showdown-show"]')).toBeNull();
+    expect(host.querySelector('[data-testid="showdown-answer"]')).toBeNull();
     expect(host.querySelector('[data-testid="showdown-next"]')).toBeNull();
 
     for (let card = 1; card <= 9; card += 1) {
@@ -275,7 +310,7 @@ describe("#15350 Step 4 website Showdown by link", () => {
     });
 
     await act(async () => {
-      (host.querySelector('[data-testid="showdown-start"]') as HTMLButtonElement).click();
+      (host.querySelector('[data-testid="showdown-start-link"]') as HTMLButtonElement).click();
     });
     await flushMicrotasks();
 
