@@ -3943,7 +3943,7 @@ export default function ChanceGame({
             currentPlayed={false}
             stepLabel={`${game.index + 1} of ${total}`}
           />
-          {game.index === 0 && (
+          {game.index === 0 && (betCheckAnswer !== null || coinOn) && (
             <div
               className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 space-y-1"
               data-testid="card1-intro-box"
@@ -3956,13 +3956,15 @@ export default function ChanceGame({
                   {formatBetCheckReply(betCheckAnswer, betCheckYesPct)}
                 </p>
               )}
-              <p
-                className="flex items-center gap-2 text-sm font-normal text-text-primary"
-                data-testid="pure-luck-intro"
-              >
-                <PureLuckFace pose="idle" size={24} />
-                <span>You&apos;re up against Pure Luck, which picks at random. Beat it.</span>
-              </p>
+              {coinOn && (
+                <p
+                  className="flex items-center gap-2 text-sm font-normal text-text-primary"
+                  data-testid="pure-luck-intro"
+                >
+                  <PureLuckFace pose="idle" size={24} />
+                  <span>You&apos;re up against Pure Luck, which picks at random. Beat it.</span>
+                </p>
+              )}
             </div>
           )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
