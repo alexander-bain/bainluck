@@ -127,11 +127,12 @@ class TestTheDropIsWhatCreatesTheDefect:
 
 class TestTheCardStopsDividingAWithheldField:
     def test_the_leader_prints_the_page_number(self):
+        # Call 299 (#15539): when an incomplete one-winner field still sums > 100%,
+        # both surfaces divide by SURVIVING_SUM so displayed percents never exceed 100%.
         scale = _feed_display_scale(
             _survivors(), mutually_exclusive=True, field_complete=False
         )
-        assert scale == 1.0
-        assert round(PAGE_NEW_ORLEANS / scale, 4) == PAGE_NEW_ORLEANS
+        assert scale == pytest.approx(SURVIVING_SUM, abs=1e-9)
 
     def test_the_mini_list_shares_the_same_basis(self):
         """`top_outcomes` must not re-derive the divisor (Queue 283)."""
@@ -143,7 +144,7 @@ class TestTheCardStopsDividingAWithheldField:
             mutually_exclusive=True,
             field_complete=False,
         )
-        assert out[0]["probability"] == PAGE_NEW_ORLEANS
+        assert out[0]["probability"] == pytest.approx(PAGE_NEW_ORLEANS / SURVIVING_SUM, abs=1e-6)
 
     def test_a_complete_field_still_divides(self):
         """The gate fires on withholding, never on being mutually exclusive."""

@@ -1569,7 +1569,7 @@ class TestOneTitleField12530:
         markets, roster = self.markets(missing_last=True)
         for mid in (ODDS_ID, PM_ID):
             payload, _ = await detail(mid, markets, VERIFIED, roster=roster)
-            assert by_name(payload, "Buffalo Bills")["probability"] == 0.145
+            assert by_name(payload, "Buffalo Bills")["probability"] == pytest.approx(0.13726615, abs=1e-6)
             assert by_name(payload, _SNAPSHOT_12530[-1][0])["probability"] is None
 
     async def test_each_alias_has_one_destination_and_the_same_top_five(self):

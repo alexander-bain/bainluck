@@ -249,7 +249,7 @@ def test_feed_card_mutually_exclusive_outcomes_never_sum_past_100():
         mutually_exclusive=True,
         question="Next award winner?",
     )
-    assert [row["rendered_percent"] for row in top_c] == [60, 35, 20]
+    assert [row["rendered_percent"] for row in top_c] == [52, 31, 17]
 
 
 def test_non_exclusive_market_is_never_normalized_down_and_feed_serializer_emits_flag():
