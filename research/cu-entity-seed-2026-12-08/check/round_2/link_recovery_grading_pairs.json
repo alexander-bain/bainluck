@@ -1,0 +1,1023 @@
+{
+  "archive_lines_are_one_based": true,
+  "entity_archive": {
+    "file": "research/cu-entity-seed-2026-12-08/entities_seed_r2.jsonl.gz",
+    "sha256": "a5c80bef350a86930e95c80cb6216279b832642e2ffe3acbab9d6a07bc9ea5b2"
+  },
+  "job15_replay_sha256": "7d8b2c89d5ccfbca098aaeb7e4dced95b5aff07c497f9fbf189a6a73f29bc24c",
+  "market_archive": {
+    "file": "research/cu-entity-seed-2026-12-08/markets_r2.jsonl.gz",
+    "sha256": "e023af335af2765e61f93f204584741ab3a77ec798d410aec22798b53fa2a8a5"
+  },
+  "pairs": {
+    "additions": [
+      {
+        "entity_record_line": 114,
+        "market_id": 52755801,
+        "market_record_line": 9731,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 56775571,
+        "market_record_line": 9732,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 56775574,
+        "market_record_line": 1731,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368092,
+        "market_record_line": 9743,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368094,
+        "market_record_line": 9745,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368096,
+        "market_record_line": 9747,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368098,
+        "market_record_line": 9749,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368099,
+        "market_record_line": 9750,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368101,
+        "market_record_line": 9752,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368109,
+        "market_record_line": 9760,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368111,
+        "market_record_line": 9762,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368113,
+        "market_record_line": 9764,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368114,
+        "market_record_line": 9765,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368115,
+        "market_record_line": 9766,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368116,
+        "market_record_line": 9767,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368117,
+        "market_record_line": 9768,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368118,
+        "market_record_line": 9769,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368119,
+        "market_record_line": 9770,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652252,
+        "market_record_line": 9783,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652254,
+        "market_record_line": 9785,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652255,
+        "market_record_line": 9786,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652256,
+        "market_record_line": 9787,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652259,
+        "market_record_line": 9790,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652261,
+        "market_record_line": 9792,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652264,
+        "market_record_line": 9795,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652265,
+        "market_record_line": 9796,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652267,
+        "market_record_line": 9798,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652271,
+        "market_record_line": 9802,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652277,
+        "market_record_line": 9808,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652281,
+        "market_record_line": 9812,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652289,
+        "market_record_line": 9820,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652295,
+        "market_record_line": 9826,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652296,
+        "market_record_line": 9827,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652299,
+        "market_record_line": 9830,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652300,
+        "market_record_line": 9831,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652301,
+        "market_record_line": 9832,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652302,
+        "market_record_line": 9833,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652304,
+        "market_record_line": 9835,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652309,
+        "market_record_line": 9840,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652313,
+        "market_record_line": 9844,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652314,
+        "market_record_line": 9845,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652316,
+        "market_record_line": 9847,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652317,
+        "market_record_line": 9848,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652318,
+        "market_record_line": 9849,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652319,
+        "market_record_line": 9850,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652320,
+        "market_record_line": 9851,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 6239,
+        "market_id": 72422656,
+        "market_record_line": 25547,
+        "proposed_entity_id": "Q65",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74368498,
+        "market_record_line": 2174,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74368499,
+        "market_record_line": 2175,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74368501,
+        "market_record_line": 2177,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74391928,
+        "market_record_line": 2178,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74409202,
+        "market_record_line": 2179,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74445976,
+        "market_record_line": 2182,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      }
+    ],
+    "replacements": [
+      {
+        "entity_record_line": 114,
+        "market_id": 62368093,
+        "market_record_line": 9744,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368095,
+        "market_record_line": 9746,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368097,
+        "market_record_line": 9748,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368100,
+        "market_record_line": 9751,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368102,
+        "market_record_line": 9753,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368103,
+        "market_record_line": 9754,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368104,
+        "market_record_line": 9755,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368105,
+        "market_record_line": 9756,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368106,
+        "market_record_line": 9757,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368107,
+        "market_record_line": 9758,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368108,
+        "market_record_line": 9759,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368110,
+        "market_record_line": 9761,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368112,
+        "market_record_line": 9763,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 62368120,
+        "market_record_line": 9771,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 143,
+        "market_id": 65536374,
+        "market_record_line": 25965,
+        "proposed_entity_id": "Q1297",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652253,
+        "market_record_line": 9784,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652257,
+        "market_record_line": 9788,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652258,
+        "market_record_line": 9789,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652260,
+        "market_record_line": 9791,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652262,
+        "market_record_line": 9793,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652263,
+        "market_record_line": 9794,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652266,
+        "market_record_line": 9797,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652268,
+        "market_record_line": 9799,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652269,
+        "market_record_line": 9800,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652270,
+        "market_record_line": 9801,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652272,
+        "market_record_line": 9803,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652273,
+        "market_record_line": 9804,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652274,
+        "market_record_line": 9805,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652275,
+        "market_record_line": 9806,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652276,
+        "market_record_line": 9807,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652278,
+        "market_record_line": 9809,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652279,
+        "market_record_line": 9810,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652280,
+        "market_record_line": 9811,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652282,
+        "market_record_line": 9813,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652283,
+        "market_record_line": 9814,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652284,
+        "market_record_line": 9815,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652285,
+        "market_record_line": 9816,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652286,
+        "market_record_line": 9817,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652287,
+        "market_record_line": 9818,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652288,
+        "market_record_line": 9819,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652290,
+        "market_record_line": 9821,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652291,
+        "market_record_line": 9822,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652292,
+        "market_record_line": 9823,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652293,
+        "market_record_line": 9824,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652294,
+        "market_record_line": 9825,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652297,
+        "market_record_line": 9828,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652298,
+        "market_record_line": 9829,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652303,
+        "market_record_line": 9834,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652305,
+        "market_record_line": 9836,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652306,
+        "market_record_line": 9837,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652307,
+        "market_record_line": 9838,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652308,
+        "market_record_line": 9839,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652310,
+        "market_record_line": 9841,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652311,
+        "market_record_line": 9842,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652312,
+        "market_record_line": 9843,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 114,
+        "market_id": 71652315,
+        "market_record_line": 9846,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      },
+      {
+        "entity_record_line": 143,
+        "market_id": 72422650,
+        "market_record_line": 25541,
+        "proposed_entity_id": "Q1297",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 2972,
+        "market_id": 73190161,
+        "market_record_line": 25551,
+        "proposed_entity_id": "Q25330",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 1747,
+        "market_id": 73190163,
+        "market_record_line": 25553,
+        "proposed_entity_id": "Q38022",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 6251,
+        "market_id": 73190166,
+        "market_record_line": 25556,
+        "proposed_entity_id": "Q18383",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 2826,
+        "market_id": 73190168,
+        "market_record_line": 25558,
+        "proposed_entity_id": "Q16556",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 569,
+        "market_id": 73190169,
+        "market_record_line": 25559,
+        "proposed_entity_id": "Q1345",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 1101,
+        "market_id": 73190173,
+        "market_record_line": 25563,
+        "proposed_entity_id": "Q36091",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 1853,
+        "market_id": 73190175,
+        "market_record_line": 25565,
+        "proposed_entity_id": "Q49241",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 2044,
+        "market_id": 73190177,
+        "market_record_line": 25567,
+        "proposed_entity_id": "Q25395",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 6253,
+        "market_id": 73190181,
+        "market_record_line": 25571,
+        "proposed_entity_id": "Q695511",
+        "rule": "city"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74368496,
+        "market_record_line": 2172,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74368497,
+        "market_record_line": 2173,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74368500,
+        "market_record_line": 2176,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74409203,
+        "market_record_line": 2180,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74445971,
+        "market_record_line": 2181,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 2090,
+        "market_id": 74466768,
+        "market_record_line": 2183,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      },
+      {
+        "entity_record_line": 143,
+        "market_id": 75009809,
+        "market_record_line": 198,
+        "proposed_entity_id": "Q1297",
+        "rule": "family"
+      },
+      {
+        "entity_record_line": 143,
+        "market_id": 75235927,
+        "market_record_line": 19656,
+        "proposed_entity_id": "Q1297",
+        "rule": "family"
+      },
+      {
+        "entity_record_line": 143,
+        "market_id": 75470250,
+        "market_record_line": 20349,
+        "proposed_entity_id": "Q1297",
+        "rule": "city"
+      }
+    ]
+  },
+  "sample": {
+    "additions": [
+      {
+        "market_id": 74409202,
+        "proposed_entity_id": "Q131516467",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 74368498,
+        "proposed_entity_id": "Q131516467",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 71652256,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 74368499,
+        "proposed_entity_id": "Q131516467",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 62368098,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 62368094,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 71652318,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 71652299,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 62368092,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 74391928,
+        "proposed_entity_id": "Q131516467",
+        "verdict": "holds"
+      }
+    ],
+    "replacements": [
+      {
+        "market_id": 71652292,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 71652308,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 71652272,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 74409203,
+        "proposed_entity_id": "Q131516467",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 71652306,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 71652293,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 74368500,
+        "proposed_entity_id": "Q131516467",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 75235927,
+        "proposed_entity_id": "Q1297",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 71652257,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      },
+      {
+        "market_id": 71652274,
+        "proposed_entity_id": "Q41254",
+        "verdict": "holds"
+      }
+    ]
+  },
+  "sample_rule": "For each cohort sort by SHA-256 of UTF-8 job18-v1/<cohort>/<market_id>/<entity_id> and take the first 10.",
+  "sample_selection_sha256": "8479a7049195027ef1e4f49f797137a2d599674493673733ed9e2baec1554afa",
+  "schema": "cu-link-recovery-grading/v1"
+}
