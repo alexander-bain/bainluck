@@ -320,3 +320,24 @@ def test_resolved_recently_closed_events_after_settled_last_do_not_trigger_starv
     assert verdict["status"] == "fresh"
     assert verdict["unreached_open_future"] == 0
     assert alerts == []
+
+
+def test_poll_kalshi_summary_carries_three_open_future_keys_15432():
+    """Guard for #15432: poll_kalshi returned stats carry the three open-future keys."""
+    import inspect
+    import app.tasks as tasks_pkg
+
+    poll_src = inspect.getsource(kt._poll_kalshi_markets)
+    for key in (
+        'stats["unreached_open_future"]',
+        'stats["unreached_open_future_oldest_age_h"]',
+        'stats["estimated_full_pass_hours"]',
+        'stats["unreached_existing"]',
+        '"existing_events_processed"',
+        '"total_api_events"',
+    ):
+        assert key in poll_src, f"missing {key} in _poll_kalshi_markets"
+    assert "return stats" in poll_src
+
+    task_src = inspect.getsource(tasks_pkg.poll_kalshi_markets)
+    assert '_tracked_run("poll_kalshi"' in task_src

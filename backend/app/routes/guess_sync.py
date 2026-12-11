@@ -16,7 +16,7 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -438,14 +438,31 @@ async def _maybe_fill_empty_board_entry_id(
         status_label != "already_saved"
         or existing_game.board_entry_id is not None
         or payload.board_entry_id is None
+        or payload.day_pt != existing_game.day_pt
     ):
         return
     safe_board_entry_id = await _resolve_safe_board_entry_id(
-        db, board_entry_id=payload.board_entry_id, day_pt=payload.day_pt
+        db, board_entry_id=payload.board_entry_id, day_pt=existing_game.day_pt
     )
-    if safe_board_entry_id is not None:
+    if safe_board_entry_id is None:
+        return
+    res = await db.execute(
+        sa_update(GuessUserGame)
+        .where(
+            GuessUserGame.id == existing_game.id,
+            GuessUserGame.board_entry_id.is_(None),
+        )
+        .values(board_entry_id=safe_board_entry_id)
+    )
+    if (res.rowcount or 0) > 0:
         existing_game.board_entry_id = safe_board_entry_id
-        await db.flush()
+    else:
+        existing_game.board_entry_id = await db.scalar(
+            select(GuessUserGame.board_entry_id).where(
+                GuessUserGame.id == existing_game.id
+            )
+        )
+    await db.flush()
 
 
 async def _save_user_game(

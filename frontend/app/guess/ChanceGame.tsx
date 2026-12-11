@@ -4371,8 +4371,19 @@ export default function ChanceGame({
       !hydratedFromAccount
         ? inviteSenderFromUrl
         : null;
+    const otherPeople = people.filter((p) => p.from !== "here" && p.from !== "house");
+    const matchedInviteSender = linkSenderName
+      ? (otherPeople.find(
+          (p) => p.name.trim().toLowerCase() === linkSenderName.trim().toLowerCase(),
+        ) ?? null)
+      : null;
+    const senderEntry =
+      game.here.length === 1 && me ? (matchedInviteSender ?? game.link[0] ?? null) : null;
     const inviteSenderName =
-      people.filter((p) => p.from !== "here").map((p) => p.name)[0] ?? safeUrlInviteSender;
+      senderEntry?.name ??
+      matchedInviteSender?.name ??
+      otherPeople[0]?.name ??
+      safeUrlInviteSender;
     const handleSendChallenge = async () => {
       setManualChallengeLink(undefined);
       let method: "native_share" | "copy" | null = null;
@@ -4519,19 +4530,6 @@ export default function ChanceGame({
           </section>
         )}
         {(() => {
-          const senderEntry =
-            game.here.length === 1 && me
-              ? ((linkSenderName
-                  ? people.find(
-                      (p) =>
-                        p.from !== "here" &&
-                        p.from !== "house" &&
-                        p.name.trim().toLowerCase() === linkSenderName.trim().toLowerCase(),
-                    )
-                  : null) ??
-                  game.link[0] ??
-                  null)
-              : null;
           if (senderEntry && me) {
             const myTotal = totalPoints(pack, me);
             const senderTotal = totalPoints(pack, senderEntry);
