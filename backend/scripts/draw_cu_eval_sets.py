@@ -501,22 +501,31 @@ def execute_draw(slates_weights_path: Path, pilot_path: Path) -> dict[str, Any]:
     return manifest
 
 
-def read_frozen_set_files(data_dir: Path = DATA_DIR) -> dict[str, bytes]:
-    """Capture the committed manifest and both inputs before verifying them."""
-    names = (MANIFEST_PATH.name, SEALED_PATH.name, DEV_PATH.name)
+def read_frozen_set_files(
+    data_dir: Path = DATA_DIR, *, development_only: bool = False
+) -> dict[str, bytes]:
+    """Capture the committed manifest and the requested input files."""
+    names = (MANIFEST_PATH.name, DEV_PATH.name)
+    if not development_only:
+        names += (SEALED_PATH.name,)
     return {name: (data_dir / name).read_bytes() for name in names}
 
 
-def verify_committed_sets(files: dict[str, bytes] | None = None) -> list[str]:
+def verify_committed_sets(
+    files: dict[str, bytes] | None = None, *, development_only: bool = False
+) -> list[str]:
     if files is None:
         try:
-            files = read_frozen_set_files()
+            files = read_frozen_set_files(development_only=development_only)
         except FileNotFoundError as error:
             return [f"Missing frozen file: {error.filename}"]
 
     manifest = json.loads(files[MANIFEST_PATH.name])
+    cohorts = ((DEV_PATH.name, "development", 200),)
+    if not development_only:
+        cohorts = ((SEALED_PATH.name, "sealed", 300), *cohorts)
     errors = []
-    for name in (SEALED_PATH.name, DEV_PATH.name):
+    for name, _, _ in cohorts:
         expected = manifest["files"].get(name, {}).get("sha256")
         actual = sha256_bytes(files[name])
         if actual != expected:
@@ -526,29 +535,26 @@ def verify_committed_sets(files: dict[str, bytes] | None = None) -> list[str]:
     if errors:
         return errors
 
-    sealed = json.loads(files[SEALED_PATH.name])
-    dev = json.loads(files[DEV_PATH.name])
-    sealed_ids = {m["market_id"] for m in sealed["markets"]}
-    dev_ids = {m["market_id"] for m in dev["markets"]}
-    for name, data, ids, split, count in (
-        (SEALED_PATH.name, sealed, sealed_ids, "sealed", 300),
-        (DEV_PATH.name, dev, dev_ids, "development", 200),
-    ):
+    ids_by_split: dict[str, set[int]] = {}
+    pilot_by_split: dict[str, set[int]] = {}
+    for name, split, count in cohorts:
+        data = json.loads(files[name])
+        markets = data["markets"]
+        ids = {market["market_id"] for market in markets}
+        ids_by_split[split] = ids
+        pilot_by_split[split] = {
+            market["market_id"] for market in markets if market["draw_bucket"] == "pilot_50"
+        }
         if data["dataset"] != split or data["seed"] != manifest["seed"]:
             errors.append(f"Wrong split or seed for {name}")
-        if len(data["markets"]) != count or len(ids) != count:
+        if len(markets) != count or len(ids) != count:
             errors.append(f"{split} set must have {count} unique markets")
         if manifest["files"][name]["count"] != count:
             errors.append(f"Wrong manifest count for {name}")
 
-    if sealed_ids & dev_ids:
+    if not development_only and ids_by_split["sealed"] & ids_by_split["development"]:
         errors.append("Sealed and development sets overlap")
-    pilot_ids = {
-        m["market_id"] for m in dev["markets"] if m["draw_bucket"] == "pilot_50"
-    }
-    if len(pilot_ids) != 50 or any(
-        m["draw_bucket"] == "pilot_50" for m in sealed["markets"]
-    ):
+    if len(pilot_by_split["development"]) != 50 or pilot_by_split.get("sealed"):
         errors.append("The 50 pilot markets must be in development only")
     return errors
 

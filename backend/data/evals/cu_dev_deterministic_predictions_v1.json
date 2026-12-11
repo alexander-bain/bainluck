@@ -1,0 +1,1515 @@
+[
+  {
+    "market_id": 63119270,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 69212490,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 13791886,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "dead"
+    }
+  },
+  {
+    "market_id": 56916361,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70733228,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 61384775,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71609185,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 63119268,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60527872,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 58495125,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71397282,
+    "profile": {
+      "junk_flags": [
+        "dated_bucket"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 113358,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 57368169,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72067050,
+    "profile": {
+      "junk_flags": [
+        "dated_bucket"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 59172754,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 5455924,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 63104780,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 114285,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 108254,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 53673,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 57017758,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60710686,
+    "profile": {
+      "junk_flags": [
+        "dated_bucket"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71196163,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 62368092,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 62368095,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 69903978,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 67356149,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71994095,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60629708,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 65527502,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 67706231,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 52755801,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 108273,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70160372,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 231,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60634622,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60607595,
+    "profile": {
+      "junk_flags": [
+        "dated_bucket"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 69998064,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 114173,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 61373121,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 61373118,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 69851819,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 69904010,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70239540,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 31266899,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 68971481,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 63119278,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 59236212,
+    "profile": {
+      "junk_flags": [
+        "dated_bucket"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 68229431,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 68806126,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70088849,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 63416414,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 69960984,
+    "profile": {
+      "junk_flags": [
+        "dated_bucket"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 108494,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 61053353,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60627565,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 67903133,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 70833937,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70208633,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 59164650,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 52755535,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 6173044,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 58495138,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 65578982,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "dead"
+    }
+  },
+  {
+    "market_id": 109287,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 59001887,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "dead"
+    }
+  },
+  {
+    "market_id": 70780669,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60634618,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60709228,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71828814,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 58492236,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 108239,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72300882,
+    "profile": {
+      "junk_flags": [
+        "dated_bucket"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60607659,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71070824,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 232,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 61384719,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 20566631,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71190409,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70374921,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "dead"
+    }
+  },
+  {
+    "market_id": 63695724,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 66191813,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 60087187,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 56762760,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 58492234,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 63617285,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 68610407,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 65059801,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 70400892,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70732946,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60516806,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 61373122,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 61329157,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 63119277,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 70780861,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 53674,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 108237,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 27467317,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 61871786,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 62368093,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72839030,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": "2026-11-28",
+      "geography": "us"
+    }
+  },
+  {
+    "market_id": 67804421,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71558648,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "active",
+      "event_date": "2026-11-27",
+      "geography": "us"
+    }
+  },
+  {
+    "market_id": 5,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 68472373,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": "2026-11-27",
+      "geography": "us"
+    }
+  },
+  {
+    "market_id": 70160161,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 131259,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70733064,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 70732772,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "dead"
+    }
+  },
+  {
+    "market_id": 72839062,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": "2026-11-28",
+      "geography": "us"
+    }
+  },
+  {
+    "market_id": 56862751,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 60505521,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72770923,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72790315,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 71977005,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72559511,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 19531201,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 70732877,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "unknown"
+    }
+  },
+  {
+    "market_id": 72782388,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 60473222,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 109403,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72495065,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 60775183,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 71878451,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 70534887,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 59566030,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 12572082,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 67804406,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72780993,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 69431716,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 58015855,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 412,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "dead"
+    }
+  },
+  {
+    "market_id": 72462048,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": "2026-11-29",
+      "geography": "country:IT"
+    }
+  },
+  {
+    "market_id": 68349783,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72286840,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "unknown",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 72750492,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 109484,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70150472,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null,
+      "geography": "local",
+      "stakes": 1,
+      "breadth": 1
+    }
+  },
+  {
+    "market_id": 63695720,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 63263361,
+    "profile": {
+      "junk_flags": [
+        "dated_bucket"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72769867,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 63617277,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 27558448,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 6949704,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 59097798,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70170781,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71517497,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": "2026-11-28",
+      "geography": "country:GB"
+    }
+  },
+  {
+    "market_id": 61461528,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 16754823,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 109407,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 71014802,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 72032033,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": "2026-11-28",
+      "geography": "us"
+    }
+  },
+  {
+    "market_id": 59164894,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72296557,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": "2026-11-25",
+      "geography": "country:IT"
+    }
+  },
+  {
+    "market_id": 72096508,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 72070182,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": "2026-11-26"
+    }
+  },
+  {
+    "market_id": 70149579,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70722361,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "unknown",
+      "event_date": null,
+      "geography": "us"
+    }
+  },
+  {
+    "market_id": 61789809,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 69855992,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70136122,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": "2028-11-07",
+      "geography": "local",
+      "stakes": 1,
+      "breadth": 1
+    }
+  },
+  {
+    "market_id": 72338972,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme",
+      "event_date": "2026-11-27",
+      "geography": "us"
+    }
+  },
+  {
+    "market_id": 72243339,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 63119305,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "unknown"
+    }
+  },
+  {
+    "market_id": 61380597,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70868762,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 72319599,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": "2026-11-25",
+      "geography": "us"
+    }
+  },
+  {
+    "market_id": 58901520,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 61352940,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 68980425,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70202961,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": "2026-11-26"
+    }
+  },
+  {
+    "market_id": 60768883,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71710637,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 61495265,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 71954246,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": "2026-11-26",
+      "geography": "us"
+    }
+  },
+  {
+    "market_id": 56722496,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72070903,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": "2026-11-26"
+    }
+  },
+  {
+    "market_id": 72233783,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": "2026-11-24",
+      "geography": "us"
+    }
+  },
+  {
+    "market_id": 72180198,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 70149527,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": "2028-11-07",
+      "geography": "local",
+      "stakes": 1,
+      "breadth": 1
+    }
+  },
+  {
+    "market_id": 71324991,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "unknown",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 62178322,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 70135796,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme",
+      "event_date": "2028-11-07",
+      "geography": "local",
+      "stakes": 1,
+      "breadth": 1
+    }
+  },
+  {
+    "market_id": 70138891,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme",
+      "event_date": "2028-11-07",
+      "geography": "local",
+      "stakes": 1,
+      "breadth": 1
+    }
+  },
+  {
+    "market_id": 72319361,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 70139834,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": "2028-11-07",
+      "geography": "local",
+      "stakes": 1,
+      "breadth": 1
+    }
+  },
+  {
+    "market_id": 72281591,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 70140302,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme",
+      "event_date": "2028-11-07",
+      "geography": "local",
+      "stakes": 1,
+      "breadth": 1
+    }
+  },
+  {
+    "market_id": 13792251,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "dead"
+    }
+  },
+  {
+    "market_id": 60087225,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 68042632,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 58420058,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 52755572,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 59699683,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "dead"
+    }
+  },
+  {
+    "market_id": 63115854,
+    "profile": {
+      "junk_flags": [
+        "ladder"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 65527711,
+    "profile": {
+      "junk_flags": [
+        "dated_bucket"
+      ],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 72185876,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "resolved",
+      "event_date": null
+    }
+  },
+  {
+    "market_id": 108261,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  },
+  {
+    "market_id": 59164870,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "extreme"
+    }
+  },
+  {
+    "market_id": 58785161,
+    "profile": {
+      "junk_flags": [],
+      "liveness": "active"
+    }
+  }
+]

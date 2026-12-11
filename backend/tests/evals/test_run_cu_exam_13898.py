@@ -258,3 +258,48 @@ def test_missing_frozen_market_fails_after_rehash(frozen_files, monkeypatch):
         ValueError, match="development set must have 200 unique markets"
     ):
         _snapshots(frozen_files, predict)
+
+
+def test_model_free_replay_uses_only_the_development_snapshot(
+    frozen_files, tmp_path, monkeypatch
+):
+    from scripts.run_cu_deterministic_development_13898 import run_development
+
+    development = json.loads(frozen_files[DEV_PATH.name])
+    development["markets"][0].update(
+        title="Who wins the 2028 U.S. Senate general election?",
+        status="open",
+        outcomes=[
+            {"name": "More than 20 votes", "prob": 0.99},
+            {"name": "More than 30 votes", "prob": 0.51},
+        ],
+    )
+    frozen_files[DEV_PATH.name] = canonical_json_bytes(development)
+    manifest = json.loads(frozen_files[MANIFEST_PATH.name])
+    manifest["files"][DEV_PATH.name]["sha256"] = sha256_bytes(
+        frozen_files[DEV_PATH.name]
+    )
+    manifest_raw = canonical_json_bytes(manifest)
+    monkeypatch.setattr(exam, "PINNED_MANIFEST_SHA256", sha256_bytes(manifest_raw))
+    (tmp_path / MANIFEST_PATH.name).write_bytes(manifest_raw)
+    (tmp_path / DEV_PATH.name).write_bytes(frozen_files[DEV_PATH.name])
+
+    predictions, receipt = run_development(tmp_path)
+
+    assert (predictions, receipt) == run_development(tmp_path)
+    assert receipt["market_count"] == 200
+    assert receipt["replays"] == exam.REPLAY_COUNT
+    assert receipt["prediction_file_sha256"] == sha256_bytes(predictions)
+    assert set(receipt["input_sha256"]) == {DEV_PATH.name, MANIFEST_PATH.name}
+    assert json.loads(predictions)[0] == {
+        "market_id": 301,
+        "profile": {
+            "junk_flags": ["ladder"],
+            "liveness": "active",
+            "event_date": "2028-11-07",
+        },
+    }
+    assert json.loads(predictions)[1]["profile"] == {
+        "junk_flags": [],
+        "liveness": "unknown",
+    }

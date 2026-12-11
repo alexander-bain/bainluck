@@ -108,7 +108,8 @@ def build_market_snapshot_receipt(
     manifest_raw = files[MANIFEST_PATH.name]
     if sha256_bytes(manifest_raw) != PINNED_MANIFEST_SHA256:
         raise ValueError("Hash mismatch for the pinned CU dataset manifest")
-    errors = verify_committed_sets(files)
+    development_only = dataset == "development" and SEALED_PATH.name not in files
+    errors = verify_committed_sets(files, development_only=development_only)
     if errors:
         raise ValueError("\n".join(errors))
     pilot_ids = sorted(
@@ -185,7 +186,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        files = read_frozen_set_files(args.data_dir)
+        files = read_frozen_set_files(
+            args.data_dir, development_only=args.dataset == "development"
+        )
         if args.fixture:
             receipt = build_market_snapshot_receipt(
                 files,
