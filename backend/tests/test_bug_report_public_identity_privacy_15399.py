@@ -1403,3 +1403,176 @@ def test_held_and_preview_container_slugs_fail_closed_to_kind_only_15399(
 
 async def _noop_async():
     return None
+
+
+def test_admin_report_and_crash_log_strip_email_before_truncation_or_digest():
+    """Admin typed text, crash logs, and digest rows strip email-shaped tokens before shortening."""
+    from app.tasks.bug_report_github import (
+        format_digest_body,
+        format_issue_body,
+        format_issue_title,
+    )
+
+    leaked = "admin.guard.sample@example.test"
+    # Place address across the 77-char title truncation boundary and inside 100-char digest cut.
+    prefix = "Button overlap on team page when scrolling quickly " + ("x" * 20)
+    description = f"{prefix} {leaked} after login"
+    crash_log = "\n".join(
+        [
+            "Exception Type: SIGSEGV",
+            f"Diagnostic user={leaked} context",
+            *[f"frame {i}: AppModule 0x100{i}" for i in range(65)],
+        ]
+    )
+    app_state = {
+        "source": "testflight",
+        "kind": "TestFlight screenshot",
+        "platform": "iOS",
+        "os_version": "18.2",
+        "device_model": "iPhone16,1",
+        "screen": "Events List",
+        "crash_log": crash_log,
+    }
+
+    title = format_issue_title(
+        description,
+        category="ui",
+        app_state=app_state,
+        report_id=971,
+        is_admin=True,
+        is_testflight=True,
+    )
+    body = format_issue_body(
+        report_id=971,
+        description=description,
+        category="ui",
+        app_state=app_state,
+        has_screenshot=True,
+        is_admin=True,
+        is_signed_in=True,
+        is_testflight=True,
+    )
+    digest = format_digest_body(
+        [
+            {
+                "id": 971,
+                "category": "feature_request",
+                "app_state": app_state,
+                "description": description,
+                "is_admin": True,
+                "is_signed_in": True,
+                "is_testflight": True,
+            }
+        ],
+        "2026-12-11",
+    )
+
+    for text in (title, body, digest):
+        assert leaked not in text
+        assert "admin.guard.sample" not in text
+        assert "@example.test" not in text
+    assert "[redacted]" in title or "[reda" in title
+    assert "[redacted]" in body
+    assert "[redacted]" in digest
+    short_title = format_issue_title(
+        f"Crash after {leaked}",
+        category="ui",
+        app_state=app_state,
+        report_id=971,
+        is_admin=True,
+        is_testflight=True,
+    )
+    assert leaked not in short_title and "[redacted]" in short_title
+    assert "Button overlap on team page" in title
+    assert "Exception Type: SIGSEGV" in body
+
+
+def test_failed_sender_lookup_hides_params_and_redacts_logs_and_digest(monkeypatch, caplog):
+    """Worker engine hides SQL bind parameters and digest failures keep only safe type+message."""
+    import logging
+    from contextlib import asynccontextmanager
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import OperationalError
+
+    import app.tasks as tasks_mod
+    import app.tasks.base as tasks_base
+    import app.tasks.bug_report_github as gh
+    import app.tasks.redis_state as redis_state
+
+    secret_email = "mara.quill.lookup@example.test"
+
+    # 1. Production worker engine sets hide_parameters=True so SQLAlchemy suppresses bind params.
+    engine = tasks_base._get_task_engine()
+    try:
+        assert engine.sync_engine.hide_parameters is True
+        db_err = OperationalError(
+            "SELECT users.id FROM users WHERE lower(trim(users.email)) = :email_1",
+            {"email_1": secret_email},
+            Exception("connection refused"),
+            hide_parameters=engine.sync_engine.hide_parameters,
+        )
+        assert secret_email not in str(db_err)
+    finally:
+        asyncio.run(engine.dispose())
+
+    # 2. Digest run whose sender lookup fails keeps email out of every log line and digest entry.
+    row = SimpleNamespace(
+        id=972,
+        category="feature_request",
+        app_state={"screen": "Settings"},
+        description="Feature idea",
+        user_id=None,
+        user_email=secret_email,
+        session_id="tf-feedback-972",
+        created_at=datetime.now(timezone.utc),
+    )
+
+    class _Scalars:
+        def all(self):
+            return [row]
+
+    class _ListResult:
+        def scalars(self):
+            return _Scalars()
+
+    calls = {"n": 0}
+
+    class _FailingLookupDB:
+        async def execute(self, _stmt):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _ListResult()
+            raise RuntimeError(f"lookup query failed for parameter {secret_email}")
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield _FailingLookupDB()
+
+    recorded = []
+    monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+    monkeypatch.setattr(gh, "is_owner_email", lambda _e: False)
+    monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+    monkeypatch.setattr(redis_state, "record_task_started", lambda *_a, **_k: None)
+    monkeypatch.setattr(redis_state, "record_task_label", lambda *_a, **_k: None)
+    monkeypatch.setattr(redis_state, "touch_worker_liveness", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        redis_state,
+        "record_task_failure",
+        lambda task_name, duration_ms, error, **kw: recorded.append((task_name, error, kw)),
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(RuntimeError) as task_exc_info:
+            tasks_mod.digest_external_feature_requests_task.run()
+
+    assert secret_email not in str(task_exc_info.value)
+    assert "RuntimeError" in str(task_exc_info.value)
+    assert secret_email not in caplog.text
+    assert len(recorded) == 1
+    task_name, recorded_err, recorded_kw = recorded[0]
+    assert task_name == "feature_request_digest"
+    assert "RuntimeError" in recorded_err
+    assert secret_email not in recorded_err
+    assert secret_email not in str(recorded_kw)

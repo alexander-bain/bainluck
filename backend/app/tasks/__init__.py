@@ -275,9 +275,11 @@ def _tracked_run(task_name: str, async_fn):
                 result_summary=describe_worker_shutdown(exc),
             )
             raise
+        from app.tasks.bug_report_github import redact_email_addresses
+
         record_task_failure(
             task_name, duration_ms,
-            str(exc) or type(exc).__name__,
+            redact_email_addresses(str(exc) or type(exc).__name__),
             verdict="thrown", verdict_reason=type(exc).__name__,
         )
         raise
@@ -3408,6 +3410,10 @@ def sync_resolved_bug_reports_and_notify_task(self):
 _TESTFLIGHT_SCREENSHOT_SUMMARY_TIMEOUT_S = 10.0
 
 
+class _BugReportSenderLookupError(RuntimeError):
+    """Sanitized error raised when verifying bug-report sender privileges fails."""
+
+
 async def _is_admin_bug_report_sender(db_session, rpt) -> bool:
     """Return True if a bug report came from an owner/admin via user_id or user_email.
 
@@ -3426,13 +3432,25 @@ async def _is_admin_bug_report_sender(db_session, rpt) -> bool:
         return True
     uid = getattr(rpt, "user_id", None)
     if uid is not None and hasattr(db_session, "get"):
-        user_row = await db_session.get(User, uid)
+        try:
+            user_row = await db_session.get(User, uid)
+        except Exception as exc:
+            logger.warning("Admin sender user lookup failed (%s)", type(exc).__name__)
+            raise _BugReportSenderLookupError(
+                f"Admin sender lookup failed ({type(exc).__name__})"
+            ) from None
         if user_row is not None and effective_access_level(user_row) in ("admin", "owner"):
             return True
     if raw_email and hasattr(db_session, "execute"):
-        email_matches = await db_session.execute(
-            select(User).where(func.lower(func.trim(User.email)) == raw_email)
-        )
+        try:
+            email_matches = await db_session.execute(
+                select(User).where(func.lower(func.trim(User.email)) == raw_email)
+            )
+        except Exception as exc:
+            logger.warning("Admin sender email lookup failed (%s)", type(exc).__name__)
+            raise _BugReportSenderLookupError(
+                f"Admin sender lookup failed ({type(exc).__name__})"
+            ) from None
         for user_row in email_matches.scalars().all():
             if effective_access_level(user_row) in ("admin", "owner"):
                 return True
@@ -3674,81 +3692,89 @@ def digest_external_feature_requests_task(self):
         now = _dt.now(_tz.utc)
         cutoff = now - _td(days=7)
         async with get_task_session() as db:
-            result = await db.execute(
-                select(BugReport)
-                .where(
-                    BugReport.category == "feature_request",
-                    BugReport.backlog_ref.is_(None),
-                    BugReport.created_at >= cutoff,
+            try:
+                result = await db.execute(
+                    select(BugReport)
+                    .where(
+                        BugReport.category == "feature_request",
+                        BugReport.backlog_ref.is_(None),
+                        BugReport.created_at >= cutoff,
+                    )
+                    .order_by(BugReport.created_at.desc())
+                    .limit(500)
                 )
-                .order_by(BugReport.created_at.desc())
-                .limit(500)
-            )
-            rows = result.scalars().all()
-            # external-only (owner/admin feature-requests are filed individually, but
-            # guard anyway in case provenance changes), never private-only kinds
-            external = []
-            for r in rows:
-                if is_private_only_bug_report(r.app_state) or await _is_admin_bug_report_sender(db, r):
-                    continue
-                external.append(r)
-            if not external:
-                logger.info("Feature-request digest: nothing external this week")
-                return {"digested": 0}
+                rows = result.scalars().all()
+                # external-only (owner/admin feature-requests are filed individually, but
+                # guard anyway in case provenance changes), never private-only kinds
+                external = []
+                for r in rows:
+                    if is_private_only_bug_report(r.app_state) or await _is_admin_bug_report_sender(db, r):
+                        continue
+                    external.append(r)
+                if not external:
+                    logger.info("Feature-request digest: nothing external this week")
+                    return {"digested": 0}
 
-            reports = []
-            for r in external:
-                state = getattr(r, "app_state", None)
-                resolved_screen = await resolve_public_report_screen(
-                    state,
-                    db=db,
-                    is_admin=False,
+                reports = []
+                for r in external:
+                    state = getattr(r, "app_state", None)
+                    resolved_screen = await resolve_public_report_screen(
+                        state,
+                        db=db,
+                        is_admin=False,
+                    )
+                    reports.append(
+                        {
+                            "id": r.id,
+                            "page": resolved_screen,
+                            "verified_screen": resolved_screen,
+                            "category": getattr(r, "category", None),
+                            "app_state": state,
+                            "description": r.description,
+                            "is_admin": False,
+                            "is_signed_in": getattr(r, "user_id", None) is not None,
+                            "is_testflight": is_server_testflight_session_id(getattr(r, "session_id", None)),
+                        }
+                    )
+                week_label = now.strftime("%Y-%m-%d")
+                body = format_digest_body(reports, week_label)
+                title = f"Weekly external feature-request digest — {week_label} ({len(reports)})"
+                # A weekly roll-up of external feature requests is a P3 by family
+                # (BOARD-TAXONOMY "digest"/parked tier) — it is a reading queue, not a
+                # defect. Before Q434 it carried no priority and no area at all, so every
+                # digest was born failing board lint's priority+area invariant.
+                issue_number, _ = create_github_issue(
+                    title,
+                    body,
+                    [
+                        "alert-intake",
+                        "type:feature",
+                        "reporter:external",
+                        "area:frontend",
+                        priority_label(family="digest"),
+                    ],
                 )
-                reports.append(
-                    {
-                        "id": r.id,
-                        "page": resolved_screen,
-                        "verified_screen": resolved_screen,
-                        "category": getattr(r, "category", None),
-                        "app_state": state,
-                        "description": r.description,
-                        "is_admin": False,
-                        "is_signed_in": getattr(r, "user_id", None) is not None,
-                        "is_testflight": is_server_testflight_session_id(getattr(r, "session_id", None)),
-                    }
-                )
-            week_label = now.strftime("%Y-%m-%d")
-            body = format_digest_body(reports, week_label)
-            title = f"Weekly external feature-request digest — {week_label} ({len(reports)})"
-            # A weekly roll-up of external feature requests is a P3 by family
-            # (BOARD-TAXONOMY "digest"/parked tier) — it is a reading queue, not a
-            # defect. Before Q434 it carried no priority and no area at all, so every
-            # digest was born failing board lint's priority+area invariant.
-            issue_number, _ = create_github_issue(
-                title,
-                body,
-                [
-                    "alert-intake",
-                    "type:feature",
-                    "reporter:external",
-                    "area:frontend",
-                    priority_label(family="digest"),
-                ],
-            )
 
-            # stamp each report's backlog_ref to the digest so it is not
-            # re-digested next week (no schema migration; reuses the column)
-            ids = [r.id for r in external]
-            await db.execute(
-                sa_update(BugReport)
-                .where(BugReport.id.in_(ids))
-                .values(backlog_ref=f"#{issue_number}")
-            )
-            logger.info(
-                "Feature-request digest: rolled %d external reports into issue #%d",
-                len(ids), issue_number,
-            )
-            return {"digested": len(ids), "issue_number": issue_number}
+                # stamp each report's backlog_ref to the digest so it is not
+                # re-digested next week (no schema migration; reuses the column)
+                ids = [r.id for r in external]
+                await db.execute(
+                    sa_update(BugReport)
+                    .where(BugReport.id.in_(ids))
+                    .values(backlog_ref=f"#{issue_number}")
+                )
+                logger.info(
+                    "Feature-request digest: rolled %d external reports into issue #%d",
+                    len(ids), issue_number,
+                )
+                return {"digested": len(ids), "issue_number": issue_number}
+            except _BugReportSenderLookupError:
+                raise
+            except Exception as exc:
+                logger.warning("Feature-request digest failed (%s)", type(exc).__name__)
+                raise RuntimeError(
+                    f"Feature-request digest failed ({type(exc).__name__})"
+                ) from None
 
     return _tracked_run("feature_request_digest", _digest())
 
