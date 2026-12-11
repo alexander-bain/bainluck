@@ -22,7 +22,7 @@ from screen_entity_links import (
 METHODS = {
     "family": "Reuse the checked identity in another market with the same category and title prefix.",
     "city": "Resolve the explicitly named city in the weather title to one archived city ID.",
-    "award": "Resolve the unqualified award name to a unique archived ceremony.",
+    "award": "Resolve an explicit award cycle to its own archived item.",
     "full_name": "Use a unique longer name in the title with a retained link in the same category.",
 }
 
@@ -92,6 +92,56 @@ def archived_grades(findings):
     }
 
 
+_CYCLE = r"(?:20[0-9]{2}|[1-9][0-9]*(?:st|nd|rd|th))"
+
+
+def award_markers(text: str, family: str) -> set[tuple[str, int]]:
+    """Read year or ordinal only when it qualifies the named award."""
+    mention = rf"{re.escape(family)}s?(?: awards?)?"
+    prefix = re.findall(rf"\b({_CYCLE}) (?:annual )?{mention}\b", text)
+    suffix = re.findall(rf"\b{mention} (?:edition )?({_CYCLE})\b", text)
+    return {
+        ("year", int(cue)) if cue.isdigit() else ("ordinal", int(cue[:-2]))
+        for cue in (*prefix, *suffix)
+    }
+
+
+def award_cycle_index(entities: dict) -> dict:
+    """Index only canonical series and edition names, including an edition on its own."""
+    identity = re.compile(
+        rf"(?:(?P<prefix>{_CYCLE}) (?:annual )?)?"
+        rf"(?P<family>.+?) awards?"
+        rf"(?: (?:edition )?(?P<suffix>{_CYCLE})(?: edition)?)?"
+    )
+    result = {}
+    for item, record in entities.items():
+        if record["kind"] not in {"competition", "event_concept"}:
+            continue
+        label = words(record["label"])
+        match = identity.fullmatch(label)
+        if not match or re.search(rf"\b{_CYCLE}\b", match["family"]):
+            continue
+        family = match["family"]
+        editions = result.setdefault(family, defaultdict(set))
+        # A canonical category or alias can contain the series name without
+        # identifying the ceremony as an entity in its own right.
+        for cue in (match["prefix"], match["suffix"]):
+            if cue:
+                marker = (
+                    ("year", int(cue)) if cue.isdigit() else ("ordinal", int(cue[:-2]))
+                )
+                editions[marker].add(item)
+    return result
+
+
+def resolve_award_cycle(text: str, family: str, edition_index: dict) -> str | None:
+    markers = award_markers(text, family)
+    if not markers or len({kind for kind, _ in markers}) != len(markers):
+        return None
+    candidates = [edition_index.get(marker, set()) for marker in markers]
+    return only(set.intersection(*(set(group) for group in candidates)))
+
+
 def index_names(entities, screened):
     city_ids = {
         city["id"]
@@ -104,7 +154,6 @@ def index_names(entities, screened):
         if item in city_ids and entity["kind"] == "place":
             cities[words(entity["label"])].add(item)
 
-    awards = defaultdict(set)
     long_names = defaultdict(lambda: defaultdict(set))
     for row in screened:
         if row["status"] != "sure" or row["role"] != "title":
@@ -114,11 +163,7 @@ def index_names(entities, screened):
             alias = words(name)
             if len(alias.split()) >= 2:
                 long_names[field][alias].add(item)
-        if field == "entertainment" and row["kind"] == "event_concept":
-            match = re.fullmatch(r"(.+) awards?", words(row["label"]))
-            if match:
-                awards[match.group(1)].add(item)
-    return cities, awards, long_names
+    return cities, award_cycle_index(entities), long_names
 
 
 def only(items):
@@ -153,13 +198,21 @@ def propose(finding, mid, market, families, indexes):
     item = rule["wikidata_id"]
     field = market["category"]
     text, rejected_alias = words(market["name"]), words(rule["surface"])
+    cities, awards, long_names = indexes
+    if (
+        field == "entertainment"
+        and rejected_alias in awards
+        and re.search(rf"\b{re.escape(rejected_alias)}s?\b", text)
+    ):
+        candidate = resolve_award_cycle(text, rejected_alias, awards[rejected_alias])
+        return (candidate, "award") if candidate and candidate != item else None
+
     evidence = families.get((field, _title_prefix(market["name"])), {})
     if evidence.get("correct", set()) - {mid} and not (
         (evidence.get("wrong", set()) | evidence.get("unclear", set())) - {mid}
     ):
         return item, "family"
 
-    cities, awards, long_names = indexes
     if field == "weather":
         named_cities = {
             qid
@@ -172,17 +225,6 @@ def propose(finding, mid, market, families, indexes):
         }
         if (candidate := only(named_cities)) is not None:
             return candidate, "city"
-    if (
-        field == "entertainment"
-        and rejected_alias in awards
-        and contains(text, rejected_alias)
-    ):
-        candidate = closest_named_id(
-            awards, text, include=lambda alias: contains(alias, rejected_alias)
-        )
-        if candidate is not None and candidate != item:
-            return candidate, "award"
-
     if not rejected_alias:
         return None
     candidate = closest_named_id(
