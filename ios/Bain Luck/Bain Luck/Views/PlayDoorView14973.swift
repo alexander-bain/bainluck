@@ -9,6 +9,7 @@ enum PlayDoorRoute14973: Hashable {
     case daily
     case rodeo
     case showdown
+    case showdownLink(roundCode: String)
 }
 
 /// Prefetches and caches up to three validated landing examples (`695: A`, #15061)
@@ -189,6 +190,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 rodeoDestination()
             case .showdown:
                 showdownDestination()
+            case .showdownLink(let roundCode):
+                ShowdownLinkRoundView15350(roundCode: roundCode)
             }
         }
         .onAppear {

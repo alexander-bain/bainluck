@@ -1,0 +1,404 @@
+import Combine
+import Foundation
+
+/// Drives all states of a link-shared Showdown round on iOS (#15350 Step 5, Call 273, 743: A):
+/// - Friend invite landing (`GET /rounds/{code}` without a submitted seat token)
+/// - Playing all ten public cards blind (`cards[].answer == nil`, draft persisted locally)
+/// - Submitting ten guesses with pre-persisted `seat_token` (`POST /entries`)
+/// - Maker send/waiting screen (`seats.count == 1`) and shared `743: A` result (`seats.count >= 2`)
+/// - Rematch creation & navigation (`POST /rematch`)
+@MainActor
+final class ShowdownLinkRoundViewModel15350: ObservableObject {
+    enum Phase: Equatable {
+        case loading
+        case failed(String)
+        case inviteLanding
+        case playing
+        case result(ShowdownLinkRoundState15350)
+    }
+
+    @Published private(set) var phase: Phase
+    @Published var typedNickname: String
+    @Published private(set) var roundCode: String
+    @Published private(set) var sharePath: String
+    @Published private(set) var cards: [ShowdownLinkPublicCard15350]
+    @Published private(set) var guesses: [Int]
+    @Published private(set) var currentIndex: Int
+    @Published private(set) var finishedSeatNames: [String]
+    @Published private(set) var expiresAt: String
+    @Published private(set) var createdAt: String
+    @Published private(set) var submissionError: String?
+    @Published private(set) var rematchError: String?
+    @Published private(set) var refreshError: String?
+    @Published private(set) var isSubmitting = false
+    @Published private(set) var isRefreshing = false
+    @Published private(set) var isCreatingRematch = false
+
+    private let service: any ShowdownLinkRoundServiceProtocol15350
+    private let store: ShowdownLinkStore15350
+    private var seatToken: String?
+    private var createKey: String
+
+    init(
+        roundCode: String = "",
+        preloadedCreation: ShowdownLinkRoundCreateResponse15350? = nil,
+        initialNickname: String = "",
+        initialCreateKey: String = UUID().uuidString,
+        service: any ShowdownLinkRoundServiceProtocol15350 = APIClient.shared,
+        store: ShowdownLinkStore15350 = ShowdownLinkStore15350()
+    ) {
+        self.service = service
+        self.store = store
+        self.typedNickname = String(initialNickname.prefix(ShowdownRules14919.maxNameLength))
+        self.createKey = initialCreateKey
+
+        if let created = preloadedCreation {
+            self.roundCode = created.roundCode
+            self.sharePath = created.sharePath
+            self.cards = created.cards
+            self.guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: created.cards.count)
+            self.currentIndex = 0
+            self.finishedSeatNames = []
+            self.createdAt = created.createdAt
+            self.expiresAt = created.expiresAt
+            let newToken = ShowdownLinkStore15350.generatePrivateToken()
+            self.seatToken = newToken
+            self.phase = .playing
+            self.persistDraft(hasSubmitted: false)
+        } else {
+            self.roundCode = roundCode
+            self.sharePath = "/guess/showdown/r/\(roundCode)"
+            self.cards = []
+            self.guesses = []
+            self.currentIndex = 0
+            self.finishedSeatNames = []
+            self.createdAt = ""
+            self.expiresAt = ""
+            self.seatToken = nil
+            self.phase = .loading
+        }
+    }
+
+    var currentCard: ShowdownLinkPublicCard15350? {
+        guard currentIndex >= 0 && currentIndex < cards.count else { return nil }
+        return cards[currentIndex]
+    }
+
+    var currentGuess: Int {
+        guard currentIndex >= 0 && currentIndex < guesses.count else {
+            return ShowdownRules14919.pureLuckGuess
+        }
+        return guesses[currentIndex]
+    }
+
+    var shareURL: URL {
+        ShowdownLinkURL15350.shareURL(roundCode: roundCode, sharePath: sharePath)
+    }
+
+    /// Pre-play starting win chances for a two-player match + Pure Luck (`#15350` + `#15315 step 7`),
+    /// computed strictly without card answers.
+    var twoPlayerStartingChances: [(name: String, percent: Int, isLuck: Bool)]? {
+        guard case .inviteLanding = phase,
+              finishedSeatNames.count == 1 else {
+            return nil
+        }
+        let makerName = finishedSeatNames[0]
+        let guestName = Self.resolvedNickname(typedNickname, seatNumber: 2)
+        let previewSeats = [
+            ShowdownSeat14919(name: makerName, misses: [], isLuck: false),
+            ShowdownSeat14919(name: guestName, misses: [], isLuck: false),
+            ShowdownSeat14919(name: ShowdownRules14919.pureLuck, misses: [], isLuck: true),
+        ]
+        let chances = ShowdownRules14919.placeChancesByCards(
+            seats: previewSeats,
+            remaining: ShowdownRules14919.cardsPerRound,
+            answers: [],
+            random: ShowdownRules14919.seededChanceRandom(roundKey: roundCode, card: 0),
+            rounds: 400
+        )
+        let displayed = ShowdownRules14919.displayedChances(chances.first, cardsRemain: true)
+        guard displayed.count == previewSeats.count else { return nil }
+        return zip(previewSeats, displayed).map { seat, pct in
+            (name: seat.name, percent: pct, isLuck: seat.isLuck)
+        }
+    }
+
+    static func resolvedNickname(_ raw: String, seatNumber: Int) -> String {
+        if let cleaned = DailyGameChallengeLink639A.cleanNickname(raw),
+           cleaned.lowercased() != ShowdownRules14919.pureLuck.lowercased() {
+            return cleaned
+        }
+        return "Player \(max(1, seatNumber))"
+    }
+
+    func updateNickname(_ value: String) {
+        typedNickname = String(value.prefix(ShowdownRules14919.maxNameLength))
+        submissionError = nil
+        if case .playing = phase {
+            persistDraft(hasSubmitted: false)
+        }
+    }
+
+    // MARK: - Loading & Refreshing
+
+    func loadIfNeeded() async {
+        guard !roundCode.isEmpty else {
+            if case .loading = phase {
+                phase = .failed(ShowdownLinkCopy15350.notFoundMessage)
+            }
+            return
+        }
+        switch phase {
+        case .playing, .result:
+            if case .result = phase {
+                await refreshResult(silent: true)
+            }
+            return
+        case .inviteLanding:
+            return
+        case .loading, .failed:
+            await loadRound(roundCode: roundCode)
+        }
+    }
+
+    func loadRound(roundCode targetCode: String) async {
+        roundCode = targetCode
+        sharePath = "/guess/showdown/r/\(targetCode)"
+        submissionError = nil
+        rematchError = nil
+        refreshError = nil
+        phase = .loading
+
+        let saved = store.round(code: targetCode)
+        let tokenIfSubmitted = (saved?.hasSubmitted == true) ? saved?.seatToken : nil
+
+        do {
+            let state = try await service.fetchShowdownLinkRound15350(
+                roundCode: targetCode,
+                seatToken: tokenIfSubmitted
+            )
+            applyLoadedState(state, saved: saved)
+        } catch let linkError as ShowdownLinkError15350 {
+            phase = .failed(linkError.errorDescription ?? ShowdownLinkCopy15350.unavailableMessage)
+        } catch {
+            phase = .failed(ShowdownLinkCopy15350.unavailableMessage)
+        }
+    }
+
+    func refreshResult(silent: Bool = false) async {
+        guard !isRefreshing, !roundCode.isEmpty else { return }
+        isRefreshing = true
+        if !silent { refreshError = nil }
+        defer { isRefreshing = false }
+
+        let activeToken = seatToken ?? store.seatToken(for: roundCode)
+        do {
+            let state = try await service.fetchShowdownLinkRound15350(
+                roundCode: roundCode,
+                seatToken: activeToken
+            )
+            if state.viewerSeat != nil {
+                applyResultState(state)
+            } else {
+                refreshError = silent ? nil : ShowdownLinkCopy15350.unavailableMessage
+            }
+        } catch let linkError as ShowdownLinkError15350 {
+            if !silent {
+                refreshError = linkError.errorDescription ?? ShowdownLinkCopy15350.unavailableMessage
+            }
+        } catch {
+            if !silent {
+                refreshError = ShowdownLinkCopy15350.unavailableMessage
+            }
+        }
+    }
+
+    private func applyLoadedState(_ state: ShowdownLinkRoundState15350, saved: ShowdownLinkSavedRound15350?) {
+        roundCode = state.roundCode
+        sharePath = state.sharePath
+        createdAt = state.createdAt
+        expiresAt = state.expiresAt
+        finishedSeatNames = state.seats.map(\.nickname)
+
+        if state.viewerSeat != nil {
+            seatToken = seatToken ?? saved?.seatToken
+            applyResultState(state)
+            return
+        }
+
+        if state.seatsRemaining <= 0 {
+            phase = .failed(ShowdownLinkCopy15350.roundFullMessage)
+            return
+        }
+
+        cards = state.cards
+        if let saved,
+           !saved.hasSubmitted,
+           saved.draftGuesses.count == state.cards.count {
+            seatToken = saved.seatToken
+            guesses = saved.draftGuesses
+            currentIndex = max(0, min(saved.draftIndex, max(0, state.cards.count - 1)))
+            if !saved.nickname.isEmpty {
+                typedNickname = saved.nickname
+            }
+            phase = .playing
+            return
+        }
+
+        guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: state.cards.count)
+        currentIndex = 0
+        seatToken = saved?.seatToken ?? ShowdownLinkStore15350.generatePrivateToken()
+        phase = .inviteLanding
+    }
+
+    // MARK: - Playing Cards
+
+    func beginInvitePlay() {
+        guard case .inviteLanding = phase, cards.count == ShowdownRules14919.cardsPerRound else { return }
+        if seatToken == nil {
+            seatToken = ShowdownLinkStore15350.generatePrivateToken()
+        }
+        guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: cards.count)
+        currentIndex = 0
+        submissionError = nil
+        phase = .playing
+        persistDraft(hasSubmitted: false)
+    }
+
+    func setCurrentGuess(_ value: Int) {
+        guard case .playing = phase, currentIndex >= 0 && currentIndex < guesses.count else { return }
+        guesses[currentIndex] = min(99, max(1, value))
+        submissionError = nil
+        persistDraft(hasSubmitted: false)
+    }
+
+    func goToPreviousCard() {
+        guard case .playing = phase, currentIndex > 0 else { return }
+        currentIndex -= 1
+        submissionError = nil
+        persistDraft(hasSubmitted: false)
+    }
+
+    func advanceOrSubmit() async {
+        guard case .playing = phase else { return }
+        if currentIndex + 1 < cards.count {
+            currentIndex += 1
+            submissionError = nil
+            persistDraft(hasSubmitted: false)
+        } else {
+            await submitGuesses()
+        }
+    }
+
+    func submitGuesses() async {
+        guard !isSubmitting,
+              cards.count == ShowdownRules14919.cardsPerRound,
+              guesses.count == ShowdownRules14919.cardsPerRound else { return }
+
+        let cleanedName = Self.resolvedNickname(typedNickname, seatNumber: finishedSeatNames.count + 1)
+        let activeToken = seatToken ?? store.round(code: roundCode)?.seatToken ?? ShowdownLinkStore15350.generatePrivateToken()
+        seatToken = activeToken
+        // Persist token BEFORE submitting so retries replay cleanly with the exact same seat credential.
+        persistDraft(hasSubmitted: false, forcedToken: activeToken)
+
+        isSubmitting = true
+        submissionError = nil
+        defer { isSubmitting = false }
+
+        do {
+            let submission = ShowdownLinkEntrySubmission15350(
+                nickname: cleanedName,
+                guesses: guesses,
+                seatToken: activeToken
+            )
+            let state = try await service.submitShowdownLinkEntry15350(
+                roundCode: roundCode,
+                submission: submission
+            )
+            typedNickname = cleanedName
+            applyResultState(state)
+        } catch let linkError as ShowdownLinkError15350 {
+            switch linkError {
+            case .expired, .notFound:
+                phase = .failed(linkError.errorDescription ?? ShowdownLinkCopy15350.expiredMessage)
+            default:
+                submissionError = linkError.errorDescription ?? ShowdownLinkCopy15350.unavailableMessage
+            }
+        } catch {
+            submissionError = ShowdownLinkCopy15350.networkErrorMessage
+        }
+    }
+
+    // MARK: - Rematch
+
+    func startRematch() async {
+        guard !isCreatingRematch,
+              case .result(let current) = phase else { return }
+
+        if let existingChild = current.rematchRoundCode, !existingChild.isEmpty {
+            await loadRound(roundCode: existingChild)
+            return
+        }
+        guard let activeToken = seatToken ?? store.seatToken(for: roundCode) else {
+            rematchError = ShowdownLinkCopy15350.unavailableMessage
+            return
+        }
+
+        isCreatingRematch = true
+        rematchError = nil
+        defer { isCreatingRematch = false }
+
+        do {
+            let rematch = try await service.createShowdownLinkRematch15350(
+                roundCode: roundCode,
+                seatToken: activeToken
+            )
+            await loadRound(roundCode: rematch.roundCode)
+        } catch let linkError as ShowdownLinkError15350 {
+            rematchError = linkError.errorDescription ?? ShowdownLinkCopy15350.unavailableMessage
+        } catch {
+            rematchError = ShowdownLinkCopy15350.networkErrorMessage
+        }
+    }
+
+    // MARK: - Local State
+
+    private func applyResultState(_ state: ShowdownLinkRoundState15350) {
+        roundCode = state.roundCode
+        sharePath = state.sharePath
+        createdAt = state.createdAt
+        expiresAt = state.expiresAt
+        cards = state.cards
+        finishedSeatNames = state.seats.map(\.nickname)
+        persistDraft(hasSubmitted: true, seatCount: state.seatCount, seatNames: state.seats.map(\.nickname))
+        phase = .result(state)
+    }
+
+    private func persistDraft(
+        hasSubmitted: Bool,
+        seatCount: Int? = nil,
+        seatNames: [String]? = nil,
+        forcedToken: String? = nil
+    ) {
+        guard !roundCode.isEmpty else { return }
+        let existing = store.round(code: roundCode)
+        let resolvedToken = forcedToken ?? seatToken ?? existing?.seatToken ?? ShowdownLinkStore15350.generatePrivateToken()
+        self.seatToken = resolvedToken
+        let record = ShowdownLinkSavedRound15350(
+            roundCode: roundCode,
+            sharePath: sharePath,
+            createKey: createKey,
+            seatToken: resolvedToken,
+            hasSubmitted: hasSubmitted,
+            nickname: typedNickname,
+            cards: cards,
+            draftGuesses: guesses,
+            draftIndex: currentIndex,
+            createdAt: createdAt,
+            expiresAt: expiresAt,
+            lastKnownSeatCount: seatCount ?? existing?.lastKnownSeatCount ?? finishedSeatNames.count,
+            lastKnownSeatNames: seatNames ?? existing?.lastKnownSeatNames ?? finishedSeatNames
+        )
+        store.save(record)
+    }
+}
