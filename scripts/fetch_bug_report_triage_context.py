@@ -8,6 +8,7 @@ credentials and never receives reporter addresses, user IDs, session IDs, or ima
 
 from __future__ import annotations
 
+from contextlib import suppress
 import json
 import os
 import re
@@ -116,10 +117,8 @@ def main() -> int:
     """Write `.triage-context.json` when available; never fail or print secrets/words."""
     target = Path(os.environ.get("TRIAGE_CONTEXT_PATH", CONTEXT_FILENAME))
     if target.exists():
-        try:
+        with suppress(OSError):
             target.unlink()
-        except OSError:
-            pass
 
     admin_token = (os.environ.get("ADMIN_TOKEN") or "").strip()
     issue_body = os.environ.get("ISSUE_BODY") or ""
@@ -133,10 +132,8 @@ def main() -> int:
         return 0
 
     target.write_text(json.dumps(context, indent=2) + "\n", encoding="utf-8")
-    try:
+    with suppress(OSError):
         os.chmod(target, 0o600)
-    except OSError:
-        pass
     return 0
 
 
