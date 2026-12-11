@@ -1,0 +1,400 @@
+{
+  "archive_lines_are_one_based": true,
+  "entity_archive": {
+    "file": "research/cu-entity-seed-2026-12-08/entities_seed_r2.jsonl.gz",
+    "sha256": "a5c80bef350a86930e95c80cb6216279b832642e2ffe3acbab9d6a07bc9ea5b2"
+  },
+  "groups": [
+    {
+      "cohort_counts": {
+        "additions": 39,
+        "replacements": 48
+      },
+      "evidence_scope": "awards_series_category",
+      "group_id": 1,
+      "member_market_ids": [
+        52755801,
+        56775571,
+        62368093,
+        62368095,
+        62368096,
+        62368097,
+        62368099,
+        62368100,
+        62368101,
+        62368102,
+        62368103,
+        62368104,
+        62368105,
+        62368106,
+        62368107,
+        62368108,
+        62368109,
+        62368110,
+        62368111,
+        62368112,
+        62368113,
+        62368114,
+        62368115,
+        62368116,
+        62368117,
+        62368118,
+        62368119,
+        62368120,
+        71652252,
+        71652253,
+        71652254,
+        71652255,
+        71652258,
+        71652259,
+        71652260,
+        71652261,
+        71652262,
+        71652263,
+        71652264,
+        71652265,
+        71652266,
+        71652267,
+        71652268,
+        71652269,
+        71652270,
+        71652271,
+        71652273,
+        71652275,
+        71652276,
+        71652277,
+        71652278,
+        71652279,
+        71652280,
+        71652281,
+        71652282,
+        71652283,
+        71652284,
+        71652285,
+        71652286,
+        71652287,
+        71652288,
+        71652289,
+        71652290,
+        71652291,
+        71652294,
+        71652295,
+        71652296,
+        71652297,
+        71652298,
+        71652300,
+        71652301,
+        71652302,
+        71652303,
+        71652304,
+        71652305,
+        71652307,
+        71652309,
+        71652310,
+        71652311,
+        71652312,
+        71652313,
+        71652314,
+        71652315,
+        71652316,
+        71652317,
+        71652319,
+        71652320
+      ],
+      "pair_count": 87,
+      "representative": {
+        "entity_record_line": 114,
+        "market_id": 71652297,
+        "market_record_line": 9828,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      }
+    },
+    {
+      "cohort_counts": {
+        "additions": 1
+      },
+      "evidence_scope": "numbered_award_edition",
+      "group_id": 2,
+      "member_market_ids": [
+        56775574
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 114,
+        "market_id": 56775574,
+        "market_record_line": 1731,
+        "proposed_entity_id": "Q41254",
+        "rule": "award"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "daily_temperature_city",
+      "group_id": 3,
+      "member_market_ids": [
+        75470250
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 143,
+        "market_id": 75470250,
+        "market_record_line": 20349,
+        "proposed_entity_id": "Q1297",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 2
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 4,
+      "member_market_ids": [
+        65536374,
+        72422650
+      ],
+      "pair_count": 2,
+      "representative": {
+        "entity_record_line": 143,
+        "market_id": 72422650,
+        "market_record_line": 25541,
+        "proposed_entity_id": "Q1297",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 5,
+      "member_market_ids": [
+        73190169
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 569,
+        "market_id": 73190169,
+        "market_record_line": 25559,
+        "proposed_entity_id": "Q1345",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 6,
+      "member_market_ids": [
+        73190168
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 2826,
+        "market_id": 73190168,
+        "market_record_line": 25558,
+        "proposed_entity_id": "Q16556",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 7,
+      "member_market_ids": [
+        73190166
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 6251,
+        "market_id": 73190166,
+        "market_record_line": 25556,
+        "proposed_entity_id": "Q18383",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 8,
+      "member_market_ids": [
+        73190161
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 2972,
+        "market_id": 73190161,
+        "market_record_line": 25551,
+        "proposed_entity_id": "Q25330",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 9,
+      "member_market_ids": [
+        73190177
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 2044,
+        "market_id": 73190177,
+        "market_record_line": 25567,
+        "proposed_entity_id": "Q25395",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 10,
+      "member_market_ids": [
+        73190173
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 1101,
+        "market_id": 73190173,
+        "market_record_line": 25563,
+        "proposed_entity_id": "Q36091",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 11,
+      "member_market_ids": [
+        73190163
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 1747,
+        "market_id": 73190163,
+        "market_record_line": 25553,
+        "proposed_entity_id": "Q38022",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 12,
+      "member_market_ids": [
+        73190175
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 1853,
+        "market_id": 73190175,
+        "market_record_line": 25565,
+        "proposed_entity_id": "Q49241",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "additions": 1
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 13,
+      "member_market_ids": [
+        72422656
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 6239,
+        "market_id": 72422656,
+        "market_record_line": 25547,
+        "proposed_entity_id": "Q65",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "monthly_precipitation_city",
+      "group_id": 14,
+      "member_market_ids": [
+        73190181
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 6253,
+        "market_id": 73190181,
+        "market_record_line": 25571,
+        "proposed_entity_id": "Q695511",
+        "rule": "city"
+      }
+    },
+    {
+      "cohort_counts": {
+        "replacements": 1
+      },
+      "evidence_scope": "same_title_family_city",
+      "group_id": 15,
+      "member_market_ids": [
+        75009809
+      ],
+      "pair_count": 1,
+      "representative": {
+        "entity_record_line": 143,
+        "market_id": 75009809,
+        "market_record_line": 198,
+        "proposed_entity_id": "Q1297",
+        "rule": "family"
+      }
+    },
+    {
+      "cohort_counts": {
+        "additions": 2,
+        "replacements": 4
+      },
+      "evidence_scope": "specific_election_runoff",
+      "group_id": 16,
+      "member_market_ids": [
+        74368496,
+        74368497,
+        74368501,
+        74445971,
+        74445976,
+        74466768
+      ],
+      "pair_count": 6,
+      "representative": {
+        "entity_record_line": 2090,
+        "market_id": 74368497,
+        "market_record_line": 2173,
+        "proposed_entity_id": "Q131516467",
+        "rule": "full_name"
+      }
+    }
+  ],
+  "market_archive": {
+    "file": "research/cu-entity-seed-2026-12-08/markets_r2.jsonl.gz",
+    "sha256": "e023af335af2765e61f93f204584741ab3a77ec798d410aec22798b53fa2a8a5"
+  },
+  "representative_count": 16,
+  "schema": "cu-link-recovery-representatives/v1",
+  "source_packet": "research/cu-entity-seed-2026-12-08/check/round_2/link_recovery_grading_pairs.json",
+  "source_packet_sha256": "829f1880eb291d16736bd54df338dead99bceb74a307a29d7e843fe0ed0df0d3",
+  "ungrouped_pair_count": 108
+}
