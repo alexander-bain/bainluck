@@ -377,7 +377,6 @@ nonisolated struct FirstRunTonightCard364A: Identifiable, Equatable, Sendable {
     let deltaText: String?
     var deltaPoints: Int? = nil
     var startTimeText: String? = nil
-    var isTonight: Bool = true
     let imageUrl: String?
     let sfSymbol: String
     let accentHex: String
@@ -662,32 +661,36 @@ nonisolated enum FirstRunChecklistExtractor364A {
         deltaWindow: String?,
         startTimeText: String?,
         timingWord: String,
-        timingBadge: String,
-        isTonight: Bool
+        timingBadge: String
     )
 
     static func timingLabels(
         for event: FeedEventData,
         now: Date,
         calendar: Calendar = .current
-    ) -> (inlineWord: String, badgeText: String, isTonight: Bool) {
+    ) -> (inlineWord: String, badgeText: String) {
         let statusLower = (event.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let start = parseDate(event.commenceTime)
         if statusLower == "live" || statusLower == "in_progress" || (start.map { $0 <= now } ?? false) {
-            return ("now", "Live", false)
+            return ("now", "Live")
         }
         guard let start else {
-            return ("tonight", "Tonight", true)
+            return ("tonight", "Tonight")
         }
         if calendar.isDate(start, inSameDayAs: now) {
             let hour = calendar.component(.hour, from: start)
-            return hour < 17 ? ("today", "Today", false) : ("tonight", "Tonight", true)
+            return hour < 17 ? ("today", "Today") : ("tonight", "Tonight")
         }
-        return ("tomorrow", "Tomorrow", false)
-    }
-
-    static func startWithHeading(for cards: [FirstRunTonightCard364A]) -> String {
-        cards.contains(where: \.isTonight) ? "Start with tonight" : "Start with what\u{2019}s next"
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)),
+           calendar.isDate(start, inSameDayAs: tomorrow) {
+            return ("tomorrow", "Tomorrow")
+        }
+        let weekdayFormatter = DateFormatter()
+        weekdayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        weekdayFormatter.timeZone = calendar.timeZone
+        weekdayFormatter.dateFormat = "EEEE"
+        let weekday = weekdayFormatter.string(from: start)
+        return (weekday, weekday)
     }
 
     private static let startTimeFormatter: DateFormatter = {
@@ -799,8 +802,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
                 deltaWindow: deltaWindow,
                 startTimeText: startLabel,
                 timingWord: timing.inlineWord,
-                timingBadge: timing.badgeText,
-                isTonight: timing.isTonight
+                timingBadge: timing.badgeText
             ))
         }
 
@@ -1243,7 +1245,6 @@ nonisolated enum FirstRunChecklistExtractor364A {
                 deltaText: deltaCopy,
                 deltaPoints: topGame.deltaPoints,
                 startTimeText: topGame.startTimeText,
-                isTonight: topGame.isTonight,
                 imageUrl: topGame.favoredLogoUrl,
                 sfSymbol: FirstRunCard212A.sfSymbol(forCategory: DiscoverCategory.token(forSport: topGame.event.sport), isSports: true),
                 accentHex: topGame.favoredAccentHex ?? "#047857",
@@ -1265,7 +1266,6 @@ nonisolated enum FirstRunChecklistExtractor364A {
             guard abs(diff) >= 2 else { continue }
             let pairs = TeamShortName.shortPair(away: ev.awayTeam, home: ev.homeTeam, sportKey: ev.sport)
             let league = sportDisplayName(for: ev.sport)
-            let moverTiming = timingLabels(for: ev, now: now, calendar: calendar)
             moverCandidates.append((
                 abs(diff),
                 FirstRunTonightCard364A(
@@ -1278,7 +1278,6 @@ nonisolated enum FirstRunChecklistExtractor364A {
                     deltaText: FirstRunCard212A.shiftText(points: diff, window: baseline.window),
                     deltaPoints: diff,
                     startTimeText: parseDate(ev.commenceTime).map { startTimeFormatter.string(from: $0) },
-                    isTonight: moverTiming.isTonight,
                     imageUrl: FirstRunSubjectArt364A.cleanHTTPS(ev.homeTeamData?.logoSmall ?? ev.homeTeamData?.logoLarge ?? ev.homeImageUrl),
                     sfSymbol: FirstRunCard212A.sfSymbol(forCategory: DiscoverCategory.token(forSport: ev.sport), isSports: true),
                     accentHex: "#D97706",
