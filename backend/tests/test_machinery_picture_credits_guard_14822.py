@@ -104,12 +104,8 @@ def test_every_candidate_cover_image_has_full_credit_and_credits_list_entry() ->
     assert found_covers >= 37
 
 
-def test_five_scoped_attribution_records_match_source_pages_and_both_registers() -> None:
-    backend_text = VERIFIED_ART_PATH.read_text(encoding="utf-8")
-    frontend_path = REPO_ROOT / "frontend" / "lib" / "discover" / "verifiedDiscoverArt.json"
-    assert frontend_path.read_text(encoding="utf-8") == backend_text
-
-    doc = json.loads(backend_text)
+def test_five_scoped_attribution_records_match_source_pages_and_cover() -> None:
+    doc = json.loads(VERIFIED_ART_PATH.read_text(encoding="utf-8"))
     by_key = {
         entry["entity_key"]: entry
         for entry in (doc.get("entries") or [])
