@@ -132,3 +132,113 @@ nonisolated enum ShowdownCopy14973 {
     // MARK: - Navigation Footer
     static let backToOddlyFunButton = "Back to Oddly Fun"
 }
+
+/// Centralized reader-facing copy for link-shared Showdown rounds (#15350 Step 5, Call 273, 743: A).
+/// No long dashes, no betting copy, no unverified claims.
+nonisolated enum ShowdownLinkCopy15350 {
+    static let navigationTitle = "Showdown by link"
+    static let playAndSendLinkButton = "Play and send a link"
+    static let startingLinkRoundButton = "Starting link round..."
+    static let playByLinkDescription = "Play all ten cards first, then share your link in any chat so a friend on any phone can play the same ten."
+    static let linkFallbackToLocalNote = "Link rounds are unavailable right now, so these ten cards stay on this phone."
+    static let yourNameHeading = "Your name"
+    static let yourNamePlaceholder = "Player 1"
+    static let recentLinkRoundsHeading = "Your link rounds"
+    static let continuePlayingStatusTag = "Continue playing"
+    static let waitingStatusTag = "Waiting for friend"
+    static func playedCountTag(_ count: Int) -> String {
+        count == 1 ? "1 player finished" : "\(count) players finished"
+    }
+
+    static func savedRoundStatusTag(_ saved: ShowdownLinkSavedRound15350) -> String {
+        guard saved.hasSubmitted else {
+            return continuePlayingStatusTag
+        }
+        return saved.lastKnownSeatCount <= 1
+            ? waitingStatusTag
+            : playedCountTag(saved.lastKnownSeatCount)
+    }
+
+    static func duplicateSafeSeatNames(_ seats: [ShowdownLinkSeatView15350]) -> [Int: String] {
+        var counts: [String: Int] = [:]
+        for seat in seats {
+            let key = seat.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            counts[key, default: 0] += 1
+        }
+        var mapped: [Int: String] = [:]
+        for seat in seats {
+            let key = seat.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if (counts[key] ?? 0) > 1 {
+                mapped[seat.seatNumber] = "\(seat.nickname) (Seat \(seat.seatNumber))"
+            } else {
+                mapped[seat.seatNumber] = seat.nickname
+            }
+        }
+        return mapped
+    }
+
+    // MARK: - Playing (Answers Withheld Until Submit per Call 273)
+    static let linkProgressHint = "Answers stay hidden until you submit all ten guesses."
+    static let previousCardButton = "Previous card"
+    static let nextCardButton = "Next card"
+    static let submitGuessesButton = "Submit and see answers"
+    static let submittingGuessesButton = "Saving your guesses..."
+
+    // MARK: - Friend Invite Landing
+    static let invitedTitle = "You were invited to Showdown"
+    static let invitedSubtitle = "Play the same ten cards with no sign-in required."
+    static let alreadyFinishedHeading = "Already finished"
+    static let playTheseTenButton = "Play these ten cards"
+
+    // MARK: - Maker Wait / Shared Result / Rematch
+    static let makerLockedTitle = "Your ten guesses are locked in"
+    static let waitingForFriendTitle = "Waiting for a friend to play"
+    static let waitingForFriendBody = "Share your link in any chat. When they finish, tap Refresh to see the standings."
+    static let sendToFriendButton = "Send to a friend"
+    static let refreshResultsButton = "Refresh"
+    static let refreshingResultsButton = "Checking..."
+    static let rematchButton = "Rematch"
+    static let startingRematchButton = "Starting rematch..."
+    static let youBadge = "You"
+    static let answersAndDrawsHeading = "Card by card"
+    static let standingsHeading = "Standings"
+
+    static func shareMessage(roundCode: String, sharePath: String? = nil) -> String {
+        let url = ShowdownLinkURL15350.shareURL(roundCode: roundCode, sharePath: sharePath).absoluteString
+        return "I played 10 Showdown cards on Bain Luck. Try the same 10:\n\(url)"
+    }
+
+    static func winnerHeadline(_ result: ShowdownLinkResult15350) -> String {
+        guard !result.winnerSeatNumbers.isEmpty else {
+            return "Round finished"
+        }
+        let winners = result.winnerSeatNumbers.compactMap { seatNum in
+            result.rankings.first(where: { $0.seatNumber == seatNum })
+        }
+        guard let first = winners.first else {
+            return "Round finished"
+        }
+        let names = winners.map(\.nickname).joined(separator: " and ")
+        let verb = winners.count > 1 ? "tie" : "wins"
+        return "\(names) \(verb) with \(first.cardsWon) of \(ShowdownRules14919.cardsPerRound) cards"
+    }
+
+    static func totalMissSubtitle(_ totalMiss: Int) -> String {
+        "miss \(totalMiss)"
+    }
+
+    static func pureLuckComparisonLine(_ totalMiss: Int) -> String {
+        "\(ShowdownRules14919.pureLuck) finished with total miss \(totalMiss) across random guesses from 0 to 100."
+    }
+
+    // MARK: - Errors
+    static let loadingRoundMessage = "Loading Showdown round..."
+    static let expiredMessage = "This Showdown round expired after 7 days."
+    static let notFoundMessage = "This Showdown round could not be found."
+    static let roundFullMessage = "This Showdown round already has 6 players."
+    static let rateLimitedMessage = "Too many requests right now. Please try again shortly."
+    static let unavailableMessage = "Could not load this Showdown round right now."
+    static let networkErrorMessage = "Could not reach Bain Luck right now."
+    static let tryAgainButton = "Try again"
+    static let startYourOwnButton = "Start a new round"
+}

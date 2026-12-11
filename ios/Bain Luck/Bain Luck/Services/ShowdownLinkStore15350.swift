@@ -1,0 +1,70 @@
+import Foundation
+
+/// On-device persistence for link-shared Showdown rounds (#15350).
+/// Stores per-round draft progress and private seat tokens so:
+/// 1. Returning senders see waiting / completed status immediately.
+/// 2. Any retry of `POST /entries` reuses the exact pre-persisted `seat_token`.
+nonisolated struct ShowdownLinkStore15350: Sendable {
+    static let defaultKey = "bl_15350_showdown_link_rounds"
+    static let maxRetainedRounds = 12
+    static let maxAgeSeconds: TimeInterval = 35 * 24 * 3600
+
+    private let defaults: UserDefaults
+    private let storageKey: String
+
+    init(defaults: UserDefaults = .standard, key: String = ShowdownLinkStore15350.defaultKey) {
+        self.defaults = defaults
+        let owner = GroupingMachineryGate12288.activeUser.map { String($0.id) } ?? "guest"
+        self.storageKey = key + "." + owner
+    }
+
+    static func generatePrivateToken() -> String {
+        "\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+    }
+
+    func allRounds(now: Date = Date()) -> [ShowdownLinkSavedRound15350] {
+        guard let data = defaults.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode([ShowdownLinkSavedRound15350].self, from: data) else {
+            return []
+        }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let fallbackISO = ISO8601DateFormatter()
+        fallbackISO.formatOptions = [.withInternetDateTime]
+
+        return decoded.filter { record in
+            let parsed = iso.date(from: record.createdAt) ?? fallbackISO.date(from: record.createdAt)
+            guard let parsed else { return true }
+            return now.timeIntervalSince(parsed) <= Self.maxAgeSeconds
+        }
+    }
+
+    func round(code: String) -> ShowdownLinkSavedRound15350? {
+        allRounds().first { $0.roundCode == code }
+    }
+
+    func seatToken(for roundCode: String) -> String? {
+        guard let saved = round(code: roundCode), saved.hasSubmitted else { return nil }
+        return saved.seatToken
+    }
+
+    func save(_ record: ShowdownLinkSavedRound15350) {
+        var existing = allRounds().filter { $0.roundCode != record.roundCode }
+        existing.insert(record, at: 0)
+        if existing.count > Self.maxRetainedRounds {
+            existing = Array(existing.prefix(Self.maxRetainedRounds))
+        }
+        if let encoded = try? JSONEncoder().encode(existing) {
+            defaults.set(encoded, forKey: storageKey)
+        }
+    }
+
+    func delete(roundCode: String) {
+        let filtered = allRounds().filter { $0.roundCode != roundCode }
+        if filtered.isEmpty {
+            defaults.removeObject(forKey: storageKey)
+        } else if let encoded = try? JSONEncoder().encode(filtered) {
+            defaults.set(encoded, forKey: storageKey)
+        }
+    }
+}
