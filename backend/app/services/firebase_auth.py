@@ -288,7 +288,6 @@ def verify_apple_id_token(
     Returns decoded claims dict (sub, email, etc.) or None on failure.
     """
     global _apple_jwks_client
-    from urllib.error import URLError
     import jwt as pyjwt
 
     try:
@@ -299,7 +298,9 @@ def verify_apple_id_token(
 
         try:
             signing_key = _apple_jwks_client.get_signing_key_from_jwt(id_token)
-        except (pyjwt.PyJWKClientConnectionError, URLError, TimeoutError, OSError) as e:
+        except pyjwt.InvalidTokenError:
+            raise
+        except Exception as e:
             logger.warning(f"Apple signing keys fetch failed: {e}")
             if raise_on_jwks_error:
                 raise AppleSigningKeysUnavailableError(str(e)) from e
