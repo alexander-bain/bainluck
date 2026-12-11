@@ -4664,56 +4664,67 @@ export default function ChanceGame({
               </div>
             );
           }
-          if (!(!boardLeaderAhead || (solo && me))) return null;
+          if (solo && me) {
+            const myTotal = totalPoints(pack, me);
+            const dayMax = packMax(pack);
+            const soloSubject = me.name === "You" ? "You" : me.name;
+            const soloHeadline =
+              myTotal > coinPoints
+                ? `${soloSubject} beat Pure Luck.`
+                : myTotal < coinPoints
+                  ? "Pure Luck wins. Ouch."
+                  : `${soloSubject} tied Pure Luck.`;
+            const marginCopy =
+              myTotal > coinPoints
+                ? `You beat Pure Luck by ${myTotal - coinPoints}.`
+                : myTotal < coinPoints
+                  ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
+                  : "You tied Pure Luck.";
+            return (
+              <div className="text-center">
+                {myTotal > coinPoints ? (
+                  <div className="text-5xl" aria-hidden="true">
+                    🏆
+                  </div>
+                ) : (
+                  <div className="flex justify-center">
+                    <PureLuckFace
+                      pose={myTotal < coinPoints ? "right" : "idle"}
+                      size={56}
+                    />
+                  </div>
+                )}
+                <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
+                  {soloHeadline}
+                </h2>
+                <p className="mt-1 text-base text-text-primary" data-testid="results-totals-line">
+                  You {myTotal} of {dayMax}, Pure Luck {coinPoints}. {marginCopy}
+                </p>
+              </div>
+            );
+          }
+          if (boardLeaderAhead) return null;
           return (
             <div className="text-center">
-              {!boardLeaderAhead && (
-                <>
-                  {winners.includes(COIN_NAME) ? (
-                    <div className="flex justify-center">
-                      <PureLuckFace
-                        pose={winners.length === 1 && winners[0] === COIN_NAME ? "right" : "idle"}
-                        size={56}
-                      />
-                    </div>
-                  ) : (
-                    <div className="text-5xl" aria-hidden="true">
-                      🏆
-                    </div>
-                  )}
-                  <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
-                    {winners.length === 1 && winners[0] === COIN_NAME
-                      ? "Pure Luck wins. Ouch."
-                      : winners.length === 1 && winners[0] === "You"
-                        ? "You win."
-                        : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
-                  </h2>
-                </>
+              {winners.includes(COIN_NAME) ? (
+                <div className="flex justify-center">
+                  <PureLuckFace
+                    pose={winners.length === 1 && winners[0] === COIN_NAME ? "right" : "idle"}
+                    size={56}
+                  />
+                </div>
+              ) : (
+                <div className="text-5xl" aria-hidden="true">
+                  🏆
+                </div>
               )}
-              {solo && me && (() => {
-                const myTotal = totalPoints(pack, me);
-                const dayMax = packMax(pack);
-                const marginCopy =
-                  myTotal > coinPoints
-                    ? `You beat Pure Luck by ${myTotal - coinPoints}.`
-                    : myTotal < coinPoints
-                      ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
-                      : "You tied Pure Luck.";
-                const totalsLuckPose =
-                  boardLeaderAhead && myTotal < coinPoints
-                    ? "right"
-                    : boardLeaderAhead && myTotal === coinPoints
-                      ? "idle"
-                      : null;
-                return (
-                  <div className={totalsLuckPose ? "mt-1 flex items-center justify-center gap-2" : "mt-1"}>
-                    {totalsLuckPose && <PureLuckFace pose={totalsLuckPose} size={24} />}
-                    <p className="text-base text-text-primary" data-testid="results-totals-line">
-                      You {myTotal} of {dayMax}, Pure Luck {coinPoints}. {marginCopy}
-                    </p>
-                  </div>
-                );
-              })()}
+              <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
+                {winners.length === 1 && winners[0] === COIN_NAME
+                  ? "Pure Luck wins. Ouch."
+                  : winners.length === 1 && winners[0] === "You"
+                    ? "You win."
+                    : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
+              </h2>
             </div>
           );
         })()}
