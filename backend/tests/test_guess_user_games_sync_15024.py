@@ -902,7 +902,7 @@ async def test_resave_same_game_fills_empty_board_entry_id_and_never_overwrites_
             group_code="grp-1",
             nickname="Maya",
             nickname_lower="maya",
-            answers=[],
+            answers=[64, 45],
             step_times=[],
         )
     )
@@ -983,6 +983,155 @@ async def test_resave_same_game_fills_empty_board_entry_id_and_never_overwrites_
             assert r3.status_code == 200
             assert r3.json()["status"] == "already_saved"
             assert r3.json()["game"]["board_entry_id"] == 501
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_board_entry_id_fill_requires_equal_answers_on_both_branches_15493(
+    monkeypatch,
+):
+    """#15493 follow-up: both already_saved and kept_existing_daily fill iff answers match."""
+    import httpx
+    from app.dependencies import auth as auth_deps
+    from app.main import app
+    from app.routes import guess_sync as guess_sync_routes
+    from app.services.database import get_db, get_db_rw
+
+    engine, db_sess, async_db = _setup_db()
+    day = date(2025, 11, 17)
+    db_sess.add_all(
+        [
+            User(id=201, firebase_uid="uid-u201", email="u201@example.com", access_level="user"),
+            User(id=202, firebase_uid="uid-u202", email="u202@example.com", access_level="user"),
+            GuessGroupEntry(
+                id=601,
+                day_pt=day,
+                group_code="grp-a",
+                nickname="Alex",
+                nickname_lower="alex",
+                answers=[99, 99],
+                step_times=[],
+            ),
+            GuessGroupEntry(
+                id=602,
+                day_pt=day,
+                group_code="grp-a",
+                nickname="Alex2",
+                nickname_lower="alex2",
+                answers=[64, 45],
+                step_times=[],
+            ),
+            GuessGroupEntry(
+                id=603,
+                day_pt=day,
+                group_code="grp-b",
+                nickname="Sam",
+                nickname_lower="sam",
+                answers=[10, 20],
+                step_times=[],
+            ),
+            GuessGroupEntry(
+                id=604,
+                day_pt=day,
+                group_code="grp-b",
+                nickname="Sam2",
+                nickname_lower="sam2",
+                answers=[64, 45],
+                step_times=[],
+            ),
+        ]
+    )
+    db_sess.commit()
+
+    async def _override():
+        yield async_db
+
+    app.dependency_overrides[get_db] = _override
+    app.dependency_overrides[get_db_rw] = _override
+    monkeypatch.setattr(guess_sync_routes, "today_pt", lambda now=None: day)
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {
+            "tok-201": {"uid": "uid-u201"},
+            "tok-202": {"uid": "uid-u202"},
+        }.get(token),
+    )
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            # Branch A: already_saved
+            p1 = {
+                "game_kind": "daily",
+                "day_pt": day.isoformat(),
+                "client_game_id": "daily-201-a",
+                "score": 160,
+                "correct_count": 1,
+                "cards_count": 2,
+                "answers": _sample_answers("r"),
+            }
+            r1 = await client.post("/api/guess/me/games", headers={"Authorization": "Bearer tok-201"}, json=p1)
+            assert r1.status_code == 200
+            assert r1.json()["game"]["board_entry_id"] is None
+
+            # Unequal answers (601) refused
+            r1_bad = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-201"},
+                json={**p1, "board_entry_id": 601},
+            )
+            assert r1_bad.status_code == 200
+            assert r1_bad.json()["status"] == "already_saved"
+            assert r1_bad.json()["game"]["board_entry_id"] is None
+
+            # Equal answers (602) filled
+            r1_ok = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-201"},
+                json={**p1, "board_entry_id": 602},
+            )
+            assert r1_ok.status_code == 200
+            assert r1_ok.json()["status"] == "already_saved"
+            assert r1_ok.json()["game"]["board_entry_id"] == 602
+
+            # Branch B: kept_existing_daily (different client_game_id)
+            p2 = {
+                "game_kind": "daily",
+                "day_pt": day.isoformat(),
+                "client_game_id": "daily-202-a",
+                "score": 160,
+                "correct_count": 1,
+                "cards_count": 2,
+                "answers": _sample_answers("r"),
+            }
+            r2 = await client.post("/api/guess/me/games", headers={"Authorization": "Bearer tok-202"}, json=p2)
+            assert r2.status_code == 200
+            assert r2.json()["game"]["board_entry_id"] is None
+
+            # Unequal answers (603) refused
+            r2_bad = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-202"},
+                json={**p2, "client_game_id": "daily-202-other-surface", "board_entry_id": 603},
+            )
+            assert r2_bad.status_code == 200
+            assert r2_bad.json()["status"] == "kept_existing_daily"
+            assert r2_bad.json()["game"]["board_entry_id"] is None
+
+            # Equal answers (604) filled
+            r2_ok = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-202"},
+                json={**p2, "client_game_id": "daily-202-other-surface", "board_entry_id": 604},
+            )
+            assert r2_ok.status_code == 200
+            assert r2_ok.json()["status"] == "kept_existing_daily"
+            assert r2_ok.json()["game"]["board_entry_id"] == 604
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
