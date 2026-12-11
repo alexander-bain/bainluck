@@ -8,9 +8,12 @@ Pure formatting functions live here. The Celery task wrapper lives in
 tasks/__init__.py following the same pattern as send_bug_fixed_email_task.
 """
 
+import importlib.util
 import logging
 import os
 import re
+import time
+from collections.abc import Mapping
 from typing import Any
 
 import httpx
@@ -342,36 +345,61 @@ def _report_kind_label(
     return f"rage shake ({cat})" if cat else "rage shake"
 
 
-_COLLECTION_SLUG_CACHE: frozenset[str] | None = None
+_PRODUCERS_REGISTERED: bool = False
 
 
-def _known_collection_slugs() -> frozenset[str]:
-    global _COLLECTION_SLUG_CACHE
-    if _COLLECTION_SLUG_CACHE is not None:
-        return _COLLECTION_SLUG_CACHE
-    import importlib.util
-    import json
-    from pathlib import Path
-    from app.utils.roundup_containers import ROUNDUP_PRODUCERS, _register_builtin_producers
+def _ensure_collection_producers_registered() -> None:
+    global _PRODUCERS_REGISTERED
+    if _PRODUCERS_REGISTERED:
+        return
+    from app.utils.roundup_containers import (
+        _register_builtin_producers,
+        ensure_optional_roundup_candidates,
+    )
 
     _register_builtin_producers()
-    slugs: set[str] = set(ROUNDUP_PRODUCERS.keys())
+    ensure_optional_roundup_candidates()
     if importlib.util.find_spec("app.utils.biggest_movers") is not None:
-        from app.utils.biggest_movers import BIGGEST_MOVERS_BY_SLUG
+        importlib.import_module("app.utils.biggest_movers")
+    _PRODUCERS_REGISTERED = True
 
-        slugs.update(BIGGEST_MOVERS_BY_SLUG.keys())
-    candidates_dir = Path(__file__).resolve().parents[2] / "data" / "groupings" / "candidates"
-    if candidates_dir.is_dir():
-        for path in candidates_dir.glob("*.json"):
-            try:
-                doc = json.loads(path.read_text(encoding="utf-8"))
-                slug = str((doc or {}).get("slug") or path.stem).strip()
-                if slug:
-                    slugs.add(slug)
-            except Exception:
-                continue
-    _COLLECTION_SLUG_CACHE = frozenset(slugs)
-    return _COLLECTION_SLUG_CACHE
+
+def _is_collection_served_to_readers(slug: str) -> bool:
+    """Return True only when ``slug`` is a public, enabled, active, unsuspended container."""
+    from app.utils.grouping_licence_registry import (
+        get_kind_licence_status,
+        load_grouping_licences,
+    )
+    from app.utils.roundup_containers import ROUNDUP_PRODUCERS
+
+    _ensure_collection_producers_registered()
+    producer = ROUNDUP_PRODUCERS.get(slug)
+    if producer is None:
+        return False
+    if str(getattr(producer, "stage", "public") or "public").strip().lower() != "public":
+        return False
+    if producer.enabled is not None and not producer.enabled():
+        return False
+    now_ts = time.time()
+    if (producer.valid_from is not None and now_ts < producer.valid_from) or (
+        producer.valid_until is not None and now_ts >= producer.valid_until
+    ):
+        return False
+    rule_cfg = producer.rule if isinstance(producer.rule, Mapping) else {}
+    producer_kind = str(rule_cfg.get("producer") or "").strip()
+    if producer_kind:
+        active_licences = load_grouping_licences()
+        if (
+            producer_kind in (active_licences.get("kinds") or {})
+            and get_kind_licence_status(active_licences, producer_kind) == "SUSPENDED"
+        ):
+            return False
+    if importlib.util.find_spec("app.utils.biggest_movers") is not None:
+        from app.utils.biggest_movers import BIGGEST_MOVERS_BY_SLUG, biggest_movers_licensed
+
+        if slug in BIGGEST_MOVERS_BY_SLUG and not biggest_movers_licensed():
+            return False
+    return True
 
 
 def _extract_screen_record_ref(val: str) -> tuple[str, str, str] | None:
@@ -445,7 +473,7 @@ def _is_known_static_record(kind: str, ref: str) -> bool:
             or ref.replace("-", "_") in MAJOR_TOURNAMENTS
         )
     if kind == "collection":
-        return ref in _known_collection_slugs()
+        return _is_collection_served_to_readers(ref)
     if kind == "fight_card":
         return ref == "ufc-this-weekend"
     return False
