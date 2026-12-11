@@ -23,6 +23,7 @@ from app.tasks.bug_report_github import (
     format_digest_body,
     format_issue_body,
     format_issue_title,
+    resolve_public_report_screen,
 )
 
 MARA_NAME = "Mara Quill"
@@ -64,7 +65,8 @@ def test_public_issue_omits_sender_name_and_account_number():
 
     assert "| User | signed in |" in body
     assert "| Build | 1.1.0 (6013) |" in body
-    assert "| Page | /futures/123 |" in body
+    assert "| Page | /futures |" in body
+    assert "/futures/123" not in body
     assert "| Report ID | #101 |" in body
     for text in (title, body):
         assert MARA_NAME not in text
@@ -234,9 +236,10 @@ def test_ruling_760a_end_to_end_rage_shake_keeps_private_record_and_redacts_publ
 
     _assert_no_mara_pii_or_words(title)
     _assert_no_mara_pii_or_words(body)
-    assert "rage shake (ios)" in title and "/futures/999" in title and "report #501" in title
+    assert "rage shake (ios)" in title and "on /futures (" in title and "report #501" in title
+    assert "/futures/999" not in title
     assert "| Kind | rage shake (ios) |" in body
-    assert "| Page | /futures/999 |" in body
+    assert "| Page | /futures |" in body
     assert "| Build | 1.1.0 (6013) |" in body
     assert "| User | signed in |" in body
     assert "| Report ID | #501 |" in body
@@ -619,14 +622,49 @@ def test_ruling_760a_challenge_screen_strips_group_code_while_event_screen_keeps
     assert "| Page | Challenge |" in body_challenge
     assert "| Page | Challenge |" in body_admin_challenge
     assert "| #77 | rage shake (feature_request) | Challenge |" in digest_body
-    assert "Event Detail (id: 42069)" in digest_body
+    # Without DB verification, Event Detail (id: 42069) simplifies to its kind alone.
+    assert "| #79 | rage shake (feature_request) | Event Detail |" in digest_body
+    assert "42069" not in digest_body
 
-    # Verify event screen keeps its id through title, body, and end-to-end tasks, and private row keeps QUILL7.
-    assert "Event Detail (id: 42069)" in format_issue_title(
+    assert "on Event Detail (report #79)" in format_issue_title(
         MARA_SENTENCE, category="ui", app_state=event_state, report_id=79, is_admin=False
     )
-    assert "| Page | Event Detail (id: 42069) |" in format_issue_body(
+    assert "| Page | Event Detail |" in format_issue_body(
         79, MARA_SENTENCE, "ui", event_state, False, is_admin=False, is_signed_in=True
+    )
+    # When server records verify Event 42069 exists, Event Detail keeps its id through title, body, and digest.
+    class _VerifiedEventDB:
+        async def execute(self, stmt):
+            sql = str(stmt).lower()
+            if "events" in sql:
+                return SimpleNamespace(scalar_one_or_none=lambda: 42069)
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+    verified_event_screen = asyncio.run(
+        resolve_public_report_screen(event_state, db=_VerifiedEventDB(), is_admin=False)
+    )
+    assert verified_event_screen == "Event Detail (id: 42069)"
+    assert "Event Detail (id: 42069)" in format_issue_title(
+        MARA_SENTENCE,
+        category="ui",
+        app_state=event_state,
+        report_id=79,
+        is_admin=False,
+        verified_screen=verified_event_screen,
+    )
+    assert "| Page | Event Detail (id: 42069) |" in format_issue_body(
+        79,
+        MARA_SENTENCE,
+        "ui",
+        event_state,
+        False,
+        is_admin=False,
+        is_signed_in=True,
+        verified_screen=verified_event_screen,
+    )
+    assert "Event Detail (id: 42069)" in format_digest_body(
+        [{"id": 79, "category": "feature_request", "app_state": event_state, "verified_screen": verified_event_screen}],
+        week_label="2026-07-01",
     )
 
     bug_row = SimpleNamespace(
@@ -778,21 +816,19 @@ def test_call_289_five_markers_across_all_metadata_fields_crash_log_and_picture_
         assert CRASH_LOG_WITHHELD_NOTICE in tf_body
         assert PRIVACY_WITHHELD_NOTICE in tf_body
 
-    # Check valid dotted/slugged/id screens & standard device metadata remain intact for non-admin.
-    for valid_screen in (
+    # Known static server registries stay intact synchronously for non-admin reports.
+    for valid_static_screen in (
         "Discover",
-        "Event Detail (id: 42069)",
-        "Futures Detail (id: 108239)",
         "League Grid (nba)",
         "Sport Category (tennis)",
-        "Team Detail (boston-celtics-nba)",
-        "Tournament Hub (world-cup)",
-        "Collection (nfl-week-15)",
-        "Fight Card (ufc-310)",
-        "Event Models (42069)",
+        "Tournament Hub (us-open)",
+        "Collection (golf-this-week)",
+        "/hub/mma",
         "Challenge",
     ):
-        assert valid_screen in format_issue_title("x", category="ui", app_state={"current_page": valid_screen}, report_id=1)
+        assert valid_static_screen in format_issue_title(
+            "x", category="ui", app_state={"current_page": valid_static_screen}, report_id=1
+        )
 
     # Admin reports preserve typed words, crash log, and 249-A safe picture summary.
     admin_tf = format_issue_body(
@@ -881,6 +917,202 @@ def test_call_289_spoofed_testflight_through_bug_report_route_stays_rage_shake(
     assert "Auto-created from rage shake (report #905)" in body
     assert "Forged crash log line" not in body
     assert "| Page | other screen |" in body
+
+
+def test_call_289_followup_verifies_screen_records_and_tightens_version_and_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Made-up slugs, missing 12-digit ids, and 16-digit builds read as kind alone or unknown."""
+    fake_slug = "amber-velvet-harbor"
+    fake_12_digit_id = "987654321098"
+    fake_16_digit_build = "1234567890123456"
+
+    # 1. Made-up slugs across every slug-bearing screen read as the kind alone in title, body, and digest.
+    slug_cases = [
+        (f"Collection ({fake_slug})", "Collection"),
+        (f"Team Detail ({fake_slug})", "Team Detail"),
+        (f"Tournament Hub ({fake_slug})", "Tournament Hub"),
+        (f"League Grid ({fake_slug})", "League Grid"),
+        (f"Sport Category ({fake_slug})", "Sport Category"),
+        (f"Fight Card ({fake_slug})", "Fight Card"),
+        (f"/collections/{fake_slug}", "/collections"),
+        (f"/teams/{fake_slug}", "/teams"),
+        (f"/tournaments/{fake_slug}", "/tournaments"),
+        (f"/leagues/{fake_slug}", "/leagues"),
+        (f"/hub/{fake_slug}", "/hub"),
+    ]
+    for screen_input, expected_kind in slug_cases:
+        state = {"current_page": screen_input, "app_version": "1.1.0", "build_number": fake_16_digit_build}
+        t = format_issue_title("x", category="ui", app_state=state, report_id=88, is_admin=False)
+        b = format_issue_body(88, "x", "ui", state, False, is_admin=False)
+        d = format_digest_body(
+            [{"id": 88, "category": "feature_request", "app_state": state, "build": fake_16_digit_build}],
+            week_label="2026-07-01",
+        )
+        for out in (t, b, d):
+            assert fake_slug not in out
+            assert fake_16_digit_build not in out
+        assert f"on {expected_kind} (report #88)" in t
+        assert f"| Page | {expected_kind} |" in b
+        assert "| Build | 1.1.0 |" in b
+        assert f"| {expected_kind} | unknown |" in d
+
+    # 2. Missing 12-digit IDs read as the kind alone across title, body, and digest; pure 16-digit build -> unknown.
+    id_cases = [
+        (f"Event Detail (id: {fake_12_digit_id})", "Event Detail"),
+        (f"Futures Detail (id: {fake_12_digit_id})", "Futures Detail"),
+        (f"Event Models ({fake_12_digit_id})", "Event Models"),
+        (f"/events/{fake_12_digit_id}", "/events"),
+        (f"/futures/{fake_12_digit_id}", "/futures"),
+    ]
+    for screen_input, expected_kind in id_cases:
+        state = {"current_page": screen_input, "build_number": fake_16_digit_build}
+        t = format_issue_title("x", category="ui", app_state=state, report_id=89, is_admin=False)
+        b = format_issue_body(89, "x", "ui", state, False, is_admin=False)
+        d = format_digest_body(
+            [{"id": 89, "category": "feature_request", "app_state": state, "build": f"1.1.0 ({fake_16_digit_build})"}],
+            week_label="2026-07-01",
+        )
+        for out in (t, b, d):
+            assert fake_12_digit_id not in out
+            assert fake_16_digit_build not in out
+        assert f"on {expected_kind} (report #89)" in t
+        assert f"| Page | {expected_kind} |" in b
+        assert "| Build | unknown |" in b
+        assert f"| {expected_kind} | unknown |" in d
+
+    # 3. Tight version & build bounds: up to 3 numbers of 1-3 digits + 1-6 digit build allowed; larger rejected.
+    for bad_ver, bad_bld in (
+        ("1.2.3.4", "1234567"),
+        ("1234.1.0", "1234567890123456"),
+        ("1.1000.0", "9999999"),
+    ):
+        b = format_issue_body(
+            90, "x", "ui", {"current_page": "Discover", "app_version": bad_ver, "build_number": bad_bld}, False
+        )
+        d = format_digest_body(
+            [{"id": 90, "build": f"{bad_ver} ({bad_bld})", "app_state": {"current_page": "Discover"}}],
+            week_label="2026-07-01",
+        )
+        assert "| Build | unknown |" in b
+        assert "| Discover | unknown |" in d
+
+    good_b = format_issue_body(
+        91, "x", "ui", {"current_page": "Discover", "app_version": "12.345.6", "build_number": "123456"}, False
+    )
+    assert "| Build | 12.345.6 (123456) |" in good_b
+
+    # 4. End-to-end tasks verify against DB records: unverified 12-digit ID & made-up slug drop; existing Team/Event keep.
+    real_team_slug = "boston-celtics-nba"
+    real_event_id = 778899
+
+    class _MixedRecordDB:
+        async def get(self, model, row_id):
+            if model.__name__ == "BugReport":
+                return reports_by_id.get(row_id)
+            return None
+
+        async def execute(self, stmt):
+            sql = str(stmt).lower()
+            params = stmt.compile().params if hasattr(stmt, "compile") else {}
+            if "bug_reports" in sql:
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [missing_fr, verified_fr]))
+            if "from events" in sql or "events.id" in sql:
+                found = real_event_id if real_event_id in params.values() else None
+                return SimpleNamespace(scalar_one_or_none=lambda: found)
+            if "from teams" in sql or "teams.slug" in sql:
+                found = 44 if real_team_slug in params.values() else None
+                return SimpleNamespace(scalar_one_or_none=lambda: found)
+            return SimpleNamespace(scalar_one_or_none=lambda: None, scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    missing_bug = SimpleNamespace(
+        id=951,
+        user_id=None,
+        user_email=None,
+        session_id="anon-1",
+        description=MARA_SENTENCE,
+        screenshot_base64=None,
+        app_state={
+            "current_page": f"Event Detail (id: {fake_12_digit_id})",
+            "app_version": "1.1.0",
+            "build_number": fake_16_digit_build,
+        },
+        category="ui",
+        backlog_ref=None,
+    )
+    verified_bug = SimpleNamespace(
+        id=952,
+        user_id=None,
+        user_email=None,
+        session_id="anon-2",
+        description="Team page spacing",
+        screenshot_base64=None,
+        app_state={"current_page": f"Team Detail ({real_team_slug})", "app_version": "1.1.0", "build_number": "6014"},
+        category="ui",
+        backlog_ref=None,
+    )
+    missing_fr = SimpleNamespace(
+        id=953,
+        user_id=None,
+        user_email=None,
+        session_id="anon-3",
+        description="Please add widgets",
+        screenshot_base64=None,
+        app_state={"current_page": f"Collection ({fake_slug})", "app_version": "1.2.3.4", "build_number": fake_16_digit_build},
+        category="feature_request",
+        backlog_ref=None,
+    )
+    verified_fr = SimpleNamespace(
+        id=954,
+        user_id=None,
+        user_email=None,
+        session_id="anon-4",
+        description="Event scroll",
+        screenshot_base64=None,
+        app_state={"current_page": f"Event Detail (id: {real_event_id})", "app_version": "1.1.0", "build_number": "6014"},
+        category="feature_request",
+        backlog_ref=None,
+    )
+    reports_by_id = {951: missing_bug, 952: verified_bug}
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield _MixedRecordDB()
+
+    filed: list[tuple[str, str, list[str]]] = []
+    monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+    monkeypatch.setenv("ADMIN_USER_EMAILS", "owner@bainluck.com")
+    monkeypatch.setattr(
+        gh,
+        "create_github_issue",
+        lambda title, body, labels: filed.append((title, body, labels)) or (8100 + len(filed), "I_node"),
+    )
+    monkeypatch.setattr(gh, "add_to_project_board", lambda _nid: None)
+    monkeypatch.setattr("app.tasks.bug_report_owner_email.send_owner_bug_report_email", lambda *a, **k: _noop_async())
+    monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+    create_github_issue_for_bug_report_task.run(951)
+    create_github_issue_for_bug_report_task.run(952)
+    digest_external_feature_requests_task.run()
+    assert len(filed) == 3
+
+    t_missing, b_missing, _ = filed[0]
+    assert fake_12_digit_id not in t_missing and fake_12_digit_id not in b_missing
+    assert fake_16_digit_build not in b_missing
+    assert "on Event Detail (report #951)" in t_missing
+    assert "| Page | Event Detail |" in b_missing
+    assert "| Build | 1.1.0 |" in b_missing
+
+    t_verified, b_verified, _ = filed[1]
+    assert f"on Team Detail ({real_team_slug}) (report #952)" in t_verified
+    assert f"| Page | Team Detail ({real_team_slug}) |" in b_verified
+    assert "| Build | 1.1.0 (6014) |" in b_verified
+
+    _d_title, d_body, _ = filed[2]
+    assert fake_slug not in d_body
+    assert fake_16_digit_build not in d_body
+    assert "| #953 | rage shake (feature_request) | Collection | unknown |" in d_body
+    assert f"| #954 | rage shake (feature_request) | Event Detail (id: {real_event_id}) | 1.1.0 (6014) |" in d_body
 
 
 async def _noop_async():
