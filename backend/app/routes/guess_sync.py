@@ -431,9 +431,9 @@ async def _board_entry_matches_saved_answers(
     *,
     board_entry_id: Optional[int],
     day_pt: date,
-    game_id: int,
+    game: GuessUserGame,
 ) -> Optional[int]:
-    """Return ``board_entry_id`` iff it exists on ``day_pt`` and its answers equal the saved game's."""
+    """Return ``board_entry_id`` iff it exists on ``day_pt`` and its raw answers match ``game``."""
     if board_entry_id is None:
         return None
     entry_answers = await db.scalar(
@@ -445,18 +445,27 @@ async def _board_entry_matches_saved_answers(
     if not isinstance(entry_answers, list):
         return None
     saved_rows = (
-        await db.scalars(
-            select(GuessUserAnswer.guess_value)
-            .where(GuessUserAnswer.game_id == game_id)
+        await db.execute(
+            select(GuessUserAnswer.card_index, GuessUserAnswer.guess_value)
+            .where(GuessUserAnswer.game_id == int(game.id))
             .order_by(GuessUserAnswer.card_index.asc())
         )
     ).all()
     if not saved_rows:
         return None
-    saved_answers = [int(v) for v in saved_rows]
-    if len(entry_answers) != len(saved_answers):
+    meta = game.meta_json if isinstance(game.meta_json, dict) else {}
+    raw_overrides = meta.get("raw_guess_overrides")
+    overrides = raw_overrides if isinstance(raw_overrides, dict) else {}
+    saved_raw_answers: list[int] = []
+    for card_index, guess_value in saved_rows:
+        override_val = overrides.get(str(int(card_index)))
+        if isinstance(override_val, int) and not isinstance(override_val, bool):
+            saved_raw_answers.append(int(override_val))
+        else:
+            saved_raw_answers.append(int(guess_value))
+    if len(entry_answers) != len(saved_raw_answers):
         return None
-    for entry_val, saved_val in zip(entry_answers, saved_answers, strict=True):
+    for entry_val, saved_val in zip(entry_answers, saved_raw_answers, strict=True):
         if isinstance(entry_val, bool) or not isinstance(entry_val, int):
             return None
         if entry_val != saved_val:
@@ -483,7 +492,7 @@ async def _maybe_fill_empty_board_entry_id(
         db,
         board_entry_id=payload.board_entry_id,
         day_pt=existing_game.day_pt,
-        game_id=int(existing_game.id),
+        game=existing_game,
     )
     if safe_board_entry_id is None:
         return
