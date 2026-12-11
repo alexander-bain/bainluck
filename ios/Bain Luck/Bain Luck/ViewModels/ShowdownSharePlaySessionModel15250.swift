@@ -299,6 +299,26 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         }
     }
 
+    var cardStandings: [ShowdownRules14919.CardStanding] {
+        let raw = ShowdownRules14919.standingsByCards(seats.map(\.asSeat14919))
+        return raw.map { row in
+            let seat = seats[row.seat]
+            let answeredCurrentCard = phase == .reveal
+                && !seat.hasLeft
+                && seat.misses.count == currentIndex + 1
+            return ShowdownRules14919.CardStanding(
+                seat: row.seat,
+                name: row.name,
+                isLuck: row.isLuck,
+                cardsWon: row.cardsWon,
+                totalMiss: row.totalMiss,
+                average: row.average,
+                last: answeredCurrentCard ? row.last : nil,
+                wonLast: answeredCurrentCard && row.wonLast
+            )
+        }
+    }
+
     var saidGuessesBySeat: [Int]? {
         guard phase == .reveal, !seats.isEmpty else { return nil }
         return seats.map { seat in
@@ -327,7 +347,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
 
     func displayedChance(forSeat seatIndex: Int) -> Int? {
         guard let latest = history.last, seatIndex >= 0 && seatIndex < latest.count else { return nil }
-        return ShowdownRules14919.shownChance(percent: latest[seatIndex], cardsRemain: cardsRemainForBoard)
+        return ShowdownRules14919.displayedChances(latest, cardsRemain: cardsRemainForBoard)[seatIndex]
     }
 
     func chanceDelta(forSeat seatIndex: Int) -> Int? {
@@ -340,9 +360,9 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         }
         let previous = history[history.count - 2]
         guard seatIndex < previous.count else { return nil }
-        let delta = Int(RodeoRules14919.jsRound(latest[seatIndex] - previous[seatIndex]))
-        guard abs(delta) >= ShowdownViewModel14973.minChanceChangeShown else { return nil }
-        return delta
+        let current = ShowdownRules14919.displayedChances(latest, cardsRemain: cardsRemainForBoard)[seatIndex]
+        let prior = ShowdownRules14919.displayedChances(previous, cardsRemain: true)[seatIndex]
+        return current - prior
     }
 
     // MARK: - Local Actions

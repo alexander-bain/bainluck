@@ -331,11 +331,14 @@ struct ShowdownSharePlayGameView15250: View {
                 : ShowdownCopy14973.standingsDuringGuessTitle(completedCount: vm.currentIndex)
             ShowdownStandingsBoardView14973(
                 title: title,
-                rows: vm.standingsRows,
+                rows: vm.cardStandings,
                 said: vm.saidGuessesBySeat,
                 cardsRemain: vm.cardsRemainForBoard,
+                showSecond: false,
                 displayedChance: { vm.displayedChance(forSeat: $0) },
-                chanceDelta: { vm.chanceDelta(forSeat: $0) }
+                chanceDelta: { vm.chanceDelta(forSeat: $0) },
+                displayedSecondChance: { _ in nil },
+                secondChanceDelta: { _ in nil }
             )
         }
 
@@ -379,11 +382,14 @@ struct ShowdownSharePlayGameView15250: View {
 
             ShowdownStandingsBoardView14973(
                 title: ShowdownCopy14973.standingsFinalTitle,
-                rows: vm.standingsRows,
+                rows: vm.cardStandings,
                 said: nil,
                 cardsRemain: false,
+                showSecond: false,
                 displayedChance: { vm.displayedChance(forSeat: $0) },
-                chanceDelta: { vm.chanceDelta(forSeat: $0) }
+                chanceDelta: { vm.chanceDelta(forSeat: $0) },
+                displayedSecondChance: { _ in nil },
+                secondChanceDelta: { _ in nil }
             )
         }
     }
