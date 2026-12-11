@@ -14,6 +14,7 @@ import hashlib
 import logging
 import random
 import secrets
+import time
 from typing import Any, Mapping, Optional, Sequence
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -96,6 +97,43 @@ def _round_within_retention(round_row: GuessShowdownRound, now: datetime) -> boo
 def _round_play_open(round_row: GuessShowdownRound, now: datetime) -> bool:
     expires_at = _as_utc(round_row.expires_at)
     return expires_at is not None and now < expires_at
+
+
+async def _enforce_showdown_windows(
+    request: Request,
+    *,
+    bucket_checks: Sequence[tuple[str, int, int, str]] = (),
+    global_checks: Sequence[tuple[str, int, int, str]] = (),
+) -> None:
+    """Enforce per-bucket / per-round rate windows via guess._hit_window (#15350)."""
+    from app.routes.guess import (
+        _ephemeral_client_bucket,
+        _get_daily_rate_limit_salt,
+        _hit_window,
+    )
+
+    now_s = int(time.time())
+    if bucket_checks:
+        salt = await _get_daily_rate_limit_salt(now_s)
+        bucket = _ephemeral_client_bucket(request, salt)
+        for prefix, window_s, limit, detail in bucket_checks:
+            count = await _hit_window(f"{prefix}:{bucket}", window_s, now_s)
+            if count > limit:
+                retry_after = max(1, window_s - (now_s % window_s))
+                raise HTTPException(
+                    status_code=429,
+                    detail=detail,
+                    headers={"Retry-After": str(retry_after)},
+                )
+    for key, window_s, limit, detail in global_checks:
+        count = await _hit_window(key, window_s, now_s)
+        if count > limit:
+            retry_after = max(1, window_s - (now_s % window_s))
+            raise HTTPException(
+                status_code=429,
+                detail=detail,
+                headers={"Retry-After": str(retry_after)},
+            )
 
 
 async def _consume_daily_round_budget(now: datetime) -> None:
@@ -395,6 +433,23 @@ async def create_showdown_round(
             )
 
     try:
+        await _enforce_showdown_windows(
+            request,
+            bucket_checks=[
+                (
+                    "sd_c_10m",
+                    600,
+                    10,
+                    "Too many Showdown rounds created right now. Please try again in a few minutes.",
+                ),
+                (
+                    "sd_c_day",
+                    86400,
+                    30,
+                    "You have reached today's Showdown round limit. Please try again tomorrow.",
+                ),
+            ],
+        )
         await _consume_daily_round_budget(now)
     except HTTPException as exc:
         return _no_store_json(
@@ -466,10 +521,29 @@ async def create_showdown_round(
 @router.get("/rounds/{round_code}")
 async def get_showdown_round(
     round_code: str,
+    request: Request,
     x_showdown_seat_token: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ):
     """Read a Showdown round; withhold answers, draws, and guesses from unsubmitted callers."""
+    try:
+        await _enforce_showdown_windows(
+            request,
+            bucket_checks=[
+                (
+                    "sd_r_1m",
+                    60,
+                    60,
+                    "Too many Showdown reads right now. Please try again in a minute.",
+                ),
+            ],
+        )
+    except HTTPException as exc:
+        return _no_store_json(
+            exc.status_code,
+            {"detail": exc.detail},
+            headers=dict(exc.headers or {}),
+        )
     now = datetime.now(timezone.utc)
     round_row = await db.scalar(
         select(GuessShowdownRound).where(GuessShowdownRound.round_code == round_code)
@@ -508,11 +582,38 @@ async def get_showdown_round(
 @router.post("/rounds/{round_code}/entries")
 async def submit_showdown_entry(
     round_code: str,
+    request: Request,
     payload: ShowdownEntryCreateIn,
     x_showdown_seat_token: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db_rw),
 ):
     """Submit a player's 10 guesses for a seat, with atomic lock and idempotent replay."""
+    try:
+        await _enforce_showdown_windows(
+            request,
+            bucket_checks=[
+                (
+                    "sd_e_5m",
+                    300,
+                    15,
+                    "Too many Showdown submissions right now. Please try again in a few minutes.",
+                ),
+            ],
+            global_checks=[
+                (
+                    f"sd_e_round:{round_code}",
+                    60,
+                    5,
+                    "This Showdown round is busy right now. Please try again in a minute.",
+                ),
+            ],
+        )
+    except HTTPException as exc:
+        return _no_store_json(
+            exc.status_code,
+            {"detail": exc.detail},
+            headers=dict(exc.headers or {}),
+        )
     now = datetime.now(timezone.utc)
     guesses = _validate_guesses(payload.guesses)
 
@@ -616,6 +717,7 @@ async def submit_showdown_entry(
 @router.post("/rounds/{round_code}/rematch")
 async def create_showdown_rematch(
     round_code: str,
+    request: Request,
     x_showdown_seat_token: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db_rw),
 ):
@@ -661,6 +763,17 @@ async def create_showdown_rematch(
         )
 
     try:
+        await _enforce_showdown_windows(
+            request,
+            bucket_checks=[
+                (
+                    "sd_rm_10m",
+                    600,
+                    10,
+                    "Too many Showdown rematches right now. Please try again in a few minutes.",
+                ),
+            ],
+        )
         await _consume_daily_round_budget(now)
     except HTTPException as exc:
         return _no_store_json(

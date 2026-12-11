@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -121,6 +122,11 @@ async def test_showdown_create_redacted_read_entries_and_rematch_15350(monkeypat
 
     monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: fake_redis)
     monkeypatch.setattr(showdown_routes, "load_served_rodeo_cards", _fake_load_rodeo)
+    monkeypatch.setattr(
+        showdown_routes,
+        "_enforce_showdown_windows",
+        lambda *a, **kw: asyncio.sleep(0),
+    )
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_db_rw] = _override_db
 
@@ -283,6 +289,11 @@ async def test_showdown_seat_cap_expiry_retention_and_daily_cap_15350(monkeypatc
 
     monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: fake_redis)
     monkeypatch.setattr(showdown_routes, "load_served_rodeo_cards", _fake_load_rodeo)
+    monkeypatch.setattr(
+        showdown_routes,
+        "_enforce_showdown_windows",
+        lambda *a, **kw: asyncio.sleep(0),
+    )
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_db_rw] = _override_db
 
@@ -369,3 +380,123 @@ async def test_showdown_seat_cap_expiry_retention_and_daily_cap_15350(monkeypatc
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_showdown_rate_limits_15350(monkeypatch):
+    import asyncio
+
+    engine, _sync_sess, async_db = _make_sqlite_async_session()
+    monkeypatch.setattr(guess_routes, "_get_async_rl_redis", lambda: None)
+    monkeypatch.setattr(guess_routes, "_MEM_BUCKETS", {})
+    monkeypatch.setattr(
+        showdown_routes,
+        "_consume_daily_round_budget",
+        lambda now: asyncio.sleep(0),
+    )
+
+    async def fake_load_served(db, *, now_utc=None, limit=120, include_all=False):
+        return _sample_rodeo_cards(15)
+
+    monkeypatch.setattr(showdown_routes, "load_served_rodeo_cards", fake_load_served)
+
+    async def override_db():
+        yield async_db
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_db_rw] = override_db
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            h_a = {"X-Forwarded-For": "198.51.100.10"}
+            h_b = {"X-Forwarded-For": "198.51.100.20"}
+
+            code = None
+            for idx in range(10):
+                r = await client.post("/api/guess/showdown/rounds", json={}, headers=h_a)
+                assert r.status_code == 201
+                if idx == 0:
+                    code = r.json()["round_code"]
+
+            r11 = await client.post("/api/guess/showdown/rounds", json={}, headers=h_a)
+            assert r11.status_code == 429
+            assert "retry-after" in r11.headers
+
+            r_b = await client.post("/api/guess/showdown/rounds", json={}, headers=h_b)
+            assert r_b.status_code == 201
+
+            for idx in range(5):
+                r_ent = await client.post(
+                    f"/api/guess/showdown/rounds/{code}/entries",
+                    json={
+                        "nickname": f"Player{idx}",
+                        "guesses": [50] * 10,
+                        "seat_token": f"token-seat-{idx}-padding-12345",
+                    },
+                    headers={"X-Forwarded-For": f"198.51.100.{30 + idx}"},
+                )
+                assert r_ent.status_code == 200
+
+            r_ent6 = await client.post(
+                f"/api/guess/showdown/rounds/{code}/entries",
+                json={
+                    "nickname": "PlayerSix",
+                    "guesses": [50] * 10,
+                    "seat_token": "token-seat-6-padding-12345",
+                },
+                headers={"X-Forwarded-For": "198.51.100.99"},
+            )
+            assert r_ent6.status_code == 429
+            assert "retry-after" in r_ent6.headers
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_showdown_sweep_failure_does_not_block_daily_freeze_15350(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from app.tasks import guess_daily as gd_task
+
+    rolled_back = {"count": 0}
+    pinged = []
+
+    class _FakeDb:
+        async def rollback(self):
+            rolled_back["count"] += 1
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield _FakeDb()
+
+    async def _fake_sweep(db, *, today):
+        return {"deleted_entries": 0}
+
+    async def _boom_showdown_sweep(db, *, now_utc=None):
+        raise RuntimeError("showdown sweep boom")
+
+    async def _fake_freeze(db, today, *, now_utc=None):
+        return SimpleNamespace(id=1)
+
+    monkeypatch.setattr(gd_task, "get_task_session", _fake_session)
+    monkeypatch.setattr(gd_task, "sweep_expired_guess_data", _fake_sweep)
+    monkeypatch.setattr(showdown_routes, "sweep_expired_showdown_rounds", _boom_showdown_sweep)
+    monkeypatch.setattr(gd_task, "get_or_freeze_daily_edition", _fake_freeze)
+    monkeypatch.setattr(gd_task, "extract_edition_writer_meta", lambda e: {})
+
+    async def _fake_ping(name: str):
+        pinged.append(name)
+
+    import app.utils.heartbeat as hb_mod
+
+    monkeypatch.setattr(hb_mod, "ping_heartbeat_async", _fake_ping)
+
+    res = await gd_task.run_guess_daily_maintenance(
+        now_utc=datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+    )
+    assert res["edition_frozen"] is True
+    assert res["terminal"] == "complete"
+    assert rolled_back["count"] == 1
+    assert pinged == ["HEARTBEAT_URL_GUESS_DAILY"]
