@@ -349,18 +349,17 @@ def _known_collection_slugs() -> frozenset[str]:
     global _COLLECTION_SLUG_CACHE
     if _COLLECTION_SLUG_CACHE is not None:
         return _COLLECTION_SLUG_CACHE
+    import importlib.util
     import json
     from pathlib import Path
     from app.utils.roundup_containers import ROUNDUP_PRODUCERS, _register_builtin_producers
 
     _register_builtin_producers()
     slugs: set[str] = set(ROUNDUP_PRODUCERS.keys())
-    try:
+    if importlib.util.find_spec("app.utils.biggest_movers") is not None:
         from app.utils.biggest_movers import BIGGEST_MOVERS_BY_SLUG
 
         slugs.update(BIGGEST_MOVERS_BY_SLUG.keys())
-    except ImportError:
-        pass
     candidates_dir = Path(__file__).resolve().parents[2] / "data" / "groupings" / "candidates"
     if candidates_dir.is_dir():
         for path in candidates_dir.glob("*.json"):
