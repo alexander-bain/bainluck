@@ -883,5 +883,278 @@ def test_call_289_spoofed_testflight_through_bug_report_route_stays_rage_shake(
     assert "| Page | other screen |" in body
 
 
+def test_ruling_760a_testflight_admin_account_email_keeps_words_and_never_leaks_address(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """TestFlight tester matching an admin DB account keeps words & summary with zero address leaks."""
+    import logging
+
+    admin_tf_email = "Tess.Admin@Example.com"
+    non_admin_tf_email = "Reader.Tester@Example.com"
+    admin_phrase = "Live blend hero read 17.9% in the final minute"
+    non_admin_phrase = "Private stranger phrase beta-9921"
+
+    admin_event = tf.FeedbackEvent(tf.SCREENSHOT, "tf-admin-shot-1")
+    admin_fields = tf.bug_report_fields(
+        admin_event,
+        {
+            "attributes": {
+                "comment": admin_phrase,
+                "email": f"  {admin_tf_email} ",
+                "devicePlatform": "iOS",
+                "deviceModel": "iPhone17,1",
+                "osVersion": "27.2",
+                "appVersion": "1.1.0",
+                "buildNumber": "6014",
+                "connectionType": "WIFI",
+            },
+            "screenshot_base64": "ZmFrZQ==",
+        },
+    )
+    reader_event = tf.FeedbackEvent(tf.SCREENSHOT, "tf-reader-shot-2")
+    reader_fields = tf.bug_report_fields(
+        reader_event,
+        {
+            "attributes": {
+                "comment": non_admin_phrase,
+                "email": non_admin_tf_email,
+                "devicePlatform": "iOS",
+                "deviceModel": "iPhone17,1",
+                "osVersion": "27.2",
+                "appVersion": "1.1.0",
+                "buildNumber": "6014",
+                "connectionType": "WIFI",
+            },
+            "screenshot_base64": "ZmFrZQ==",
+        },
+    )
+
+    admin_row = SimpleNamespace(
+        id=910,
+        session_id=admin_fields["session_id"],
+        user_id=None,
+        user_email=admin_fields["user_email"],
+        description=admin_fields["description"],
+        screenshot_base64=admin_fields["screenshot_base64"],
+        app_state=admin_fields["app_state"],
+        category=admin_fields["category"],
+        backlog_ref=None,
+    )
+    reader_row = SimpleNamespace(
+        id=911,
+        session_id=reader_fields["session_id"],
+        user_id=None,
+        user_email=reader_fields["user_email"],
+        description=reader_fields["description"],
+        screenshot_base64=reader_fields["screenshot_base64"],
+        app_state=reader_fields["app_state"],
+        category=reader_fields["category"],
+        backlog_ref=None,
+    )
+    admin_user = SimpleNamespace(id=777, email=admin_tf_email.lower(), access_level="admin")
+    reader_user = SimpleNamespace(id=778, email=non_admin_tf_email.lower(), access_level="reader")
+    rows_by_id = {910: admin_row, 911: reader_row}
+
+    class _TaskDB:
+        def __init__(self):
+            self.active_report_id = 910
+
+        async def get(self, model, row_id):
+            if model.__name__ == "BugReport":
+                self.active_report_id = row_id
+                return rows_by_id.get(row_id)
+            return None
+
+        async def execute(self, stmt):
+            sql_text = str(stmt)
+            if "FROM users" in sql_text:
+                user_list = [admin_user] if self.active_report_id == 910 else [reader_user]
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: user_list))
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    db = _TaskDB()
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield db
+
+    filed: list[tuple[str, str, list[str]]] = []
+    monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+    monkeypatch.delenv("ADMIN_USER_EMAILS", raising=False)
+    monkeypatch.delenv("ADMIN_USER_IDS", raising=False)
+    monkeypatch.setattr(
+        "app.services.testflight_feedback.summarize_testflight_screenshot",
+        lambda *a, **k: "- Event header reads Patriots 17.9% vs Vikings 82.1%.",
+    )
+    monkeypatch.setattr(
+        gh,
+        "create_github_issue",
+        lambda title, body, labels: filed.append((title, body, labels)) or (8000 + len(filed), f"I_{len(filed)}"),
+    )
+    monkeypatch.setattr(gh, "add_to_project_board", lambda _nid: None)
+    monkeypatch.setattr("app.tasks.bug_report_owner_email.send_owner_bug_report_email", lambda *a, **k: _noop_async())
+    monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+    with caplog.at_level(logging.DEBUG):
+        assert create_github_issue_for_bug_report_task.run(910) == {"issue_number": 8001, "report_id": 910}
+        assert create_github_issue_for_bug_report_task.run(911) == {"issue_number": 8002, "report_id": 911}
+
+    admin_title, admin_body, admin_labels = filed[0]
+    assert admin_phrase in admin_title
+    assert admin_phrase in admin_body
+    assert "Patriots 17.9% vs Vikings 82.1%." in admin_body
+    assert "reporter:owner" in admin_labels
+
+    reader_title, reader_body, reader_labels = filed[1]
+    assert non_admin_phrase not in reader_title
+    assert non_admin_phrase not in reader_body
+    assert "Patriots 17.9% vs Vikings 82.1%." not in reader_body
+    assert "Typed report words withheld (Ruling 760: A)" in reader_body
+    assert "Screenshot description withheld. Its description is in Admin." in reader_body
+    assert "reporter:external" in reader_labels
+
+    all_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    for addr in (admin_tf_email, admin_tf_email.lower(), non_admin_tf_email, non_admin_tf_email.lower()):
+        for text in (admin_title, admin_body, " ".join(admin_labels), reader_title, reader_body, " ".join(reader_labels), all_logs):
+            assert addr not in text
+
+
+def test_ruling_760a_digest_excludes_admin_testflight_email_and_hides_non_admin_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Weekly digest excludes TestFlight feature requests from admin DB accounts and never emits addresses."""
+    from datetime import datetime as _dt, timezone as _tz
+    import app.tasks as tasks_mod
+
+    admin_tf_email = "digest-admin@example.com"
+    reader_tf_email = "digest-reader@example.com"
+    tf_admin_fr = SimpleNamespace(
+        id=920,
+        session_id="tf-shot:fr-1",
+        user_id=None,
+        user_email=admin_tf_email,
+        description="Admin TestFlight idea",
+        category="feature_request",
+        app_state={"source": "testflight", "current_page": "TestFlight feedback"},
+        backlog_ref=None,
+        created_at=_dt.now(_tz.utc),
+    )
+    tf_reader_fr = SimpleNamespace(
+        id=921,
+        session_id="tf-shot:fr-2",
+        user_id=None,
+        user_email=reader_tf_email,
+        description="Reader TestFlight secret idea",
+        category="feature_request",
+        app_state={"source": "testflight", "current_page": "TestFlight feedback"},
+        backlog_ref=None,
+        created_at=_dt.now(_tz.utc),
+    )
+    admin_user = SimpleNamespace(id=881, email=admin_tf_email, access_level="owner")
+
+    class _DigestDB:
+        def __init__(self):
+            self.calls = 0
+
+        async def execute(self, stmt):
+            sql_text = str(stmt)
+            if "FROM bug_reports" in sql_text:
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [tf_admin_fr, tf_reader_fr]))
+            if "FROM users" in sql_text:
+                self.calls += 1
+                rows = [admin_user] if self.calls == 1 else []
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    db = _DigestDB()
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield db
+
+    digests: list[tuple[str, str]] = []
+    monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+    monkeypatch.delenv("ADMIN_USER_EMAILS", raising=False)
+    monkeypatch.delenv("ADMIN_USER_IDS", raising=False)
+    monkeypatch.setattr(
+        gh,
+        "create_github_issue",
+        lambda title, body, labels: digests.append((title, body)) or (8010, "I_digest"),
+    )
+    monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+    out = tasks_mod.digest_external_feature_requests_task.run()
+    assert out == {"digested": 1, "issue_number": 8010}
+    digest_body = digests[0][1]
+    assert "#921" in digest_body
+    assert "#920" not in digest_body
+    assert admin_tf_email not in digest_body
+    assert reader_tf_email not in digest_body
+    assert "Reader TestFlight secret idea" not in digest_body
+
+
+def test_triage_context_endpoint_enforces_admin_token_and_omits_pii(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET /api/admin/bug-reports/{id}/triage-context requires ADMIN_TOKEN and returns zero PII."""
+    from fastapi import HTTPException
+    from starlette.requests import Request
+    from app.routes.admin_engagement import get_bug_report_triage_context
+
+    monkeypatch.setenv("ADMIN_TOKEN", "admin-secret-token-value-1234567890")
+    monkeypatch.setenv("ADMIN_READONLY_TOKEN", "readonly-token-value-should-fail-403-123456")
+
+    row = SimpleNamespace(
+        id=330,
+        user_id=999,
+        session_id="tf-shot:sub-330",
+        user_email="tester-private@example.com",
+        description=f"Blend stuck at 17.9% for {MARA_EMAIL}",
+        screenshot_base64="c2VjcmV0",
+        category="ios",
+        app_state={
+            "source": "testflight",
+            "testflight_kind": "screenshot",
+            "current_page": "TestFlight feedback",
+            "platform": "iOS (TestFlight)",
+            "app_version": "1.1.0",
+            "build_number": "6014",
+            "screenshot_summary": "- Patriots 17.9% vs Vikings 82.1% at 0:50 Q4",
+            "user_name": "Tester Name",
+        },
+    )
+
+    class _DB:
+        async def execute(self, _stmt):
+            return SimpleNamespace(scalar_one_or_none=lambda: row)
+
+    def _req(bearer: str | None) -> Request:
+        headers = [(b"authorization", f"Bearer {bearer}".encode())] if bearer else []
+        return Request({"type": "http", "method": "GET", "path": "/", "headers": headers})
+
+    with pytest.raises(HTTPException) as unauth_exc:
+        asyncio.run(get_bug_report_triage_context(330, _req(None), db=_DB()))
+    assert unauth_exc.value.status_code == 403
+
+    with pytest.raises(HTTPException) as ro_exc:
+        asyncio.run(
+            get_bug_report_triage_context(
+                330, _req("readonly-token-value-should-fail-403-123456"), db=_DB()
+            )
+        )
+    assert ro_exc.value.status_code == 403
+
+    payload = asyncio.run(
+        get_bug_report_triage_context(330, _req("admin-secret-token-value-1234567890"), db=_DB())
+    )
+    assert payload["report_id"] == 330
+    assert "Blend stuck at 17.9%" in payload["description"]
+    assert "Patriots 17.9% vs Vikings 82.1%" in payload["screenshot_summary"]
+    assert MARA_EMAIL not in payload["description"]
+    for forbidden_key in ("user_email", "user_id", "session_id", "screenshot_base64", "user_name"):
+        assert forbidden_key not in payload
+
+
 async def _noop_async():
     return None

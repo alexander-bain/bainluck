@@ -83,19 +83,32 @@ const core = {{
     return proc, payload
 
 
-def test_triage_model_step_has_read_only_tools_and_structured_schema():
-    """The model step cannot post comments and uses structured JSON schema output."""
-    wf = _load_triage_workflow()
-    triage_step = wf["jobs"]["triage"]["steps"][1]
-    publisher_step = wf["jobs"]["triage"]["steps"][-1]
+def _triage_step(wf: dict) -> dict:
+    return next(s for s in wf["jobs"]["triage"]["steps"] if s.get("id") == "triage")
 
-    assert triage_step.get("id") == "triage"
+
+def test_triage_model_step_has_read_only_tools_and_structured_schema():
+    """The model step cannot post comments, holds no admin token, and uses structured JSON schema."""
+    wf = _load_triage_workflow()
+    steps = wf["jobs"]["triage"]["steps"]
+    fetch_step = next(s for s in steps if s.get("id") == "fetch_context")
+    triage_step = _triage_step(wf)
+    publisher_step = steps[-1]
+
+    assert fetch_step.get("continue-on-error") is True
+    assert "${{ secrets.ADMIN_TOKEN }}" in str(fetch_step.get("env", {}).get("ADMIN_TOKEN", ""))
     triage_with = triage_step["with"]
+    triage_env = triage_step.get("env") or {}
+    assert "ADMIN_TOKEN" not in triage_env
+    assert "ADMIN_SECRET" not in triage_env
+    assert "ADMIN_TOKEN" not in str(triage_with)
+
     claude_args = triage_with["claude_args"]
     prompt = triage_with["prompt"]
 
     assert "gh issue comment" not in claude_args
     assert "gh issue comment" not in prompt
+    assert ".triage-context.json" in prompt
     assert "--json-schema" in claude_args
     assert publisher_step["env"]["TRIAGE_OUTPUT"] == "${{ steps.triage.outputs.structured_output }}"
 
@@ -106,7 +119,11 @@ def test_publisher_strips_private_prose_and_invalid_references(tmp_path):
     valid_file.parent.mkdir(parents=True)
     valid_file.write_text("\n".join(f"line_{i} = {i}" for i in range(1, 31)) + "\n", encoding="utf-8")
 
-    # Files outside repo root or .env must be rejected even if present on disk.
+    # Files outside repo root, .triage-context.json, or .env must be rejected even if present on disk.
+    (tmp_path / ".triage-context.json").write_text(
+        json.dumps({"description": "Mara Quill saw a private sentence mara.quill@example.com"}),
+        encoding="utf-8",
+    )
     (tmp_path / ".env.production").write_text("SECRET=should_not_leak\n", encoding="utf-8")
     outside_secret = tmp_path.parent / "secret.txt"
     outside_secret.write_text("top secret\n", encoding="utf-8")
@@ -120,6 +137,7 @@ def test_publisher_strips_private_prose_and_invalid_references(tmp_path):
                 "backend/app/services/does_not_exist.py:1",
                 "backend/app/services/chart_history.py:1-999",
                 "../secret.txt:1",
+                ".triage-context.json:1",
                 ".env.production:1",
                 "Alex Bain saw score 94 on unsupported diagnosis",
             ],
@@ -133,6 +151,7 @@ def test_publisher_strips_private_prose_and_invalid_references(tmp_path):
 
     proc, payload = _run_publisher_script(tmp_path, triage_output, issue_number=16001, now_lines_issue=15141)
     assert proc.returncode == 0, proc.stderr
+    assert not (tmp_path / ".triage-context.json").exists()
     assert payload["warnings"] == []
     assert payload["addedLabels"] == [
         {"owner": "alexander-bain", "repo": "bainluck", "issue_number": 16001, "labels": ["owner:speed"]}
@@ -147,10 +166,14 @@ def test_publisher_strips_private_prose_and_invalid_references(tmp_path):
     combined_bodies = issue_comment["body"] + "\n" + now_comment["body"]
     for forbidden in (
         "Alex Bain",
+        "Mara Quill",
+        "mara.quill@example.com",
+        "private sentence",
         "score 94",
         "unsupported diagnosis",
         "does_not_exist.py",
         "secret.txt",
+        ".triage-context.json",
         ".env.production",
         "1-999",
     ):
@@ -198,3 +221,79 @@ def test_publisher_rejects_malformed_json_or_unknown_owner(tmp_path):
         assert payload["posted"] == []
         assert payload["addedLabels"] == []
         assert payload["warnings"]
+
+
+def test_fetch_bug_report_triage_context_extracts_id_and_scrubs_pii(tmp_path, monkeypatch):
+    """Fetch helper extracts report id cleanly, scrubs PII/emails, tags traffic, and fails open."""
+    import importlib.util
+    import urllib.error
+
+    helper_path = REPO_ROOT / "scripts" / "fetch_bug_report_triage_context.py"
+    spec = importlib.util.spec_from_file_location("fetch_triage_context_15399", helper_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    sample_body = (
+        "### Device Context\n"
+        "| Field | Value |\n"
+        "|-------|-------|\n"
+        "| Report ID | #330 |\n"
+    )
+    assert mod.extract_report_id(sample_body) == 330
+    assert mod.extract_report_id("No id here") is None
+
+    seen_headers: list[dict[str, str]] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return json.dumps(
+                {
+                    "report_id": 330,
+                    "description": "Live blend read 17.9%, contact tester@example.com",
+                    "screenshot_summary": "- Vikings 82.1% / Patriots 17.9%",
+                    "user_email": "secret@example.com",
+                    "user_id": 999,
+                    "session_id": "tf-shot:abc",
+                    "screenshot_base64": "ZmFrZQ==",
+                }
+            ).encode("utf-8")
+
+    def _fake_urlopen(req, timeout=8.0):
+        seen_headers.append(dict(req.header_items()))
+        return _FakeResp()
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", _fake_urlopen)
+    out_file = tmp_path / ".triage-context.json"
+    monkeypatch.setenv("TRIAGE_CONTEXT_PATH", str(out_file))
+    monkeypatch.setenv("ADMIN_TOKEN", "tok-123")
+    monkeypatch.setenv("ISSUE_BODY", sample_body)
+    monkeypatch.setenv("BL_AGENT", "ci-bug-report-triage")
+
+    assert mod.main() == 0
+    assert out_file.exists()
+    stored = json.loads(out_file.read_text(encoding="utf-8"))
+    assert stored["report_id"] == 330
+    assert "Live blend read 17.9%" in stored["description"]
+    assert "tester@example.com" not in stored["description"]
+    assert "secret@example.com" not in out_file.read_text(encoding="utf-8")
+    for dropped in ("user_email", "user_id", "session_id", "screenshot_base64"):
+        assert dropped not in stored
+    assert seen_headers and seen_headers[0].get("X-bainluck-origin") == "ci-bug-report-triage"
+
+    # Network error removes any stale file and still exits 0 without failing triage.
+    monkeypatch.setattr(
+        mod.urllib.request,
+        "urlopen",
+        lambda *_a, **_k: (_ for _ in ()).throw(urllib.error.URLError("down")),
+    )
+    assert mod.main() == 0
+    assert not out_file.exists()

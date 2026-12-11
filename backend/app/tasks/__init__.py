@@ -3408,34 +3408,54 @@ def sync_resolved_bug_reports_and_notify_task(self):
 _TESTFLIGHT_SCREENSHOT_SUMMARY_TIMEOUT_S = 10.0
 
 
+async def _is_admin_bug_report_sender(db_session, rpt) -> bool:
+    """Return True if a bug report came from an owner/admin via user_id or user_email.
+
+    TestFlight feedback rows have ``user_id=None`` and carry only ``user_email``.
+    Check both env-configured ``ADMIN_USER_EMAILS`` and any matching ``User`` row's
+    ``effective_access_level`` without ever logging or exposing an email address.
+    """
+    from sqlalchemy import func, select
+
+    from app.models.models import User
+    from app.routes.admin_utils import effective_access_level
+    from app.tasks.bug_report_github import is_owner_email
+
+    raw_email = (getattr(rpt, "user_email", None) or "").strip().lower()
+    if raw_email and is_owner_email(raw_email):
+        return True
+    uid = getattr(rpt, "user_id", None)
+    if uid is not None and hasattr(db_session, "get"):
+        user_row = await db_session.get(User, uid)
+        if user_row is not None and effective_access_level(user_row) in ("admin", "owner"):
+            return True
+    if raw_email and hasattr(db_session, "execute"):
+        email_matches = await db_session.execute(
+            select(User).where(func.lower(func.trim(User.email)) == raw_email)
+        )
+        for user_row in email_matches.scalars().all():
+            if effective_access_level(user_row) in ("admin", "owner"):
+                return True
+    return False
+
+
 @celery_app.task(bind=True, max_retries=2, name="app.tasks.create_github_issue_for_bug_report")
 def create_github_issue_for_bug_report_task(self, report_id: int):
     """Create a GitHub Issue from a rage-shake bug report."""
 
     async def _create():
-        from app.routes.admin_utils import effective_access_level
         from app.tasks.base import get_task_session
         from app.tasks.bug_report_github import (
             GITHUB_TOKEN, build_labels, compute_severity,
             create_github_issue, format_issue_body, format_issue_title,
-            add_to_project_board, is_owner_email, is_server_testflight_session_id,
+            add_to_project_board, is_server_testflight_session_id,
             should_file_individual_issue, compute_fingerprint, comment_on_issue, FRONTEND_URL,
         )
         from app.tasks.bug_report_owner_email import send_owner_bug_report_email
         from app.utils.bug_report_privacy import is_private_only_bug_report
-        from app.models.models import BugReport, User
+        from app.models.models import BugReport
         from sqlalchemy import select, update as sa_update
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-
-        async def _is_admin_sender(db_session, rpt) -> bool:
-            if is_owner_email(getattr(rpt, "user_email", None)):
-                return True
-            uid = getattr(rpt, "user_id", None)
-            if uid is not None and hasattr(db_session, "get"):
-                user_row = await db_session.get(User, uid)
-                if user_row is not None and effective_access_level(user_row) in ("admin", "owner"):
-                    return True
-            return False
 
         async with get_task_session() as db:
             report = await db.get(BugReport, report_id)
@@ -3475,7 +3495,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             # misunderstanding is taken "with a grain of salt" — NOT filed
             # individually (it remains in the admin staging archive). Bugs from
             # anyone are filed and severity-labeled.
-            is_owner = await _is_admin_sender(db, report)
+            is_owner = await _is_admin_bug_report_sender(db, report)
             if not should_file_individual_issue(report.category, is_owner):
                 logger.info(
                     "Bug report #%d is an external '%s' (non-bug) — skipping "
@@ -3625,19 +3645,17 @@ def digest_external_feature_requests_task(self):
     """
 
     async def _digest():
-        from app.routes.admin_utils import effective_access_level
         from app.tasks.base import get_task_session
         from app.tasks.bug_report_github import (
             GITHUB_TOKEN,
             _report_screen,
             create_github_issue,
             format_digest_body,
-            is_owner_email,
             is_server_testflight_session_id,
         )
         from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.utils.issue_labels import priority_label
-        from app.models.models import BugReport, User
+        from app.models.models import BugReport
         from sqlalchemy import select, update as sa_update
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
 
@@ -3663,13 +3681,8 @@ def digest_external_feature_requests_task(self):
             # guard anyway in case provenance changes), never private-only kinds
             external = []
             for r in rows:
-                if is_private_only_bug_report(r.app_state) or is_owner_email(r.user_email):
+                if is_private_only_bug_report(r.app_state) or await _is_admin_bug_report_sender(db, r):
                     continue
-                uid = getattr(r, "user_id", None)
-                if uid is not None and hasattr(db, "get"):
-                    user_row = await db.get(User, uid)
-                    if user_row is not None and effective_access_level(user_row) in ("admin", "owner"):
-                        continue
                 external.append(r)
             if not external:
                 logger.info("Feature-request digest: nothing external this week")

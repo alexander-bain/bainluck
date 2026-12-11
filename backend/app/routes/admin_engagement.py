@@ -2028,6 +2028,60 @@ async def list_bug_reports(
     }
 
 
+@router.get("/bug-reports/{report_id}/triage-context")
+async def get_bug_report_triage_context(
+    report_id: int,
+    request: Request,
+    secret: str = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Read-only non-PII triage context for automatic GitHub bug-report routing (#15399).
+
+    Returns typed description, screenshot summary, and non-identifying screen/build context
+    so automatic triage can pick the right lane even when the public GitHub issue withholds
+    reporter text (Ruling 760: A). Never exposes user_email, user_id, session_id, or raw image.
+    """
+    if not await _check_admin_auth(secret, request, db):
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    result = await db.execute(select(BugReport).where(BugReport.id == report_id).limit(1))
+    report = result.scalar_one_or_none()
+    if report is None:
+        raise HTTPException(status_code=404, detail=f"Bug report {report_id} not found")
+
+    from app.services.testflight_feedback import strip_emails_and_phones
+
+    state = report.app_state if isinstance(report.app_state, dict) else {}
+    raw_desc = report.description if isinstance(report.description, str) else None
+    raw_summary = state.get("screenshot_summary")
+    screen = (
+        state.get("current_page")
+        or state.get("current_tab")
+        or state.get("page")
+        or state.get("screen")
+        or state.get("screen_name")
+        or state.get("view")
+        or state.get("tab")
+    )
+    return {
+        "report_id": report.id,
+        "category": report.category,
+        "description": strip_emails_and_phones(raw_desc) if raw_desc else None,
+        "screenshot_summary": (
+            strip_emails_and_phones(raw_summary)
+            if isinstance(raw_summary, str) and raw_summary.strip()
+            else None
+        ),
+        "current_page": str(screen).strip() if screen is not None else None,
+        "platform": state.get("platform"),
+        "app_version": state.get("app_version"),
+        "build_number": state.get("build_number") or state.get("build"),
+        "source": state.get("source"),
+        "testflight_kind": state.get("testflight_kind"),
+        "diagnosis": state.get("diagnosis") or state.get("error"),
+    }
+
+
 @router.patch("/bug-reports/{report_id}")
 async def update_bug_report(
     report_id: int,
