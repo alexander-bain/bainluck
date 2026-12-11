@@ -102,3 +102,40 @@ def test_every_candidate_cover_image_has_full_credit_and_credits_list_entry() ->
         )
 
     assert found_covers >= 37
+
+
+def test_five_scoped_attribution_records_match_source_pages_and_both_registers() -> None:
+    backend_text = VERIFIED_ART_PATH.read_text(encoding="utf-8")
+    frontend_path = REPO_ROOT / "frontend" / "lib" / "discover" / "verifiedDiscoverArt.json"
+    assert frontend_path.read_text(encoding="utf-8") == backend_text
+
+    doc = json.loads(backend_text)
+    by_key = {
+        entry["entity_key"]: entry
+        for entry in (doc.get("entries") or [])
+        if isinstance(entry, dict) and entry.get("entity_key")
+    }
+
+    expected_licenses = {
+        "gavin-newsom": "Public domain in the United States; CC BY-SA 4.0",
+        "ron-desantis": "Public domain in the United States",
+        "jerome-powell": "Public domain in the United States",
+        "andy-beshear": "Public Domain Mark (author-applied)",
+        "public-white-christmas-map": (
+            "Natural Earth outline data: public domain; finished map: Bain Luck"
+        ),
+    }
+    for key, expected_license in expected_licenses.items():
+        row = by_key[key]
+        assert row["license"] == expected_license, f"{key}: {row['license']!r}"
+
+    wc_map = by_key["public-white-christmas-map"]
+    assert wc_map["license"].lower() != "public domain"
+    assert "natural earth" in wc_map["license"].lower()
+    assert "finished map: bain luck" in wc_map["license"].lower()
+
+    wc_candidate = json.loads(
+        (GROUPINGS_DIR / "candidates" / "machinery-white-christmas.json").read_text(encoding="utf-8")
+    )
+    assert wc_candidate["rule"]["card_image_license"] == expected_licenses["public-white-christmas-map"]
+    assert wc_candidate["rule"]["card_image_credit"] == wc_map["credit"]
