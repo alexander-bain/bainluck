@@ -1074,3 +1074,91 @@ class TestCheckerRegressionGuards:
         assert row["rendered_percent"] == 59
         assert row["delta_points"] == 24
         assert diag["trap_counts"]["transient_venue_correction"] == 0
+
+    def test_rejected_event_id_excluded_from_team_matching_list_and_map(self) -> None:
+        """Checker re-read 9878: malformed event IDs leave team-matching list as well as events_by_id."""
+        markets = _diverse_baseline_markets(start_at=START_24H)[:3]
+        markets[0]["team_id"] = 777
+
+        bad_events_seq = [
+            {
+                "id": float("inf"),
+                "home_team_id": 777,
+                "home_team_name": "Alpha Beetles",
+                "away_team_name": "Beta Owls",
+                "home_score": 4,
+                "away_score": 1,
+                "status": "final",
+                "completed_at": NOW - timedelta(hours=2),
+            },
+            {
+                "id": float("nan"),
+                "away_team_id": 777,
+                "home_team_name": "Gamma Lynx",
+                "away_team_name": "Delta Jays",
+                "home_score": 0,
+                "away_score": 2,
+                "status": "final",
+                "completed_at": NOW - timedelta(hours=2),
+            },
+            {
+                "id": "not-an-id",
+                "home_team_id": 777,
+                "home_team_name": "Epsilon Foxes",
+                "away_team_name": "Zeta Bears",
+                "home_score": 5,
+                "away_score": 3,
+                "status": "completed",
+                "completed_at": NOW - timedelta(hours=2),
+            },
+        ]
+        bad_events_map = {
+            float("inf"): dict(bad_events_seq[0]),
+            "bad-key": {"home_team_id": 777, **{k: v for k, v in bad_events_seq[0].items() if k != "id"}},
+            9002: dict(bad_events_seq[1]),
+        }
+
+        for linked_events in (bad_events_seq, bad_events_map):
+            res = bm.select_biggest_movers(
+                markets,
+                window_key="today",
+                now=NOW,
+                linked_events=linked_events,
+            )
+            assert isinstance(res, RoundupMembers)
+            target_row = next(r for r in res.rows if r["market_id"] == 101)
+            assert "reason" not in target_row
+
+        # Direct call to derive_mover_reason also ignores explicit rejected event IDs.
+        assert (
+            bm.derive_mover_reason(
+                markets[0],
+                window_start=START_24H,
+                now=NOW,
+                linked_events_by_id={},
+                linked_events_list=bad_events_seq,
+                related_markets_list=[],
+            )
+            is None
+        )
+
+        # Adding one valid event alongside malformed ones supplies only the valid event's reason.
+        valid_ev = {
+            "id": 9003,
+            "home_team_id": 777,
+            "home_team_name": "Harbor Seals",
+            "away_team_name": "Meadow Hawks",
+            "home_score": 6,
+            "away_score": 2,
+            "status": "final",
+            "completed_at": NOW - timedelta(hours=2),
+        }
+        res_mixed = bm.select_biggest_movers(
+            markets,
+            window_key="today",
+            now=NOW,
+            linked_events=[*bad_events_seq, valid_ev],
+        )
+        assert isinstance(res_mixed, RoundupMembers)
+        mixed_row = next(r for r in res_mixed.rows if r["market_id"] == 101)
+        assert mixed_row["reason"] == "Harbor Seals beat Meadow Hawks 6-2."

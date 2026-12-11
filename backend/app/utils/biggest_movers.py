@@ -703,6 +703,8 @@ def derive_mover_reason(
         for ev in linked_events_list:
             if not isinstance(ev, Mapping):
                 continue
+            if "id" in ev and _safe_int(ev.get("id")) is None:
+                continue
             if (
                 _safe_int(ev.get("home_team_id")) == cand_team_id
                 or _safe_int(ev.get("away_team_id")) == cand_team_id
@@ -1055,10 +1057,15 @@ def select_biggest_movers(
                 if not isinstance(v, Mapping):
                     continue
                 eid_parsed = _safe_int(k)
+                if "id" in v:
+                    explicit_vid = _safe_int(v.get("id"))
+                    if explicit_vid is None:
+                        continue
+                    if eid_parsed is None:
+                        eid_parsed = explicit_vid
                 if eid_parsed is None:
-                    eid_parsed = _safe_int(v.get("id"))
-                if eid_parsed is not None:
-                    events_by_id[eid_parsed] = v
+                    continue
+                events_by_id[eid_parsed] = v
                 events_list.append(v)
             except (TypeError, ValueError, OverflowError, KeyError, AttributeError):
                 logger.warning("Skipping malformed linked event entry", exc_info=True)
@@ -1068,10 +1075,11 @@ def select_biggest_movers(
             try:
                 if not isinstance(ev, Mapping):
                     continue
-                events_list.append(ev)
                 eid_parsed = _safe_int(ev.get("id"))
-                if eid_parsed is not None:
-                    events_by_id[eid_parsed] = ev
+                if eid_parsed is None:
+                    continue
+                events_by_id[eid_parsed] = ev
+                events_list.append(ev)
             except (TypeError, ValueError, OverflowError, KeyError, AttributeError):
                 logger.warning("Skipping malformed linked event entry", exc_info=True)
                 continue
