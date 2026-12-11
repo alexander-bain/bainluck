@@ -563,6 +563,20 @@ def board_uses_scaled_display(
     )
 
 
+def _finite_priced_rows(outcomes: list[dict], key: str = "probability") -> list[dict]:
+    """Return non-no-bid rows whose ``key`` is a finite probability in ``[0, 1]``."""
+    import math
+
+    return [
+        o
+        for o in outcomes
+        if not o.get("kalshi_no_bid")
+        and o.get(key) is not None
+        and math.isfinite(float(o.get(key)))
+        and 0 <= float(o.get(key)) <= 1
+    ]
+
+
 def display_probability_divisor(
     outcomes: list[dict],
     key: str = "probability",
@@ -605,15 +619,9 @@ def display_probability_divisor(
                 question=question,
             )
         ):
-            non_no_bid = [o.get(key) for o in outcomes if not o.get("kalshi_no_bid")]
-            if (
-                len(non_no_bid) >= 2
-                and not any(
-                    p is None or not math.isfinite(float(p)) or not 0 <= float(p) <= 1
-                    for p in non_no_bid
-                )
-            ):
-                over_mass = math.fsum(float(p) for p in non_no_bid)
+            over_rows = _finite_priced_rows(outcomes, key)
+            if len(over_rows) >= 2:
+                over_mass = math.fsum(float(o.get(key)) for o in over_rows)
                 if 1.0 < over_mass <= _FIELD_SUM_MAX:
                     return over_mass
         return None
@@ -755,13 +763,7 @@ def normalize_display_probs(
         for o, percent in zip(priced_rows, whole):
             o["rendered_percent"] = percent
         return False
-    priced_rows = [
-        o
-        for o in priced_rows
-        if o.get(key) is not None
-        and math.isfinite(float(o.get(key)))
-        and 0 <= float(o.get(key)) <= 1
-    ]
+    priced_rows = _finite_priced_rows(priced_rows, key)
     before = [o.get(key) for o in priced_rows]
     floors = [not book_backed and is_venue_floor_price(p) for p in before]
     normalized = [round(float(p) / divisor, 8) for p in before]

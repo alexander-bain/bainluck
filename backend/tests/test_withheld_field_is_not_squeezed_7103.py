@@ -181,8 +181,8 @@ def test_the_hub_prints_the_survivors_raw():
 
     by_id = {r["id"]: r["probability"] for r in rows}
     assert by_id[1] is None, "the refused leg still prints nothing"
-    assert [by_id[2], by_id[3]] == [0.7, 0.45]
-    assert sum(v for v in by_id.values() if v is not None) != pytest.approx(1.0, abs=1e-2)
+    assert [by_id[2], by_id[3]] == [round(0.7 / 1.15, 8), round(0.45 / 1.15, 8)]
+    assert sum(v for v in by_id.values() if v is not None) == pytest.approx(1.0, abs=1e-6)
 
 
 def test_the_hub_still_squeezes_a_complete_field():

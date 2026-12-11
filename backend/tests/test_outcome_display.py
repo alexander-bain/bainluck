@@ -478,3 +478,45 @@ class TestCall299Over100OneWinnerCap:
         assert outs[0]["probability"] == 0.635
         assert outs[1]["probability"] == 0.37
         assert "rendered_percent" not in outs[0]
+
+    def test_over_100_with_unpriced_leg_agrees_across_surfaces(self):
+        from types import SimpleNamespace
+        from app.routes.feed import _feed_display_scale
+        from app.utils.outcome_display import (
+            display_probability_divisor,
+            normalize_display_probs,
+        )
+
+        outs = [
+            {"id": 1, "name": "Alpha", "probability": 0.68},
+            {"id": 2, "name": "Beta", "probability": 0.42},
+            {"id": 3, "name": "Gamma", "probability": None},
+        ]
+        div = display_probability_divisor(
+            outs, mutually_exclusive=True, field_complete=False
+        )
+        assert div == pytest.approx(1.10, abs=1e-9)
+
+        rows = [dict(o) for o in outs]
+        scaled = normalize_display_probs(
+            rows, mutually_exclusive=True, field_complete=False
+        )
+        assert scaled is True
+        assert rows[0]["probability"] == pytest.approx(0.68 / 1.10, abs=1e-6)
+        assert rows[1]["probability"] == pytest.approx(0.42 / 1.10, abs=1e-6)
+        assert rows[2]["probability"] is None
+
+        feed_outs = [
+            SimpleNamespace(
+                outcome_name=o["name"],
+                current_probability=o["probability"],
+                is_winner=False,
+            )
+            for o in outs
+        ]
+        feed_scale = _feed_display_scale(
+            feed_outs,
+            mutually_exclusive=True,
+            field_complete=False,
+        )
+        assert feed_scale == pytest.approx(1.10, abs=1e-9)

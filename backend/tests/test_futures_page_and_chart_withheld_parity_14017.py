@@ -428,9 +428,16 @@ class TestOtherWithheldAndScaleParityCases:
         detail_probs = _detail_by_name(detail)
         chart_probs = _last_by_name(history)
 
-        assert detail_probs["Alpha"] == pytest.approx(0.72, abs=1e-7)
-        assert chart_probs["Alpha"] == pytest.approx(detail_probs["Alpha"], abs=1e-7)
-        assert chart_probs["Beta"] == pytest.approx(detail_probs["Beta"], abs=1e-7)
+        if withhold_kind == "non_zero_bid_unbacked_ask":
+            assert detail_probs["Alpha"] == pytest.approx(0.72, abs=1e-7)
+            assert chart_probs["Alpha"] == pytest.approx(0.72, abs=1e-7)
+            assert chart_probs["Beta"] == pytest.approx(0.48, abs=1e-7)
+        else:
+            # Call 299 (#15539): display caps > 100% (0.72 + 0.48 = 1.20) to 100% (0.60),
+            # while history stays unchanged (cap_over_100=False -> 0.72 / 0.48).
+            assert detail_probs["Alpha"] == pytest.approx(0.60, abs=1e-7)
+            assert chart_probs["Alpha"] == pytest.approx(0.72, abs=1e-7)
+            assert chart_probs["Beta"] == pytest.approx(0.48, abs=1e-7)
 
     async def test_venue_history_without_book_is_refused_if_it_would_leave_line_unscaled(self, monkeypatch):
         """Raw candlesticks lacking yes_bid cannot splice a 0.385 sawtooth onto a 0.279 chart."""
