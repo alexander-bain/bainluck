@@ -1,0 +1,533 @@
+{
+  "archive_rows": 29040,
+  "archive_sha256": "e023af335af2765e61f93f204584741ab3a77ec798d410aec22798b53fa2a8a5",
+  "category_counts": {
+    "auto": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 2
+    },
+    "baseball": {
+      "complete_flags": 0,
+      "flagged": 2,
+      "partial_flags": 2,
+      "scanned": 73
+    },
+    "basketball": {
+      "complete_flags": 0,
+      "flagged": 84,
+      "partial_flags": 84,
+      "scanned": 954
+    },
+    "boxing": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 10
+    },
+    "business": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 1
+    },
+    "chess": {
+      "complete_flags": 0,
+      "flagged": 1,
+      "partial_flags": 1,
+      "scanned": 41
+    },
+    "cricket": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 2
+    },
+    "crypto": {
+      "complete_flags": 0,
+      "flagged": 4,
+      "partial_flags": 4,
+      "scanned": 11
+    },
+    "culture": {
+      "complete_flags": 0,
+      "flagged": 2,
+      "partial_flags": 2,
+      "scanned": 17
+    },
+    "darts": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 2
+    },
+    "economics": {
+      "complete_flags": 1,
+      "flagged": 835,
+      "partial_flags": 834,
+      "scanned": 4282
+    },
+    "energy": {
+      "complete_flags": 0,
+      "flagged": 1,
+      "partial_flags": 1,
+      "scanned": 1
+    },
+    "entertainment": {
+      "complete_flags": 1,
+      "flagged": 195,
+      "partial_flags": 194,
+      "scanned": 1875
+    },
+    "esports": {
+      "complete_flags": 0,
+      "flagged": 1,
+      "partial_flags": 1,
+      "scanned": 295
+    },
+    "football": {
+      "complete_flags": 1,
+      "flagged": 352,
+      "partial_flags": 351,
+      "scanned": 3249
+    },
+    "geopolitics": {
+      "complete_flags": 0,
+      "flagged": 18,
+      "partial_flags": 18,
+      "scanned": 1087
+    },
+    "golf": {
+      "complete_flags": 5,
+      "flagged": 8,
+      "partial_flags": 3,
+      "scanned": 42
+    },
+    "health": {
+      "complete_flags": 0,
+      "flagged": 2,
+      "partial_flags": 2,
+      "scanned": 47
+    },
+    "hockey": {
+      "complete_flags": 0,
+      "flagged": 36,
+      "partial_flags": 36,
+      "scanned": 825
+    },
+    "lacrosse": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 2
+    },
+    "legal": {
+      "complete_flags": 0,
+      "flagged": 3,
+      "partial_flags": 3,
+      "scanned": 81
+    },
+    "mma": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 98
+    },
+    "motorsports": {
+      "complete_flags": 0,
+      "flagged": 13,
+      "partial_flags": 13,
+      "scanned": 31
+    },
+    "olympics": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 8
+    },
+    "pickleball": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 199
+    },
+    "politics": {
+      "complete_flags": 4,
+      "flagged": 514,
+      "partial_flags": 510,
+      "scanned": 10720
+    },
+    "real_estate": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 1
+    },
+    "retail": {
+      "complete_flags": 0,
+      "flagged": 1,
+      "partial_flags": 1,
+      "scanned": 1
+    },
+    "rugby": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 4
+    },
+    "soccer": {
+      "complete_flags": 1,
+      "flagged": 9,
+      "partial_flags": 8,
+      "scanned": 2099
+    },
+    "space": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 1
+    },
+    "tech": {
+      "complete_flags": 0,
+      "flagged": 98,
+      "partial_flags": 98,
+      "scanned": 2265
+    },
+    "tennis": {
+      "complete_flags": 0,
+      "flagged": 2,
+      "partial_flags": 2,
+      "scanned": 34
+    },
+    "watchmaking": {
+      "complete_flags": 0,
+      "flagged": 0,
+      "partial_flags": 0,
+      "scanned": 2
+    },
+    "weather": {
+      "complete_flags": 1,
+      "flagged": 51,
+      "partial_flags": 50,
+      "scanned": 468
+    }
+  },
+  "fixture_receipt_sha256": "c9574275c8a4ad516ecf9a0a05535d229400c04ca38d99827319e01836fc545f",
+  "flags": 2232,
+  "manifest_sha256": "9c260742f75b2340e7453fa68c332824593903b42d5bb35c966b452d71c02128",
+  "manual_summary": {
+    "retained_cut_holds": 30,
+    "reviewed": 30,
+    "whole_board_cannot_tell": 29,
+    "whole_board_does_not_hold": 0,
+    "whole_board_holds": 1
+  },
+  "rows_scanned": 28830,
+  "sample": [
+    {
+      "category": "entertainment",
+      "evidence": "The retained options cut the same reported sales count before one deadline.",
+      "market_id": 73190020,
+      "option_count": 25,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "economics",
+      "evidence": "The cuts share one worldwide store count and quarter.",
+      "market_id": 57774284,
+      "option_count": 12,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "economics",
+      "evidence": "Each option cuts the same yearly count of items sold.",
+      "market_id": 52755579,
+      "option_count": 15,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "politics",
+      "evidence": "Three minimum vote-share cuts refer to the same candidate and race.",
+      "market_id": 60768760,
+      "option_count": 8,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "politics",
+      "evidence": "The percentage cut changes within one district vote-share market.",
+      "market_id": 60769033,
+      "option_count": 9,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "economics",
+      "evidence": "The options cut one restaurant count in one quarter.",
+      "market_id": 70150850,
+      "option_count": 6,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "weather",
+      "evidence": "The same winter maximum area has increasing cuts in the same units.",
+      "market_id": 70160098,
+      "option_count": 11,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "basketball",
+      "evidence": "The options set minimum win totals for one team.",
+      "market_id": 55674209,
+      "option_count": 11,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "politics",
+      "evidence": "The options are cutoffs in days for the same average length of stay.",
+      "market_id": 59164601,
+      "option_count": 9,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "economics",
+      "evidence": "One yield measure, observation time and release context share upward cuts.",
+      "market_id": 70170423,
+      "option_count": 51,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "football",
+      "evidence": "The retained cuts vary the same regular-season receiving touchdown count.",
+      "market_id": 58836286,
+      "option_count": 5,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "politics",
+      "evidence": "The options use the same candidate's first-round vote share.",
+      "market_id": 73189992,
+      "option_count": 6,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "economics",
+      "evidence": "The thresholds are on one fiscal-year comparable-sales measure.",
+      "market_id": 59164734,
+      "option_count": 7,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "politics",
+      "evidence": "The retained cuts all name one side of the vote margin. The directional title leaves the unseen side open.",
+      "market_id": 61461641,
+      "option_count": 19,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "economics",
+      "evidence": "The options use increasing headcount cutoffs in the same fiscal year.",
+      "market_id": 57774261,
+      "option_count": 10,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "entertainment",
+      "evidence": "The cutoffs share one performer, month and maximum daily view measure.",
+      "market_id": 73190145,
+      "option_count": 14,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "weather",
+      "evidence": "The thresholds use inches of snowfall for one city and month.",
+      "market_id": 65536386,
+      "option_count": 6,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "economics",
+      "evidence": "The cuts share one room count and fiscal year.",
+      "market_id": 57774263,
+      "option_count": 11,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "entertainment",
+      "evidence": "Different cutoffs apply to the same year's stream count.",
+      "market_id": 20271666,
+      "option_count": 27,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "politics",
+      "evidence": "The options use one candidate and district with rising vote-share cuts.",
+      "market_id": 60774514,
+      "option_count": 9,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "football",
+      "evidence": "All three choices are different minimum receptions in the same season.",
+      "market_id": 60199637,
+      "option_count": 3,
+      "options_complete": true,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "holds"
+    },
+    {
+      "category": "weather",
+      "evidence": "The options use nested snowfall cuts for the same city and month.",
+      "market_id": 65536374,
+      "option_count": 6,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "politics",
+      "evidence": "The retained cuts apply to the same candidate's vote share in one race.",
+      "market_id": 60769032,
+      "option_count": 8,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "politics",
+      "evidence": "The choices set cutoffs on one district's turnout count.",
+      "market_id": 16754443,
+      "option_count": 9,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "economics",
+      "evidence": "The thresholds all cut the same quarter's count of vehicle deliveries.",
+      "market_id": 65521743,
+      "option_count": 11,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "entertainment",
+      "evidence": "The cuts share one quarterly wide-release count.",
+      "market_id": 59693626,
+      "option_count": 4,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "politics",
+      "evidence": "The options use increasing percentages for one candidate and race.",
+      "market_id": 60769035,
+      "option_count": 8,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "football",
+      "evidence": "The cuts apply to one player's rushing yards over one season.",
+      "market_id": 58835762,
+      "option_count": 5,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "economics",
+      "evidence": "All cuts use comparable-sales growth under the same exclusion and fiscal year.",
+      "market_id": 57774257,
+      "option_count": 12,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    },
+    {
+      "category": "football",
+      "evidence": "The thresholds use one player's receiving touchdown total for one season.",
+      "market_id": 58836289,
+      "option_count": 5,
+      "options_complete": false,
+      "retained_cut_verdict": "holds",
+      "retained_options": 3,
+      "whole_board_verdict": "cannot_tell"
+    }
+  ],
+  "sample_ids_sha256": "2d52e6308afa1a321fb058203e6e1f14341b6b39d6a05fa5ab3303213f950aa9",
+  "sample_seed": 20261211,
+  "scan_sha256": "7c975f9073a07d0d32e5085cf985107f25eea61b67854da25c43ac5f8869d94b",
+  "sealed_rows_excluded": 210
+}
