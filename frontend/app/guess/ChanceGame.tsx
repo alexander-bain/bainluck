@@ -5103,7 +5103,8 @@ export default function ChanceGame({
           <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
           <div className="mt-2 flex flex-wrap gap-2">
             {pack.cards.map((c, i) => {
-              const on = me?.good[i] === true;
+              const savedVote = cardVotes[voteKey(c.id, "card")] ?? loadCardVote(pack.id, c.id, "card");
+              const on = savedVote === "up" || (savedVote === null && me?.good[i] === true);
               return (
                 <button
                   key={c.id}
@@ -5111,14 +5112,13 @@ export default function ChanceGame({
                   aria-pressed={on}
                   data-testid={`good-card-${c.id}`}
                   onClick={() => {
-                    const nextOn = !on;
-                    if (nextOn) {
-                      submitRating(c.id, "card", "up");
-                    }
+                    // Saved card votes are one-way; once a card has a vote, never clear its liked state or imply an un-vote.
+                    if (on || savedVote !== null) return;
+                    submitRating(c.id, "card", "up");
                     setGame((g) => ({
                       ...g,
                       here: g.here.map((p, idx) =>
-                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? nextOn : v)) } : p,
+                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? true : v)) } : p,
                       ),
                     }));
                   }}

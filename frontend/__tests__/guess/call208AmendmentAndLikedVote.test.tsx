@@ -359,15 +359,55 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
       vote: "up",
     });
 
-    // Toggling off and back on does not duplicate the server vote
+    // Second tap cannot clear the saved "up" vote so the highlight stays on and no duplicate vote is sent
     await act(async () => {
       goodBtn.click();
     });
+    expect(goodBtn.getAttribute("aria-pressed")).toBe("true");
     await act(async () => {
       goodBtn.click();
     });
     await flushUi();
+    expect(goodBtn.getAttribute("aria-pressed")).toBe("true");
     expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("/api/guess/rate"))).toHaveLength(1);
+  });
+
+  test("Recap liked-card highlight reflects saved up/down card votes on load (#14822 finding 9)", async () => {
+    const { saveCardVote } = await import("@/lib/guess/api");
+    const pack: GamePack = { ...GUESS_PACK, id: "2025-11-15", code: "p145" };
+    const entry = emptyEntry(pack, "You", "here");
+    entry.guesses = pack.cards.map((c) => fullGuess(c));
+    saveCardVote(pack.id, pack.cards[1].id, "card", "up");
+    saveCardVote(pack.id, pack.cards[2].id, "card", "down");
+    saveGame({
+      packId: pack.id,
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [entry],
+      link: [],
+    });
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(
+        <ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />,
+      );
+    });
+    await flushUi(6);
+
+    const upBtn = host.querySelector(`[data-testid="good-card-${pack.cards[1].id}"]`) as HTMLButtonElement;
+    const downBtn = host.querySelector(`[data-testid="good-card-${pack.cards[2].id}"]`) as HTMLButtonElement;
+    expect(upBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(downBtn.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => {
+      upBtn.click();
+      downBtn.click();
+    });
+    await flushUi();
+    expect(upBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(downBtn.getAttribute("aria-pressed")).toBe("false");
   });
 
   test("Call 212: coinGuess reads pack.coinSliders (with 50 fallback) and PublicBoardPanel renders Pure Luck row with no rank and Random pill above and below players", async () => {
