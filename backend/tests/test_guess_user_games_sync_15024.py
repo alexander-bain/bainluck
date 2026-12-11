@@ -986,3 +986,133 @@ async def test_resave_same_game_fills_empty_board_entry_id_and_never_overwrites_
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_resave_mismatched_day_and_concurrent_fill_guards_15496(monkeypatch):
+    """Guard for #15496 follow-up: stored-day lookup/match and atomic IS NULL update."""
+    from datetime import timedelta
+
+    engine, db_sess, async_db = _setup_db()
+    day = date(2025, 11, 15)
+    other_day = day - timedelta(days=1)
+    db_sess.add(
+        User(id=101, firebase_uid="uid-u1", email="u1@example.com", access_level="user")
+    )
+    db_sess.add_all(
+        [
+            GuessGroupEntry(
+                id=501,
+                day_pt=day,
+                group_code="grp-1",
+                nickname="Maya",
+                nickname_lower="maya",
+                answers=[],
+                step_times=[],
+            ),
+            GuessGroupEntry(
+                id=502,
+                day_pt=day,
+                group_code="grp-2",
+                nickname="Maya",
+                nickname_lower="maya",
+                answers=[],
+                step_times=[],
+            ),
+            GuessGroupEntry(
+                id=503,
+                day_pt=other_day,
+                group_code="grp-old",
+                nickname="Maya",
+                nickname_lower="maya",
+                answers=[],
+                step_times=[],
+            ),
+        ]
+    )
+    db_sess.commit()
+
+    async def _override():
+        yield async_db
+
+    app.dependency_overrides[get_db] = _override
+    app.dependency_overrides[get_db_rw] = _override
+    monkeypatch.setattr(guess_sync_routes, "today_pt", lambda now=None: day)
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-u1"} if token == "tok-u1" else None,
+    )
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            base_payload = {
+                "game_kind": "daily",
+                "day_pt": day.isoformat(),
+                "client_game_id": "daily-15496-guard",
+                "score": 160,
+                "correct_count": 1,
+                "cards_count": 2,
+                "answers": _sample_answers("g"),
+            }
+            r1 = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-u1"},
+                json=base_payload,
+            )
+            assert r1.status_code == 200
+            gid = r1.json()["game"]["id"]
+
+            # 1. Re-save with a different day_pt leaves board_entry_id empty.
+            r_diff_day = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-u1"},
+                json={
+                    **base_payload,
+                    "day_pt": other_day.isoformat(),
+                    "board_entry_id": 503,
+                },
+            )
+            assert r_diff_day.status_code == 200
+            assert r_diff_day.json()["game"]["board_entry_id"] is None
+
+        # 2. Atomic WHERE board_entry_id IS NULL prevents concurrent overwrites.
+        stale_obj = db_sess.scalar(select(GuessUserGame).where(GuessUserGame.id == gid))
+        assert stale_obj is not None and stale_obj.board_entry_id is None
+        # Simulate another concurrent request winning the UPDATE in DB.
+        sess2 = sessionmaker(bind=engine)()
+        try:
+            other_row = sess2.scalar(
+                select(GuessUserGame).where(GuessUserGame.id == gid)
+            )
+            other_row.board_entry_id = 501
+            sess2.commit()
+        finally:
+            sess2.close()
+
+        payload_502 = guess_sync_routes.GuessUserGameSaveIn(
+            game_kind="daily",
+            day_pt=day,
+            client_game_id="daily-15496-guard",
+            board_entry_id=502,
+            score=160,
+            correct_count=1,
+            cards_count=2,
+            answers=_sample_answers("g"),
+        )
+        await guess_sync_routes._maybe_fill_empty_board_entry_id(
+            async_db,
+            status_label="already_saved",
+            existing_game=stale_obj,
+            payload=payload_502,
+        )
+        assert stale_obj.board_entry_id == 501
+        db_sess.expire_all()
+        final_row = db_sess.scalar(select(GuessUserGame).where(GuessUserGame.id == gid))
+        assert final_row is not None and final_row.board_entry_id == 501
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
