@@ -232,4 +232,100 @@ describe("#15273 Block 7 — share links keep the game's promises", () => {
     await flushUi(50);
     expect(fetchedUrls.some((u) => u.includes("/api/guess/today?day=2024-11-15"))).toBe(true);
   });
+
+  it("promises answer comparison on Home and mid-game group-invite forwards only when the link or board carries the player's own picks (#14822)", async () => {
+    saveBetCheckAnswer("no");
+    const mayaGuesses = INVENTED_PACK.cards.map((c) => fullGuess(c));
+    window.history.replaceState(null, "", "/guess?c=invite&group=grp702&n=Maya");
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/guess/groups/grp702/board")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            group_code: "grp702",
+            day: INVENTED_PACK.id,
+            edition_code: INVENTED_PACK.code,
+            entries: [
+              {
+                entry_id: 801,
+                nickname: "Maya",
+                answers: mayaGuesses,
+                step_times: [10, 10, 10],
+              },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) } as unknown as Response;
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={INVENTED_PACK} initialGroupCode="grp702" isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi(50);
+
+    // Home before adding a name: neither link nor board has this player's picks yet.
+    const homeSend = host.querySelector('[data-testid="home-send-game"]')!;
+    expect(homeSend.textContent).toContain("They play the same cards.");
+    expect(homeSend.textContent).not.toContain("see your answers");
+    const homeNotes = host.querySelector('[data-testid="home-notes"]')!;
+    expect(homeNotes.textContent).toContain("After you finish you can send a link.");
+    expect(homeNotes.textContent).not.toContain("After any step you can send a link.");
+
+    // Start unnamed and answer Card 1 -> Reveal share box still must NOT claim answers are carried even though ?group= & Maya's #g= exist.
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi(20);
+    await act(async () => {
+      (host.querySelector('[data-testid="card"] button') as HTMLButtonElement).click();
+    });
+    await flushUi(10);
+    await act(async () => {
+      (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi(20);
+
+    const revealSendUnnamed = host.querySelector('[data-testid="reveal-send-game"]')!;
+    expect(revealSendUnnamed.textContent).toContain("They play the same cards.");
+    expect(revealSendUnnamed.textContent).not.toContain("see your answers");
+
+    // Named player on the same group invite sees the mid-game answer promise only after picking Card 1.
+    localStorage.clear();
+    saveBetCheckAnswer("no");
+    await act(async () => {
+      root?.render(<ChanceGame key="named-group-invite" pack={INVENTED_PACK} initialGroupCode="grp702" isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi(50);
+
+    const nameInput = host.querySelector('[data-testid="name-input"]') as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(nameInput, "Devon");
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="add-name-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi(20);
+    expect(host.querySelector('[data-testid="home-notes"]')?.textContent).toContain("After any step you can send a link.");
+
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi(20);
+    await act(async () => {
+      (host.querySelector('[data-testid="card"] button') as HTMLButtonElement).click();
+    });
+    await flushUi(10);
+    await act(async () => {
+      (host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi(20);
+    expect(host.querySelector('[data-testid="reveal-send-game"]')?.textContent).toContain(
+      "They play the same cards and see your answers if you have played any so far.",
+    );
+  });
 });

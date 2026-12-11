@@ -1122,6 +1122,7 @@ function SendTodaysGame({
   shareText,
   dayPossessive,
   canShare,
+  carriesOwnAnswers,
   testId,
   onShared,
 }: {
@@ -1130,10 +1131,10 @@ function SendTodaysGame({
   shareText?: string;
   dayPossessive: string;
   canShare: boolean;
+  carriesOwnAnswers: boolean;
   testId: string;
   onShared: (method: "native_share" | "copy") => void;
 }) {
-  const carriesAnswers = /#g=[a-z0-9]+\.[^&#]+/i.test(shareUrl) || /[?&]group=/.test(shareUrl);
   return (
     <details
       className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
@@ -1141,7 +1142,7 @@ function SendTodaysGame({
     >
       <summary className="min-h-[28px] cursor-pointer font-bold">Send {dayPossessive} game</summary>
       <p className="mt-1 text-text-secondary">
-        {carriesAnswers
+        {carriesOwnAnswers
           ? "They play the same cards and see your answers if you have played any so far."
           : "They play the same cards."}
       </p>
@@ -3472,6 +3473,22 @@ export default function ChanceGame({
   const hashPart = shareablePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
     ? `#${encodeGroup(pack, shareablePeople)}`
     : "";
+  const shareCarriesOwnAnswers =
+    game.here.some(
+      (p) => p.name.trim().toLowerCase() !== "you" && p.guesses.some((g) => g !== null),
+    ) ||
+    (!isLegacyPack &&
+      game.phase === "results" &&
+      groupCode !== null &&
+      groupCode.length > 0 &&
+      !pendingJoinBoard &&
+      saveStatus !== "saving" &&
+      saveStatus !== "conflict" &&
+      saveStatus !== "error" &&
+      (joinedGroups.includes(groupCode) ||
+        saveStatus === "saved" ||
+        myEntryIds.size > 0 ||
+        Boolean(boardEntryId)));
   const finishedNamedPlayer =
     game.phase === "results"
       ? game.here.find((p) => {
@@ -3743,6 +3760,7 @@ export default function ChanceGame({
                 dayPossessive={dayPossessive}
                 shareText={isToday ? "Think you can beat Pure Luck today?" : `Think you can beat Pure Luck on ${dayPossessive} game?`}
                 canShare={canShare}
+                carriesOwnAnswers={shareCarriesOwnAnswers}
                 testId="home-send-game"
                 onShared={(method) => {
                   recordFunnelStep("G", "invite_sent", { flushImmediately: true });
@@ -3839,7 +3857,13 @@ export default function ChanceGame({
             </li>
             <li className="flex gap-2 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
               <span aria-hidden="true">🔗</span>
-              <span>After any step you can send a link. Whoever opens it plays the same cards against you.</span>
+              <span>
+                {names.length > 0
+                  ? "After any step you can send a link. Whoever opens it plays the same cards against you."
+                  : isLegacyPack
+                    ? "Add your name above, then send a link so whoever opens it plays the same cards against you."
+                    : "After you finish you can send a link. Whoever opens it plays the same cards against you."}
+              </span>
             </li>
           </ul>
           <p className="pb-6 text-center text-sm text-text-secondary">Numbers as of {pack.asOf}.</p>
@@ -4149,6 +4173,7 @@ export default function ChanceGame({
               dayPossessive={dayPossessive}
               shareText={isToday ? "Think you can beat Pure Luck today?" : `Think you can beat Pure Luck on ${dayPossessive} game?`}
               canShare={canShare}
+              carriesOwnAnswers={shareCarriesOwnAnswers}
               testId="reveal-send-game"
               onShared={(method) => {
                 recordFunnelStep("G", "invite_sent", { flushImmediately: true });
