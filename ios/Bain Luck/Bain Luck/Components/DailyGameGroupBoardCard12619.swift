@@ -172,7 +172,6 @@ struct DailyGameGroupBoardCard12619: View {
             let rows = allRows.filter { row in
                 !reportController.isEntryHidden(
                     entryId: row.ranked.entry.entryId,
-                    displayName: row.ranked.entry.nickname,
                     day: response.day,
                     isCurrentPlayer: row.isSelf,
                     isHouseRow: false
@@ -282,8 +281,7 @@ struct DailyGameGroupBoardCard12619: View {
                         day: day,
                         board: .group,
                         groupCode: groupCode,
-                        entryId: entry.entryId,
-                        displayName: entry.nickname
+                        entryId: entry.entryId
                     )
                 }
             } else {
@@ -316,8 +314,7 @@ struct DailyGameGroupBoardCard12619: View {
                             day: day,
                             board: .group,
                             groupCode: groupCode,
-                            entryId: entry.entryId,
-                            displayName: entry.nickname
+                            entryId: entry.entryId
                         )
                     }
                 }
@@ -327,8 +324,7 @@ struct DailyGameGroupBoardCard12619: View {
                         day: day,
                         board: .group,
                         groupCode: groupCode,
-                        entryId: entry.entryId,
-                        displayName: entry.nickname
+                        entryId: entry.entryId
                     )
                 }
             }

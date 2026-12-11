@@ -456,7 +456,7 @@ final class Telemetry417CAnd424ATests: XCTestCase {
 
     func testApprovedPrivacyDisclosureSentenceMatchesVerbatimAcrossPromptAndPreferences() throws {
         let expected =
-            "Without a yes, the app sends only three anonymous counts: that it was opened for the first time, that setup was finished, and whether it crashed. Nothing in them says who you are."
+            "Without a yes, the app sends only anonymous counts: that it was opened, which first steps were taken, and whether it crashed. Nothing in them says who you are."
         XCTAssertEqual(AnonymousLifecycleCounts424A.privacyDisclosureSentence, expected)
 
         let testFile = URL(fileURLWithPath: #filePath)
@@ -478,6 +478,12 @@ final class Telemetry417CAnd424ATests: XCTestCase {
         XCTAssertTrue(promptSrc.contains("ScrollView"))
         XCTAssertTrue(prefsSrc.contains("AnonymousLifecycleCounts424A.privacyDisclosureSentence"))
         XCTAssertFalse(prefsSrc.contains("no usage analytics or crash reports are sent"))
+
+        // Call 293 (#12538#issuecomment-7605962914): usage prompt no longer calls usage stats "anonymous" or uses a long dash.
+        XCTAssertTrue(promptSrc.contains("We can collect usage stats: which screens are slow, "))
+        XCTAssertTrue(promptSrc.contains("what crashes. No names, no emails, and never what you search for."))
+        XCTAssertFalse(promptSrc.lowercased().contains("anonymous usage stats"))
+        XCTAssertFalse(promptSrc.contains("\\u{2014}"))
     }
 
     #if canImport(UIKit)

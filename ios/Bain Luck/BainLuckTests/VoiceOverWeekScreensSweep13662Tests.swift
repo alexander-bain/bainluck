@@ -447,6 +447,14 @@ final class VoiceOverWeekScreensSweep13662Tests: XCTestCase {
 
             let heading = try XCTUnwrap(leaves.first(where: { $0.label.contains("Help us find what") }))
             XCTAssertTrue(heading.traits.contains(.header), "Consent heading must carry .header trait at \(dt)")
+            XCTAssertTrue(
+                labels.contains("We can collect usage stats: which screens are slow, what crashes. No names, no emails, and never what you search for."),
+                "Missing Call 293 usage stats sentence at \(dt): \(labels)"
+            )
+            XCTAssertFalse(
+                labels.joined(separator: " ").localizedCaseInsensitiveContains("anonymous usage stats"),
+                "Usage stats question must not say 'anonymous usage stats' at \(dt): \(labels)"
+            )
             XCTAssertTrue(labels.contains("Allow"))
             XCTAssertTrue(labels.contains("No thanks"))
             let allowIdx = try XCTUnwrap(labels.firstIndex(of: "Allow"))
@@ -570,13 +578,16 @@ final class VoiceOverWeekScreensSweep13662Tests: XCTestCase {
             let originalRow = try XCTUnwrap(leaves.first(where: { $0.identifier == "appIconPicker.option.original" }))
             let winterRow = try XCTUnwrap(leaves.first(where: { $0.identifier == "appIconPicker.option.winter" }))
             let nyeRow = try XCTUnwrap(leaves.first(where: { $0.identifier == "appIconPicker.option.newYearsEve" }))
+            let lucyRow = try XCTUnwrap(leaves.first(where: { $0.identifier == "appIconPicker.option.lucy" }))
 
             XCTAssertEqual(originalRow.label, AppIconChoice423A.original.displayName)
             XCTAssertEqual(winterRow.label, AppIconChoice423A.winter.displayName)
             XCTAssertEqual(nyeRow.label, AppIconChoice423A.newYearsEve.displayName)
+            XCTAssertEqual(lucyRow.label, AppIconChoice423A.lucy.displayName)
             XCTAssertTrue(winterRow.traits.contains(.selected), "Active Winter row must carry .selected trait at \(dt)")
             XCTAssertFalse(originalRow.traits.contains(.selected))
             XCTAssertFalse(nyeRow.traits.contains(.selected))
+            XCTAssertFalse(lucyRow.traits.contains(.selected))
         }
     }
 

@@ -7061,6 +7061,10 @@ _KIND_TO_MODULE_BUILDER: dict[str, tuple[str, str]] = {
         "app.utils.discover_fun_scout",
         "build_fun_scout_set_producer",
     ),
+    "biggest_movers": (
+        "app.utils.biggest_movers",
+        "build_biggest_movers_producer",
+    ),
 }
 
 
@@ -7168,6 +7172,18 @@ _BUILTIN_SLUG_TO_MODULE_ATTR: dict[str, tuple[str, str]] = {
         "app.utils.series_hub",
         "MLB_2026_ALWC_BOS_NYY_PRODUCER",
     ),
+    "biggest-movers-today": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_TODAY_PRODUCER",
+    ),
+    "biggest-movers-this-week": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_THIS_WEEK_PRODUCER",
+    ),
+    "biggest-movers-this-month": (
+        "app.utils.biggest_movers",
+        "BIGGEST_MOVERS_THIS_MONTH_PRODUCER",
+    ),
 }
 
 
@@ -7258,6 +7274,10 @@ def _register_builtin_producers() -> None:
         named_producer = getattr(mod, attr_name, None)
         if named_producer is not None:
             register_roundup_producer(named_producer)
+        elif not getattr(getattr(mod, "__spec__", None), "_initializing", False):
+            raise RuntimeError(
+                f"Built-in roundup producer {attr_name!r} missing from {mod_name!r} for slug {_slug!r}"
+            )
 
     register_roundup_definitions_from_dir(CONTAINERS_DATA_DIR, replace=False)
 

@@ -56,6 +56,9 @@ nonisolated enum ShowdownCopy14973 {
 
     // MARK: - Standings Board
     static func standingsDuringGuessTitle(completedCount: Int) -> String {
+        if completedCount == 0 {
+            return "Before card 1"
+        }
         let cardWord = completedCount == 1 ? "1 card" : "\(completedCount) cards"
         return "Standings after \(cardWord)"
     }
@@ -79,7 +82,7 @@ nonisolated enum ShowdownCopy14973 {
         "off by \(miss)"
     }
     static func chanceDeltaLabel(_ delta: Int) -> String {
-        delta > 0 ? "up \(delta)" : "down \(abs(delta))"
+        delta > 0 ? "+\(delta)" : "\(delta)"
     }
 
     // MARK: - Final Phase

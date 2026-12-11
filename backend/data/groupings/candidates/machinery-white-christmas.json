@@ -25,6 +25,10 @@
     "suppress_card_photo": true,
     "card_image_url": "https://api.bainluck.com/api/containers/white-christmas/map.png",
     "card_image_alt": "U.S. map showing 11 cities shaded by chance of a white Christmas",
+    "card_image_credit": "Bain Luck (outline data: Natural Earth, public domain)",
+    "card_image_author": "Bain Luck (map outline: Natural Earth)",
+    "card_image_license": "Natural Earth outline data: public domain; finished map: Bain Luck",
+    "card_image_source_page": "https://www.naturalearthdata.com/about/terms-of-use/",
     "headline_predicate": "is the likeliest white Christmas",
     "sections": [
       {

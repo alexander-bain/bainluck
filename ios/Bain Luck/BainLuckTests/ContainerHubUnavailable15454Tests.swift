@@ -37,7 +37,7 @@ final class ContainerHubUnavailable15454Tests: XCTestCase {
 
     #if os(iOS)
     @MainActor
-    func testHTTP404RendersNothingOnThisListMessageAndBackToDiscover() throws {
+    func testHTTP404RendersNothingOnThisListMessageAndBackButton() throws {
         let strings = try mountAndCollectStrings(
             ContainerHubView(
                 slug: "sample-list-15454",
@@ -51,13 +51,17 @@ final class ContainerHubUnavailable15454Tests: XCTestCase {
             "Expected unavailable sentence in \(strings)"
         )
         XCTAssertTrue(
+            strings.contains("Back"),
+            "Expected Back button in \(strings)"
+        )
+        XCTAssertFalse(
             strings.contains { $0.localizedCaseInsensitiveContains("Back to Discover") },
-            "Expected Back to Discover button in \(strings)"
+            "Back button must not hardcode Discover in \(strings)"
         )
     }
 
     @MainActor
-    func testResponseUnavailableStateRendersNothingOnThisListMessageAndBackToDiscover() throws {
+    func testResponseUnavailableStateRendersNothingOnThisListMessageAndBackButton() throws {
         let response = try ContainerHubFixture.decode { object in
             object["state"] = "unavailable"
             object["slug"] = "sample-list-15454"
@@ -75,8 +79,12 @@ final class ContainerHubUnavailable15454Tests: XCTestCase {
             "Expected unavailable sentence in \(strings)"
         )
         XCTAssertTrue(
+            strings.contains("Back"),
+            "Expected Back button in \(strings)"
+        )
+        XCTAssertFalse(
             strings.contains { $0.localizedCaseInsensitiveContains("Back to Discover") },
-            "Expected Back to Discover button in \(strings)"
+            "Back button must not hardcode Discover in \(strings)"
         )
     }
 
@@ -93,14 +101,18 @@ final class ContainerHubUnavailable15454Tests: XCTestCase {
                     displayName: "Sample List",
                     service: UnavailableScriptedService15454(.response(response))
                 ),
-                expectingSubstring: "Back to Discover"
+                expectingSubstring: "Back"
             )
             XCTAssertTrue(
+                strings.contains("Back"),
+                "State \(state) missing Back button in \(strings)"
+            )
+            XCTAssertFalse(
                 strings.contains { $0.localizedCaseInsensitiveContains("Back to Discover") },
-                "State \(state) missing Back to Discover in \(strings)"
+                "State \(state) Back button must not hardcode Discover in \(strings)"
             )
             XCTAssertTrue(
-                strings.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0 != "Back to Discover" && $0 != "Sample List" },
+                strings.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0 != "Back" && $0 != "Sample List" },
                 "State \(state) must display a non-empty message, got \(strings)"
             )
         }

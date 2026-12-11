@@ -19,6 +19,7 @@ enum DailyGameCopy12619 {
     #else
     static let keptOnPhoneNote = "Kept on this phone for now"
     #endif
+    static let boardSentReadFailedNote = "Your score is on today's board. It could not be loaded just now."
 
     static func editionSubtitle(asOf: String) -> String {
         let trimmed = asOf.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -134,18 +135,19 @@ enum DailyGameCopy12619 {
         "See \(stepName) summary"
     }
 
-    static func seeFinalRecapButton() -> String {
-        "See today's result"
+    static func seeFinalRecapButton(isTodaysDaily: Bool = true) -> String {
+        isTodaysDaily ? "See today's result" : "See your result"
     }
 
     static func pointsEarnedBadge(_ points: Int) -> String {
         "+\(points) pts"
     }
 
-    // Draft D3: show how far off a non-exact numeric guess was beside the points earned.
-    static func revealScoreLine(points: Int, miss: Int?, isTap: Bool, isExact: Bool) -> String {
+    // Draft D3 / Call 290 (#15465): show how far off a non-exact .chance guess was beside the points earned.
+    // Count, two-slider (.duo), and tap cards show earned points alone, matching ChanceGame.tsx.
+    static func revealScoreLine(points: Int, miss: Int?, isChance: Bool, isExact: Bool) -> String {
         let earned = pointsEarnedBadge(points)
-        guard !isTap, let miss, !isExact, miss > 0 else { return earned }
+        guard isChance, let miss, !isExact, miss > 0 else { return earned }
         let unit = miss == 1 ? "point" : "points"
         return "\(miss) \(unit) away. \(earned)"
     }
@@ -214,6 +216,10 @@ enum DailyGameCopy12619 {
 
     // MARK: - Finished Recap
     static let finishedTitle = "Today's Result"
+    static let finishedEarlierTitle = "Your Result"
+    static func finishedTitle(isTodaysDaily: Bool) -> String {
+        isTodaysDaily ? finishedTitle : finishedEarlierTitle
+    }
     static let finishedSubtitle = "All 15 cards finished"
     // Draft D4: say on the finished Daily when new cards arrive.
     static let newCardsMidnightPacificLine = "New cards at midnight Pacific."
@@ -407,7 +413,7 @@ enum DailyGameCopy12619 {
     static let boardReportConfirmAction = "Report name"
     static let boardReportCancel = "Cancel"
     static let boardReportSending = "Sending…"
-    static let boardReportConfirmed = "Reported. Hidden on this phone."
+    static let boardReportConfirmed = "Reported. Hidden on this device."
     static let boardReportError = "Could not send that report right now."
     static let boardReportRetry = "Try again"
 

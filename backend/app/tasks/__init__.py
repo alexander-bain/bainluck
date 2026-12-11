@@ -3145,7 +3145,10 @@ def snapshot_discover_label_eval_run(
                 surface=surface,
                 reviewer=reviewer,
             )
+            row_count = int(run.row_count or 0)
             return {
+                "terminal": "complete" if row_count > 0 else "no_work",
+                "reason": "evaluated" if row_count > 0 else "no_judgments",
                 "status": run.status,
                 "run_id": run.run_id,
                 "row_count": run.row_count,
@@ -8926,7 +8929,26 @@ def probe_live_tennis_scores():
     return run_async(run_live_tennis_probe())
 
 
+@celery_app.task(
+    name="app.tasks.retry_provider_account_deletions",
+    soft_time_limit=220,
+    time_limit=240,
+)
+def retry_provider_account_deletions():
+    """Retry deferred Apple grant revocations and Firebase identity deletions (#15370)."""
+    from app.routes.auth import retry_pending_deletions
+
+    return _tracked_run("retry_provider_account_deletions", retry_pending_deletions())
+
+
 celery_app.conf.beat_schedule = {
+    "retry-provider-account-deletions": {
+        "task": "app.tasks.retry_provider_account_deletions",
+        # 5-minute cadence avoiding the 10:31-10:44 UTC settlement-sweep window
+        # and keeping the background interval floor unchanged (#15370).
+        "schedule": crontab(minute="2,7,12,17,22,27,47,52,57"),
+        "options": {"queue": "background", "expires": 290},
+    },
     "activitykit-runtime": {
         # #10542 step 5: 15 s beat so pinned Live Activities read ESPN and push
         # score changes within ~15 s instead of waiting behind the 60 s full-slate

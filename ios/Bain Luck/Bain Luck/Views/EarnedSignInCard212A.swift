@@ -15,6 +15,16 @@ struct EarnedSignInCard212A: View {
     let onDismissLocalOnly: () -> Void
     var isSigningIn: Bool = false
     var errorMessage: String? = nil
+    var isPadOverride: Bool? = nil
+
+    private var isPadDevice: Bool {
+        if let isPadOverride { return isPadOverride }
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        return false
+        #endif
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -23,19 +33,35 @@ struct EarnedSignInCard212A: View {
                 .tracking(0.8)
                 .foregroundStyle(DS.blueReadable)
 
-            Text("Keep what you follow on iPad, the web and a new phone")
+            Text(
+                isPadDevice
+                    ? "Keep what you follow on iPhone, the web and a new phone"
+                    : "Keep what you follow on iPad, the web and a new phone"
+            )
                 .font(.title3.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text("What you follow and your alerts already work on this iPhone and paired Watch without an account. Sign in only to:")
+            Text(
+                isPadDevice
+                    ? "What you follow and your alerts already work on this iPad without an account. Sign in only to:"
+                    : "What you follow and your alerts already work on this iPhone and paired Watch without an account. Sign in only to:"
+            )
                 .font(.footnote)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 6) {
-                bulletRow("Open what you follow on iPad, bainluck.com and a new phone")
-                bulletRow("Restore what you follow if you replace this iPhone")
+                bulletRow(
+                    isPadDevice
+                        ? "Open what you follow on iPhone, bainluck.com and a new phone"
+                        : "Open what you follow on iPad, bainluck.com and a new phone"
+                )
+                bulletRow(
+                    isPadDevice
+                        ? "Restore what you follow if you replace this iPad"
+                        : "Restore what you follow if you replace this iPhone"
+                )
             }
 
             VStack(spacing: 10) {
@@ -73,7 +99,7 @@ struct EarnedSignInCard212A: View {
                 }
 
                 Button(action: onDismissLocalOnly) {
-                    Text("Keep on this iPhone only")
+                    Text(isPadDevice ? "Keep on this iPad only" : "Keep on this iPhone only")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(DS.textSecondaryReadable)
                         .frame(maxWidth: .infinity, minHeight: 36)

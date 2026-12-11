@@ -125,6 +125,18 @@ def default_grouping_licences_registry() -> dict[str, Any]:
                 "suspended_by_card_slug": None,
                 "suspended_reason": None,
             },
+            "biggest_movers": {
+                "kind": "biggest_movers",
+                "status": "HELD",
+                "mode": "rules_only",
+                "relations": ["movement", "same_window"],
+                "level": "member",
+                "exam_as_of": None,
+                "exam_receipt": None,
+                "suspended_at": None,
+                "suspended_by_card_slug": None,
+                "suspended_reason": None,
+            },
         },
     }
 

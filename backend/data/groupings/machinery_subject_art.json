@@ -111,7 +111,7 @@
       "detail": "U.S. Senator · Georgia",
       "accent_color": "#2563EB",
       "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/97/Jon_Ossoff_Senate_Portrait_2021.jpg/500px-Jon_Ossoff_Senate_Portrait_2021.jpg",
-      "author": "United States Senate",
+      "author": "U.S. Senate Photographic Studio",
       "license": "Public domain",
       "source_page": "https://commons.wikimedia.org/wiki/File:Jon_Ossoff_Senate_Portrait_2021.jpg"
     },
@@ -154,7 +154,7 @@
       "accent_color": "#2563EB",
       "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/90/Governor_of_California_Gavin_Newsom_%28cropped_3x4%29.jpg/500px-Governor_of_California_Gavin_Newsom_%28cropped_3x4%29.jpg",
       "author": "Charles Ommanney – Office of the Governor of California",
-      "license": "Public domain",
+      "license": "Public domain in the United States; CC BY-SA 4.0",
       "source_page": "https://commons.wikimedia.org/wiki/File:Governor_of_California_Gavin_Newsom_(cropped_3x4).jpg"
     },
     {
@@ -193,7 +193,7 @@
       "accent_color": "#DC2626",
       "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4f/Ron_DeSantis_official_photo.jpg/500px-Ron_DeSantis_official_photo.jpg",
       "author": "Government of Florida",
-      "license": "Public domain",
+      "license": "Public domain in the United States",
       "source_page": "https://commons.wikimedia.org/wiki/File:Ron_DeSantis_official_photo.jpg"
     },
     {
@@ -324,7 +324,7 @@
       "accent_color": "#2563EB",
       "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d9/Andy_Beshear_in_April_2026_%28cropped_3%29.jpg/500px-Andy_Beshear_in_April_2026_%28cropped_3%29.jpg",
       "author": "Governor Andy Beshear",
-      "license": "Public domain",
+      "license": "Public Domain Mark (author-applied)",
       "source_page": "https://commons.wikimedia.org/wiki/File:Andy_Beshear_in_April_2026_(cropped_3).jpg"
     },
     {
@@ -456,7 +456,7 @@
       "accent_color": "#0F766E",
       "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f0/Jerome_H._Powell%2C_Federal_Reserve_Chair_%28cropped%29.jpg/500px-Jerome_H._Powell%2C_Federal_Reserve_Chair_%28cropped%29.jpg",
       "author": "Federal Reserve",
-      "license": "Public domain",
+      "license": "Public domain in the United States",
       "source_page": "https://commons.wikimedia.org/wiki/File:Jerome_H._Powell,_Federal_Reserve_Chair_(cropped).jpg"
     },
     {
@@ -1325,7 +1325,7 @@
       "key": "david-pastrnak",
       "aliases": [
         "David Pastrnak",
-        "David Pastr\u0148\u00e1k",
+        "David Pastrňák",
         "Pastrnak"
       ],
       "kind": "person",
