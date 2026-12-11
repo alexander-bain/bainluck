@@ -1,0 +1,46 @@
+{
+  "kind": "biggest_movers",
+  "relations": [
+    "movement",
+    "same_window"
+  ],
+  "form_id": "leader_bars",
+  "min_move_points": 5,
+  "min_rows": 3,
+  "max_rows": 5,
+  "definitions": [
+    {
+      "slug": "biggest-movers-today",
+      "window_key": "today",
+      "window_hours": 24,
+      "start_tolerance_hours": 6,
+      "window_label": "since yesterday",
+      "title": "Biggest movers today",
+      "kicker": "MOVERS · TODAY",
+      "section_title": "Biggest moves since yesterday",
+      "footer": "Blended probability shift since yesterday (5+ points)."
+    },
+    {
+      "slug": "biggest-movers-this-week",
+      "window_key": "this_week",
+      "window_hours": 168,
+      "start_tolerance_hours": 24,
+      "window_label": "this week",
+      "title": "Biggest movers this week",
+      "kicker": "MOVERS · THIS WEEK",
+      "section_title": "Biggest moves this week",
+      "footer": "Blended probability shift this week (5+ points)."
+    },
+    {
+      "slug": "biggest-movers-this-month",
+      "window_key": "this_month",
+      "window_hours": 720,
+      "start_tolerance_hours": 72,
+      "window_label": "this month",
+      "title": "Biggest movers this month",
+      "kicker": "MOVERS · THIS MONTH",
+      "section_title": "Biggest moves this month",
+      "footer": "Blended probability shift this month (5+ points)."
+    }
+  ]
+}

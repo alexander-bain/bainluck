@@ -39,6 +39,12 @@ EXPECTED_2_DISABLED_CONTAINER_SLUGS = (
     "roundup-cfp-selected-field-2026",
 )
 
+EXPECTED_HELD_LICENCE_SLUGS = (
+    "biggest-movers-this-month",
+    "biggest-movers-this-week",
+    "biggest-movers-today",
+)
+
 FORBIDDEN_READER_COPY_RE = re.compile(
     r"\b(?:questions?|stale|settled|venues?|kalshi|polymarket)\b",
     re.IGNORECASE,
@@ -70,7 +76,9 @@ def test_all_13_candidates_remain_switched_off_and_have_eval_packets() -> None:
             if callable(prod.enabled) and not prod.enabled()
         )
     )
-    assert disabled_in_containers == EXPECTED_2_DISABLED_CONTAINER_SLUGS
+    assert disabled_in_containers == tuple(
+        sorted((*EXPECTED_2_DISABLED_CONTAINER_SLUGS, *EXPECTED_HELD_LICENCE_SLUGS))
+    )
     for slug in EXPECTED_2_DISABLED_CONTAINER_SLUGS:
         assert (CANDIDATES_DIR / f"{slug}-rows.json").exists()
 

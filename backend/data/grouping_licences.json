@@ -123,6 +123,21 @@
       "suspended_at": null,
       "suspended_by_card_slug": null,
       "suspended_reason": null
+    },
+    "biggest_movers": {
+      "kind": "biggest_movers",
+      "status": "HELD",
+      "mode": "rules_only",
+      "relations": [
+        "movement",
+        "same_window"
+      ],
+      "level": "member",
+      "exam_as_of": null,
+      "exam_receipt": null,
+      "suspended_at": null,
+      "suspended_by_card_slug": null,
+      "suspended_reason": null
     }
   }
 }

@@ -19,6 +19,7 @@ from app.utils.issue_labels import ensure_taxonomy, priority_label, triage_at_bi
 GAME_SCREEN_WITHHELD_NOTICE = "A game screen. Its description is in Admin."
 PRIVACY_WITHHELD_NOTICE = "Screenshot description withheld. Its description is in Admin."
 TYPED_DESCRIPTION_WITHHELD_NOTICE = "Typed report words withheld (Ruling 760: A). Full report is in Admin."
+CRASH_LOG_WITHHELD_NOTICE = "Crash log withheld (Call 289). Full crash log is in Admin."
 
 _EMAIL_IN_SUMMARY_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _YOU_MARKER_RE = re.compile(r"\(\s*you\s*\)", re.IGNORECASE)
@@ -200,8 +201,123 @@ def compute_root_cause(description: str | None) -> str:
     return "UI/display issue"
 
 
-def _report_kind_label(app_state: dict | None, category: str | None = None) -> str:
+_ALLOWED_CATEGORIES = frozenset({
+    "ui",
+    "data_quality",
+    "performance",
+    "feature_request",
+    "ios",
+    "other",
+})
+_ALLOWED_RAGE_SHAKE_KINDS = frozenset(
+    {"rage shake"} | {f"rage shake ({cat})" for cat in _ALLOWED_CATEGORIES}
+)
+
+_CHALLENGE_SCREEN_RE = re.compile(
+    r"^(?:\s*Challenge(?:\s*\(.*)?|(?:/guess)?/challenge(?:/[^/?#]+.*)?)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_KNOWN_FIXED_SCREENS = frozenset({
+    "Feed",
+    "Discover",
+    "Leagues",
+    "Search",
+    "My Stuff",
+    "Golf",
+    "Golf Leaderboard",
+    "Preferences",
+    "Discover Labeling",
+    "Today's Labeling",
+    "Futures Browser",
+    "Prediction Stats",
+    "Weather",
+    "Economics",
+    "Politics",
+    "Entertainment",
+    "About",
+    "Daily Challenge",
+    "Challenge",
+    "Calibration",
+    "TestFlight feedback",
+    "/discover",
+    "/sports",
+    "/about",
+    "/weather",
+    "/economics",
+    "/politics",
+    "/entertainment",
+    "/calibration",
+    "/feed",
+    "/leagues",
+    "/search",
+    "/play",
+    "/guess",
+    "/preferences",
+    "/futures",
+    "/unknown",
+})
+_TAB_SCREEN_RE = re.compile(r"^Tab \d{1,2}$")
+_BRACKET_ID_SCREEN_RE = re.compile(
+    r"^(?:Event Detail \(id: \d{1,12}\)|Futures Detail \(id: \d{1,12}\)|Event Models \(\d{1,12}\))$"
+)
+_BRACKET_SLUG_SCREEN_RE = re.compile(
+    r"^(?:League Grid|Sport Category|Team Detail|Tournament Hub|Collection|Fight Card)"
+    r" \((?=[a-z0-9-]*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*\)$"
+)
+_PATH_ID_SCREEN_RE = re.compile(r"^/(?:events|futures)/\d{1,12}$")
+_PATH_SLUG_SCREEN_RE = re.compile(
+    r"^/(?:hub|leagues|tournaments|collections|teams)/(?=[a-z0-9-]*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*$"
+)
+_VERSION_DOTS_RE = re.compile(r"^\d+(?:\.\d+)+$")
+_DIGITS_AND_DOTS_RE = re.compile(r"^\d+(?:\.\d+)*$")
+_COMBINED_BUILD_RE = re.compile(r"^(\d+(?:\.\d+)*) \((\d+(?:\.\d+)*)\)$")
+_OS_VERSION_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){1,2}$")
+_DEVICE_MODEL_RE = re.compile(
+    r"^(?:Mac|(?:iPhone|iPad|iPod|Watch|Mac)\d{1,2},\d{1,2}|arm64|x86_64"
+    r"|(?:iPhone|iPad)(?:\s+\d{1,2})?(?:\s+(?:Pro|Max|Plus|Mini|Air|SE)){0,3})$"
+)
+_PLATFORM_CANONICAL = {
+    "ios": "iOS",
+    "macos": "macOS",
+    "ipados": "iPadOS",
+    "web": "web",
+}
+_NETWORK_ALLOWED = frozenset({
+    "wifi",
+    "cellular",
+    "ethernet",
+    "connected",
+    "offline",
+    "mobile_data",
+    "none",
+    "unknown",
+})
+
+
+def is_server_testflight_session_id(session_id: object) -> bool:
+    """True only when ``session_id`` came from the signed TestFlight webhook intake."""
+    return isinstance(session_id, str) and session_id.startswith(("tf-shot:", "tf-crash:"))
+
+
+def _report_kind_label(
+    app_state: dict | None,
+    category: str | None = None,
+    *,
+    is_admin: bool = False,
+    is_testflight: bool = False,
+) -> str:
     state = app_state or {}
+    if is_testflight:
+        tf_kind = str(state.get("testflight_kind") or "").strip().lower()
+        return "TestFlight crash" if tf_kind == "crash" else "TestFlight screenshot"
+    if not is_admin:
+        raw_kind = str(state.get("kind") or "").strip()
+        if raw_kind:
+            return raw_kind if raw_kind in _ALLOWED_RAGE_SHAKE_KINDS else "other"
+        cat = (category or "").strip()
+        if not cat:
+            return "rage shake"
+        return f"rage shake ({cat})" if cat in _ALLOWED_CATEGORIES else "other"
     if state.get("source") == "testflight":
         return "TestFlight crash" if state.get("testflight_kind") == "crash" else "TestFlight screenshot"
     kind = str(state.get("kind") or "").strip()
@@ -211,37 +327,102 @@ def _report_kind_label(app_state: dict | None, category: str | None = None) -> s
     return f"rage shake ({cat})" if cat else "rage shake"
 
 
-_CHALLENGE_SCREEN_RE = re.compile(
-    r"^(?:\s*Challenge\s*\(.*|(?:/guess)?/challenge/[^/?#]+.*)$",
-    re.IGNORECASE | re.DOTALL,
-)
-
-
-def _sanitize_public_screen(raw: object) -> str:
+def _sanitize_public_screen(raw: object, *, is_admin: bool = False) -> str:
     val = str(raw or "").strip()
     if not val:
         return "?"
     if _CHALLENGE_SCREEN_RE.match(val):
         return "Challenge"
-    return val
+    if is_admin:
+        return val
+    if (
+        val in _KNOWN_FIXED_SCREENS
+        or _TAB_SCREEN_RE.match(val)
+        or _BRACKET_ID_SCREEN_RE.match(val)
+        or (len(val) <= 80 and _BRACKET_SLUG_SCREEN_RE.match(val))
+        or _PATH_ID_SCREEN_RE.match(val)
+        or (len(val) <= 80 and _PATH_SLUG_SCREEN_RE.match(val))
+    ):
+        return val
+    return "other screen"
 
 
-def _report_screen(app_state: dict | None) -> str:
+def _report_screen(app_state: dict | None, *, is_admin: bool = False) -> str:
     state = app_state or {}
     for key in ("current_page", "current_tab", "screen", "screen_name", "page"):
         val = str(state.get(key) or "").strip()
         if val:
-            return _sanitize_public_screen(val)
+            return _sanitize_public_screen(val, is_admin=is_admin)
     return "?"
 
 
-def _report_build(app_state: dict | None) -> str:
+def _sanitize_build_token(raw: object, *, require_dot: bool = False) -> str:
+    val = str(raw or "").strip()
+    if not val or len(val) > 20:
+        return ""
+    pattern = _VERSION_DOTS_RE if require_dot else _DIGITS_AND_DOTS_RE
+    return val if pattern.fullmatch(val) else ""
+
+
+def _report_build(app_state: dict | None, *, is_admin: bool = False) -> str:
     state = app_state or {}
-    version = str(state.get("app_version") or state.get("cf_bundle_short_version") or "").strip()
-    build = str(state.get("build") or state.get("build_number") or state.get("cf_bundle_version") or "").strip()
+    raw_version = str(state.get("app_version") or state.get("cf_bundle_short_version") or "").strip()
+    raw_build = str(state.get("build") or state.get("build_number") or state.get("cf_bundle_version") or "").strip()
+    if is_admin:
+        if raw_version and raw_build and raw_build != raw_version:
+            return f"{raw_version} ({raw_build})"
+        return raw_build or raw_version or "unknown"
+    version = _sanitize_build_token(raw_version, require_dot=True)
+    build = _sanitize_build_token(raw_build, require_dot=False)
     if version and build and build != version:
         return f"{version} ({build})"
     return build or version or "unknown"
+
+
+def _sanitize_platform(raw: object, *, is_admin: bool = False, is_testflight: bool = False) -> str:
+    val = str(raw or "").strip()
+    if is_admin:
+        return val or "unknown"
+    if not val:
+        return "unknown"
+    lowered = val.lower()
+    if is_testflight and lowered.endswith(" (testflight)"):
+        base = lowered[: -len(" (testflight)")].strip()
+        canon = _PLATFORM_CANONICAL.get(base)
+        return f"{canon} (TestFlight)" if canon else "unknown"
+    canon = _PLATFORM_CANONICAL.get(lowered)
+    if not canon:
+        return "unknown"
+    return f"{canon} (TestFlight)" if is_testflight else canon
+
+
+def _sanitize_device_model(raw: object, *, is_admin: bool = False) -> str:
+    val = str(raw or "").strip()
+    if is_admin:
+        return val or "?"
+    if not val:
+        return "unknown"
+    if len(val) <= 32 and _DEVICE_MODEL_RE.fullmatch(val):
+        return val
+    return "unknown"
+
+
+def _sanitize_os_version(raw: object, *, is_admin: bool = False) -> str:
+    val = str(raw or "").strip()
+    if is_admin:
+        return val or "?"
+    if not val or len(val) > 20:
+        return "unknown"
+    return val if _OS_VERSION_RE.fullmatch(val) else "unknown"
+
+
+def _sanitize_network(raw: object, *, is_admin: bool = False) -> str:
+    val = str(raw or "").strip()
+    if is_admin:
+        return val or "?"
+    if not val:
+        return "unknown"
+    return val if val.lower() in _NETWORK_ALLOWED else "unknown"
 
 
 def _resolve_signed_in(app_state: dict | None, *, is_signed_in: bool | None = None) -> bool:
@@ -261,10 +442,11 @@ def format_issue_title(
     app_state: dict | None = None,
     report_id: int | None = None,
     is_admin: bool = False,
+    is_testflight: bool = False,
 ) -> str:
     if not is_admin:
-        kind = _report_kind_label(app_state, category)
-        screen = _report_screen(app_state).replace("\n", " ")
+        kind = _report_kind_label(app_state, category, is_admin=False, is_testflight=is_testflight)
+        screen = _report_screen(app_state, is_admin=False).replace("\n", " ")
         if len(screen) > 48:
             screen = screen[:45] + "..."
         suffix = f" (report #{report_id})" if report_id is not None else ""
@@ -287,20 +469,32 @@ def format_issue_body(
     screenshot_summary: str | None = None,
     is_admin: bool = False,
     is_signed_in: bool | None = None,
+    is_testflight: bool = False,
 ) -> str:
     desc = (description or "(no description)") if is_admin else TYPED_DESCRIPTION_WITHHELD_NOTICE
     severity = compute_severity(description)
-    cat = category or "other"
+    raw_cat = (category or "").strip()
+    cat = (raw_cat or "other") if (is_admin or raw_cat in _ALLOWED_CATEGORIES) else "other"
     root_cause = compute_root_cause(description)
 
     state = app_state or {}
-    kind = _report_kind_label(state, category)
-    platform = state.get("platform", "unknown")
-    device = state.get("device_model", "?")
-    os_version = state.get("os_version", "?")
-    page = _report_screen(state)
-    build = _report_build(state)
-    network = state.get("network", "?")
+    effective_testflight = is_testflight or (is_admin and state.get("source") == "testflight")
+    kind = _report_kind_label(
+        state,
+        category,
+        is_admin=is_admin,
+        is_testflight=effective_testflight,
+    )
+    platform = _sanitize_platform(
+        state.get("platform"),
+        is_admin=is_admin,
+        is_testflight=effective_testflight,
+    )
+    device = _sanitize_device_model(state.get("device_model"), is_admin=is_admin)
+    os_version = _sanitize_os_version(state.get("os_version"), is_admin=is_admin)
+    page = _report_screen(state, is_admin=is_admin)
+    build = _report_build(state, is_admin=is_admin)
+    network = _sanitize_network(state.get("network"), is_admin=is_admin)
     user_display = "signed in" if _resolve_signed_in(state, is_signed_in=is_signed_in) else "not signed in"
 
     admin_url = f"{FRONTEND_URL}/admin/bug-reports?id={report_id}"
@@ -328,16 +522,27 @@ def format_issue_body(
         "",
     ]
 
-    crash_log = state.get("crash_log") if state.get("source") == "testflight" else None
+    crash_log = state.get("crash_log") if effective_testflight else None
     if crash_log:
-        head = "\n".join(str(crash_log).splitlines()[:60]).replace("`", "'")
-        lines += ["<details><summary>Crash log (first 60 lines)</summary>", "", "```", head, "```", "</details>", ""]
+        if is_admin:
+            head = "\n".join(str(crash_log).splitlines()[:60]).replace("`", "'")
+            lines += ["<details><summary>Crash log (first 60 lines)</summary>", "", "```", head, "```", "</details>", ""]
+        else:
+            lines += ["### Crash log", "", CRASH_LOG_WITHHELD_NOTICE, ""]
 
-    public_summary, is_withheld = public_screenshot_summary_for_issue(
-        screenshot_summary,
-        app_state=app_state,
-        description=description,
-    )
+    if is_admin:
+        public_summary, is_withheld = public_screenshot_summary_for_issue(
+            screenshot_summary,
+            app_state=app_state,
+            description=description,
+        )
+    elif screenshot_summary is not None and (
+        not isinstance(screenshot_summary, str) or bool(screenshot_summary.strip())
+    ):
+        public_summary, is_withheld = PRIVACY_WITHHELD_NOTICE, True
+    else:
+        public_summary, is_withheld = None, False
+
     if public_summary:
         lines.append("### Screenshot description")
         if not is_withheld:
@@ -352,10 +557,10 @@ def format_issue_body(
         lines.append("")
 
     lines.append("---")
-    if state.get("source") == "testflight":
-        kind = "crash" if state.get("testflight_kind") == "crash" else "screenshot"
+    if effective_testflight:
+        tf_footer_kind = "crash" if state.get("testflight_kind") == "crash" else "screenshot"
         lines.append(
-            f"*Auto-created from TestFlight {kind} feedback (report #{report_id}); "
+            f"*Auto-created from TestFlight {tf_footer_kind} feedback (report #{report_id}); "
             f"the full submission is in App Store Connect. [Admin detail →]({admin_url})*"
         )
     else:
@@ -521,16 +726,50 @@ def format_digest_body(reports: list[dict], week_label: str) -> str:
     ]
     for r in reports:
         state = r.get("app_state") if isinstance(r.get("app_state"), dict) else None
-        kind = str(r.get("kind") or _report_kind_label(state, r.get("category"))).replace("|", "/")
-        screen = _sanitize_public_screen(
-            r.get("screen") or r.get("page") or _report_screen(state)
-        ).replace("|", "/")
-        build = str(r.get("build") or _report_build(state)).replace("|", "/")
+        row_admin = r.get("is_admin") is True
+        row_tf = bool(r.get("is_testflight"))
+        if row_admin:
+            kind = str(
+                r.get("kind") or _report_kind_label(state, r.get("category"), is_admin=True, is_testflight=row_tf)
+            ).replace("|", "/")
+            screen = _sanitize_public_screen(
+                r.get("screen") or r.get("page") or _report_screen(state, is_admin=True),
+                is_admin=True,
+            ).replace("|", "/")
+            build = str(r.get("build") or _report_build(state, is_admin=True)).replace("|", "/")
+        else:
+            raw_kind = str(r.get("kind") or "").strip()
+            allowed_kinds = (
+                {"TestFlight crash", "TestFlight screenshot"}
+                if row_tf
+                else _ALLOWED_RAGE_SHAKE_KINDS
+            )
+            if raw_kind:
+                kind = raw_kind if raw_kind in allowed_kinds else "other"
+            else:
+                kind = _report_kind_label(state, r.get("category"), is_admin=False, is_testflight=row_tf)
+            kind = kind.replace("|", "/")
+            screen = _sanitize_public_screen(
+                r.get("screen") or r.get("page") or _report_screen(state, is_admin=False),
+                is_admin=False,
+            ).replace("|", "/")
+            raw_build = str(r.get("build") or "").strip()
+            if raw_build:
+                m_comb = _COMBINED_BUILD_RE.fullmatch(raw_build)
+                if len(raw_build) <= 20 and _DIGITS_AND_DOTS_RE.fullmatch(raw_build):
+                    build = raw_build
+                elif m_comb and len(m_comb.group(1)) <= 20 and len(m_comb.group(2)) <= 20:
+                    build = raw_build
+                else:
+                    build = "unknown"
+            else:
+                build = _report_build(state, is_admin=False)
+            build = build.replace("|", "/")
         signed_in = r.get("is_signed_in")
         if signed_in is None:
             signed_in = bool(r.get("user_id") or r.get("user_email"))
         user_display = "signed in" if signed_in else "not signed in"
-        if r.get("is_admin") is True:
+        if row_admin:
             desc = (r.get("description") or "(no description)").replace("\n", " ").strip()
             if len(desc) > 100:
                 desc = desc[:97] + "..."

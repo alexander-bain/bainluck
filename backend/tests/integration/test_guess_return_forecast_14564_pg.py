@@ -96,6 +96,8 @@ async def test_nightly_and_morning_forecast_survive_missing_optional_tables_on_p
                 graded_day=target_day,
                 reference_time=datetime(2026, 12, 5, 15, 15, tzinfo=timezone.utc),
             )
-            assert morning_res["terminal"] == "complete"
+            assert morning_res["terminal"] == "no_work"
+            assert morning_res["reason"] == "no_forecasts"
+            assert morning_res["n_graded"] == 0
     finally:
         await engine.dispose()
