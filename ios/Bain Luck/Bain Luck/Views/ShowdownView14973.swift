@@ -96,20 +96,36 @@ struct ShowdownView14973: View {
         }
         .task {
             await vm.loadIfNeeded()
-            if sharePlayVM.bank.isEmpty && !vm.bank.isEmpty {
-                sharePlayVM.updateBank(vm.bank)
-            }
             if sharePlayEnabled {
+                if sharePlayVM.bank.isEmpty && !vm.bank.isEmpty {
+                    sharePlayVM.updateBank(vm.bank)
+                }
                 if !sharePlayVM.hasTransport {
                     sharePlayVM.attachTransport(sharePlayCoordinator)
+                }
+                sharePlayCoordinator.onSessionJoined = { [weak sharePlayVM] participantID in
+                    guard let sharePlayVM else { return }
+                    sharePlayVM.adoptSessionParticipantID(participantID)
+                    if sharePlayVM.phase == .lobby {
+                        sharePlayVM.joinLobby()
+                    }
                 }
                 sharePlayCoordinator.onParticipantLeft = { [weak sharePlayVM] leftID in
                     sharePlayVM?.receive(.playerLeft(playerID: leftID))
                 }
+                sharePlayCoordinator.onSessionEnded = { [weak sharePlayVM] in
+                    sharePlayVM?.resetToLobby()
+                }
+                if let activeParticipantID = sharePlayCoordinator.localParticipantID {
+                    sharePlayVM.adoptSessionParticipantID(activeParticipantID)
+                    if sharePlayVM.phase == .lobby {
+                        sharePlayVM.joinLobby()
+                    }
+                }
             }
         }
         .onChange(of: vm.bank) { _, bank in
-            if !bank.isEmpty {
+            if sharePlayEnabled, !bank.isEmpty {
                 sharePlayVM.updateBank(bank)
             }
         }
@@ -599,6 +615,10 @@ struct ShowdownView14973: View {
 
     private var backLinkButton: some View {
         Button {
+            if isSharePlaySessionViewActive {
+                sharePlayVM.leaveGame()
+                sharePlayCoordinator.leaveSession()
+            }
             if let onBack {
                 onBack()
             } else {

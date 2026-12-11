@@ -30,6 +30,7 @@ nonisolated enum ShowdownSharePlayCopy15250 {
 
     static let waitingForStarterDeal = "Waiting for the host to deal ten cards."
     static let waitingForStarterNext = "Waiting for the host to move on."
+    static let joiningSeatStatus = "Joining the table..."
     static let leaveButton = "Leave SharePlay"
     static let shareSheetTitle = "Invite to Showdown on SharePlay"
     static let lobbyPrivacyNote = "Guesses leave your phone only at the reveal."

@@ -269,12 +269,20 @@ struct ShowdownSharePlayGameView15250: View {
                         step: 1
                     )
                     .tint(DS.blueReadable)
-                    .disabled(vm.isLocalLockedIn)
+                    .disabled(vm.isLocalLockedIn || !vm.isLocalSeated)
                     .accessibilityLabel(ShowdownCopy14973.sliderAccessibilityLabel(playerName: localSeatDisplayName))
                     .accessibilityIdentifier("showdown15250.localSlider")
                 }
 
-                if vm.isLocalLockedIn {
+                if !vm.isLocalSeated {
+                    Text(ShowdownSharePlayCopy15250.joiningSeatStatus)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 6)
+                        .accessibilityIdentifier("showdown15250.joiningSeat")
+                } else if vm.isLocalLockedIn {
                     Text(ShowdownSharePlayCopy15250.waitingForPlayers)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DS.textSecondaryReadable)
@@ -360,6 +368,13 @@ struct ShowdownSharePlayGameView15250: View {
             .frame(maxWidth: .infinity)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
+
+        secondaryButton(title: ShowdownSharePlayCopy15250.leaveButton) {
+            vm.leaveGame()
+            onLeave()
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityIdentifier("showdown15250.inPlayLeave")
     }
 
     // MARK: - Final
@@ -367,15 +382,51 @@ struct ShowdownSharePlayGameView15250: View {
     private var finalSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 14) {
-                Text(ShowdownCopy14973.winnerHeadline(winners: vm.roundWinners, bestAverage: vm.winningAverageMiss))
+                Text(ShowdownCopy14973.finalHeadline(winners: vm.cardWinnerStandings))
                     .font(.title2.weight(.heavy))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown15250.finalHeadline")
 
-                Text(ShowdownCopy14973.finalLowestAverageWins)
+                Text(ShowdownCopy14973.cardRuleLine)
                     .font(.subheadline)
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown15250.finalRuleLine")
+
+                if vm.pureLuckTookMostCards {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(ShowdownCopy14973.pureLuckTookMostCardsNote(winners: vm.cardWinnerStandings))
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("showdown15250.luckWonNote")
+
+                        if !vm.luckGuesses.isEmpty {
+                            Text(ShowdownCopy14973.pureLuckGuessesLine(vm.luckGuesses))
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("showdown15250.luckGuesses")
+                        }
+
+                        if let bestPerson = ShowdownCopy14973.bestPersonLine(bestHumans: vm.bestHumanCardStandings) {
+                            Text(bestPerson)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("showdown15250.bestPerson")
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(DS.border, lineWidth: 1)
+                    )
+                }
 
                 primaryButton(title: ShowdownSharePlayCopy15250.leaveButton) {
                     vm.leaveGame()

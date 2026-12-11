@@ -22,6 +22,9 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
 
     var onReceive: ((ShowdownSharePlayMessage15250) -> Void)?
     var onParticipantLeft: ((String) -> Void)?
+    var onSessionJoined: ((String) -> Void)?
+    var onSessionEnded: (() -> Void)?
+    @Published private(set) var localParticipantID: String?
 
     private var observer: GroupStateObserver?
     private var cancellables: Set<AnyCancellable> = []
@@ -145,7 +148,10 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
             }
         }
 
+        let participantID = session.localParticipant.id.uuidString
+        self.localParticipantID = participantID
         session.join()
+        self.onSessionJoined?(participantID)
     }
 
     @MainActor
@@ -159,7 +165,9 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
         activeSession = nil
         messenger = nil
         knownParticipantIDs.removeAll()
+        localParticipantID = nil
         hasActiveSession = false
+        onSessionEnded?()
     }
 }
 
@@ -173,6 +181,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     @Published private(set) var starterID: String
     @Published private(set) var bank: [RodeoCard14919]
     @Published private(set) var cards: [RodeoCard14919]
+    @Published private(set) var luckGuesses: [Int]
     @Published private(set) var currentIndex: Int
     @Published private(set) var seats: [ShowdownSharePlaySeatState15250]
     @Published private(set) var lockedPlayerIDs: Set<String>
@@ -181,12 +190,17 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     @Published var localNickname: String
     @Published private(set) var localGuess: Int
 
-    let localPlayerID: String
+    private(set) var localPlayerID: String
+    private let explicitStarterOverride: Bool
     private weak var transport: ShowdownSharePlayTransport15250?
     private let randomSource: RandomSource
     private let winChanceRounds: Int
     private var lobbyParticipants: [(id: String, nickname: String)] = []
+    private var repliedLobbyPeerIDs: Set<String> = []
     private var revealTriggeredForIndex: Int?
+    private var stateVersion: Int = 0
+    private var seenRoundIDs: Set<String> = []
+    private var autoJoinedRoundIDs: Set<String> = []
     private var pendingSendTask: Task<Void, Never>?
 
     init(
@@ -204,8 +218,10 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         self.bank = bank
         self.phase = phase
         self.roundID = ""
+        self.explicitStarterOverride = (starterID != nil)
         self.starterID = starterID ?? localPlayerID
         self.cards = []
+        self.luckGuesses = []
         self.currentIndex = 0
         self.seats = []
         self.lockedPlayerIDs = []
@@ -234,6 +250,44 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
 
     func updateBank(_ newBank: [RodeoCard14919]) {
         self.bank = newBank
+    }
+
+    func adoptSessionParticipantID(_ participantID: String) {
+        let trimmed = participantID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != localPlayerID else { return }
+        let oldID = localPlayerID
+        localPlayerID = trimmed
+        if let idx = lobbyParticipants.firstIndex(where: { $0.id == oldID }) {
+            lobbyParticipants[idx].id = trimmed
+        }
+        repliedLobbyPeerIDs.removeAll()
+        if phase == .lobby {
+            if explicitStarterOverride && starterID == oldID {
+                starterID = trimmed
+            } else if !explicitStarterOverride {
+                electLobbyStarter()
+            }
+        } else if starterID == oldID {
+            starterID = trimmed
+        }
+    }
+
+    func resetToLobby() {
+        phase = .lobby
+        roundID = ""
+        cards = []
+        luckGuesses = []
+        currentIndex = 0
+        seats = []
+        lockedPlayerIDs = []
+        revealedGuessesByPlayerID = [:]
+        history = []
+        revealTriggeredForIndex = nil
+        stateVersion = 0
+        localGuess = ShowdownRules14919.pureLuckGuess
+        if !explicitStarterOverride {
+            electLobbyStarter()
+        }
     }
 
     // MARK: - Derived State
@@ -282,49 +336,115 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         ShowdownRules14919.luckPool(answers: bank.map(\.answer))
     }
 
+    var currentLuckGuess: Int {
+        guard currentIndex >= 0 && currentIndex < luckGuesses.count else {
+            return ShowdownRules14919.pureLuckGuess
+        }
+        return luckGuesses[currentIndex]
+    }
+
+    var playedCardCount: Int {
+        switch phase {
+        case .lobby:
+            return 0
+        case .guess:
+            return currentIndex
+        case .reveal:
+            return currentIndex + 1
+        case .final:
+            return cards.isEmpty ? ShowdownRules14919.cardsPerRound : cards.count
+        }
+    }
+
     var standingsRows: [ShowdownStanding14919] {
         let raw = ShowdownRules14919.standingsByAverage(seats.map(\.asSeat14919))
         return raw.map { row in
             let seat = seats[row.seat]
             let answeredCurrentCard = phase == .reveal
                 && !seat.hasLeft
-                && seat.misses.count == currentIndex + 1
+                && seat.cardMisses[currentIndex] != nil
             return ShowdownStanding14919(
                 seat: row.seat,
                 name: row.name,
                 isLuck: row.isLuck,
                 average: row.average,
-                last: answeredCurrentCard ? row.last : nil
+                last: answeredCurrentCard ? seat.cardMisses[currentIndex] : nil
             )
         }
     }
 
     var cardStandings: [ShowdownRules14919.CardStanding] {
-        let raw = ShowdownRules14919.standingsByCards(seats.map(\.asSeat14919))
-        return raw.map { row in
-            let seat = seats[row.seat]
-            let answeredCurrentCard = phase == .reveal
-                && !seat.hasLeft
-                && seat.misses.count == currentIndex + 1
+        guard !seats.isEmpty else { return [] }
+        let count = playedCardCount
+        let wonCounts = Self.cardsWonBySeat(seats, cardCount: count)
+        let activeCardMisses = seats.compactMap { seat -> Int? in
+            guard phase == .reveal, !seat.hasLeft else { return nil }
+            return seat.cardMisses[currentIndex]
+        }
+        let lastBest = activeCardMisses.min()
+        return seats.enumerated().map { index, seat in
+            let currentMiss = (phase == .reveal && !seat.hasLeft) ? seat.cardMisses[currentIndex] : nil
             return ShowdownRules14919.CardStanding(
-                seat: row.seat,
-                name: row.name,
-                isLuck: row.isLuck,
-                cardsWon: row.cardsWon,
-                totalMiss: row.totalMiss,
-                average: row.average,
-                last: answeredCurrentCard ? row.last : nil,
-                wonLast: answeredCurrentCard && row.wonLast
+                seat: index,
+                name: seat.name,
+                isLuck: seat.isLuck,
+                cardsWon: wonCounts[index],
+                totalMiss: ShowdownRules14919.totalMiss(seat.misses),
+                average: ShowdownRules14919.averageMiss(seat.misses),
+                last: currentMiss,
+                wonLast: currentMiss != nil && lastBest != nil && currentMiss == lastBest
             )
         }
+        .sorted { lhs, rhs in
+            let lPlayed = !seats[lhs.seat].misses.isEmpty
+            let rPlayed = !seats[rhs.seat].misses.isEmpty
+            if lPlayed != rPlayed {
+                return lPlayed
+            }
+            if !lPlayed {
+                return lhs.seat < rhs.seat
+            }
+            if lhs.cardsWon != rhs.cardsWon {
+                return lhs.cardsWon > rhs.cardsWon
+            }
+            if lhs.totalMiss != rhs.totalMiss {
+                return lhs.totalMiss < rhs.totalMiss
+            }
+            return lhs.seat < rhs.seat
+        }
+    }
+
+    var cardWinnerStandings: [ShowdownRules14919.CardStanding] {
+        let played = cardStandings.filter { !seats[$0.seat].misses.isEmpty }
+        guard let bestCards = played.map(\.cardsWon).max() else { return [] }
+        let topCards = played.filter { $0.cardsWon == bestCards }
+        guard let bestMiss = topCards.map(\.totalMiss).min() else { return [] }
+        return topCards.filter { $0.totalMiss == bestMiss }
+    }
+
+    var cardWinners: [String] {
+        cardWinnerStandings.map(\.name)
+    }
+
+    var pureLuckTookMostCards: Bool {
+        cardWinnerStandings.contains(where: \.isLuck)
+    }
+
+    var bestHumanCardStandings: [ShowdownRules14919.CardStanding] {
+        let humans = cardStandings.filter { !$0.isLuck && !seats[$0.seat].misses.isEmpty }
+        guard let bestCards = humans.map(\.cardsWon).max() else { return [] }
+        let topCards = humans.filter { $0.cardsWon == bestCards }
+        guard let bestMiss = topCards.map(\.totalMiss).min() else { return [] }
+        return topCards.filter { $0.totalMiss == bestMiss }
     }
 
     var saidGuessesBySeat: [Int]? {
         guard phase == .reveal, !seats.isEmpty else { return nil }
         return seats.map { seat in
             if seat.isLuck {
-                return ShowdownRules14919.pureLuckGuess
+                return currentLuckGuess
             }
+            guard seat.cardMisses[currentIndex] != nil else { return 0 }
             return revealedGuessesByPlayerID[seat.id] ?? ShowdownRules14919.pureLuckGuess
         }
     }
@@ -338,7 +458,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     }
 
     var roundWinners: [String] {
-        ShowdownRules14919.winners(seats.map(\.asSeat14919))
+        cardWinners
     }
 
     var winningAverageMiss: Double? {
@@ -417,18 +537,23 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         let dealtCards = indices.compactMap { ($0 >= 0 && $0 < bank.count) ? bank[$0] : nil }
         guard dealtCards.count == ShowdownRules14919.cardsPerRound else { return }
 
-        let initialChances = ShowdownRules14919.winChances(
-            seats: freshSeats.map(\.asSeat14919),
+        let drawnLuck = ShowdownRules14919.drawPureLuckRound(
+            count: ShowdownRules14919.cardsPerRound,
+            random: randomSource
+        )
+        let initialChances = computeFirstPlaceChances(
+            seats: freshSeats,
+            playedCards: 0,
             remaining: ShowdownRules14919.cardsPerRound,
-            pool: luckPool,
-            random: randomSource,
-            rounds: winChanceRounds
+            answers: dealtCards.map(\.answer)
         )
 
         let msg = ShowdownSharePlayMessage15250.roundDealt(
             roundID: newRoundID,
             starterID: localPlayerID,
+            cards: dealtCards,
             cardIDs: dealtCards.map(\.id),
+            luckGuesses: drawnLuck,
             seats: freshSeats,
             initialHistory: [initialChances]
         )
@@ -465,8 +590,8 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     // MARK: - Transport Dispatch & Receive
 
     private func dispatch(_ message: ShowdownSharePlayMessage15250) {
-        receive(message)
         enqueueSend(message)
+        receive(message)
     }
 
     private func enqueueSend(_ message: ShowdownSharePlayMessage15250) {
@@ -483,20 +608,35 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         case .seatJoin(let playerID, let nickname):
             handleSeatJoin(playerID: playerID, nickname: nickname)
 
-        case .roundDealt(let dealtRoundID, let starter, let cardIDs, let initialSeats, let initialHistory):
-            let resolved = resolveCards(cardIDs: cardIDs)
+        case .roundDealt(let dealtRoundID, let starter, let wireCards, let cardIDs, let wireLuckGuesses, let initialSeats, let initialHistory):
+            guard !seenRoundIDs.contains(dealtRoundID) else { return }
+            if phase != .lobby, !roundID.isEmpty,
+               !Self.winsRoundTiebreak(candidateStarter: starter, candidateRoundID: dealtRoundID,
+                                       currentStarter: self.starterID, currentRoundID: self.roundID) {
+                return
+            }
+            let resolved = wireCards.count == ShowdownRules14919.cardsPerRound ? wireCards : resolveCards(cardIDs: cardIDs)
             guard resolved.count == ShowdownRules14919.cardsPerRound else { return }
+            seenRoundIDs.insert(dealtRoundID)
             self.roundID = dealtRoundID
             self.starterID = starter
             self.cards = resolved
+            self.luckGuesses = wireLuckGuesses.count == ShowdownRules14919.cardsPerRound
+                ? wireLuckGuesses
+                : Array(repeating: ShowdownRules14919.pureLuckGuess, count: ShowdownRules14919.cardsPerRound)
             self.seats = initialSeats
             self.history = initialHistory
             self.currentIndex = 0
             self.lockedPlayerIDs = []
             self.revealedGuessesByPlayerID = [:]
             self.revealTriggeredForIndex = nil
+            self.stateVersion = 0
             self.localGuess = ShowdownRules14919.pureLuckGuess
             self.phase = .guess
+            if hasTransport, !isLocalSeated, !autoJoinedRoundIDs.contains(dealtRoundID) {
+                autoJoinedRoundIDs.insert(dealtRoundID)
+                enqueueSend(.seatJoin(playerID: localPlayerID, nickname: localNickname))
+            }
 
         case .lockedIn(let msgRoundID, let cardIndex, let playerID):
             guard msgRoundID == roundID, cardIndex == currentIndex, phase == .guess else { return }
@@ -511,23 +651,28 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
             }
 
         case .guessReveal(let msgRoundID, let cardIndex, let playerID, let guess):
-            guard msgRoundID == roundID, cardIndex == currentIndex else { return }
-            if phase == .guess {
-                revealedGuessesByPlayerID[playerID] = min(99, max(1, guess))
-                tryFinalizeRevealIfReady()
+            guard msgRoundID == roundID,
+                  cardIndex == currentIndex,
+                  phase == .guess,
+                  revealTriggeredForIndex == currentIndex
+            else {
+                return
             }
+            revealedGuessesByPlayerID[playerID] = min(99, max(1, guess))
+            tryFinalizeRevealIfReady()
 
         case .advanceCard(let msgRoundID, let nextCardIndex):
-            guard msgRoundID == roundID else { return }
-            guard phase == .reveal || (phase == .guess && nextCardIndex > currentIndex) else { return }
+            guard msgRoundID == roundID, phase == .reveal, nextCardIndex == currentIndex + 1 else { return }
             if nextCardIndex < cards.count {
                 currentIndex = nextCardIndex
                 lockedPlayerIDs = []
                 revealedGuessesByPlayerID = [:]
                 revealTriggeredForIndex = nil
+                stateVersion += 1
                 localGuess = ShowdownRules14919.pureLuckGuess
                 phase = .guess
             } else {
+                stateVersion += 1
                 phase = .final
             }
 
@@ -540,19 +685,34 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     }
 
     private func handleSeatJoin(playerID: String, nickname: String) {
+        let isNewMember: Bool
         if let existingIdx = lobbyParticipants.firstIndex(where: { $0.id == playerID }) {
             lobbyParticipants[existingIdx].nickname = nickname
+            isNewMember = false
         } else if lobbyParticipants.count < ShowdownRules14919.maxPlayers {
             lobbyParticipants.append((id: playerID, nickname: nickname))
+            isNewMember = true
+        } else {
+            isNewMember = false
         }
 
-        if phase != .lobby, isStarter, !seats.contains(where: { $0.id == playerID }),
-           humanPlayerCount < ShowdownRules14919.maxPlayers {
+        if phase == .lobby {
+            if !explicitStarterOverride {
+                electLobbyStarter()
+            }
+            if isNewMember, playerID != localPlayerID, hasTransport,
+               !repliedLobbyPeerIDs.contains(playerID) {
+                repliedLobbyPeerIDs.insert(playerID)
+                dispatch(.seatJoin(playerID: localPlayerID, nickname: localNickname))
+            }
+        } else if isStarter, !seats.contains(where: { $0.id == playerID }),
+                  humanPlayerCount < ShowdownRules14919.maxPlayers {
             let newSeatIndex = humanPlayerCount
             let insertedSeat = ShowdownSharePlaySeatState15250(
                 id: playerID,
                 name: ShowdownRules14919.seatName(nickname, seat: newSeatIndex),
                 misses: [],
+                cardMisses: [:],
                 isLuck: false,
                 hasLeft: false
             )
@@ -562,18 +722,18 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
             let remaining = phase == .guess
                 ? max(0, ShowdownRules14919.cardsPerRound - currentIndex)
                 : max(0, ShowdownRules14919.cardsPerRound - (currentIndex + 1))
-            let updatedChances = ShowdownRules14919.winChances(
-                seats: seats.map(\.asSeat14919),
+            let updatedChances = computeFirstPlaceChances(
+                seats: seats,
+                playedCards: playedCardCount,
                 remaining: remaining,
-                pool: luckPool,
-                random: randomSource,
-                rounds: winChanceRounds
+                answers: roundAnswers
             )
             if history.isEmpty {
                 history = [updatedChances]
             } else {
                 history[history.count - 1] = updatedChances
             }
+            stateVersion += 1
             sendSnapshotFromStarter()
         } else if phase != .lobby, isStarter {
             sendSnapshotFromStarter()
@@ -582,11 +742,28 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
 
     private func handlePlayerLeft(playerID: String) {
         lobbyParticipants.removeAll { $0.id == playerID }
+        repliedLobbyPeerIDs.remove(playerID)
+        if phase == .lobby {
+            if !explicitStarterOverride {
+                electLobbyStarter()
+            }
+            return
+        }
         guard let idx = seats.firstIndex(where: { $0.id == playerID }) else { return }
+        let wasStarterLeaving = (playerID == starterID)
         seats[idx].hasLeft = true
+        if wasStarterLeaving {
+            if let nextStarter = seats.first(where: { !$0.isLuck && !$0.hasLeft }) {
+                starterID = nextStarter.id
+            }
+        }
         checkAllLockedInForStarter()
         if phase == .guess, revealTriggeredForIndex == currentIndex {
             tryFinalizeRevealIfReady()
+        }
+        if wasStarterLeaving, isStarter {
+            stateVersion += 1
+            sendSnapshotFromStarter()
         }
     }
 
@@ -602,13 +779,17 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         let activeIDs = Set(activeHumanSeats.map(\.id))
         guard !activeIDs.isEmpty, activeIDs.isSubset(of: Set(revealedGuessesByPlayerID.keys)) else { return }
 
+        let cardIndex = currentIndex
+        let luckGuess = currentLuckGuess
         let updatedSeats: [ShowdownSharePlaySeatState15250] = seats.map { seat in
             if seat.isLuck {
-                let miss = RodeoRules14919.missOf(answer: card.answer, guess: ShowdownRules14919.pureLuckGuess)
+                let miss = RodeoRules14919.missOf(answer: card.answer, guess: luckGuess)
+                var cardMisses = seat.cardMisses
+                cardMisses[cardIndex] = miss
                 return ShowdownSharePlaySeatState15250(
                     id: seat.id,
                     name: seat.name,
-                    misses: seat.misses + [miss],
+                    cardMisses: cardMisses,
                     isLuck: true,
                     hasLeft: false
                 )
@@ -617,25 +798,27 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
                 return seat
             }
             let miss = RodeoRules14919.missOf(answer: card.answer, guess: guess)
+            var cardMisses = seat.cardMisses
+            cardMisses[cardIndex] = miss
             return ShowdownSharePlaySeatState15250(
                 id: seat.id,
                 name: seat.name,
-                misses: seat.misses + [miss],
+                cardMisses: cardMisses,
                 isLuck: false,
                 hasLeft: false
             )
         }
         seats = updatedSeats
         let remaining = max(0, ShowdownRules14919.cardsPerRound - (currentIndex + 1))
-        let nextChances = ShowdownRules14919.winChances(
-            seats: updatedSeats.map(\.asSeat14919),
+        let nextChances = computeFirstPlaceChances(
+            seats: updatedSeats,
+            playedCards: currentIndex + 1,
             remaining: remaining,
-            pool: luckPool,
-            random: randomSource,
-            rounds: winChanceRounds
+            answers: roundAnswers
         )
         history.append(nextChances)
         phase = .reveal
+        stateVersion += 1
         if isStarter {
             sendSnapshotFromStarter()
         }
@@ -646,9 +829,12 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         let snapshot = ShowdownSharePlaySnapshot15250(
             roundID: roundID,
             starterID: starterID,
+            cards: cards,
             cardIDs: cards.map(\.id),
+            luckGuesses: luckGuesses,
             currentIndex: currentIndex,
             phase: phase,
+            stateVersion: stateVersion,
             seats: seats,
             lockedPlayerIDs: Array(lockedPlayerIDs).sorted(),
             revealedGuessesByPlayerID: phase == .reveal ? revealedGuessesByPlayerID : [:],
@@ -658,15 +844,32 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     }
 
     private func applySnapshot(_ snapshot: ShowdownSharePlaySnapshot15250) {
-        guard !isStarter || roundID != snapshot.roundID else { return }
-        let resolved = resolveCards(cardIDs: snapshot.cardIDs)
+        if snapshot.roundID == self.roundID {
+            guard !isStarter else { return }
+            let incomingTuple = (snapshot.currentIndex, snapshot.phase.rank, snapshot.stateVersion)
+            let localTuple = (self.currentIndex, self.phase.rank, self.stateVersion)
+            guard incomingTuple > localTuple else { return }
+        } else if phase != .lobby, !roundID.isEmpty,
+                  !Self.winsRoundTiebreak(candidateStarter: snapshot.starterID, candidateRoundID: snapshot.roundID,
+                                          currentStarter: self.starterID, currentRoundID: self.roundID) {
+            return
+        }
+
+        let resolved = snapshot.cards.count == ShowdownRules14919.cardsPerRound
+            ? snapshot.cards
+            : resolveCards(cardIDs: snapshot.cardIDs)
         guard resolved.count == ShowdownRules14919.cardsPerRound else { return }
+        seenRoundIDs.insert(snapshot.roundID)
         let indexChanged = self.currentIndex != snapshot.currentIndex || self.roundID != snapshot.roundID
         self.roundID = snapshot.roundID
         self.starterID = snapshot.starterID
         self.cards = resolved
+        self.luckGuesses = snapshot.luckGuesses.count == ShowdownRules14919.cardsPerRound
+            ? snapshot.luckGuesses
+            : Array(repeating: ShowdownRules14919.pureLuckGuess, count: ShowdownRules14919.cardsPerRound)
         self.currentIndex = snapshot.currentIndex
         self.phase = snapshot.phase
+        self.stateVersion = snapshot.stateVersion
         self.seats = snapshot.seats
         self.lockedPlayerIDs = Set(snapshot.lockedPlayerIDs)
         self.revealedGuessesByPlayerID = snapshot.phase == .reveal ? snapshot.revealedGuessesByPlayerID : [:]
@@ -675,6 +878,130 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
             self.localGuess = ShowdownRules14919.pureLuckGuess
             self.revealTriggeredForIndex = nil
         }
+        if hasTransport, !isLocalSeated, !autoJoinedRoundIDs.contains(snapshot.roundID) {
+            autoJoinedRoundIDs.insert(snapshot.roundID)
+            enqueueSend(.seatJoin(playerID: localPlayerID, nickname: localNickname))
+        }
+    }
+
+    private var roundAnswers: [Int] {
+        let source = cards.isEmpty ? bank : cards
+        return source.map(\.answer)
+    }
+
+    private func electLobbyStarter() {
+        let candidateIDs = lobbyParticipants.map(\.id)
+        if let minID = candidateIDs.min() {
+            starterID = minID
+        } else {
+            starterID = localPlayerID
+        }
+    }
+
+    private static func winsRoundTiebreak(
+        candidateStarter: String,
+        candidateRoundID: String,
+        currentStarter: String,
+        currentRoundID: String
+    ) -> Bool {
+        if candidateStarter != currentStarter {
+            return candidateStarter < currentStarter
+        }
+        return candidateRoundID < currentRoundID
+    }
+
+    private static func cardsWonBySeat(
+        _ seats: [ShowdownSharePlaySeatState15250],
+        cardCount: Int
+    ) -> [Int] {
+        guard !seats.isEmpty, cardCount > 0 else {
+            return Array(repeating: 0, count: seats.count)
+        }
+        var wins = Array(repeating: 0, count: seats.count)
+        for cardIdx in 0..<cardCount {
+            let participating: [(seatIndex: Int, miss: Int)] = seats.enumerated().compactMap { index, seat in
+                guard let miss = seat.cardMisses[cardIdx] else { return nil }
+                return (index, miss)
+            }
+            guard let best = participating.map(\.miss).min() else { continue }
+            for entry in participating where entry.miss == best {
+                wins[entry.seatIndex] += 1
+            }
+        }
+        return wins
+    }
+
+    private func computeFirstPlaceChances(
+        seats: [ShowdownSharePlaySeatState15250],
+        playedCards: Int,
+        remaining: Int,
+        answers: [Int]
+    ) -> [Double] {
+        guard !seats.isEmpty else { return [] }
+        let baseCards = Self.cardsWonBySeat(seats, cardCount: playedCards)
+        let baseTotals = seats.map { ShowdownRules14919.totalMiss($0.misses) }
+        let plays = remaining == 0 ? 1 : winChanceRounds
+        var first = Array(repeating: 0.0, count: seats.count)
+
+        @inline(__always)
+        func pick(from list: [Int]) -> Int {
+            let idx = min(list.count - 1, Int(floor(randomSource() * Double(list.count))))
+            return list[idx]
+        }
+
+        for _ in 0..<plays {
+            var simCards = baseCards
+            var simTotals = baseTotals
+            for _ in 0..<remaining {
+                let answer = answers.isEmpty ? ShowdownRules14919.pureLuckGuess : pick(from: answers)
+                var cardMiss: [Int?] = Array(repeating: nil, count: seats.count)
+                var bestCardMiss = Int.max
+                for seatIndex in 0..<seats.count {
+                    let seat = seats[seatIndex]
+                    if !seat.isLuck && seat.hasLeft {
+                        continue
+                    }
+                    let own = seat.misses
+                    let miss: Int
+                    if seat.isLuck {
+                        miss = abs(ShowdownRules14919.drawPureLuckGuess(random: randomSource) - answer)
+                    } else if own.isEmpty
+                        || randomSource() < ShowdownRules14919.startingWeight / (ShowdownRules14919.startingWeight + Double(own.count)) {
+                        miss = pick(from: ShowdownRules14919.startingMisses)
+                    } else {
+                        miss = pick(from: own)
+                    }
+                    cardMiss[seatIndex] = miss
+                    simTotals[seatIndex] += miss
+                    if miss < bestCardMiss {
+                        bestCardMiss = miss
+                    }
+                }
+                for seatIndex in 0..<seats.count where cardMiss[seatIndex] == bestCardMiss {
+                    simCards[seatIndex] += 1
+                }
+            }
+            let maxCards = simCards.max() ?? 0
+            let topCardSeats = (0..<seats.count).filter { simCards[$0] == maxCards }
+            let bestTopMiss = topCardSeats.map { simTotals[$0] }.min() ?? 0
+            let winners = topCardSeats.filter { simTotals[$0] == bestTopMiss }
+            let share = 1.0 / Double(winners.count)
+            for seatIndex in winners {
+                first[seatIndex] += share
+            }
+        }
+
+        let peers = Dictionary(grouping: seats.indices.filter { !seats[$0].isLuck && !seats[$0].hasLeft }) { index in
+            let misses = seats[index].misses.sorted().map(String.init).joined(separator: ",")
+            return "\(baseCards[index]):\(misses)"
+        }
+        for group in peers.values where group.count > 1 {
+            let share = group.reduce(0.0) { $0 + first[$1] } / Double(group.count)
+            for index in group {
+                first[index] = share
+            }
+        }
+        return first.map { ($0 / Double(plays)) * 100.0 }
     }
 
     private func resolveCards(cardIDs: [String]) -> [RodeoCard14919] {

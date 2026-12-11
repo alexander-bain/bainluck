@@ -359,6 +359,548 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
         XCTAssertEqual(revealGuesses, [83])
     }
 
+    // MARK: - Checker #15250 Source Read Responses (9 findings)
+
+    func testCheckerFinding1TwoPhonesConvergeOnSingleStarterAndAutoSeatUnjoinedPeer() async {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        let alpha = ShowdownSharePlayViewModel15250(
+            localPlayerID: "alpha-peer",
+            localNickname: "Maya",
+            bank: bank,
+            transport: bus.makeEndpoint(peerID: "alpha-peer"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let zulu = ShowdownSharePlayViewModel15250(
+            localPlayerID: "zulu-peer",
+            localNickname: "Devon",
+            bank: bank,
+            transport: bus.makeEndpoint(peerID: "zulu-peer"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        zulu.joinLobby()
+        await drainAsyncQueue()
+        // Wait: alpha hasn't submitted its own name yet, yet alpha's join reply converges both on alpha-peer;
+        // also test unjoined peer auto-joining on roundDealt when starter deals first:
+        let peerOnlyBus = InMemorySharePlayBus15250()
+        let mara = ShowdownSharePlayViewModel15250(
+            localPlayerID: "mara",
+            localNickname: "Mara",
+            bank: bank,
+            transport: peerOnlyBus.makeEndpoint(peerID: "mara"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let devon = ShowdownSharePlayViewModel15250(
+            localPlayerID: "devon",
+            localNickname: "Devon",
+            bank: bank,
+            transport: peerOnlyBus.makeEndpoint(peerID: "devon"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        XCTAssertTrue(alpha.isStarter)
+        XCTAssertTrue(zulu.lobbyMemberNames.contains("Maya"))
+        XCTAssertTrue(zulu.lobbyMemberNames.contains("Devon"))
+        XCTAssertEqual(zulu.starterID, alpha.starterID)
+
+        // Mara deals before Devon ever submitted his name -> Devon automatically registers a seat via snapshot
+        mara.joinLobby()
+        await drainAsyncQueue()
+        mara.dealRound(roundID: "round-auto-seat")
+        await drainAsyncQueue()
+
+        XCTAssertTrue(devon.isLocalSeated)
+        XCTAssertEqual(devon.seats.filter { $0.id == "devon" }.count, 1)
+    }
+
+    func testCheckerFinding2LateJoinerDoesNotCapPriorCardWinsOrShowPhantomFiftyPercent() async {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        let host = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "host"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let p1 = ShowdownSharePlayViewModel15250(
+            localPlayerID: "p1",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "p1"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        host.joinLobby()
+        p1.joinLobby()
+        await drainAsyncQueue()
+        host.dealRound(roundID: "round-f2")
+        await drainAsyncQueue()
+
+        // Cards 0..2: host wins 2, p1 wins 1; pause DURING reveal of card 2
+        for cardIdx in 0..<3 {
+            let answer = host.currentCard!.answer
+            host.setLocalGuess(cardIdx == 2 ? max(1, answer - 10) : answer)
+            p1.setLocalGuess(cardIdx == 2 ? answer : max(1, answer - 15))
+            host.lockIn()
+            p1.lockIn()
+            await drainAsyncQueue()
+            if cardIdx < 2 {
+                host.advanceAfterReveal()
+                await drainAsyncQueue()
+            }
+        }
+        XCTAssertEqual(host.phase, .reveal)
+        XCTAssertEqual(host.currentIndex, 2)
+
+        // Late player joins while card 2 is in .reveal
+        let late = ShowdownSharePlayViewModel15250(
+            localPlayerID: "late",
+            localNickname: "Devon",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "late"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        late.joinLobby()
+        await drainAsyncQueue()
+
+        let standingsDuringReveal = late.cardStandings
+        let lateRow = standingsDuringReveal.first(where: { $0.name == "Devon" })
+        let hostRow = standingsDuringReveal.first(where: { $0.name == "Maya" })
+        XCTAssertEqual(hostRow?.cardsWon, 2)
+        XCTAssertNil(lateRow?.last, "Late joiner during reveal must not carry a phantom pick column")
+
+        // Advance to card 3: everyone plays card 3 on equal footing without dropping cards 0..2
+        host.advanceAfterReveal()
+        await drainAsyncQueue()
+        let ans3 = host.currentCard!.answer
+        host.setLocalGuess(max(1, ans3 - 20))
+        p1.setLocalGuess(max(1, ans3 - 25))
+        late.setLocalGuess(ans3)
+        host.lockIn()
+        p1.lockIn()
+        late.lockIn()
+        await drainAsyncQueue()
+
+        XCTAssertEqual(host.cardStandings.first(where: { $0.name == "Maya" })?.cardsWon, 2)
+        XCTAssertEqual(host.cardStandings.first(where: { $0.name == "Devon" })?.cardsWon, 1)
+    }
+
+    func testCheckerFinding3PlayerLeavingMidCardPreservesPriorWinsWithoutCappingRemainingCards() async {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        let host = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "host"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let guest = ShowdownSharePlayViewModel15250(
+            localPlayerID: "guest",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "guest"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        host.joinLobby()
+        guest.joinLobby()
+        await drainAsyncQueue()
+        host.dealRound(roundID: "round-f3")
+        await drainAsyncQueue()
+
+        // Guest wins card 0 outright
+        let ans0 = host.currentCard!.answer
+        host.setLocalGuess(max(1, ans0 - 20))
+        guest.setLocalGuess(ans0)
+        host.lockIn()
+        guest.lockIn()
+        await drainAsyncQueue()
+        host.advanceAfterReveal()
+        await drainAsyncQueue()
+
+        // Guest leaves on card 1; host plays cards 1 and 2 alone against Pure Luck
+        guest.leaveGame()
+        await drainAsyncQueue()
+        for _ in 1...2 {
+            host.setLocalGuess(host.currentCard!.answer)
+            host.lockIn()
+            await drainAsyncQueue()
+            host.advanceAfterReveal()
+            await drainAsyncQueue()
+        }
+
+        let hostRow = host.cardStandings.first(where: { $0.name == "Maya" })
+        let guestRow = host.cardStandings.first(where: { $0.name == "Jordan" })
+        XCTAssertEqual(guestRow?.cardsWon, 1)
+        XCTAssertEqual(hostRow?.cardsWon, 2, "Departed seat must not cap card-win calculation for remaining cards")
+    }
+
+    func testCheckerFinding4StarterLeavingElectsNextStarterAndResetToLobbyClearsSession() async {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        let host = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "host"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let follower = ShowdownSharePlayViewModel15250(
+            localPlayerID: "follower",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "follower"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        host.joinLobby()
+        follower.joinLobby()
+        await drainAsyncQueue()
+        host.dealRound(roundID: "round-f4")
+        await drainAsyncQueue()
+
+        follower.setLocalGuess(42)
+        follower.lockIn()
+        await drainAsyncQueue()
+
+        // Host drops mid-card after follower locked in -> follower takes over as starter and reveals
+        host.leaveGame()
+        await drainAsyncQueue()
+
+        XCTAssertTrue(follower.isStarter)
+        XCTAssertEqual(follower.starterID, "follower")
+        XCTAssertEqual(follower.phase, .reveal)
+
+        follower.advanceAfterReveal()
+        await drainAsyncQueue()
+        XCTAssertEqual(follower.currentIndex, 1)
+
+        // Ending the Apple session returns VM cleanly to .lobby
+        follower.resetToLobby()
+        XCTAssertEqual(follower.phase, .lobby)
+        XCTAssertTrue(follower.cards.isEmpty)
+    }
+
+    func testCheckerFinding5SimultaneousDealsConvergeDeterministically() async {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        let alpha = ShowdownSharePlayViewModel15250(
+            localPlayerID: "alpha",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "alpha",
+            transport: bus.makeEndpoint(peerID: "alpha"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let beta = ShowdownSharePlayViewModel15250(
+            localPlayerID: "beta",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "beta",
+            transport: bus.makeEndpoint(peerID: "beta"),
+            randomSource: { 0.75 },
+            winChanceRounds: 100
+        )
+
+        alpha.joinLobby()
+        beta.joinLobby()
+        await drainAsyncQueue()
+
+        alpha.dealRound(roundID: "r-alpha")
+        beta.dealRound(roundID: "r-beta")
+        await drainAsyncQueue()
+
+        XCTAssertEqual(alpha.roundID, "r-alpha")
+        XCTAssertEqual(beta.roundID, "r-alpha")
+        XCTAssertEqual(beta.starterID, "alpha")
+    }
+
+    func testCheckerFinding6OutOfOrderAndDuplicateMessagesAreIgnored() async {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        let host = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "host"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let guest = ShowdownSharePlayViewModel15250(
+            localPlayerID: "guest",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "guest"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        host.joinLobby()
+        guest.joinLobby()
+        await drainAsyncQueue()
+        host.dealRound(roundID: "round-f6")
+        await drainAsyncQueue()
+
+        // Premature advanceCard while in .guess must not skip past reveal
+        guest.receive(.advanceCard(roundID: "round-f6", nextCardIndex: 1))
+        XCTAssertEqual(guest.phase, .guess)
+        XCTAssertEqual(guest.currentIndex, 0)
+
+        // Advance to card 1 cleanly
+        host.lockIn()
+        guest.lockIn()
+        await drainAsyncQueue()
+        host.advanceAfterReveal()
+        await drainAsyncQueue()
+        XCTAssertEqual(guest.currentIndex, 1)
+
+        // Stale snapshot from card 0 or lower stateVersion must be rejected
+        let staleSnap = ShowdownSharePlaySnapshot15250(
+            roundID: "round-f6",
+            starterID: "host",
+            cards: host.cards,
+            cardIDs: host.cards.map(\.id),
+            luckGuesses: host.luckGuesses,
+            currentIndex: 0,
+            phase: .reveal,
+            stateVersion: 1,
+            seats: host.seats,
+            lockedPlayerIDs: [],
+            revealedGuessesByPlayerID: [:],
+            history: host.history
+        )
+        guest.receive(.stateSnapshot(staleSnap))
+        XCTAssertEqual(guest.currentIndex, 1)
+        XCTAssertEqual(guest.phase, .guess)
+
+        // Duplicate roundDealt for same roundID must be rejected
+        guest.receive(.roundDealt(
+            roundID: "round-f6",
+            starterID: "host",
+            cards: host.cards,
+            cardIDs: host.cards.map(\.id),
+            luckGuesses: host.luckGuesses,
+            seats: host.seats,
+            initialHistory: host.history
+        ))
+        XCTAssertEqual(guest.currentIndex, 1)
+    }
+
+    func testCheckerFinding7RevealRequestedSentBeforeGuessRevealAndPreRevealGuessRejected() async {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        let host = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "host"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let guest = ShowdownSharePlayViewModel15250(
+            localPlayerID: "guest",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "guest"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        host.joinLobby()
+        guest.joinLobby()
+        await drainAsyncQueue()
+        host.dealRound(roundID: "round-f7")
+        await drainAsyncQueue()
+
+        // Premature guessReveal before revealRequested arrives must be dropped
+        guest.receive(.guessReveal(roundID: "round-f7", cardIndex: 0, playerID: "host", guess: 12))
+        XCTAssertNil(guest.revealedGuessesByPlayerID["host"])
+
+        guest.lockIn()
+        await drainAsyncQueue()
+        host.setLocalGuess(44)
+        host.lockIn()
+        await drainAsyncQueue()
+
+        let hostRevealReqIdx = bus.sentWireLog.firstIndex {
+            if case .revealRequested("round-f7", 0) = $0.message { return true }
+            return false
+        }
+        let hostGuessRevealIdx = bus.sentWireLog.firstIndex {
+            if case .guessReveal("round-f7", 0, "host", _) = $0.message { return true }
+            return false
+        }
+        XCTAssertNotNil(hostRevealReqIdx)
+        XCTAssertNotNil(hostGuessRevealIdx)
+        XCTAssertLessThan(hostRevealReqIdx!, hostGuessRevealIdx!)
+    }
+
+    func testCheckerFinding8FollowerWithEmptyOrMismatchedBankPlaysStartersDealtCards() async {
+        let starterBank = makeBank(count: 14)
+        let mismatchedFollowerBank = starterBank.map {
+            RodeoCard14919(
+                id: $0.id,
+                cardId: $0.cardId,
+                marketId: $0.marketId,
+                outcomeId: $0.outcomeId,
+                topic: $0.topic,
+                prompt: $0.prompt,
+                sub: $0.sub,
+                answer: max(1, min(99, $0.answer + 11))
+            )
+        }
+        let bus = InMemorySharePlayBus15250()
+        let host = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: starterBank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "host"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let emptyBankFollower = ShowdownSharePlayViewModel15250(
+            localPlayerID: "empty",
+            localNickname: "Jordan",
+            bank: [],
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "empty"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let mismatchedFollower = ShowdownSharePlayViewModel15250(
+            localPlayerID: "mismatched",
+            localNickname: "Devon",
+            bank: mismatchedFollowerBank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "mismatched"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        host.joinLobby()
+        emptyBankFollower.joinLobby()
+        mismatchedFollower.joinLobby()
+        await drainAsyncQueue()
+        host.dealRound(roundID: "round-f8")
+        await drainAsyncQueue()
+
+        XCTAssertEqual(emptyBankFollower.phase, .guess)
+        XCTAssertEqual(emptyBankFollower.cards, host.cards)
+        XCTAssertEqual(mismatchedFollower.currentCard?.answer, host.currentCard?.answer)
+    }
+
+    func testCheckerFinding9PureLuckDrawsPerCardAndFinalHeadlineMatchesCardsWon() async throws {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        var tick = 0
+        let varyingRandom: () -> Double = {
+            let values = [0.11, 0.73, 0.29, 0.87, 0.41, 0.63, 0.17, 0.91, 0.53, 0.37, 0.69]
+            let v = values[tick % values.count]
+            tick += 1
+            return v
+        }
+        let host = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "host"),
+            randomSource: varyingRandom,
+            winChanceRounds: 100
+        )
+        let guest = ShowdownSharePlayViewModel15250(
+            localPlayerID: "guest",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "guest"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        host.joinLobby()
+        guest.joinLobby()
+        await drainAsyncQueue()
+        host.dealRound(roundID: "round-f9")
+        await drainAsyncQueue()
+
+        XCTAssertEqual(host.luckGuesses.count, ShowdownRules14919.cardsPerRound)
+        XCTAssertGreaterThan(Set(host.luckGuesses).count, 1, "Pure Luck must draw afresh per card")
+        XCTAssertEqual(host.luckGuesses, guest.luckGuesses)
+
+        // Maya wins 6 cards narrowly; Jordan wins 4 cards closely and takes one huge outlier miss on card 0
+        // so Jordan has LOWER average miss overall on cards 0..3 OR Maya wins more cards while Jordan has lower average:
+        // Wait: Jordan guesses exact answer on 4 cards (miss 0) and misses 6 cards by 2 (avg 1.2),
+        // while Maya guesses exact answer on 6 cards (miss 0) and misses 4 cards by 20 (avg 8.0)!
+        for idx in 0..<ShowdownRules14919.cardsPerRound {
+            let ans = host.currentCard!.answer
+            if idx < 6 {
+                host.setLocalGuess(ans)
+                guest.setLocalGuess(ans >= 50 ? ans - 2 : ans + 2)
+            } else {
+                guest.setLocalGuess(ans)
+                host.setLocalGuess(ans >= 50 ? ans - 20 : ans + 20)
+            }
+            host.lockIn()
+            guest.lockIn()
+            await drainAsyncQueue()
+            host.advanceAfterReveal()
+            await drainAsyncQueue()
+        }
+
+        XCTAssertEqual(host.phase, .final)
+        XCTAssertEqual(host.cardStandings.first?.name, "Maya")
+        XCTAssertEqual(host.cardWinners, ["Maya"], "Board leader and final headline must both use most cards won")
+
+        #if canImport(UIKit)
+        let sdVM = ShowdownViewModel14973(
+            randomSource: { 0.25 },
+            winChanceRounds: 100,
+            initialBank: bank,
+            initialPhase: .setup
+        )
+        let ax = try renderStringsInLightWindow(
+            NavigationStack {
+                ShowdownView14973(
+                    viewModel: sdVM,
+                    sharePlayViewModel: host,
+                    sharePlayEnabled: true
+                )
+            },
+            height: 844
+        ).1.joined(separator: " | ")
+        XCTAssertTrue(ax.contains("Maya wins"), "Final headline must name card winner Maya: \(ax)")
+        XCTAssertTrue(ax.contains(ShowdownCopy14973.cardRuleLine))
+        #endif
+    }
+
     #if canImport(UIKit)
     func testKillSwitchOffLeavesShowdownAndPlayDoorUnchanged() throws {
         XCTAssertFalse(ShowdownSharePlayFeature15250.isEnabled)
