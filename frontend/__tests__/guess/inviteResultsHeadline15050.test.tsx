@@ -283,5 +283,9 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     });
     await flushUi();
     expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe(`Maya beat you, ${mayaTotal} to ${myTotal}.`);
+    expect(host.querySelector('[data-testid="results-board-context"]')?.textContent).toBe(
+      "See how you and Maya did.",
+    );
+    expect(host.querySelector('[data-testid="results-board-context"]')?.textContent).not.toContain("Cedar Wren");
   });
 });
