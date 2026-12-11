@@ -1,11 +1,28 @@
 import Combine
 import Foundation
 
+nonisolated struct ShowdownLinkStandingRow15350: Equatable, Identifiable, Sendable {
+    var id: String { seatNumber.map { "seat-\($0)" } ?? "luck" }
+    let seatNumber: Int?
+    let displayName: String
+    let cardsWon: Int
+    let totalMiss: Int
+    let isLuck: Bool
+}
+
+nonisolated struct ShowdownLinkStandingsEvaluation15350: Equatable, Sendable {
+    let rows: [ShowdownLinkStandingRow15350]
+    let headline: String
+    let pureLuckWonMostCardsNote: String?
+    let bestPersonLine: String?
+    let displayNameBySeatNumber: [Int: String]
+}
+
 /// Drives all states of a link-shared Showdown round on iOS (#15350 Step 5, Call 273, 743: A):
 /// - Friend invite landing (`GET /rounds/{code}` without a submitted seat token)
 /// - Playing all ten public cards blind (`cards[].answer == nil`, draft persisted locally)
 /// - Submitting ten guesses with pre-persisted `seat_token` (`POST /entries`)
-/// - Maker send/waiting screen (`seats.count == 1`) and shared `743: A` result (`seats.count >= 2`)
+/// - Maker send/waiting screen (`seats.count == 1`) and shared `743: A` result (with Pure Luck)
 /// - Rematch creation & navigation (`POST /rematch`)
 @MainActor
 final class ShowdownLinkRoundViewModel15350: ObservableObject {
@@ -24,7 +41,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
     @Published private(set) var cards: [ShowdownLinkPublicCard15350]
     @Published private(set) var guesses: [Int]
     @Published private(set) var currentIndex: Int
-    @Published private(set) var finishedSeatNames: [String]
+    @Published private(set) var finishedSeats: [ShowdownLinkSeatView15350]
     @Published private(set) var expiresAt: String
     @Published private(set) var createdAt: String
     @Published private(set) var submissionError: String?
@@ -38,6 +55,11 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
     private let store: ShowdownLinkStore15350
     private var seatToken: String?
     private var createKey: String
+
+    var finishedSeatNames: [String] {
+        let names = ShowdownLinkCopy15350.duplicateSafeSeatNames(finishedSeats)
+        return finishedSeats.map { names[$0.seatNumber] ?? $0.nickname }
+    }
 
     init(
         roundCode: String = "",
@@ -58,7 +80,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             self.cards = created.cards
             self.guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: created.cards.count)
             self.currentIndex = 0
-            self.finishedSeatNames = []
+            self.finishedSeats = []
             self.createdAt = created.createdAt
             self.expiresAt = created.expiresAt
             let newToken = ShowdownLinkStore15350.generatePrivateToken()
@@ -71,7 +93,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             self.cards = []
             self.guesses = []
             self.currentIndex = 0
-            self.finishedSeatNames = []
+            self.finishedSeats = []
             self.createdAt = ""
             self.expiresAt = ""
             self.seatToken = nil
@@ -95,11 +117,107 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         ShowdownLinkURL15350.shareURL(roundCode: roundCode, sharePath: sharePath)
     }
 
+    /// Evaluates Decision `743: A` standings directly against every human seat AND Pure Luck
+    /// from the revealed `cards[].answer`, `seats[].guesses`, and `luck_guesses`, while
+    /// disambiguating duplicate human nicknames with their seat number.
+    nonisolated static func evaluateStandings(for state: ShowdownLinkRoundState15350) -> ShowdownLinkStandingsEvaluation15350 {
+        let names = ShowdownLinkCopy15350.duplicateSafeSeatNames(state.seats)
+        let answers = state.cards.compactMap(\.answer)
+        let luck = state.luckGuesses ?? []
+
+        if answers.count == ShowdownRules14919.cardsPerRound,
+           luck.count == ShowdownRules14919.cardsPerRound,
+           !state.seats.isEmpty,
+           state.seats.allSatisfy({ ($0.guesses?.count ?? 0) == ShowdownRules14919.cardsPerRound }) {
+            var allSeats: [ShowdownSeat14919] = state.seats.map { seat in
+                let misses = zip(seat.guesses ?? [], answers).map { abs($0 - $1) }
+                return ShowdownSeat14919(
+                    name: names[seat.seatNumber] ?? seat.nickname,
+                    misses: misses,
+                    isLuck: false
+                )
+            }
+            let luckMisses = zip(luck, answers).map { abs($0 - $1) }
+            allSeats.append(
+                ShowdownSeat14919(
+                    name: ShowdownRules14919.pureLuck,
+                    misses: luckMisses,
+                    isLuck: true
+                )
+            )
+
+            let standings = ShowdownRules14919.standingsByCards(allSeats)
+            let winners = ShowdownRules14919.winnersByCards(allSeats)
+            let bestHumans = ShowdownRules14919.bestHumanByCards(allSeats)
+            let topCards = standings.first?.cardsWon ?? 0
+            let luckRow = standings.first(where: \.isLuck)
+            let luckWonNote = (luckRow?.cardsWon == topCards)
+                ? ShowdownCopy14973.pureLuckTookMostCardsNote(winners: winners)
+                : nil
+            let bestHumanText = luckWonNote != nil
+                ? ShowdownCopy14973.bestPersonLine(bestHumans: bestHumans)
+                : nil
+
+            let rows: [ShowdownLinkStandingRow15350] = standings.map { standing in
+                let seatNum: Int? = (!standing.isLuck && standing.seat < state.seats.count)
+                    ? state.seats[standing.seat].seatNumber
+                    : nil
+                return ShowdownLinkStandingRow15350(
+                    seatNumber: seatNum,
+                    displayName: standing.name,
+                    cardsWon: standing.cardsWon,
+                    totalMiss: standing.totalMiss,
+                    isLuck: standing.isLuck
+                )
+            }
+            return ShowdownLinkStandingsEvaluation15350(
+                rows: rows,
+                headline: ShowdownCopy14973.finalHeadline(winners: winners),
+                pureLuckWonMostCardsNote: luckWonNote,
+                bestPersonLine: bestHumanText,
+                displayNameBySeatNumber: names
+            )
+        }
+
+        // Fallback when partial test fixtures omit card answers or luck draws.
+        let fallbackRows = (state.result?.rankings ?? []).map { row in
+            ShowdownLinkStandingRow15350(
+                seatNumber: row.seatNumber,
+                displayName: names[row.seatNumber] ?? row.nickname,
+                cardsWon: row.cardsWon,
+                totalMiss: row.totalMiss,
+                isLuck: false
+            )
+        }
+        let fallbackHeadline: String
+        if let result = state.result, !result.winnerSeatNumbers.isEmpty {
+            let winners = result.winnerSeatNumbers.compactMap { seatNum in
+                result.rankings.first(where: { $0.seatNumber == seatNum })
+            }
+            if let first = winners.first {
+                let winNames = winners.map { names[$0.seatNumber] ?? $0.nickname }.joined(separator: " and ")
+                let verb = winners.count > 1 ? "tie" : "wins"
+                fallbackHeadline = "\(winNames) \(verb) with \(first.cardsWon) of \(ShowdownRules14919.cardsPerRound) cards"
+            } else {
+                fallbackHeadline = "Round finished"
+            }
+        } else {
+            fallbackHeadline = "Round finished"
+        }
+        return ShowdownLinkStandingsEvaluation15350(
+            rows: fallbackRows,
+            headline: fallbackHeadline,
+            pureLuckWonMostCardsNote: nil,
+            bestPersonLine: nil,
+            displayNameBySeatNumber: names
+        )
+    }
+
     /// Pre-play starting win chances for a two-player match + Pure Luck (`#15350` + `#15315 step 7`),
     /// computed strictly without card answers.
     var twoPlayerStartingChances: [(name: String, percent: Int, isLuck: Bool)]? {
         guard case .inviteLanding = phase,
-              finishedSeatNames.count == 1 else {
+              finishedSeats.count == 1 else {
             return nil
         }
         let makerName = finishedSeatNames[0]
@@ -162,20 +280,39 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
     }
 
     func loadRound(roundCode targetCode: String) async {
+        // Clear any prior round's in-memory credential and draft before switching rounds
+        // so opening or reopening a rematch never inherits the parent round's seat token.
         roundCode = targetCode
         sharePath = "/guess/showdown/r/\(targetCode)"
+        cards = []
+        guesses = []
+        currentIndex = 0
+        finishedSeats = []
+        createdAt = ""
+        expiresAt = ""
+        seatToken = nil
+        createKey = UUID().uuidString
         submissionError = nil
         rematchError = nil
         refreshError = nil
         phase = .loading
 
         let saved = store.round(code: targetCode)
-        let tokenIfSubmitted = (saved?.hasSubmitted == true) ? saved?.seatToken : nil
+        // Always send the saved seat_token (even when hasSubmitted == false) so a committed
+        // entry whose HTTP response dropped recovers immediately, even at capacity or post-expiry.
+        let savedToken = saved?.seatToken
+        if let saved {
+            seatToken = saved.seatToken
+            createKey = saved.createKey
+            if !saved.nickname.isEmpty {
+                typedNickname = saved.nickname
+            }
+        }
 
         do {
             let state = try await service.fetchShowdownLinkRound15350(
                 roundCode: targetCode,
-                seatToken: tokenIfSubmitted
+                seatToken: savedToken
             )
             applyLoadedState(state, saved: saved)
         } catch let linkError as ShowdownLinkError15350 {
@@ -191,13 +328,14 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         if !silent { refreshError = nil }
         defer { isRefreshing = false }
 
-        let activeToken = seatToken ?? store.seatToken(for: roundCode)
+        let activeToken = store.round(code: roundCode)?.seatToken ?? seatToken
         do {
             let state = try await service.fetchShowdownLinkRound15350(
                 roundCode: roundCode,
                 seatToken: activeToken
             )
             if state.viewerSeat != nil {
+                seatToken = activeToken
                 applyResultState(state)
             } else {
                 refreshError = silent ? nil : ShowdownLinkCopy15350.unavailableMessage
@@ -218,10 +356,10 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         sharePath = state.sharePath
         createdAt = state.createdAt
         expiresAt = state.expiresAt
-        finishedSeatNames = state.seats.map(\.nickname)
+        finishedSeats = state.seats
 
         if state.viewerSeat != nil {
-            seatToken = seatToken ?? saved?.seatToken
+            seatToken = saved?.seatToken ?? seatToken
             applyResultState(state)
             return
         }
@@ -256,7 +394,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
     func beginInvitePlay() {
         guard case .inviteLanding = phase, cards.count == ShowdownRules14919.cardsPerRound else { return }
         if seatToken == nil {
-            seatToken = ShowdownLinkStore15350.generatePrivateToken()
+            seatToken = store.round(code: roundCode)?.seatToken ?? ShowdownLinkStore15350.generatePrivateToken()
         }
         guesses = Array(repeating: ShowdownRules14919.pureLuckGuess, count: cards.count)
         currentIndex = 0
@@ -295,7 +433,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
               cards.count == ShowdownRules14919.cardsPerRound,
               guesses.count == ShowdownRules14919.cardsPerRound else { return }
 
-        let cleanedName = Self.resolvedNickname(typedNickname, seatNumber: finishedSeatNames.count + 1)
+        let cleanedName = Self.resolvedNickname(typedNickname, seatNumber: finishedSeats.count + 1)
         let activeToken = seatToken ?? store.round(code: roundCode)?.seatToken ?? ShowdownLinkStore15350.generatePrivateToken()
         seatToken = activeToken
         // Persist token BEFORE submitting so retries replay cleanly with the exact same seat credential.
@@ -339,7 +477,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             await loadRound(roundCode: existingChild)
             return
         }
-        guard let activeToken = seatToken ?? store.seatToken(for: roundCode) else {
+        guard let activeToken = store.seatToken(for: current.roundCode) ?? seatToken else {
             rematchError = ShowdownLinkCopy15350.unavailableMessage
             return
         }
@@ -350,7 +488,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
 
         do {
             let rematch = try await service.createShowdownLinkRematch15350(
-                roundCode: roundCode,
+                roundCode: current.roundCode,
                 seatToken: activeToken
             )
             await loadRound(roundCode: rematch.roundCode)
@@ -369,7 +507,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         createdAt = state.createdAt
         expiresAt = state.expiresAt
         cards = state.cards
-        finishedSeatNames = state.seats.map(\.nickname)
+        finishedSeats = state.seats
         persistDraft(hasSubmitted: true, seatCount: state.seatCount, seatNames: state.seats.map(\.nickname))
         phase = .result(state)
     }
@@ -382,7 +520,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
     ) {
         guard !roundCode.isEmpty else { return }
         let existing = store.round(code: roundCode)
-        let resolvedToken = forcedToken ?? seatToken ?? existing?.seatToken ?? ShowdownLinkStore15350.generatePrivateToken()
+        let resolvedToken = forcedToken ?? existing?.seatToken ?? seatToken ?? ShowdownLinkStore15350.generatePrivateToken()
         self.seatToken = resolvedToken
         let record = ShowdownLinkSavedRound15350(
             roundCode: roundCode,
@@ -396,7 +534,7 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
             draftIndex: currentIndex,
             createdAt: createdAt,
             expiresAt: expiresAt,
-            lastKnownSeatCount: seatCount ?? existing?.lastKnownSeatCount ?? finishedSeatNames.count,
+            lastKnownSeatCount: seatCount ?? existing?.lastKnownSeatCount ?? finishedSeats.count,
             lastKnownSeatNames: seatNames ?? existing?.lastKnownSeatNames ?? finishedSeatNames
         )
         store.save(record)

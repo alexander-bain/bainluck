@@ -154,21 +154,21 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
             if seatCount == 1 {
                 result = ShowdownLinkResult15350(
                     rankings: [
-                        ShowdownLinkRankingRow15350(seatNumber: 1, nickname: "Mara", cardsWon: 10, totalMiss: 36),
+                        ShowdownLinkRankingRow15350(seatNumber: 1, nickname: "Mara", cardsWon: 10, totalMiss: 29),
                     ],
                     winnerSeatNumbers: [1],
                     isTie: false,
-                    pureLuck: ShowdownLinkPureLuckSummary15350(totalMiss: 416)
+                    pureLuck: ShowdownLinkPureLuckSummary15350(totalMiss: 469)
                 )
             } else {
                 result = ShowdownLinkResult15350(
                     rankings: [
-                        ShowdownLinkRankingRow15350(seatNumber: 2, nickname: "Devon", cardsWon: 8, totalMiss: 16),
-                        ShowdownLinkRankingRow15350(seatNumber: 1, nickname: "Mara", cardsWon: 2, totalMiss: 36),
+                        ShowdownLinkRankingRow15350(seatNumber: 2, nickname: "Devon", cardsWon: 8, totalMiss: 15),
+                        ShowdownLinkRankingRow15350(seatNumber: 1, nickname: "Mara", cardsWon: 2, totalMiss: 29),
                     ],
                     winnerSeatNumbers: [2],
                     isTie: false,
-                    pureLuck: ShowdownLinkPureLuckSummary15350(totalMiss: 416)
+                    pureLuck: ShowdownLinkPureLuckSummary15350(totalMiss: 469)
                 )
             }
         } else {
@@ -505,6 +505,222 @@ final class ShowdownLinkRound15350Tests: XCTestCase {
 
         await vm.loadRound(roundCode: "missingCode")
         XCTAssertEqual(vm.phase, .failed(ShowdownLinkCopy15350.notFoundMessage))
+    }
+
+    // MARK: - Checker Findings 1–5 Guards
+
+    func testFinding1PureLuckWinsLinkedRoundWhenClosestAndAppearsInStandings() {
+        let answers = [35, 61, 48, 62, 74, 26, 55, 80, 22, 66]
+        let maraGuesses = answers.map { $0 + 8 }
+        let state = ShowdownLinkRoundState15350(
+            roundCode: "luckWins1",
+            sharePath: "/guess/showdown/r/luckWins1",
+            createdAt: "2026-12-11T14:00:00Z",
+            expiresAt: "2026-12-18T14:00:00Z",
+            seatCount: 1,
+            seatsRemaining: 5,
+            viewerSeat: 1,
+            cards: Self.makePublicCards(withAnswers: true),
+            luckGuesses: answers,
+            seats: [
+                ShowdownLinkSeatView15350(
+                    seatNumber: 1,
+                    nickname: "Mara",
+                    guesses: maraGuesses,
+                    submittedAt: "2026-12-11T14:05:00Z"
+                )
+            ],
+            result: ShowdownLinkResult15350(
+                rankings: [
+                    ShowdownLinkRankingRow15350(seatNumber: 1, nickname: "Mara", cardsWon: 10, totalMiss: 80)
+                ],
+                winnerSeatNumbers: [1],
+                isTie: false,
+                pureLuck: ShowdownLinkPureLuckSummary15350(totalMiss: 0)
+            ),
+            rematchRoundCode: nil
+        )
+
+        let eval = ShowdownLinkRoundViewModel15350.evaluateStandings(for: state)
+        XCTAssertEqual(eval.rows.first?.isLuck, true)
+        XCTAssertEqual(eval.rows.first?.cardsWon, 10)
+        XCTAssertEqual(eval.rows.first?.totalMiss, 0)
+        XCTAssertEqual(eval.rows.last?.displayName, "Mara")
+        XCTAssertEqual(eval.rows.last?.cardsWon, 0)
+        XCTAssertEqual(eval.headline, "\(ShowdownRules14919.pureLuck) wins with 10 of 10 cards")
+        XCTAssertNotNil(eval.pureLuckWonMostCardsNote)
+        XCTAssertEqual(eval.bestPersonLine, "Best person: Mara (0 cards, miss 80)")
+    }
+
+    func testFinding2ReopeningPlayedRematchKeepsChildTokenNotParentToken() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ShowdownLinkStore15350(defaults: defaults)
+
+        store.save(
+            ShowdownLinkSavedRound15350(
+                roundCode: "parentR1",
+                sharePath: "/guess/showdown/r/parentR1",
+                createKey: "ck-parent",
+                seatToken: "tok_parent_1111111111111111",
+                hasSubmitted: true,
+                nickname: "Mara",
+                cards: Self.makePublicCards(withAnswers: true),
+                draftGuesses: Array(repeating: 50, count: 10),
+                draftIndex: 9,
+                createdAt: "2026-12-11T14:00:00Z",
+                expiresAt: "2026-12-18T14:00:00Z",
+                lastKnownSeatCount: 2,
+                lastKnownSeatNames: ["Mara", "Devon"]
+            )
+        )
+        store.save(
+            ShowdownLinkSavedRound15350(
+                roundCode: "childR2",
+                sharePath: "/guess/showdown/r/childR2",
+                createKey: "ck-child",
+                seatToken: "tok_child_2222222222222222",
+                hasSubmitted: true,
+                nickname: "Mara",
+                cards: Self.makePublicCards(withAnswers: true),
+                draftGuesses: Array(repeating: 45, count: 10),
+                draftIndex: 9,
+                createdAt: "2026-12-11T14:15:00Z",
+                expiresAt: "2026-12-18T14:15:00Z",
+                lastKnownSeatCount: 2,
+                lastKnownSeatNames: ["Mara", "Devon"]
+            )
+        )
+
+        let service = MockShowdownLinkService15350()
+        let parentDone = Self.makeState(roundCode: "parentR1", seatCount: 2, viewerSeat: 1, rematchRoundCode: "childR2")
+        let childDone = Self.makeState(roundCode: "childR2", seatCount: 2, viewerSeat: 1, rematchRoundCode: nil)
+        service.fetchResults = [.success(parentDone), .success(childDone)]
+
+        let vm = ShowdownLinkRoundViewModel15350(roundCode: "parentR1", service: service, store: store)
+        await vm.loadIfNeeded()
+        XCTAssertEqual(service.recordedFetchArgs.first?.seatToken, "tok_parent_1111111111111111")
+
+        await vm.startRematch()
+        XCTAssertEqual(service.recordedFetchArgs.last?.roundCode, "childR2")
+        XCTAssertEqual(service.recordedFetchArgs.last?.seatToken, "tok_child_2222222222222222")
+        XCTAssertEqual(store.round(code: "childR2")?.seatToken, "tok_child_2222222222222222")
+        XCTAssertEqual(store.round(code: "parentR1")?.seatToken, "tok_parent_1111111111111111")
+    }
+
+    func testFinding3LostSubmitReplyRecoversCommittedResultEvenWhenFull() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ShowdownLinkStore15350(defaults: defaults)
+
+        store.save(
+            ShowdownLinkSavedRound15350(
+                roundCode: "fullRound6",
+                sharePath: "/guess/showdown/r/fullRound6",
+                createKey: "ck-full",
+                seatToken: "tok_devon_lost_reply_123456",
+                hasSubmitted: false,
+                nickname: "Devon",
+                cards: Self.makePublicCards(withAnswers: false),
+                draftGuesses: Array(repeating: 55, count: 10),
+                draftIndex: 9,
+                createdAt: "2026-12-11T14:00:00Z",
+                expiresAt: "2026-12-18T14:00:00Z",
+                lastKnownSeatCount: 5,
+                lastKnownSeatNames: ["Mara", "Alex", "Sam", "Jo", "Kay"]
+            )
+        )
+
+        let recoveredState = ShowdownLinkRoundState15350(
+            roundCode: "fullRound6",
+            sharePath: "/guess/showdown/r/fullRound6",
+            createdAt: "2026-12-11T14:00:00Z",
+            expiresAt: "2026-12-18T14:00:00Z",
+            seatCount: 6,
+            seatsRemaining: 0,
+            viewerSeat: 6,
+            cards: Self.makePublicCards(withAnswers: true),
+            luckGuesses: [15, 92, 12, 88, 14, 91, 10, 12, 85, 11],
+            seats: [
+                ShowdownLinkSeatView15350(seatNumber: 1, nickname: "Mara", guesses: Array(repeating: 40, count: 10), submittedAt: "2026-12-11T14:01:00Z"),
+                ShowdownLinkSeatView15350(seatNumber: 6, nickname: "Devon", guesses: Array(repeating: 55, count: 10), submittedAt: "2026-12-11T14:12:00Z"),
+            ],
+            result: ShowdownLinkResult15350(
+                rankings: [
+                    ShowdownLinkRankingRow15350(seatNumber: 6, nickname: "Devon", cardsWon: 6, totalMiss: 90),
+                    ShowdownLinkRankingRow15350(seatNumber: 1, nickname: "Mara", cardsWon: 4, totalMiss: 140),
+                ],
+                winnerSeatNumbers: [6],
+                isTie: false,
+                pureLuck: ShowdownLinkPureLuckSummary15350(totalMiss: 416)
+            ),
+            rematchRoundCode: nil
+        )
+
+        let service = MockShowdownLinkService15350()
+        service.fetchResults = [.success(recoveredState)]
+
+        let vm = ShowdownLinkRoundViewModel15350(roundCode: "fullRound6", service: service, store: store)
+        await vm.loadIfNeeded()
+        XCTAssertEqual(service.recordedFetchArgs.first?.seatToken, "tok_devon_lost_reply_123456")
+        XCTAssertEqual(vm.phase, .result(recoveredState))
+        XCTAssertEqual(store.round(code: "fullRound6")?.hasSubmitted, true)
+    }
+
+    func testFinding4DuplicateSeatNamesIncludeSeatNumbersAcrossInviteAndResult() async {
+        let answers = [35, 61, 48, 62, 74, 26, 55, 80, 22, 66]
+        let sam1 = ShowdownLinkSeatView15350(seatNumber: 1, nickname: "Sam", guesses: answers, submittedAt: "2026-12-11T14:00:00Z")
+        let sam2 = ShowdownLinkSeatView15350(seatNumber: 2, nickname: "Sam", guesses: answers.map { $0 + 4 }, submittedAt: "2026-12-11T14:05:00Z")
+        let jordan = ShowdownLinkSeatView15350(seatNumber: 3, nickname: "Jordan", guesses: answers.map { $0 + 8 }, submittedAt: "2026-12-11T14:10:00Z")
+
+        let state = ShowdownLinkRoundState15350(
+            roundCode: "dupNames3",
+            sharePath: "/guess/showdown/r/dupNames3",
+            createdAt: "2026-12-11T14:00:00Z",
+            expiresAt: "2026-12-18T14:00:00Z",
+            seatCount: 3,
+            seatsRemaining: 3,
+            viewerSeat: 3,
+            cards: Self.makePublicCards(withAnswers: true),
+            luckGuesses: answers.map { max(0, $0 - 20) },
+            seats: [sam1, sam2, jordan],
+            result: nil,
+            rematchRoundCode: nil
+        )
+
+        let eval = ShowdownLinkRoundViewModel15350.evaluateStandings(for: state)
+        XCTAssertEqual(eval.displayNameBySeatNumber[1], "Sam (Seat 1)")
+        XCTAssertEqual(eval.displayNameBySeatNumber[2], "Sam (Seat 2)")
+        XCTAssertEqual(eval.displayNameBySeatNumber[3], "Jordan")
+        XCTAssertTrue(eval.rows.contains { $0.displayName == "Sam (Seat 1)" })
+        XCTAssertTrue(eval.rows.contains { $0.displayName == "Sam (Seat 2)" })
+        XCTAssertEqual(eval.headline, "Sam (Seat 1) wins with 10 of 10 cards")
+    }
+
+    func testFinding5DraftRoundSaysContinuePlayingUntilMakerSubmits() {
+        var record = ShowdownLinkSavedRound15350(
+            roundCode: "draft1",
+            sharePath: "/guess/showdown/r/draft1",
+            createKey: "ck-draft",
+            seatToken: "tok_draft_1234567890",
+            hasSubmitted: false,
+            nickname: "Mara",
+            cards: Self.makePublicCards(withAnswers: false),
+            draftGuesses: Array(repeating: 50, count: 10),
+            draftIndex: 2,
+            createdAt: "2026-12-11T14:00:00Z",
+            expiresAt: "2026-12-18T14:00:00Z",
+            lastKnownSeatCount: 0,
+            lastKnownSeatNames: []
+        )
+        XCTAssertEqual(ShowdownLinkCopy15350.savedRoundStatusTag(record), ShowdownLinkCopy15350.continuePlayingStatusTag)
+
+        record.hasSubmitted = true
+        record.lastKnownSeatCount = 1
+        XCTAssertEqual(ShowdownLinkCopy15350.savedRoundStatusTag(record), ShowdownLinkCopy15350.waitingStatusTag)
+
+        record.lastKnownSeatCount = 2
+        XCTAssertEqual(ShowdownLinkCopy15350.savedRoundStatusTag(record), ShowdownLinkCopy15350.playedCountTag(2))
     }
 
     // MARK: - 390pt Step 6 Renders (Send, Friend's First Screen, Waiting, Both Results)

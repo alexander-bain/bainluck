@@ -339,6 +339,7 @@ struct ShowdownLinkRoundView15350: View {
 
     @ViewBuilder
     private func resultPanel(state: ShowdownLinkRoundState15350) -> some View {
+        let evaluation = ShowdownLinkRoundViewModel15350.evaluateStandings(for: state)
         let isWaitingForFriend = state.seats.count <= 1
 
         VStack(alignment: .leading, spacing: 14) {
@@ -365,16 +366,42 @@ struct ShowdownLinkRoundView15350: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
                 .accessibilityIdentifier("showdown15350.waitingBanner")
-            } else if let result = state.result {
-                Text(ShowdownLinkCopy15350.winnerHeadline(result))
+            } else {
+                Text(evaluation.headline)
                     .font(.title2.weight(.heavy))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("showdown15350.winnerHeadline")
             }
 
-            if let result = state.result {
-                Text(ShowdownLinkCopy15350.pureLuckComparisonLine(result.pureLuck.totalMiss))
+            if let luckWonNote = evaluation.pureLuckWonMostCardsNote {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(luckWonNote)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("showdown15350.luckWonNote")
+                    if let luckGuesses = state.luckGuesses {
+                        Text(ShowdownCopy14973.pureLuckGuessesLine(luckGuesses))
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let bestPerson = evaluation.bestPersonLine {
+                        Text(bestPerson)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("showdown15350.bestPerson")
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DS.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+            } else if let luckMiss = evaluation.rows.first(where: \.isLuck)?.totalMiss ?? state.result?.pureLuck.totalMiss {
+                Text(ShowdownLinkCopy15350.pureLuckComparisonLine(luckMiss))
                     .font(.subheadline)
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -429,25 +456,26 @@ struct ShowdownLinkRoundView15350: View {
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(DS.border, lineWidth: 1.5))
         .accessibilityIdentifier("showdown15350.resultSummary")
 
-        if let result = state.result {
-            standingsSection(result: result, viewerSeat: state.viewerSeat)
+        if !evaluation.rows.isEmpty {
+            standingsSection(rows: evaluation.rows, viewerSeat: state.viewerSeat)
         }
 
-        cardsBreakdownSection(state: state)
+        cardsBreakdownSection(state: state, displayNameBySeatNumber: evaluation.displayNameBySeatNumber)
     }
 
-    private func standingsSection(result: ShowdownLinkResult15350, viewerSeat: Int?) -> some View {
+    private func standingsSection(rows: [ShowdownLinkStandingRow15350], viewerSeat: Int?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(ShowdownLinkCopy15350.standingsHeading.uppercased())
                 .font(.caption.weight(.heavy))
                 .foregroundStyle(DS.textSecondaryReadable)
                 .tracking(0.6)
 
-            ForEach(result.rankings) { row in
+            ForEach(rows) { row in
                 Divider().overlay(DS.border)
+                let isViewer = row.seatNumber != nil && row.seatNumber == viewerSeat
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 4) {
-                        seatTitleRow(row: row, isViewer: row.seatNumber == viewerSeat)
+                        seatTitleRow(row: row, isViewer: isViewer)
                         Text("\(row.cardsWon) cards, \(ShowdownLinkCopy15350.totalMissSubtitle(row.totalMiss))")
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(DS.textPrimary)
@@ -455,7 +483,7 @@ struct ShowdownLinkRoundView15350: View {
                     }
                 } else {
                     HStack(alignment: .center, spacing: 8) {
-                        seatTitleRow(row: row, isViewer: row.seatNumber == viewerSeat)
+                        seatTitleRow(row: row, isViewer: isViewer)
                         Spacer(minLength: 8)
                         VStack(alignment: .trailing, spacing: 2) {
                             Text("\(row.cardsWon) cards")
@@ -476,11 +504,11 @@ struct ShowdownLinkRoundView15350: View {
         .accessibilityIdentifier("showdown15350.standings")
     }
 
-    private func seatTitleRow(row: ShowdownLinkRankingRow15350, isViewer: Bool) -> some View {
+    private func seatTitleRow(row: ShowdownLinkStandingRow15350, isViewer: Bool) -> some View {
         HStack(spacing: 6) {
-            Text(row.nickname)
+            Text(row.displayName)
                 .font(.subheadline.weight(.heavy))
-                .foregroundStyle(DS.textPrimary)
+                .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             if isViewer {
                 Text(ShowdownLinkCopy15350.youBadge)
@@ -494,7 +522,10 @@ struct ShowdownLinkRoundView15350: View {
         }
     }
 
-    private func cardsBreakdownSection(state: ShowdownLinkRoundState15350) -> some View {
+    private func cardsBreakdownSection(
+        state: ShowdownLinkRoundState15350,
+        displayNameBySeatNumber: [Int: String]
+    ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(ShowdownLinkCopy15350.answersAndDrawsHeading.uppercased())
                 .font(.caption.weight(.heavy))
@@ -518,8 +549,9 @@ struct ShowdownLinkRoundView15350: View {
                     ForEach(state.seats) { seat in
                         if let guesses = seat.guesses, idx < guesses.count {
                             let guess = guesses[idx]
+                            let label = displayNameBySeatNumber[seat.seatNumber] ?? seat.nickname
                             let missText = card.answer.map { " (off by \(abs($0 - guess)))" } ?? ""
-                            Text("\(seat.nickname): \(guess)%\(missText)")
+                            Text("\(label): \(guess)%\(missText)")
                                 .font(.footnote.monospacedDigit())
                                 .foregroundStyle(DS.textPrimary)
                                 .fixedSize(horizontal: false, vertical: true)

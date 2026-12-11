@@ -144,9 +144,37 @@ nonisolated enum ShowdownLinkCopy15350 {
     static let yourNameHeading = "Your name"
     static let yourNamePlaceholder = "Player 1"
     static let recentLinkRoundsHeading = "Your link rounds"
+    static let continuePlayingStatusTag = "Continue playing"
     static let waitingStatusTag = "Waiting for friend"
     static func playedCountTag(_ count: Int) -> String {
         count == 1 ? "1 player finished" : "\(count) players finished"
+    }
+
+    static func savedRoundStatusTag(_ saved: ShowdownLinkSavedRound15350) -> String {
+        guard saved.hasSubmitted else {
+            return continuePlayingStatusTag
+        }
+        return saved.lastKnownSeatCount <= 1
+            ? waitingStatusTag
+            : playedCountTag(saved.lastKnownSeatCount)
+    }
+
+    static func duplicateSafeSeatNames(_ seats: [ShowdownLinkSeatView15350]) -> [Int: String] {
+        var counts: [String: Int] = [:]
+        for seat in seats {
+            let key = seat.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            counts[key, default: 0] += 1
+        }
+        var mapped: [Int: String] = [:]
+        for seat in seats {
+            let key = seat.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if (counts[key] ?? 0) > 1 {
+                mapped[seat.seatNumber] = "\(seat.nickname) (Seat \(seat.seatNumber))"
+            } else {
+                mapped[seat.seatNumber] = seat.nickname
+            }
+        }
+        return mapped
     }
 
     // MARK: - Playing (Answers Withheld Until Submit per Call 273)

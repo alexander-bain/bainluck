@@ -275,13 +275,9 @@ struct ShowdownView14973: View {
                                     Text(saved.nickname.isEmpty ? ShowdownLinkCopy15350.yourNamePlaceholder : saved.nickname)
                                         .font(.subheadline.weight(.bold))
                                         .foregroundStyle(DS.textPrimary)
-                                    Text(
-                                        saved.lastKnownSeatCount <= 1
-                                            ? ShowdownLinkCopy15350.waitingStatusTag
-                                            : ShowdownLinkCopy15350.playedCountTag(saved.lastKnownSeatCount)
-                                    )
-                                    .font(.caption)
-                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    Text(ShowdownLinkCopy15350.savedRoundStatusTag(saved))
+                                        .font(.caption)
+                                        .foregroundStyle(DS.textSecondaryReadable)
                                 }
                                 Spacer(minLength: 8)
                                 Image(systemName: "chevron.right")
