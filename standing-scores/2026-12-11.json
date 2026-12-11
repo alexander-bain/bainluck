@@ -1,0 +1,3492 @@
+{
+  "base_url": "https://api.bainluck.com",
+  "date": "2026-12-11",
+  "generated_at": "2026-12-11T02:35:15.728669+00:00",
+  "http_errors": [],
+  "http_errors_count": 0,
+  "list_vs_page": {
+    "disagreements": [
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:29.088660+00:00",
+          "reading_age_seconds": 2.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:26.020755+00:00",
+          "summary": "copy 0s (fresh), read 2s"
+        },
+        "detail_value": 79,
+        "event_id": 15360597,
+        "fetch_gap_seconds": 3.5,
+        "field": "headline_percent",
+        "matchup": "Air Force Falcons @ Austin Peay Governors",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 95.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:37:25.569488+00:00",
+          "reading_age_seconds": 260.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:33:03.164709+00:00",
+          "summary": "copy 96s, read 4.3m"
+        },
+        "surface_value": 73
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:29.088660+00:00",
+          "reading_age_seconds": 2.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:26.020755+00:00",
+          "summary": "copy 0s (fresh), read 2s"
+        },
+        "detail_value": 73,
+        "event_id": 15360597,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.betting",
+        "matchup": "Air Force Falcons @ Austin Peay Governors",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 95.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:37:25.569488+00:00",
+          "reading_age_seconds": 260.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:33:03.164709+00:00",
+          "summary": "copy 96s, read 4.3m"
+        },
+        "surface_value": 72
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:29.088660+00:00",
+          "reading_age_seconds": 2.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:26.020755+00:00",
+          "summary": "copy 0s (fresh), read 2s"
+        },
+        "detail_value": 83,
+        "event_id": 15360597,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.espn",
+        "matchup": "Air Force Falcons @ Austin Peay Governors",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 95.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:37:25.569488+00:00",
+          "reading_age_seconds": 260.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:33:03.164709+00:00",
+          "summary": "copy 96s, read 4.3m"
+        },
+        "surface_value": 76
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:29.088660+00:00",
+          "reading_age_seconds": 2.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:26.020755+00:00",
+          "summary": "copy 0s (fresh), read 2s"
+        },
+        "detail_value": 80,
+        "event_id": 15360597,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.polymarket",
+        "matchup": "Air Force Falcons @ Austin Peay Governors",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 95.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:37:25.569488+00:00",
+          "reading_age_seconds": 260.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:33:03.164709+00:00",
+          "summary": "copy 96s, read 4.3m"
+        },
+        "surface_value": 73
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:29.088660+00:00",
+          "reading_age_seconds": 2.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:26.020755+00:00",
+          "summary": "copy 0s (fresh), read 2s"
+        },
+        "detail_value": 84,
+        "event_id": 15360597,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.stat_model",
+        "matchup": "Air Force Falcons @ Austin Peay Governors",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 95.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:37:25.569488+00:00",
+          "reading_age_seconds": 260.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:33:03.164709+00:00",
+          "summary": "copy 96s, read 4.3m"
+        },
+        "surface_value": 74
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:39.897783+00:00",
+          "reading_age_seconds": 0.8,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:38.202913+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 53,
+        "event_id": 15360568,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.betting",
+        "matchup": "Anaheim Ducks @ Montreal Canadiens",
+        "sport_key": "icehockey_nhl",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:37:36.435395+00:00",
+          "reading_age_seconds": 7.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:37:27.146529+00:00",
+          "summary": "copy ?, read 8s"
+        },
+        "surface_value": 54
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:47.078660+00:00",
+          "reading_age_seconds": 1.6,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:44.382462+00:00",
+          "summary": "copy 0s (fresh), read 2s"
+        },
+        "detail_value": 53,
+        "event_id": 15360568,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.betting",
+        "matchup": "Anaheim Ducks @ Montreal Canadiens",
+        "sport_key": "icehockey_nhl",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 40.2,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:37:43.716713+00:00",
+          "reading_age_seconds": 45.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:36:56.155344+00:00",
+          "summary": "copy 40s (page_base_hit), read 46s"
+        },
+        "surface_value": 54
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:47.078660+00:00",
+          "reading_age_seconds": 1.6,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:44.382462+00:00",
+          "summary": "copy 0s (fresh), read 2s"
+        },
+        "detail_value": 56,
+        "event_id": 15360568,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.polymarket",
+        "matchup": "Anaheim Ducks @ Montreal Canadiens",
+        "sport_key": "icehockey_nhl",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 40.2,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:37:43.716713+00:00",
+          "reading_age_seconds": 45.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:36:56.155344+00:00",
+          "summary": "copy 40s (page_base_hit), read 46s"
+        },
+        "surface_value": 55
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:38:23.087224+00:00",
+          "reading_age_seconds": 3.6,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:38:18.426187+00:00",
+          "summary": "copy 0s (fresh), read 4s"
+        },
+        "detail_value": [
+          "betting",
+          "espn",
+          "kalshi",
+          "polymarket",
+          "stat_model"
+        ],
+        "event_id": 15360452,
+        "fetch_gap_seconds": 3.5,
+        "field": "source_keys",
+        "matchup": "New York Knicks @ Charlotte Hornets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/leagues/basketball_nba",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 158.0,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:38:19.570150+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 2.6m, read ?"
+        },
+        "surface_value": [
+          "espn",
+          "kalshi",
+          "polymarket",
+          "stat_model"
+        ]
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:38:23.087224+00:00",
+          "reading_age_seconds": 3.6,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:38:18.426187+00:00",
+          "summary": "copy 0s (fresh), read 4s"
+        },
+        "detail_value": 9,
+        "event_id": 15360452,
+        "fetch_gap_seconds": 3.5,
+        "field": "bookmaker_count",
+        "matchup": "New York Knicks @ Charlotte Hornets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/leagues/basketball_nba",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 158.0,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:38:19.570150+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 2.6m, read ?"
+        },
+        "surface_value": 4
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:38:59.079922+00:00",
+          "reading_age_seconds": 0.7,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:38:57.332396+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 46,
+        "event_id": 14780591,
+        "fetch_gap_seconds": 3.4,
+        "field": "headline_percent",
+        "matchup": "Minnesota Vikings @ New England Patriots",
+        "sport_key": "americanfootball_nfl",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 44.4,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:38:55.704173+00:00",
+          "reading_age_seconds": 54.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:38:00.838154+00:00",
+          "summary": "copy 44s (stale_hit), read 54s"
+        },
+        "surface_value": 47
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:38:59.079922+00:00",
+          "reading_age_seconds": 0.7,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:38:57.332396+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 44,
+        "event_id": 14780591,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.betting",
+        "matchup": "Minnesota Vikings @ New England Patriots",
+        "sport_key": "americanfootball_nfl",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 44.4,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:38:55.704173+00:00",
+          "reading_age_seconds": 54.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:38:00.838154+00:00",
+          "summary": "copy 44s (stale_hit), read 54s"
+        },
+        "surface_value": 46
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:39:06.259022+00:00",
+          "reading_age_seconds": 7.7,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:38:57.332396+00:00",
+          "summary": "copy 6s (cached), read 8s"
+        },
+        "detail_value": 46,
+        "event_id": 14780591,
+        "fetch_gap_seconds": 3.5,
+        "field": "headline_percent",
+        "matchup": "Minnesota Vikings @ New England Patriots",
+        "sport_key": "americanfootball_nfl",
+        "surface": "GET /api/leagues/americanfootball_nfl",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 207.2,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:39:02.779230+00:00",
+          "reading_age_seconds": 735.1,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:26:45.916536+00:00",
+          "summary": "copy 3.5m, read 12.3m"
+        },
+        "surface_value": 47
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:39:06.259022+00:00",
+          "reading_age_seconds": 7.7,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:38:57.332396+00:00",
+          "summary": "copy 6s (cached), read 8s"
+        },
+        "detail_value": 44,
+        "event_id": 14780591,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.betting",
+        "matchup": "Minnesota Vikings @ New England Patriots",
+        "sport_key": "americanfootball_nfl",
+        "surface": "GET /api/leagues/americanfootball_nfl",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 207.2,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:39:02.779230+00:00",
+          "reading_age_seconds": 735.1,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:26:45.916536+00:00",
+          "summary": "copy 3.5m, read 12.3m"
+        },
+        "surface_value": 46
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.2,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:39:17.048419+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 6s (cached), read ?"
+        },
+        "detail_value": 2,
+        "event_id": 15356574,
+        "fetch_gap_seconds": 3.6,
+        "field": "bookmaker_count",
+        "matchup": "New Zealand @ Australia",
+        "sport_key": "cricket_test_match",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:39:13.473745+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy ?, read ?"
+        },
+        "surface_value": 1
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.2,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:39:24.249597+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 13s (cached), read ?"
+        },
+        "detail_value": 2,
+        "event_id": 15356574,
+        "fetch_gap_seconds": 3.3,
+        "field": "bookmaker_count",
+        "matchup": "New Zealand @ Australia",
+        "sport_key": "cricket_test_match",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": 31.7,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:39:20.912033+00:00",
+          "reading_age_seconds": null,
+          "reading_age_source": null,
+          "reading_observed_at": null,
+          "summary": "copy 32s (hit), read ?"
+        },
+        "surface_value": 1
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:39:42.312372+00:00",
+          "reading_age_seconds": 3.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:39:37.038407+00:00",
+          "summary": "copy 0s (fresh), read 3s"
+        },
+        "detail_value": 24,
+        "event_id": 15359881,
+        "fetch_gap_seconds": 3.4,
+        "field": "headline_percent",
+        "matchup": "Guadalajara @ Cruz Azul",
+        "sport_key": "soccer_mexico_ligamx",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 49.7,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:39:38.907047+00:00",
+          "reading_age_seconds": 58.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:38:38.664242+00:00",
+          "summary": "copy 50s (stale_hit), read 58s"
+        },
+        "surface_value": 25
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:39:42.312372+00:00",
+          "reading_age_seconds": 3.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:39:37.038407+00:00",
+          "summary": "copy 0s (fresh), read 3s"
+        },
+        "detail_value": 24,
+        "event_id": 15359881,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.betting",
+        "matchup": "Guadalajara @ Cruz Azul",
+        "sport_key": "soccer_mexico_ligamx",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 49.7,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:39:38.907047+00:00",
+          "reading_age_seconds": 58.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:38:38.664242+00:00",
+          "summary": "copy 50s (stale_hit), read 58s"
+        },
+        "surface_value": 25
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:39:42.312372+00:00",
+          "reading_age_seconds": 3.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:39:37.038407+00:00",
+          "summary": "copy 0s (fresh), read 3s"
+        },
+        "detail_value": 24,
+        "event_id": 15359881,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.polymarket",
+        "matchup": "Guadalajara @ Cruz Azul",
+        "sport_key": "soccer_mexico_ligamx",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 49.7,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:39:38.907047+00:00",
+          "reading_age_seconds": 58.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:38:38.664242+00:00",
+          "summary": "copy 50s (stale_hit), read 58s"
+        },
+        "surface_value": 25
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 20.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:40:11.050366+00:00",
+          "reading_age_seconds": 35.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:39:34.713089+00:00",
+          "summary": "copy 21s (cached), read 35s"
+        },
+        "detail_value": 32,
+        "event_id": 15360145,
+        "fetch_gap_seconds": 3.6,
+        "field": "source.kalshi",
+        "matchup": "Alan Abel Chaves @ Christopher Diaz-Velez",
+        "sport_key": "boxing_boxing",
+        "surface": "GET /api/leagues/boxing_boxing",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 248.0,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:40:07.471794+00:00",
+          "reading_age_seconds": 513.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:31:33.576999+00:00",
+          "summary": "copy 4.1m, read 8.6m"
+        },
+        "surface_value": 31
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:25.488010+00:00",
+          "reading_age_seconds": 4.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:20.069710+00:00",
+          "summary": "copy 0s (fresh), read 5s"
+        },
+        "detail_value": 42,
+        "event_id": 15360707,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.kalshi",
+        "matchup": "YFP Gaming @ Fnatic",
+        "sport_key": "esports",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": 19.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:43:22.120299+00:00",
+          "reading_age_seconds": 23.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:42:57.595397+00:00",
+          "summary": "copy 20s (hit), read 23s"
+        },
+        "surface_value": 43
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:25.488010+00:00",
+          "reading_age_seconds": 4.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:20.069710+00:00",
+          "summary": "copy 0s (fresh), read 5s"
+        },
+        "detail_value": 40,
+        "event_id": 15360707,
+        "fetch_gap_seconds": 3.4,
+        "field": "source.polymarket",
+        "matchup": "YFP Gaming @ Fnatic",
+        "sport_key": "esports",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": 19.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:43:22.120299+00:00",
+          "reading_age_seconds": 23.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:42:57.595397+00:00",
+          "summary": "copy 20s (hit), read 23s"
+        },
+        "surface_value": 41
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 14.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:43.463010+00:00",
+          "reading_age_seconds": 14.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:28.902893+00:00",
+          "summary": "copy 14s (cached), read 14s"
+        },
+        "detail_value": 21,
+        "event_id": 15360623,
+        "fetch_gap_seconds": 3.3,
+        "field": "headline_percent",
+        "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 36.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:43:40.116013+00:00",
+          "reading_age_seconds": 43.7,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:42:54.296793+00:00",
+          "summary": "copy 37s (stale_hit), read 44s"
+        },
+        "surface_value": 22
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 14.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:43.463010+00:00",
+          "reading_age_seconds": 14.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:28.902893+00:00",
+          "summary": "copy 14s (cached), read 14s"
+        },
+        "detail_value": 19,
+        "event_id": 15360623,
+        "fetch_gap_seconds": 3.3,
+        "field": "source.polymarket",
+        "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 36.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:43:40.116013+00:00",
+          "reading_age_seconds": 43.7,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:42:54.296793+00:00",
+          "summary": "copy 37s (stale_hit), read 44s"
+        },
+        "surface_value": 21
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:50.711186+00:00",
+          "reading_age_seconds": 1.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:48.964166+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 20,
+        "event_id": 15360623,
+        "fetch_gap_seconds": 3.5,
+        "field": "headline_percent",
+        "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 477.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:43:47.192964+00:00",
+          "reading_age_seconds": 678.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:32:27.776072+00:00",
+          "summary": "copy 8.0m, read 11.3m"
+        },
+        "surface_value": 30
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:50.711186+00:00",
+          "reading_age_seconds": 1.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:48.964166+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 23,
+        "event_id": 15360623,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.betting",
+        "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 477.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:43:47.192964+00:00",
+          "reading_age_seconds": 678.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:32:27.776072+00:00",
+          "summary": "copy 8.0m, read 11.3m"
+        },
+        "surface_value": 31
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:50.711186+00:00",
+          "reading_age_seconds": 1.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:48.964166+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 22,
+        "event_id": 15360623,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.espn",
+        "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 477.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:43:47.192964+00:00",
+          "reading_age_seconds": 678.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:32:27.776072+00:00",
+          "summary": "copy 8.0m, read 11.3m"
+        },
+        "surface_value": 31
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:50.711186+00:00",
+          "reading_age_seconds": 1.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:48.964166+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 18,
+        "event_id": 15360623,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.polymarket",
+        "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 477.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:43:47.192964+00:00",
+          "reading_age_seconds": 678.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:32:27.776072+00:00",
+          "summary": "copy 8.0m, read 11.3m"
+        },
+        "surface_value": 30
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:50.711186+00:00",
+          "reading_age_seconds": 1.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:48.964166+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 16,
+        "event_id": 15360623,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.stat_model",
+        "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/leagues/basketball_ncaab",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 477.8,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:43:47.192964+00:00",
+          "reading_age_seconds": 678.2,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:32:27.776072+00:00",
+          "summary": "copy 8.0m, read 11.3m"
+        },
+        "surface_value": 26
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:19.497313+00:00",
+          "reading_age_seconds": 1.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:44:17.552849+00:00",
+          "summary": "copy 0s (fresh), read 1s"
+        },
+        "detail_value": 76,
+        "event_id": 15360459,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.betting",
+        "matchup": "New Orleans Pelicans @ Brooklyn Nets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:44:15.957362+00:00",
+          "reading_age_seconds": 1.7,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:44:12.278292+00:00",
+          "summary": "copy ?, read 2s"
+        },
+        "surface_value": 75
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:26.665366+00:00",
+          "reading_age_seconds": 8.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:44:17.552849+00:00",
+          "summary": "copy 7s (cached), read 8s"
+        },
+        "detail_value": 76,
+        "event_id": 15360459,
+        "fetch_gap_seconds": 3.3,
+        "field": "source.betting",
+        "matchup": "New Orleans Pelicans @ Brooklyn Nets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 49.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:44:23.319467+00:00",
+          "reading_age_seconds": 57.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:43:24.227673+00:00",
+          "summary": "copy 50s (stale_hit), read 58s"
+        },
+        "surface_value": 75
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:26.665366+00:00",
+          "reading_age_seconds": 8.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:44:17.552849+00:00",
+          "summary": "copy 7s (cached), read 8s"
+        },
+        "detail_value": 16,
+        "event_id": 15360459,
+        "fetch_gap_seconds": 3.3,
+        "field": "bookmaker_count",
+        "matchup": "New Orleans Pelicans @ Brooklyn Nets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 49.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:44:23.319467+00:00",
+          "reading_age_seconds": 57.8,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:43:24.227673+00:00",
+          "summary": "copy 50s (stale_hit), read 58s"
+        },
+        "surface_value": 15
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:33.871142+00:00",
+          "reading_age_seconds": 15.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:44:17.552849+00:00",
+          "summary": "copy 14s (cached), read 15s"
+        },
+        "detail_value": 77,
+        "event_id": 15360459,
+        "fetch_gap_seconds": 3.5,
+        "field": "headline_percent",
+        "matchup": "New Orleans Pelicans @ Brooklyn Nets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/leagues/basketball_nba",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 308.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:44:30.382300+00:00",
+          "reading_age_seconds": 327.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:39:01.103534+00:00",
+          "summary": "copy 5.1m, read 5.5m"
+        },
+        "surface_value": 40
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:33.871142+00:00",
+          "reading_age_seconds": 15.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:44:17.552849+00:00",
+          "summary": "copy 14s (cached), read 15s"
+        },
+        "detail_value": 76,
+        "event_id": 15360459,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.betting",
+        "matchup": "New Orleans Pelicans @ Brooklyn Nets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/leagues/basketball_nba",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 308.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:44:30.382300+00:00",
+          "reading_age_seconds": 327.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:39:01.103534+00:00",
+          "summary": "copy 5.1m, read 5.5m"
+        },
+        "surface_value": 41
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:33.871142+00:00",
+          "reading_age_seconds": 15.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:44:17.552849+00:00",
+          "summary": "copy 14s (cached), read 15s"
+        },
+        "detail_value": 79,
+        "event_id": 15360459,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.espn",
+        "matchup": "New Orleans Pelicans @ Brooklyn Nets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/leagues/basketball_nba",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 308.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:44:30.382300+00:00",
+          "reading_age_seconds": 327.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:39:01.103534+00:00",
+          "summary": "copy 5.1m, read 5.5m"
+        },
+        "surface_value": 42
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:33.871142+00:00",
+          "reading_age_seconds": 15.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:44:17.552849+00:00",
+          "summary": "copy 14s (cached), read 15s"
+        },
+        "detail_value": 76,
+        "event_id": 15360459,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.kalshi",
+        "matchup": "New Orleans Pelicans @ Brooklyn Nets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/leagues/basketball_nba",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 308.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:44:30.382300+00:00",
+          "reading_age_seconds": 327.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:39:01.103534+00:00",
+          "summary": "copy 5.1m, read 5.5m"
+        },
+        "surface_value": 42
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:33.871142+00:00",
+          "reading_age_seconds": 15.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:44:17.552849+00:00",
+          "summary": "copy 14s (cached), read 15s"
+        },
+        "detail_value": 76,
+        "event_id": 15360459,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.polymarket",
+        "matchup": "New Orleans Pelicans @ Brooklyn Nets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/leagues/basketball_nba",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 308.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:44:30.382300+00:00",
+          "reading_age_seconds": 327.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:39:01.103534+00:00",
+          "summary": "copy 5.1m, read 5.5m"
+        },
+        "surface_value": 41
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:33.871142+00:00",
+          "reading_age_seconds": 15.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:44:17.552849+00:00",
+          "summary": "copy 14s (cached), read 15s"
+        },
+        "detail_value": 91,
+        "event_id": 15360459,
+        "fetch_gap_seconds": 3.5,
+        "field": "source.stat_model",
+        "matchup": "New Orleans Pelicans @ Brooklyn Nets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/leagues/basketball_nba",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 308.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:44:30.382300+00:00",
+          "reading_age_seconds": 327.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:39:01.103534+00:00",
+          "summary": "copy 5.1m, read 5.5m"
+        },
+        "surface_value": 31
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:33.871142+00:00",
+          "reading_age_seconds": 15.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:44:17.552849+00:00",
+          "summary": "copy 14s (cached), read 15s"
+        },
+        "detail_value": 16,
+        "event_id": 15360459,
+        "fetch_gap_seconds": 3.5,
+        "field": "bookmaker_count",
+        "matchup": "New Orleans Pelicans @ Brooklyn Nets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/leagues/basketball_nba",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": 308.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:44:30.382300+00:00",
+          "reading_age_seconds": 327.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:39:01.103534+00:00",
+          "summary": "copy 5.1m, read 5.5m"
+        },
+        "surface_value": 13
+      }
+    ],
+    "disagreements_count": 39,
+    "games_selected": 60,
+    "games_verified": 60,
+    "live_tick_drifts": [
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:07.516326+00:00",
+          "reading_age_seconds": 3.5,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:03.456602+00:00",
+          "summary": "copy 0s (fresh), read 4s"
+        },
+        "event_id": 15360597,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 74,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 34.9,
+            "field": "headline_percent",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:36:25.381750+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:36:23.325496+00:00",
+              "summary": "copy ? (miss), read 0s"
+            },
+            "surface_value": 75
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 73,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 34.9,
+            "field": "source.betting",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:36:25.381750+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:36:23.325496+00:00",
+              "summary": "copy ? (miss), read 0s"
+            },
+            "surface_value": 72
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 77,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 34.9,
+            "field": "source.polymarket",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:36:25.381750+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:36:23.325496+00:00",
+              "summary": "copy ? (miss), read 0s"
+            },
+            "surface_value": 80
+          }
+        ],
+        "is_live": true,
+        "matchup": "Air Force Falcons @ Austin Peay Governors",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:37:04.038400+00:00",
+          "reading_age_seconds": 0.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:37:03.456602+00:00",
+          "summary": "copy ? (hit), read 0s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:14.653292+00:00",
+          "reading_age_seconds": 10.5,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:03.456602+00:00",
+          "summary": "copy 7s (cached), read 10s"
+        },
+        "event_id": 15360597,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 74,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 96.6,
+            "field": "headline_percent",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 6.8,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:15.212810+00:00",
+              "summary": "copy ?, read 7s"
+            },
+            "surface_value": 73
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 73,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 96.6,
+            "field": "source.betting",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 6.8,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:15.212810+00:00",
+              "summary": "copy ?, read 7s"
+            },
+            "surface_value": 72
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 72,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 96.6,
+            "field": "source.espn",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 6.8,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:15.212810+00:00",
+              "summary": "copy ?, read 7s"
+            },
+            "surface_value": 76
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 77,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 96.6,
+            "field": "source.polymarket",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 6.8,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:15.212810+00:00",
+              "summary": "copy ?, read 7s"
+            },
+            "surface_value": 73
+          }
+        ],
+        "is_live": true,
+        "matchup": "Air Force Falcons @ Austin Peay Governors",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:37:11.157239+00:00",
+          "reading_age_seconds": 6.5,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:37:03.456602+00:00",
+          "summary": "copy ?, read 6s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:21.853014+00:00",
+          "reading_age_seconds": 17.5,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:37:03.456602+00:00",
+          "summary": "copy 14s (cached), read 18s"
+        },
+        "event_id": 15360597,
+        "fetch_gap_seconds": 2.9,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 74,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 93.4,
+            "field": "headline_percent",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 32.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:53.662357+00:00",
+              "summary": "copy 26s (page_base_hit), read 32s"
+            },
+            "surface_value": 73
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 73,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 93.4,
+            "field": "source.betting",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 32.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:53.662357+00:00",
+              "summary": "copy 26s (page_base_hit), read 32s"
+            },
+            "surface_value": 72
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 72,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 93.4,
+            "field": "source.espn",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 32.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:53.662357+00:00",
+              "summary": "copy 26s (page_base_hit), read 32s"
+            },
+            "surface_value": 76
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:00.307289+00:00",
+              "reading_age_seconds": 5.6,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.360085+00:00",
+              "summary": "copy 0s (fresh), read 6s"
+            },
+            "detail_value": 77,
+            "event_id": 15360597,
+            "fetch_gap_seconds": 93.4,
+            "field": "source.polymarket",
+            "matchup": "Air Force Falcons @ Austin Peay Governors",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 32.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:53.662357+00:00",
+              "summary": "copy 26s (page_base_hit), read 32s"
+            },
+            "surface_value": 73
+          }
+        ],
+        "is_live": true,
+        "matchup": "Air Force Falcons @ Austin Peay Governors",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_hit",
+          "copy_age_seconds": 16.2,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:37:18.944380+00:00",
+          "reading_age_seconds": 14.5,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:37:03.456602+00:00",
+          "summary": "copy 16s (page_base_hit), read 14s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 5.4,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:37:57.848952+00:00",
+          "reading_age_seconds": 20.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:37:35.984001+00:00",
+          "summary": "copy 5s (cached), read 20s"
+        },
+        "event_id": 15360452,
+        "fetch_gap_seconds": 3.4,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:50.720076+00:00",
+              "reading_age_seconds": 13.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:37:35.984001+00:00",
+              "summary": "copy 0s (fresh), read 13s"
+            },
+            "detail_value": [
+              "betting",
+              "espn",
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ],
+            "event_id": 15360452,
+            "fetch_gap_seconds": 77.0,
+            "field": "source_keys",
+            "matchup": "New York Knicks @ Charlotte Hornets",
+            "sport_key": "basketball_nba",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:36:33.670731+00:00",
+              "reading_age_seconds": 18.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:36:11.966380+00:00",
+              "summary": "copy ? (miss), read 18s"
+            },
+            "surface_value": [
+              "espn",
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ]
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:50.720076+00:00",
+              "reading_age_seconds": 13.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:37:35.984001+00:00",
+              "summary": "copy 0s (fresh), read 13s"
+            },
+            "detail_value": 9,
+            "event_id": 15360452,
+            "fetch_gap_seconds": 77.0,
+            "field": "bookmaker_count",
+            "matchup": "New York Knicks @ Charlotte Hornets",
+            "sport_key": "basketball_nba",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:36:33.670731+00:00",
+              "reading_age_seconds": 18.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:36:11.966380+00:00",
+              "summary": "copy ? (miss), read 18s"
+            },
+            "surface_value": 4
+          }
+        ],
+        "is_live": false,
+        "matchup": "New York Knicks @ Charlotte Hornets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:37:54.452128+00:00",
+          "reading_age_seconds": 0.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:37:53.510960+00:00",
+          "summary": "copy ? (hit), read 0s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.4,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:38:05.048681+00:00",
+          "reading_age_seconds": 28.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:37:35.984001+00:00",
+          "summary": "copy 13s (cached), read 28s"
+        },
+        "detail_status": "completed",
+        "event_id": 15360452,
+        "fetch_gap_seconds": 161.3,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:50.720076+00:00",
+              "reading_age_seconds": 13.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:37:35.984001+00:00",
+              "summary": "copy 0s (fresh), read 13s"
+            },
+            "detail_value": [
+              "betting",
+              "espn",
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ],
+            "event_id": 15360452,
+            "fetch_gap_seconds": 147.0,
+            "field": "source_keys",
+            "matchup": "New York Knicks @ Charlotte Hornets",
+            "sport_key": "basketball_nba",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 10.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:11.874908+00:00",
+              "summary": "copy ?, read 10s"
+            },
+            "surface_value": [
+              "espn",
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ]
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:50.720076+00:00",
+              "reading_age_seconds": 13.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:37:35.984001+00:00",
+              "summary": "copy 0s (fresh), read 13s"
+            },
+            "detail_value": 9,
+            "event_id": 15360452,
+            "fetch_gap_seconds": 147.0,
+            "field": "bookmaker_count",
+            "matchup": "New York Knicks @ Charlotte Hornets",
+            "sport_key": "basketball_nba",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 10.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:11.874908+00:00",
+              "summary": "copy ?, read 10s"
+            },
+            "surface_value": 4
+          }
+        ],
+        "is_live": false,
+        "matchup": "New York Knicks @ Charlotte Hornets",
+        "reason": "status_transitioned_off_surface:live->completed",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+          "reading_age_seconds": 10.1,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:35:11.874908+00:00",
+          "summary": "copy ?, read 10s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 24.4,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:38:15.848560+00:00",
+          "reading_age_seconds": 39.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:37:35.984001+00:00",
+          "summary": "copy 24s (cached), read 39s"
+        },
+        "event_id": 15360452,
+        "fetch_gap_seconds": 2.4,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:50.720076+00:00",
+              "reading_age_seconds": 13.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:37:35.984001+00:00",
+              "summary": "copy 0s (fresh), read 13s"
+            },
+            "detail_value": 0,
+            "event_id": 15360452,
+            "fetch_gap_seconds": 143.8,
+            "field": "source.espn",
+            "matchup": "New York Knicks @ Charlotte Hornets",
+            "sport_key": "basketball_nba",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 39.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:46.770577+00:00",
+              "summary": "copy 26s (page_base_hit), read 39s"
+            },
+            "surface_value": 1
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:50.720076+00:00",
+              "reading_age_seconds": 13.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:37:35.984001+00:00",
+              "summary": "copy 0s (fresh), read 13s"
+            },
+            "detail_value": [
+              "betting",
+              "espn",
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ],
+            "event_id": 15360452,
+            "fetch_gap_seconds": 143.8,
+            "field": "source_keys",
+            "matchup": "New York Knicks @ Charlotte Hornets",
+            "sport_key": "basketball_nba",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 39.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:46.770577+00:00",
+              "summary": "copy 26s (page_base_hit), read 39s"
+            },
+            "surface_value": [
+              "espn",
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ]
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:37:50.720076+00:00",
+              "reading_age_seconds": 13.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:37:35.984001+00:00",
+              "summary": "copy 0s (fresh), read 13s"
+            },
+            "detail_value": 9,
+            "event_id": 15360452,
+            "fetch_gap_seconds": 143.8,
+            "field": "bookmaker_count",
+            "matchup": "New York Knicks @ Charlotte Hornets",
+            "sport_key": "basketball_nba",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 39.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:46.770577+00:00",
+              "summary": "copy 26s (page_base_hit), read 39s"
+            },
+            "surface_value": 4
+          }
+        ],
+        "is_live": false,
+        "matchup": "New York Knicks @ Charlotte Hornets",
+        "sport_key": "basketball_nba",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "miss",
+          "copy_age_seconds": 0.4,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:38:13.439301+00:00",
+          "reading_age_seconds": 17.5,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:37:53.510960+00:00",
+          "summary": "copy 0s (miss), read 18s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:38:44.653677+00:00",
+          "reading_age_seconds": 10.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:38:33.120457+00:00",
+          "summary": "copy 7s (cached), read 11s"
+        },
+        "event_id": 14780591,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:38:37.483258+00:00",
+              "reading_age_seconds": 3.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:38:33.120457+00:00",
+              "summary": "copy 0s (fresh), read 4s"
+            },
+            "detail_value": 46,
+            "event_id": 14780591,
+            "fetch_gap_seconds": 110.7,
+            "field": "headline_percent",
+            "matchup": "Minnesota Vikings @ New England Patriots",
+            "sport_key": "americanfootball_nfl",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:36:46.811306+00:00",
+              "reading_age_seconds": 32.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:36:11.827071+00:00",
+              "summary": "copy ? (miss), read 32s"
+            },
+            "surface_value": 47
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:38:37.483258+00:00",
+              "reading_age_seconds": 3.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:38:33.120457+00:00",
+              "summary": "copy 0s (fresh), read 4s"
+            },
+            "detail_value": 44,
+            "event_id": 14780591,
+            "fetch_gap_seconds": 110.7,
+            "field": "source.betting",
+            "matchup": "Minnesota Vikings @ New England Patriots",
+            "sport_key": "americanfootball_nfl",
+            "surface": "GET /api/events/search",
+            "surface_copy_age": {
+              "cache_status": "miss",
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:36:46.811306+00:00",
+              "reading_age_seconds": 32.2,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:36:11.827071+00:00",
+              "summary": "copy ? (miss), read 32s"
+            },
+            "surface_value": 46
+          }
+        ],
+        "is_live": true,
+        "matchup": "Minnesota Vikings @ New England Patriots",
+        "sport_key": "americanfootball_nfl",
+        "surface": "GET /api/events/search",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:38:41.174492+00:00",
+          "reading_age_seconds": 6.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:38:33.120457+00:00",
+          "summary": "copy ? (hit), read 7s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:38:51.860348+00:00",
+          "reading_age_seconds": 17.9,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:38:33.120457+00:00",
+          "summary": "copy 14s (cached), read 18s"
+        },
+        "event_id": 14780591,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:38:37.483258+00:00",
+              "reading_age_seconds": 3.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:38:33.120457+00:00",
+              "summary": "copy 0s (fresh), read 4s"
+            },
+            "detail_value": 46,
+            "event_id": 14780591,
+            "fetch_gap_seconds": 193.7,
+            "field": "headline_percent",
+            "matchup": "Minnesota Vikings @ New England Patriots",
+            "sport_key": "americanfootball_nfl",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 10.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:11.988876+00:00",
+              "summary": "copy ?, read 10s"
+            },
+            "surface_value": 47
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:38:37.483258+00:00",
+              "reading_age_seconds": 3.9,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:38:33.120457+00:00",
+              "summary": "copy 0s (fresh), read 4s"
+            },
+            "detail_value": 44,
+            "event_id": 14780591,
+            "fetch_gap_seconds": 193.7,
+            "field": "source.betting",
+            "matchup": "Minnesota Vikings @ New England Patriots",
+            "sport_key": "americanfootball_nfl",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 10.0,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:11.988876+00:00",
+              "summary": "copy ?, read 10s"
+            },
+            "surface_value": 46
+          }
+        ],
+        "is_live": true,
+        "matchup": "Minnesota Vikings @ New England Patriots",
+        "sport_key": "americanfootball_nfl",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:38:48.302830+00:00",
+          "reading_age_seconds": 13.9,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:38:33.120457+00:00",
+          "summary": "copy ?, read 14s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.2,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:39:35.053551+00:00",
+          "reading_age_seconds": 31.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:39:02.621116+00:00",
+          "summary": "copy 6s (cached), read 31s"
+        },
+        "event_id": 15359881,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:39:27.895462+00:00",
+              "reading_age_seconds": 23.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:39:02.621116+00:00",
+              "summary": "copy 0s (fresh), read 23s"
+            },
+            "detail_value": 24,
+            "event_id": 15359881,
+            "fetch_gap_seconds": 244.2,
+            "field": "headline_percent",
+            "matchup": "Guadalajara @ Cruz Azul",
+            "sport_key": "soccer_mexico_ligamx",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 4.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:17.888166+00:00",
+              "summary": "copy ?, read 4s"
+            },
+            "surface_value": 26
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:39:27.895462+00:00",
+              "reading_age_seconds": 23.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:39:02.621116+00:00",
+              "summary": "copy 0s (fresh), read 23s"
+            },
+            "detail_value": 24,
+            "event_id": 15359881,
+            "fetch_gap_seconds": 244.2,
+            "field": "source.betting",
+            "matchup": "Guadalajara @ Cruz Azul",
+            "sport_key": "soccer_mexico_ligamx",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 4.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:17.888166+00:00",
+              "summary": "copy ?, read 4s"
+            },
+            "surface_value": 27
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:39:27.895462+00:00",
+              "reading_age_seconds": 23.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:39:02.621116+00:00",
+              "summary": "copy 0s (fresh), read 23s"
+            },
+            "detail_value": 24,
+            "event_id": 15359881,
+            "fetch_gap_seconds": 244.2,
+            "field": "source.polymarket",
+            "matchup": "Guadalajara @ Cruz Azul",
+            "sport_key": "soccer_mexico_ligamx",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 4.1,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:17.888166+00:00",
+              "summary": "copy ?, read 4s"
+            },
+            "surface_value": 25
+          }
+        ],
+        "is_live": true,
+        "matchup": "Guadalajara @ Cruz Azul",
+        "sport_key": "soccer_mexico_ligamx",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:39:31.479295+00:00",
+          "reading_age_seconds": 27.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:39:02.621116+00:00",
+          "summary": "copy ?, read 27s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:39:56.649945+00:00",
+          "reading_age_seconds": 21.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:39:34.713089+00:00",
+          "summary": "copy 7s (cached), read 21s"
+        },
+        "event_id": 15360145,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:39:49.484665+00:00",
+              "reading_age_seconds": 14.3,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:39:34.713089+00:00",
+              "summary": "copy 0s (fresh), read 14s"
+            },
+            "detail_value": 32,
+            "event_id": 15360145,
+            "fetch_gap_seconds": 267.7,
+            "field": "source.kalshi",
+            "matchup": "Alan Abel Chaves @ Christopher Diaz-Velez",
+            "sport_key": "boxing_boxing",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:21.758928+00:00",
+              "reading_age_seconds": 186.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:32:11.359107+00:00",
+              "summary": "copy ?, read 3.1m"
+            },
+            "surface_value": 31
+          }
+        ],
+        "is_live": false,
+        "matchup": "Alan Abel Chaves @ Christopher Diaz-Velez",
+        "sport_key": "boxing_boxing",
+        "surface": "GET /api/events?status=scheduled",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:39:53.177386+00:00",
+          "reading_age_seconds": 17.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:39:34.713089+00:00",
+          "summary": "copy ?, read 17s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:40:03.849925+00:00",
+          "reading_age_seconds": 28.3,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:39:34.713089+00:00",
+          "summary": "copy 14s (cached), read 28s"
+        },
+        "event_id": 15360145,
+        "fetch_gap_seconds": 3.3,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:39:49.484665+00:00",
+              "reading_age_seconds": 14.3,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:39:34.713089+00:00",
+              "summary": "copy 0s (fresh), read 14s"
+            },
+            "detail_value": 32,
+            "event_id": 15360145,
+            "fetch_gap_seconds": 262.5,
+            "field": "source.kalshi",
+            "matchup": "Alan Abel Chaves @ Christopher Diaz-Velez",
+            "sport_key": "boxing_boxing",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 194.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:32:11.359107+00:00",
+              "summary": "copy 26s (page_base_hit), read 3.2m"
+            },
+            "surface_value": 31
+          }
+        ],
+        "is_live": false,
+        "matchup": "Alan Abel Chaves @ Christopher Diaz-Velez",
+        "sport_key": "boxing_boxing",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": 18.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:40:00.514023+00:00",
+          "reading_age_seconds": 24.3,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:39:34.713089+00:00",
+          "summary": "copy 19s (hit), read 24s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.2,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:41:59.053376+00:00",
+          "reading_age_seconds": 303.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:36:54.630620+00:00",
+          "summary": "copy 6s (cached), read 5.1m"
+        },
+        "event_id": 15360515,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:41:51.882699+00:00",
+              "reading_age_seconds": 296.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.630620+00:00",
+              "summary": "copy 0s (fresh), read 4.9m"
+            },
+            "detail_value": 56,
+            "event_id": 15360515,
+            "fetch_gap_seconds": 390.1,
+            "field": "headline_percent",
+            "matchup": "Fancy United @ Xipto Esports",
+            "sport_key": "esports_other",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:21.758928+00:00",
+              "reading_age_seconds": 181.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:32:16.644020+00:00",
+              "summary": "copy ?, read 3.0m"
+            },
+            "surface_value": 57
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:41:51.882699+00:00",
+              "reading_age_seconds": 296.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.630620+00:00",
+              "summary": "copy 0s (fresh), read 4.9m"
+            },
+            "detail_value": 57,
+            "event_id": 15360515,
+            "fetch_gap_seconds": 390.1,
+            "field": "source.polymarket",
+            "matchup": "Fancy United @ Xipto Esports",
+            "sport_key": "esports_other",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:21.758928+00:00",
+              "reading_age_seconds": 181.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:32:16.644020+00:00",
+              "summary": "copy ?, read 3.0m"
+            },
+            "surface_value": 58
+          }
+        ],
+        "is_live": false,
+        "matchup": "Fancy United @ Xipto Esports",
+        "sport_key": "esports_other",
+        "surface": "GET /api/events?status=scheduled",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:41:55.493811+00:00",
+          "reading_age_seconds": 300.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:36:54.630620+00:00",
+          "summary": "copy ?, read 5.0m"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.2,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:42:06.254017+00:00",
+          "reading_age_seconds": 310.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:36:54.630620+00:00",
+          "summary": "copy 13s (cached), read 5.2m"
+        },
+        "event_id": 15360515,
+        "fetch_gap_seconds": 3.3,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:41:51.882699+00:00",
+              "reading_age_seconds": 296.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.630620+00:00",
+              "summary": "copy 0s (fresh), read 4.9m"
+            },
+            "detail_value": 56,
+            "event_id": 15360515,
+            "fetch_gap_seconds": 384.9,
+            "field": "headline_percent",
+            "matchup": "Fancy United @ Xipto Esports",
+            "sport_key": "esports_other",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 189.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:32:16.644020+00:00",
+              "summary": "copy 26s (page_base_hit), read 3.2m"
+            },
+            "surface_value": 57
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:41:51.882699+00:00",
+              "reading_age_seconds": 296.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:36:54.630620+00:00",
+              "summary": "copy 0s (fresh), read 4.9m"
+            },
+            "detail_value": 57,
+            "event_id": 15360515,
+            "fetch_gap_seconds": 384.9,
+            "field": "source.polymarket",
+            "matchup": "Fancy United @ Xipto Esports",
+            "sport_key": "esports_other",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 189.4,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:32:16.644020+00:00",
+              "summary": "copy 26s (page_base_hit), read 3.2m"
+            },
+            "surface_value": 58
+          }
+        ],
+        "is_live": false,
+        "matchup": "Fancy United @ Xipto Esports",
+        "sport_key": "esports_other",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "page_base_stale_hit",
+          "copy_age_seconds": 55.5,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:42:02.995946+00:00",
+          "reading_age_seconds": 307.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:36:54.630620+00:00",
+          "summary": "copy 56s (page_base_stale_hit), read 5.1m"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:42:56.655042+00:00",
+          "reading_age_seconds": 705.7,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:31:10.250987+00:00",
+          "summary": "copy 7s (cached), read 11.8m"
+        },
+        "event_id": 15360882,
+        "fetch_gap_seconds": 3.2,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:42:49.484813+00:00",
+              "reading_age_seconds": 697.7,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:31:10.250987+00:00",
+              "summary": "copy 0s (fresh), read 11.6m"
+            },
+            "detail_value": 40,
+            "event_id": 15360882,
+            "fetch_gap_seconds": 447.7,
+            "field": "source.polymarket",
+            "matchup": "Persiraja Banda @ PSGC Ciamis",
+            "sport_key": "soccer_other",
+            "surface": "GET /api/events?status=scheduled",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:21.758928+00:00",
+              "reading_age_seconds": 638.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:24:39.715437+00:00",
+              "summary": "copy ?, read 10.6m"
+            },
+            "surface_value": 42
+          }
+        ],
+        "is_live": false,
+        "matchup": "Persiraja Banda @ PSGC Ciamis",
+        "sport_key": "soccer_other",
+        "surface": "GET /api/events?status=scheduled",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:42:53.481270+00:00",
+          "reading_age_seconds": 701.7,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:31:10.250987+00:00",
+          "summary": "copy ?, read 11.7m"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.6,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:03.855784+00:00",
+          "reading_age_seconds": 712.7,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:31:10.250987+00:00",
+          "summary": "copy 14s (cached), read 11.9m"
+        },
+        "event_id": 15360882,
+        "fetch_gap_seconds": 3.3,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:42:49.484813+00:00",
+              "reading_age_seconds": 697.7,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:31:10.250987+00:00",
+              "summary": "copy 0s (fresh), read 11.6m"
+            },
+            "detail_value": 40,
+            "event_id": 15360882,
+            "fetch_gap_seconds": 442.5,
+            "field": "source.polymarket",
+            "matchup": "Persiraja Banda @ PSGC Ciamis",
+            "sport_key": "soccer_other",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 646.3,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:24:39.715437+00:00",
+              "summary": "copy 26s (page_base_hit), read 10.8m"
+            },
+            "surface_value": 42
+          }
+        ],
+        "is_live": false,
+        "matchup": "Persiraja Banda @ PSGC Ciamis",
+        "sport_key": "soccer_other",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "stale_hit",
+          "copy_age_seconds": 54.7,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:43:00.517405+00:00",
+          "reading_age_seconds": 708.7,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:31:10.250987+00:00",
+          "summary": "copy 55s (stale_hit), read 11.8m"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "fresh",
+          "copy_age_seconds": 0.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:18.294031+00:00",
+          "reading_age_seconds": 5.4,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:11.621185+00:00",
+          "summary": "copy 0s (fresh), read 5s"
+        },
+        "event_id": 15360707,
+        "fetch_gap_seconds": 3.6,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:11.952725+00:00",
+              "reading_age_seconds": 12.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:42:57.595397+00:00",
+              "summary": "copy 0s (fresh), read 12s"
+            },
+            "detail_value": 41,
+            "event_id": 15360707,
+            "fetch_gap_seconds": 468.2,
+            "field": "headline_percent",
+            "matchup": "YFP Gaming @ Fnatic",
+            "sport_key": "esports",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 9.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:12.369685+00:00",
+              "summary": "copy ?, read 10s"
+            },
+            "surface_value": 47
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:11.952725+00:00",
+              "reading_age_seconds": 12.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:42:57.595397+00:00",
+              "summary": "copy 0s (fresh), read 12s"
+            },
+            "detail_value": 43,
+            "event_id": 15360707,
+            "fetch_gap_seconds": 468.2,
+            "field": "source.kalshi",
+            "matchup": "YFP Gaming @ Fnatic",
+            "sport_key": "esports",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 9.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:12.369685+00:00",
+              "summary": "copy ?, read 10s"
+            },
+            "surface_value": 47
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:11.952725+00:00",
+              "reading_age_seconds": 12.4,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:42:57.595397+00:00",
+              "summary": "copy 0s (fresh), read 12s"
+            },
+            "detail_value": 41,
+            "event_id": 15360707,
+            "fetch_gap_seconds": 468.2,
+            "field": "source.polymarket",
+            "matchup": "YFP Gaming @ Fnatic",
+            "sport_key": "esports",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 9.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:12.369685+00:00",
+              "summary": "copy ?, read 10s"
+            },
+            "surface_value": 47
+          }
+        ],
+        "is_live": true,
+        "matchup": "YFP Gaming @ Fnatic",
+        "sport_key": "esports",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:43:14.689106+00:00",
+          "reading_age_seconds": 2.4,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:43:11.621185+00:00",
+          "summary": "copy ?, read 2s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.0,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:43:36.264407+00:00",
+          "reading_age_seconds": 6.1,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:28.902893+00:00",
+          "summary": "copy 6s (cached), read 6s"
+        },
+        "event_id": 15360623,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:29.103796+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:28.902893+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 21,
+            "event_id": 15360623,
+            "fetch_gap_seconds": 485.4,
+            "field": "headline_percent",
+            "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 6.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:15.266712+00:00",
+              "summary": "copy ?, read 7s"
+            },
+            "surface_value": 30
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:29.103796+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:28.902893+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 24,
+            "event_id": 15360623,
+            "fetch_gap_seconds": 485.4,
+            "field": "source.betting",
+            "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 6.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:15.266712+00:00",
+              "summary": "copy ?, read 7s"
+            },
+            "surface_value": 31
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:29.103796+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:28.902893+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 22,
+            "event_id": 15360623,
+            "fetch_gap_seconds": 485.4,
+            "field": "source.espn",
+            "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 6.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:15.266712+00:00",
+              "summary": "copy ?, read 7s"
+            },
+            "surface_value": 31
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:29.103796+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:28.902893+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 19,
+            "event_id": 15360623,
+            "fetch_gap_seconds": 485.4,
+            "field": "source.polymarket",
+            "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 6.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:15.266712+00:00",
+              "summary": "copy ?, read 7s"
+            },
+            "surface_value": 30
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:29.103796+00:00",
+              "reading_age_seconds": 0.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:28.902893+00:00",
+              "summary": "copy 0s (fresh), read 0s"
+            },
+            "detail_value": 16,
+            "event_id": 15360623,
+            "fetch_gap_seconds": 485.4,
+            "field": "source.stat_model",
+            "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+            "sport_key": "basketball_ncaab",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 6.7,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:15.266712+00:00",
+              "summary": "copy ?, read 7s"
+            },
+            "surface_value": 26
+          }
+        ],
+        "is_live": true,
+        "matchup": "Loyola (Chi) Ramblers @ Howard Bison",
+        "sport_key": "basketball_ncaab",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:43:32.755712+00:00",
+          "reading_age_seconds": 3.1,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:43:28.902893+00:00",
+          "summary": "copy ?, read 3s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 6.8,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:01.465082+00:00",
+          "reading_age_seconds": 39.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+          "summary": "copy 7s (cached), read 39s"
+        },
+        "event_id": 15360569,
+        "fetch_gap_seconds": 3.5,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": 1,
+            "event_id": 15360569,
+            "fetch_gap_seconds": 510.6,
+            "field": "headline_percent",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 4.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:17.062736+00:00",
+              "summary": "copy ?, read 5s"
+            },
+            "surface_value": 6
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": 1,
+            "event_id": 15360569,
+            "fetch_gap_seconds": 510.6,
+            "field": "source.kalshi",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 4.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:17.062736+00:00",
+              "summary": "copy ?, read 5s"
+            },
+            "surface_value": 7
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": 1,
+            "event_id": 15360569,
+            "fetch_gap_seconds": 510.6,
+            "field": "source.polymarket",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 4.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:17.062736+00:00",
+              "summary": "copy ?, read 5s"
+            },
+            "surface_value": 6
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": 0,
+            "event_id": 15360569,
+            "fetch_gap_seconds": 510.6,
+            "field": "source.stat_model",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 4.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:17.062736+00:00",
+              "summary": "copy ?, read 5s"
+            },
+            "surface_value": 1
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": [
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ],
+            "event_id": 15360569,
+            "fetch_gap_seconds": 510.6,
+            "field": "source_keys",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 4.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:17.062736+00:00",
+              "summary": "copy ?, read 5s"
+            },
+            "surface_value": [
+              "betting",
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ]
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": 4,
+            "event_id": 15360569,
+            "fetch_gap_seconds": 510.6,
+            "field": "bookmaker_count",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/events?status=live",
+            "surface_copy_age": {
+              "cache_status": null,
+              "copy_age_seconds": null,
+              "copy_age_source": null,
+              "fetched_at": "2026-12-11T02:35:23.740922+00:00",
+              "reading_age_seconds": 4.9,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:35:17.062736+00:00",
+              "summary": "copy ?, read 5s"
+            },
+            "surface_value": 14
+          }
+        ],
+        "is_live": true,
+        "matchup": "Boston Bruins @ Tampa Bay Lightning",
+        "sport_key": "icehockey_nhl",
+        "surface": "GET /api/events?status=live",
+        "surface_copy_age": {
+          "cache_status": null,
+          "copy_age_seconds": null,
+          "copy_age_source": null,
+          "fetched_at": "2026-12-11T02:43:57.976012+00:00",
+          "reading_age_seconds": 35.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+          "summary": "copy ?, read 35s"
+        }
+      },
+      {
+        "detail_copy_age": {
+          "cache_status": "cached",
+          "copy_age_seconds": 13.8,
+          "copy_age_source": "state_read",
+          "fetched_at": "2026-12-11T02:44:08.666730+00:00",
+          "reading_age_seconds": 46.0,
+          "reading_age_source": "hero_probability_observed_at",
+          "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+          "summary": "copy 14s (cached), read 46s"
+        },
+        "event_id": 15360569,
+        "fetch_gap_seconds": 3.3,
+        "initial_diffs": [
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": 1,
+            "event_id": 15360569,
+            "fetch_gap_seconds": 507.4,
+            "field": "headline_percent",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 29.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:56.384810+00:00",
+              "summary": "copy 26s (page_base_hit), read 30s"
+            },
+            "surface_value": 6
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": 1,
+            "event_id": 15360569,
+            "fetch_gap_seconds": 507.4,
+            "field": "source.kalshi",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 29.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:56.384810+00:00",
+              "summary": "copy 26s (page_base_hit), read 30s"
+            },
+            "surface_value": 7
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": 1,
+            "event_id": 15360569,
+            "fetch_gap_seconds": 507.4,
+            "field": "source.polymarket",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 29.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:56.384810+00:00",
+              "summary": "copy 26s (page_base_hit), read 30s"
+            },
+            "surface_value": 7
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": 0,
+            "event_id": 15360569,
+            "fetch_gap_seconds": 507.4,
+            "field": "source.stat_model",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 29.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:56.384810+00:00",
+              "summary": "copy 26s (page_base_hit), read 30s"
+            },
+            "surface_value": 2
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": [
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ],
+            "event_id": 15360569,
+            "fetch_gap_seconds": 507.4,
+            "field": "source_keys",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 29.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:56.384810+00:00",
+              "summary": "copy 26s (page_base_hit), read 30s"
+            },
+            "surface_value": [
+              "betting",
+              "kalshi",
+              "polymarket",
+              "stat_model"
+            ]
+          },
+          {
+            "detail_copy_age": {
+              "cache_status": "fresh",
+              "copy_age_seconds": 0.0,
+              "copy_age_source": "state_read",
+              "fetched_at": "2026-12-11T02:43:54.306032+00:00",
+              "reading_age_seconds": 31.0,
+              "reading_age_source": "hero_probability_observed_at",
+              "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+              "summary": "copy 0s (fresh), read 31s"
+            },
+            "detail_value": 4,
+            "event_id": 15360569,
+            "fetch_gap_seconds": 507.4,
+            "field": "bookmaker_count",
+            "matchup": "Boston Bruins @ Tampa Bay Lightning",
+            "sport_key": "icehockey_nhl",
+            "surface": "GET /api/feed?mode=sports",
+            "surface_copy_age": {
+              "cache_status": "page_base_hit",
+              "copy_age_seconds": 26.0,
+              "copy_age_source": "envelope_built_at",
+              "fetched_at": "2026-12-11T02:35:26.944139+00:00",
+              "reading_age_seconds": 29.6,
+              "reading_age_source": "newest_source_updated_at",
+              "reading_observed_at": "2026-12-11T02:34:56.384810+00:00",
+              "summary": "copy 26s (page_base_hit), read 30s"
+            },
+            "surface_value": 14
+          }
+        ],
+        "is_live": true,
+        "matchup": "Boston Bruins @ Tampa Bay Lightning",
+        "sport_key": "icehockey_nhl",
+        "surface": "GET /api/feed?mode=sports",
+        "surface_copy_age": {
+          "cache_status": "hit",
+          "copy_age_seconds": 31.6,
+          "copy_age_source": "envelope_built_at",
+          "fetched_at": "2026-12-11T02:44:05.320379+00:00",
+          "reading_age_seconds": 42.0,
+          "reading_age_source": "newest_source_updated_at",
+          "reading_observed_at": "2026-12-11T02:43:22.018011+00:00",
+          "summary": "copy 32s (hit), read 42s"
+        }
+      }
+    ],
+    "live_tick_drifts_count": 19,
+    "sports_covered": [
+      "americanfootball_ncaaf_fcs",
+      "americanfootball_nfl",
+      "basketball_euroleague",
+      "basketball_nba",
+      "basketball_nbl",
+      "basketball_ncaab",
+      "basketball_other",
+      "basketball_wncaab",
+      "boxing_boxing",
+      "boxing_other",
+      "cricket_big_bash",
+      "cricket_international_t20",
+      "cricket_test_match",
+      "esports",
+      "esports_other",
+      "handball_germany_bundesliga",
+      "icehockey_ahl",
+      "icehockey_liiga",
+      "icehockey_mestis",
+      "icehockey_nhl",
+      "icehockey_pwhl",
+      "icehockey_sweden_allsvenskan",
+      "mma_mixed_martial_arts",
+      "soccer_australia_aleague",
+      "soccer_austria_bundesliga",
+      "soccer_belgium_first_div",
+      "soccer_efl_champ",
+      "soccer_england_league1",
+      "soccer_england_league2",
+      "soccer_epl",
+      "soccer_france_ligue_one",
+      "soccer_france_ligue_two",
+      "soccer_germany_bundesliga",
+      "soccer_germany_bundesliga2",
+      "soccer_germany_bundesliga_women",
+      "soccer_germany_liga3",
+      "soccer_greece_super_league",
+      "soccer_italy_serie_a",
+      "soccer_italy_serie_b",
+      "soccer_japan_j_league",
+      "soccer_korea_kleague1",
+      "soccer_mexico_ligamx",
+      "soccer_netherlands_eredivisie",
+      "soccer_other",
+      "soccer_poland_ekstraklasa",
+      "soccer_portugal_primeira_liga",
+      "soccer_saudi_arabia_pro_league",
+      "soccer_spain_la_liga",
+      "soccer_spain_segunda_division",
+      "soccer_spl",
+      "soccer_turkey_super_league",
+      "tennis_atp",
+      "tennis_other"
+    ],
+    "surface_comparisons": 106,
+    "unconfirmed_disagreements": [],
+    "unconfirmed_disagreements_count": 0
+  },
+  "live_commit": "a630c9f8",
+  "overall_status": "FAIL",
+  "pace_seconds": 3.6,
+  "requests_made": 157,
+  "schema_version": 1,
+  "stale_sportsbook_census": {
+    "scheduled_total": 429,
+    "scheduled_with_betting": 146,
+    "stale_games": [
+      {
+        "age_hours": 561.92,
+        "betting_updated_at": "2026-11-17T16:40:12.036980+00:00",
+        "bookmaker_count": 5,
+        "commence_time": "2026-12-12T00:00:00+00:00",
+        "id": 15344461,
+        "matchup": "Jai Opetaia @ Deontay Wilder",
+        "sport_key": "boxing_boxing"
+      }
+    ],
+    "stale_over_threshold_count": 1,
+    "stale_threshold_hours": 72.0
+  },
+  "status_summary": "39 list-vs-page disagreement(s); 1 scheduled game(s) over 72h stale across 60 game(s) read."
+}
