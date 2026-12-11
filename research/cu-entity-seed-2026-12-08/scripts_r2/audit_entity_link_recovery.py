@@ -8,6 +8,7 @@ import gzip
 import json
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 
 from screen_entity_links import (
     FIX_LIST,
@@ -21,7 +22,7 @@ from screen_entity_links import (
 
 METHODS = {
     "family": "Reuse the checked identity in another market with the same category and title prefix.",
-    "city": "Resolve the explicitly named city in the weather title to one archived city ID.",
+    "city": "Resolve the named city when the seed and location evidence identify one place.",
     "award": "Resolve an explicit award cycle to its own archived item.",
     "full_name": "Use a unique longer name in the title with a retained link in the same category.",
 }
@@ -142,18 +143,142 @@ def resolve_award_cycle(text: str, family: str, edition_index: dict) -> str | No
     return only(set.intersection(*(set(group) for group in candidates)))
 
 
-def index_names(entities, screened):
-    city_ids = {
-        city["id"]
-        for entity in entities.values()
-        for key in ("birthplace_city", "headquarters_city", "in_city")
-        if (city := entity.get("facts", {}).get(key))
-    }
-    cities = defaultdict(set)
-    for item, entity in entities.items():
-        if item in city_ids and entity["kind"] == "place":
-            cities[words(entity["label"])].add(item)
+@dataclass
+class CityCatalog:
+    aliases: dict[str, set[str]]
+    qualifiers: dict[str, dict[str, set[str]]]
+    selectable: set[str]
 
+
+_SETTLEMENT = re.compile(
+    r"\b(?:city|town|village|municipality|settlement|county seat)\b"
+)
+_CITY_FACTS = (
+    ("birthplace_city", "birthplace_state"),
+    ("headquarters_city", "headquarters_state"),
+    ("in_city", "in_state"),
+)
+
+
+def location_tokens(value: object) -> set[str]:
+    values = value if isinstance(value, list) else [value]
+    tokens = set()
+    for item in values:
+        if isinstance(item, str):
+            tokens.add(words(item))
+        elif isinstance(item, dict):
+            tokens.update(words(item[key]) for key in ("id", "label") if item.get(key))
+    return tokens - {""}
+
+
+def index_cities(entities: dict) -> CityCatalog:
+    labels = defaultdict(set)
+    qualifiers = defaultdict(lambda: defaultdict(set))
+    # The archived settlement facts can name a city even when it has no
+    # top-level row in the seed. Keep those namesakes in the same lookup.
+    for entity in entities.values():
+        facts = entity.get("facts", {})
+        for city_field, state_field in _CITY_FACTS:
+            city = facts.get(city_field)
+            if city and city.get("id") and city.get("label"):
+                item = city["id"]
+                labels[item].add(city["label"])
+                qualifiers[item]["state"].update(
+                    location_tokens(facts.get(state_field))
+                )
+
+    selectable = set()
+    for item, entity in entities.items():
+        if entity["kind"] != "place":
+            continue
+        facts = entity.get("facts", {})
+        types = location_tokens(facts.get("type"))
+        if item not in labels and not any(_SETTLEMENT.search(kind) for kind in types):
+            continue
+        selectable.add(item)
+        labels[item].add(entity["label"])
+        labels[item].update(entity.get("aliases") or ())
+        qualifiers[item]["state"].update(location_tokens(facts.get("in_state")))
+        qualifiers[item]["country"].update(location_tokens(facts.get("country")))
+        qualifiers[item]["station"].update(
+            location_tokens(facts.get("weather_stations"))
+        )
+        for provider, codes in (facts.get("provider_location_codes") or {}).items():
+            qualifiers[item][f"code:{provider}"].update(location_tokens(codes))
+
+    by_alias = defaultdict(set)
+    for item, names in labels.items():
+        for label in names:
+            for name in (label, re.split(r"[,\(]", label, maxsplit=1)[0]):
+                if alias := words(name):
+                    by_alias[alias].add(item)
+    return CityCatalog(
+        dict(by_alias),
+        {item: dict(value) for item, value in qualifiers.items()},
+        selectable,
+    )
+
+
+def resolve_weather_city(market: dict, cities: CityCatalog) -> str | None:
+    text = words(market["name"])
+    matches = [
+        (len(alias), match.end(), ids)
+        for alias, ids in cities.aliases.items()
+        if (match := re.search(rf"\b(?:in|at|near) {re.escape(alias)}\b", text))
+    ]
+    if not matches:
+        return None
+    width = max(length for length, _, _ in matches)
+    selected = [(tail, ids) for length, tail, ids in matches if length == width]
+    candidates = set().union(*(ids for _, ids in selected))
+    code_field = f"code:{market.get('source', '')}"
+    provided = {
+        key: location_tokens(market.get(key)) for key in ("state", "country", "station")
+    }
+    provided[code_field] = location_tokens(market.get("location_code"))
+    # Place names followed immediately by a known state or country count as
+    # qualifiers. A region elsewhere in the title does not qualify the city.
+    for tail, _ in selected:
+        suffix = text[tail:].strip()
+        for field in ("state", "country"):
+            known = {
+                token
+                for item in candidates
+                for token in cities.qualifiers.get(item, {}).get(field, ())
+            }
+            matches = [
+                token
+                for token in known
+                if suffix == token or suffix.startswith(token + " ")
+            ]
+            if matches:
+                token = max(matches, key=lambda value: (len(value), value))
+                provided[field].add(token)
+                suffix = suffix[len(token) :].strip()
+
+    for field, tokens in provided.items():
+        if not tokens:
+            continue
+        values = {
+            item: cities.qualifiers.get(item, {}).get(field, set())
+            for item in candidates
+        }
+        exact = {item for item, qualifiers in values.items() if tokens <= qualifiers}
+        if not exact:
+            return None
+        # An explicit station or provider location code maps to the exact
+        # retained place. Unknown jurisdiction facts can still be namesakes.
+        candidates = exact | (
+            {item for item, v in values.items() if not v}
+            if field in {"state", "country"}
+            else set()
+        )
+    candidate = only(candidates)
+    return candidate if candidate in cities.selectable else None
+
+
+def index_names(entities, screened):
+    cities = index_cities(entities)
     long_names = defaultdict(lambda: defaultdict(set))
     for row in screened:
         if row["status"] != "sure" or row["role"] != "title":
@@ -208,23 +333,17 @@ def propose(finding, mid, market, families, indexes):
         return (candidate, "award") if candidate and candidate != item else None
 
     evidence = families.get((field, _title_prefix(market["name"])), {})
-    if evidence.get("correct", set()) - {mid} and not (
+    same_family = bool(evidence.get("correct", set()) - {mid}) and not (
         (evidence.get("wrong", set()) | evidence.get("unclear", set())) - {mid}
-    ):
+    )
+    if field == "weather":
+        candidate = resolve_weather_city(market, cities)
+        if candidate is None:
+            return None
+        return candidate, "family" if same_family and candidate == item else "city"
+    if same_family:
         return item, "family"
 
-    if field == "weather":
-        named_cities = {
-            qid
-            for alias, ids in cities.items()
-            if any(
-                contains(text, f"{preposition} {alias}")
-                for preposition in ("in", "at", "near")
-            )
-            for qid in ids
-        }
-        if (candidate := only(named_cities)) is not None:
-            return candidate, "city"
     if not rejected_alias:
         return None
     candidate = closest_named_id(
