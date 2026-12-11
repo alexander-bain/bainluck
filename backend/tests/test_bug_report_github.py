@@ -65,7 +65,8 @@ class TestFormatIssueTitle:
         )
         assert "The odds page is broken" not in title
         assert "rage shake (ui)" in title
-        assert "/futures/42" in title
+        assert "on /futures (" in title
+        assert "/futures/42" not in title
         assert "report #12" in title
 
     def test_admin_normal_description(self):
