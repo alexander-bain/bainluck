@@ -734,9 +734,12 @@ async def sweep_expired_showdown_rounds(
     played_cutoff = now - timedelta(days=SHOWDOWN_RETENTION_DAYS)
     unplayed_cutoff = now - timedelta(days=SHOWDOWN_PLAY_WINDOW_DAYS)
 
+    scalars_fn = getattr(db, "scalars", None)
+    if not callable(scalars_fn):
+        return {"deleted_showdown_rounds": 0}
     try:
         expired_ids = (
-            await db.scalars(
+            await scalars_fn(
                 select(GuessShowdownRound.id)
                 .where(
                     or_(
