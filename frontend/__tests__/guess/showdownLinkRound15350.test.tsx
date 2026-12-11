@@ -9,8 +9,12 @@
  * - /guess/showdown/r/[roundCode] plays without sign-in, disambiguates duplicate names,
  *   handles Rematch + 404/410/6-seat full states.
  */
+import { AppRouterContext, type AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
+
+import * as AuthProviderModule from "@/components/AuthProvider";
+import { saveShowdownSeatToken } from "@/lib/guess/showdownRound";
 
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -270,7 +274,7 @@ describe("#15350 Step 4 website Showdown by link", () => {
     expect(host.querySelector('[data-testid="showdown-waiting-friend"]')?.textContent).toContain("Waiting for your friend to play.");
     expect(host.querySelector('[data-testid="showdown-send-friend"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="showdown-rematch"]')).toBeNull();
-    expect(window.localStorage.getItem("bainluck:guess:showdown-seat-token:v1:ab12cd34ef56")?.length).toBeGreaterThanOrEqual(16);
+    expect(window.localStorage.getItem("bainluck:guess:showdown-seat-token:v2:guest:ab12cd34ef56")?.length).toBeGreaterThanOrEqual(16);
 
     // Check failure shows inline error cleanly
     await act(async () => {
@@ -279,7 +283,7 @@ describe("#15350 Step 4 website Showdown by link", () => {
     await flushMicrotasks();
     expect(host.querySelector('[data-testid="showdown-check-error"]')?.textContent).toContain("Try again in a moment.");
 
-    // Friend submits -> Check updates screen to 743: A result + Rematch
+    // Friend submits -> Refresh updates screen to 743: A result + Rematch while keeping Refresh results & Current standings (#15554 Finding 4)
     fetchPhase = "completed";
     await act(async () => {
       (host.querySelector('[data-testid="showdown-check-friend"]') as HTMLButtonElement).click();
@@ -288,6 +292,8 @@ describe("#15350 Step 4 website Showdown by link", () => {
 
     expect(host.querySelector('[data-testid="showdown-waiting-friend"]')).toBeNull();
     expect(host.querySelector('[data-testid="showdown-rematch"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="showdown-check-friend"]')?.textContent).toBe("Refresh results");
+    expect(host.querySelector('[data-testid="showdown-board"]')?.textContent).toContain("Current standings");
     expect(host.textContent).toContain("Devon");
     expect(host.textContent).toContain("Maya");
     expect(host.querySelector('[data-testid="showdown-card-breakdown"]')).not.toBeNull();
@@ -432,6 +438,9 @@ describe("#15350 Step 4 website Showdown by link", () => {
       (host.querySelector('[data-testid="showdown-link-start"]') as HTMLButtonElement).click();
     });
     expect(host.textContent).toContain("Before card 1");
+    // Finding 6: duplicate names keep (Seat N) on first-card board too
+    expect(host.querySelector('[data-testid="showdown-board"]')?.textContent).toContain("Maya (Seat 1)");
+    expect(host.querySelector('[data-testid="showdown-board"]')?.textContent).toContain("Maya (Seat 2)");
 
     for (let card = 1; card <= 9; card += 1) {
       await act(async () => {
@@ -505,6 +514,342 @@ describe("#15350 Step 4 website Showdown by link", () => {
     await flushMicrotasks();
     expect(host.textContent).toContain("This Showdown round already has 6 players.");
     expect(host.querySelector('[data-testid="showdown-link-start"]')).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  test("Finding 1: omits Play and send a link at 6 players and retries from first unconfirmed seat", async () => {
+    const submittedNicknames: string[] = [];
+    let devonShouldFail = true;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/guess/showdown/rounds") && method === "POST") {
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({
+            round_code: "f1round12345",
+            share_path: "/guess/showdown/r/f1round12345",
+            cards: PUBLIC_CARDS,
+            created_at: "2024-11-15T10:00:00Z",
+            expires_at: "2024-11-22T10:00:00Z",
+          }),
+        } as Response;
+      }
+      if (url.endsWith("/api/guess/showdown/rounds/f1round12345/entries") && method === "POST") {
+        const parsed = JSON.parse(String(init?.body ?? "{}"));
+        submittedNicknames.push(parsed.nickname);
+        if (parsed.nickname === "Player 2" && devonShouldFail) {
+          return { ok: false, status: 503, json: async () => ({ detail: "Try again in a moment." }) } as Response;
+        }
+        const seats =
+          parsed.nickname === "Player 1"
+            ? [{ seat_number: 1, nickname: "Player 1", guesses: parsed.guesses, submitted_at: "2024-11-15T10:02:00Z" }]
+            : [
+                { seat_number: 1, nickname: "Player 1", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:02:00Z" },
+                { seat_number: 2, nickname: "Player 2", guesses: parsed.guesses, submitted_at: "2024-11-15T10:03:00Z" },
+              ];
+        return {
+          ok: true,
+          status: 200,
+          json: async () => makeSubmittedView({ roundCode: "f1round12345", viewerSeat: seats.length, seats }),
+        } as Response;
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    }) as jest.Mock;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownPage />);
+    });
+
+    // Add up to 6 players: Play and send a link disappears and note explains 5-player limit
+    for (let add = 0; add < 4; add += 1) {
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-add"]') as HTMLButtonElement).click();
+      });
+    }
+    expect(host.querySelector('[data-testid="showdown-start-link"]')).toBeNull();
+    expect(host.querySelector('[data-testid="showdown-link-max-players-note"]')).not.toBeNull();
+
+    // Remove back to 2 players -> Play and send a link returns; start link round and fail on seat 2
+    for (let rem = 0; rem < 4; rem += 1) {
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-remove"]') as HTMLButtonElement).click();
+      });
+    }
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-start-link"]') as HTMLButtonElement).click();
+    });
+    await flushMicrotasks();
+
+    for (let card = 1; card <= 9; card += 1) {
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-next-card"]') as HTMLButtonElement).click();
+      });
+    }
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-submit"]') as HTMLButtonElement).click();
+    });
+    await flushMicrotasks();
+
+    expect(submittedNicknames).toEqual(["Player 1", "Player 2"]);
+    expect(host.querySelector('[data-testid="showdown-submit-error"]')).not.toBeNull();
+
+    // Retry only sends Player 2 (resumes from first unconfirmed seat, never re-sending Player 1)
+    devonShouldFail = false;
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-submit"]') as HTMLButtonElement).click();
+    });
+    await flushMicrotasks();
+
+    expect(submittedNicknames).toEqual(["Player 1", "Player 2", "Player 2"]);
+    expect(host.querySelector('[data-testid="showdown-final"]')).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  test("Finding 2: scopes seat tokens by account and reloads invite when signed-in account changes", async () => {
+    let activeUser: string | null = "user-a";
+    jest.spyOn(AuthProviderModule, "useOptionalAuthContext").mockImplementation(() => ({
+      user: activeUser ? ({ uid: activeUser } as NonNullable<ReturnType<typeof AuthProviderModule.useOptionalAuthContext>>["user"]) : null,
+      isLoading: false,
+      isAuthenticated: Boolean(activeUser),
+      isAuthAvailable: true,
+      authError: null,
+      signInWithGoogle: async () => {},
+      signInWithApple: async () => {},
+      signOut: async () => {},
+      getToken: async () => null,
+    }));
+
+    saveShowdownSeatToken("authround123", "token-user-a-1234567890", "user-a");
+
+    const seenTokens: Array<string | null> = [];
+    global.fetch = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const hdrs = (init?.headers ?? {}) as Record<string, string>;
+      const tok = hdrs["X-Showdown-Seat-Token"] ?? null;
+      seenTokens.push(tok);
+      if (tok === "token-user-a-1234567890") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () =>
+            makeSubmittedView({
+              roundCode: "authround123",
+              viewerSeat: 1,
+              seats: [{ seat_number: 1, nickname: "Maya", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:02:00Z" }],
+            }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          round_code: "authround123",
+          share_path: "/guess/showdown/r/authround123",
+          created_at: "2024-11-15T10:00:00Z",
+          expires_at: "2024-11-22T10:00:00Z",
+          seat_count: 1,
+          seats_remaining: 5,
+          cards: PUBLIC_CARDS,
+          seats: [{ seat_number: 1, nickname: "Maya", submitted_at: "2024-11-15T10:02:00Z" }],
+        }),
+      } as Response;
+    }) as jest.Mock;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="authround123" />);
+    });
+    await flushMicrotasks();
+    expect(host.querySelector('[data-testid="showdown-final"]')).not.toBeNull();
+
+    // Switch account to user-b -> token is NOT reused and invite reloads setup
+    activeUser = "user-b";
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="authround123" />);
+    });
+    await flushMicrotasks();
+
+    expect(seenTokens).toEqual(["token-user-a-1234567890", null]);
+    expect(host.querySelector('[data-testid="showdown-link-setup"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="showdown-final"]')).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  test("Finding 3 & Finding 4: navigates to child rematch URL before loading child and shows Final standings only at 6/6", async () => {
+    const mockPush = jest.fn();
+    const routerMock = { push: mockPush } as unknown as AppRouterInstance;
+    const fetchedUrls: string[] = [];
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      fetchedUrls.push(`${method} ${url}`);
+      if (url.endsWith("/api/guess/showdown/rounds/fullsix12345") && method === "GET") {
+        const sixSeats = [1, 2, 3, 4, 5, 6].map((n) => ({
+          seat_number: n,
+          nickname: `Player ${n}`,
+          guesses: Array(10).fill(50),
+          submitted_at: "2024-11-15T10:02:00Z",
+        }));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => makeSubmittedView({ roundCode: "fullsix12345", viewerSeat: 2, seats: sixSeats }),
+        } as Response;
+      }
+      if (url.endsWith("/api/guess/showdown/rounds/fullsix12345/rematch") && method === "POST") {
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({
+            round_code: "childrm12345",
+            share_path: "/guess/showdown/r/childrm12345",
+            parent_round_code: "fullsix12345",
+            created_at: "2024-11-15T10:05:00Z",
+            expires_at: "2024-11-22T10:05:00Z",
+          }),
+        } as Response;
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    }) as jest.Mock;
+
+    saveShowdownSeatToken("fullsix12345", "seat2-token-1234567890", null);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <AppRouterContext.Provider value={routerMock}>
+          <ShowdownLinkRound initialRoundCode="fullsix12345" />
+        </AppRouterContext.Provider>,
+      );
+    });
+    await flushMicrotasks();
+
+    // 6/6 full round says Final standings and hides Refresh results
+    expect(host.querySelector('[data-testid="showdown-board"]')?.textContent).toContain("Final standings");
+    expect(host.querySelector('[data-testid="showdown-check-friend"]')).toBeNull();
+
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-rematch"]') as HTMLButtonElement).click();
+    });
+    await flushMicrotasks();
+
+    expect(mockPush).toHaveBeenCalledWith("/guess/showdown/r/childrm12345");
+    expect(fetchedUrls.some((u) => u.includes("childrm12345"))).toBe(false);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  test("Finding 5: lets friend fix rejected name at card 10 and resubmit the exact same ten guesses", async () => {
+    const submissions: Array<{ nickname: string; guesses: number[] }> = [];
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/guess/showdown/rounds/nameround123") && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            round_code: "nameround123",
+            share_path: "/guess/showdown/r/nameround123",
+            created_at: "2024-11-15T10:00:00Z",
+            expires_at: "2024-11-22T10:00:00Z",
+            seat_count: 1,
+            seats_remaining: 5,
+            cards: PUBLIC_CARDS,
+            seats: [{ seat_number: 1, nickname: "Maya", submitted_at: "2024-11-15T10:02:00Z" }],
+          }),
+        } as Response;
+      }
+      if (url.endsWith("/api/guess/showdown/rounds/nameround123/entries") && method === "POST") {
+        const parsed = JSON.parse(String(init?.body ?? "{}"));
+        submissions.push({ nickname: parsed.nickname, guesses: parsed.guesses });
+        if (parsed.nickname === "Pure Luck") {
+          return { ok: false, status: 422, json: async () => ({ detail: "Choose another name." }) } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () =>
+            makeSubmittedView({
+              roundCode: "nameround123",
+              viewerSeat: 2,
+              seats: [
+                { seat_number: 1, nickname: "Maya", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:02:00Z" },
+                { seat_number: 2, nickname: parsed.nickname, guesses: parsed.guesses, submitted_at: "2024-11-15T10:05:00Z" },
+              ],
+            }),
+        } as Response;
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    }) as jest.Mock;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="nameround123" />);
+    });
+    await flushMicrotasks();
+
+    const setupName = host.querySelector("#showdown-link-name") as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(setupName, "Pure Luck");
+      setupName.dispatchEvent(new Event("input", { bubbles: true }));
+      setupName.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-link-start"]') as HTMLButtonElement).click();
+    });
+
+    // Adjust card 1 guess to verify exact guesses survive retry after 422
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-step-up-0"]') as HTMLButtonElement).click();
+    });
+    for (let card = 1; card <= 9; card += 1) {
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-next-card"]') as HTMLButtonElement).click();
+      });
+    }
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-submit"]') as HTMLButtonElement).click();
+    });
+    await flushMicrotasks();
+
+    const retryNameInput = host.querySelector('[data-testid="showdown-retry-name"]') as HTMLInputElement;
+    expect(retryNameInput).not.toBeNull();
+    expect(host.querySelector('[data-testid="showdown-submit-error"]')?.textContent).toContain("Choose another name.");
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(retryNameInput, "Cedar");
+      retryNameInput.dispatchEvent(new Event("input", { bubbles: true }));
+      retryNameInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-submit"]') as HTMLButtonElement).click();
+    });
+    await flushMicrotasks();
+
+    expect(submissions).toHaveLength(2);
+    expect(submissions[0].nickname).toBe("Pure Luck");
+    expect(submissions[1].nickname).toBe("Cedar");
+    expect(submissions[1].guesses).toEqual(submissions[0].guesses);
+    expect(submissions[1].guesses[0]).toBe(51);
+    expect(host.querySelector('[data-testid="showdown-final"]')).not.toBeNull();
 
     await act(async () => {
       root.unmount();

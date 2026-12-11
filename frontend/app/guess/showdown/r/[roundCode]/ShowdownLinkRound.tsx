@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { GuessApiError } from "@/lib/guess/api";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import {
@@ -47,6 +48,9 @@ export default function ShowdownLinkRound({
   initialRoundCode: string;
   onBackToFresh?: () => void;
 }) {
+  const auth = useOptionalAuthContext();
+  const authUserKey = auth?.user?.uid ?? null;
+  const authLoading = Boolean(auth?.isLoading);
   const [activeCode, setActiveCode] = useState(initialRoundCode);
   const [phase, setPhase] = useState<LinkPhase>("loading");
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
@@ -59,10 +63,12 @@ export default function ShowdownLinkRound({
   const [guesses, setGuesses] = useState<number[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [nameNeedsChange, setNameNeedsChange] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const seatTokenRef = useRef<string | null>(null);
+  const prevAuthKeyRef = useRef<string | null | undefined>(undefined);
 
-  const loadRound = useCallback(async (code: string, quiet = false) => {
+  const loadRound = useCallback(async (code: string, quiet = false, ownerKey: string | null = authUserKey) => {
     if (!isValidShowdownRoundCode(code)) {
       setErrorStatus(404);
       setErrorDetail("Showdown round not found.");
@@ -76,7 +82,7 @@ export default function ShowdownLinkRound({
     } else {
       setRefreshing(true);
     }
-    const storedToken = seatTokenRef.current ?? loadShowdownSeatToken(code);
+    const storedToken = loadShowdownSeatToken(code, ownerKey);
     seatTokenRef.current = storedToken;
     try {
       const view = await fetchShowdownRound(code, storedToken);
@@ -105,13 +111,25 @@ export default function ShowdownLinkRound({
     } finally {
       setRefreshing(false);
     }
-  }, []);
+  }, [authUserKey]);
 
   useEffect(() => {
+    if (authLoading) return;
+    const accountChanged = prevAuthKeyRef.current !== undefined && prevAuthKeyRef.current !== authUserKey;
+    prevAuthKeyRef.current = authUserKey;
     setActiveCode(initialRoundCode);
-    seatTokenRef.current = loadShowdownSeatToken(initialRoundCode);
-    void loadRound(initialRoundCode);
-  }, [initialRoundCode, loadRound]);
+    if (accountChanged) {
+      setOpenRound(null);
+      setSubmittedRound(null);
+      setCardIndex(0);
+      setGuesses([]);
+      setCurrentGuess(PURE_LUCK_GUESS);
+      setSubmitError(null);
+      setNameNeedsChange(false);
+    }
+    seatTokenRef.current = loadShowdownSeatToken(initialRoundCode, authUserKey);
+    void loadRound(initialRoundCode, false, authUserKey);
+  }, [authLoading, authUserKey, initialRoundCode, loadRound]);
 
   const handleOpenNextRound = useCallback(
     (nextCode: string) => {
@@ -122,10 +140,11 @@ export default function ShowdownLinkRound({
       setGuesses([]);
       setCurrentGuess(PURE_LUCK_GUESS);
       setSubmitError(null);
-      seatTokenRef.current = loadShowdownSeatToken(nextCode);
-      void loadRound(nextCode);
+      setNameNeedsChange(false);
+      seatTokenRef.current = loadShowdownSeatToken(nextCode, authUserKey);
+      void loadRound(nextCode, false, authUserKey);
     },
-    [loadRound],
+    [authUserKey, loadRound],
   );
 
   const friendDisplayName = useMemo(
@@ -133,19 +152,31 @@ export default function ShowdownLinkRound({
     [openRound, typedName],
   );
 
+  const playSeatLabels = useMemo(() => {
+    if (!openRound) return [];
+    return buildServerSeatDisplayNames([
+      ...openRound.seats.map((s) => ({ seat_number: s.seat_number, nickname: s.nickname })),
+      { seat_number: openRound.seat_count + 1, nickname: friendDisplayName },
+    ]);
+  }, [friendDisplayName, openRound]);
+
+  const friendBoardName = openRound
+    ? playSeatLabels[openRound.seats.length] ?? friendDisplayName
+    : friendDisplayName;
+
   const playSeats = useMemo<Seat[]>(() => {
     if (!openRound) return [];
-    const existing: Seat[] = openRound.seats.map((s) => ({
-      name: s.nickname,
+    const existing: Seat[] = openRound.seats.map((s, idx) => ({
+      name: playSeatLabels[idx] ?? s.nickname,
       misses: [],
       isLuck: false,
     }));
     return [
       ...existing,
-      { name: friendDisplayName, misses: [], isLuck: false },
+      { name: friendBoardName, misses: [], isLuck: false },
       { name: PURE_LUCK, misses: [], isLuck: true },
     ];
-  }, [friendDisplayName, openRound]);
+  }, [friendBoardName, openRound, playSeatLabels]);
 
   const startingChances = useMemo(() => {
     if (!openRound || playSeats.length === 0) return { first: [] as number[], second: [] as number[] };
@@ -164,6 +195,7 @@ export default function ShowdownLinkRound({
     setCurrentGuess(PURE_LUCK_GUESS);
     setGuesses([]);
     setSubmitError(null);
+    setNameNeedsChange(false);
     setPhase("play");
     trackGuessShowdownStart({ player_count: Math.max(1, openRound.seat_count + 1) });
     if (typeof window !== "undefined") window.scrollTo(0, 0);
@@ -184,8 +216,9 @@ export default function ShowdownLinkRound({
 
     const token = seatTokenRef.current ?? newShowdownToken("st");
     seatTokenRef.current = token;
-    saveShowdownSeatToken(openRound.round_code, token);
+    saveShowdownSeatToken(openRound.round_code, token, authUserKey);
     setSubmitting(true);
+    setNameNeedsChange(false);
     try {
       const completed = await submitShowdownEntry(openRound.round_code, {
         nickname: friendDisplayName,
@@ -203,18 +236,21 @@ export default function ShowdownLinkRound({
       });
       if (typeof window !== "undefined") window.scrollTo(0, 0);
     } catch (err) {
-      setSubmitError(
+      const msg =
         err instanceof Error && err.message
           ? err.message
-          : "Could not save your guesses right now. Try again.",
-      );
+          : "Could not save your guesses right now. Try again.";
+      const isNameRefusal =
+        (err instanceof GuessApiError && err.status === 422) || /name|nickname/i.test(msg);
+      if (isNameRefusal) setNameNeedsChange(true);
+      setSubmitError(msg);
     } finally {
       setSubmitting(false);
     }
-  }, [cardIndex, currentGuess, friendDisplayName, guesses, openRound, submitting]);
+  }, [authUserKey, cardIndex, currentGuess, friendDisplayName, guesses, openRound, submitting]);
 
   const card = openRound?.cards[cardIndex];
-  const playerSliderSeats: Seat[] = [{ name: friendDisplayName, misses: [], isLuck: false }, { name: PURE_LUCK, misses: [], isLuck: true }];
+  const playerSliderSeats: Seat[] = [{ name: friendBoardName, misses: [], isLuck: false }, { name: PURE_LUCK, misses: [], isLuck: true }];
 
   return (
     <>
@@ -332,6 +368,25 @@ export default function ShowdownLinkRound({
               guesses={[currentGuess]}
               onChangeGuess={(_seatIdx, val) => setCurrentGuess(val)}
             />
+            {nameNeedsChange && cardIndex + 1 === openRound.cards.length && (
+              <div className="space-y-1.5 rounded-2xl border border-surface-border bg-surface-elevated p-3">
+                <label htmlFor="showdown-link-retry-name" className="block text-sm font-bold text-text-primary">
+                  Pick another name to save these ten guesses
+                </label>
+                <input
+                  id="showdown-link-retry-name"
+                  type="text"
+                  value={typedName}
+                  maxLength={MAX_NAME_LENGTH}
+                  autoComplete="off"
+                  placeholder={`Player ${openRound.seat_count + 1}`}
+                  aria-label="Pick another name"
+                  data-testid="showdown-retry-name"
+                  onChange={(e) => setTypedName(e.target.value)}
+                  className="min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-base font-semibold text-text-primary"
+                />
+              </div>
+            )}
             {submitError && (
               <p role="status" className="text-sm font-semibold text-accent-danger" data-testid="showdown-submit-error">
                 {submitError}
@@ -374,7 +429,7 @@ export default function ShowdownLinkRound({
         <ShowdownSharedResult
           round={submittedRound}
           seatToken={seatTokenRef.current ?? ""}
-          onRefresh={() => loadRound(activeCode, true)}
+          onRefresh={() => loadRound(activeCode, true, authUserKey)}
           refreshing={refreshing}
           onOpenRound={handleOpenNextRound}
           onStartFresh={onBackToFresh}

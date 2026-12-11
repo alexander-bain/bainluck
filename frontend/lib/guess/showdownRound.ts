@@ -24,6 +24,7 @@ export interface ShowdownRound {
     cards: ShowdownPublicCard[];
     seatTokens: string[];
     guessesByCard: number[][];
+    confirmedSeats?: number;
   } | null;
 }
 
@@ -64,7 +65,9 @@ function isValidServerRound(
     Array.isArray(sr.guessesByCard) &&
     sr.guessesByCard.length >= index &&
     sr.guessesByCard.length <= SHOWDOWN_CARDS &&
-    sr.guessesByCard.every((row) => percents(row, players))
+    sr.guessesByCard.every((row) => percents(row, players)) &&
+    (sr.confirmedSeats === undefined ||
+      (Number.isInteger(sr.confirmedSeats) && sr.confirmedSeats >= 0 && sr.confirmedSeats <= players))
   );
 }
 
@@ -143,25 +146,26 @@ function slot(owner: string | null): string {
     : "bainluck:guess:showdown-round:v1:guest";
 }
 
-function seatTokenSlot(roundCode: string): string {
-  return `bainluck:guess:showdown-seat-token:v1:${roundCode}`;
+function seatTokenSlot(roundCode: string, owner: string | null): string {
+  const scope = owner ? `user:${owner}` : "guest";
+  return `bainluck:guess:showdown-seat-token:v2:${scope}:${roundCode}`;
 }
 
-/** Read a stored Showdown seat token for a shared round, or null when unavailable. */
-export function loadShowdownSeatToken(roundCode: string): string | null {
+/** Read a stored Showdown seat token for the current account or guest on a shared round. */
+export function loadShowdownSeatToken(roundCode: string, owner: string | null = null): string | null {
   try {
-    const raw = window.localStorage.getItem(seatTokenSlot(roundCode));
+    const raw = window.localStorage.getItem(seatTokenSlot(roundCode, owner));
     return raw && raw.trim().length >= 16 ? raw.trim() : null;
   } catch {
     return null;
   }
 }
 
-/** Save a Showdown seat token for a shared round so refreshing restores the viewer's results. */
-export function saveShowdownSeatToken(roundCode: string, seatToken: string): void {
+/** Save a Showdown seat token for the current account or guest on a shared round. */
+export function saveShowdownSeatToken(roundCode: string, seatToken: string, owner: string | null = null): void {
   try {
     if (seatToken.trim().length >= 16) {
-      window.localStorage.setItem(seatTokenSlot(roundCode), seatToken.trim());
+      window.localStorage.setItem(seatTokenSlot(roundCode, owner), seatToken.trim());
     }
   } catch {
     // Shared Showdown stays playable even when browser storage is blocked.

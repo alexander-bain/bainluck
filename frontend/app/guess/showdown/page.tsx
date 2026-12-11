@@ -26,7 +26,7 @@ import {
   type ShowdownPublicCard,
   type ShowdownSubmittedRoundView,
 } from "@/lib/guess/showdownApi";
-import { loadShowdownRound, saveShowdownRound, saveShowdownSeatToken, type ShowdownRound } from "@/lib/guess/showdownRound";
+import { loadShowdownRound, loadShowdownSeatToken, saveShowdownRound, saveShowdownSeatToken, type ShowdownRound } from "@/lib/guess/showdownRound";
 import { pacificTodayPackId } from "@/lib/guess/storage";
 import {
   ACCOUNT_SAVE_RETRY_COPY,
@@ -74,6 +74,8 @@ import ShowdownLinkRound from "./r/[roundCode]/ShowdownLinkRound";
 
 type Phase = "setup" | "guess" | "reveal" | "final";
 
+const MAX_LINK_PLAYERS = MAX_PLAYERS - 1;
+
 function toPublicRodeoCard(card: ShowdownPublicCard): RodeoCard {
   const topic: RodeoTopic = RODEO_TOPICS.includes(card.topic as RodeoTopic)
     ? (card.topic as RodeoTopic)
@@ -118,8 +120,30 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [refreshingResult, setRefreshingResult] = useState(false);
   const [accountSyncPending, setAccountSyncPending] = useState(false);
+  const prevAuthKeyRef = useRef<string | null | undefined>(undefined);
   const roundIdRef = useRef<string>(saved?.roundId ?? newShowdownToken("s"));
   const primaryGuessesRef = useRef<number[]>(saved?.primaryGuesses ?? []);
+
+  useEffect(() => {
+    const changed = prevAuthKeyRef.current !== undefined && prevAuthKeyRef.current !== authUserKey;
+    prevAuthKeyRef.current = authUserKey;
+    if (changed && finalServerRound) {
+      const nextToken = loadShowdownSeatToken(finalServerRound.round_code, authUserKey);
+      if (!nextToken) {
+        setActiveLinkRoundCode(finalServerRound.round_code);
+        setFinalServerRound(null);
+      } else {
+        void fetchShowdownRound(finalServerRound.round_code, nextToken).then((view) => {
+          if ("viewer_seat" in view && typeof view.viewer_seat === "number") {
+            setFinalServerRound(view);
+          } else {
+            setActiveLinkRoundCode(finalServerRound.round_code);
+            setFinalServerRound(null);
+          }
+        });
+      }
+    }
+  }, [authUserKey, finalServerRound]);
 
   useEffect(() => {
     if (phase === "guess" || phase === "reveal") {
@@ -246,7 +270,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   }, [dealing, startLocalRound]);
 
   const startLinkRound = useCallback(async () => {
-    if (dealing) return;
+    if (dealing || typed.length > MAX_LINK_PLAYERS) return;
     const nextRoundId = newShowdownToken("s");
     if (typeof fetch !== "function") {
       startLocalRound(nextRoundId);
@@ -328,23 +352,27 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const submitServerRound = useCallback(async () => {
     if (!serverRound || submitting) return;
     const allCardGuesses = [...serverRound.guessesByCard.slice(0, index), [...guesses]];
-    const updatedServerRound = { ...serverRound, guessesByCard: allCardGuesses };
-    setServerRound(updatedServerRound);
+    let confirmed = serverRound.confirmedSeats ?? 0;
+    let workingServerRound = { ...serverRound, guessesByCard: allCardGuesses, confirmedSeats: confirmed };
+    setServerRound(workingServerRound);
     setSubmitting(true);
     setSubmitError(null);
-    saveShowdownSeatToken(serverRound.roundCode, serverRound.seatTokens[0]);
+    saveShowdownSeatToken(serverRound.roundCode, serverRound.seatTokens[0], authUserKey);
     try {
       let latestView: ShowdownSubmittedRoundView | null = null;
-      for (let sIdx = 0; sIdx < names.length; sIdx += 1) {
+      for (let sIdx = confirmed; sIdx < names.length; sIdx += 1) {
         const seatGuesses = allCardGuesses.map((cardRow) => cardRow[sIdx] ?? PURE_LUCK_GUESS);
         latestView = await submitShowdownEntry(serverRound.roundCode, {
           nickname: names[sIdx],
           guesses: seatGuesses,
           seatToken: serverRound.seatTokens[sIdx],
         });
+        confirmed = sIdx + 1;
+        workingServerRound = { ...workingServerRound, confirmedSeats: confirmed };
+        setServerRound(workingServerRound);
       }
       if (!latestView) return;
-      saveShowdownSeatToken(serverRound.roundCode, serverRound.seatTokens[0]);
+      saveShowdownSeatToken(serverRound.roundCode, serverRound.seatTokens[0], authUserKey);
       setFinalServerRound(latestView);
       const { seats: computedSeats } = buildServerRoundState(latestView);
       const pureLuckWon = winnersByCards(computedSeats).some((w) => w.isLuck);
@@ -425,17 +453,19 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   }, [auth, authUserKey, cards, guesses, index, players, rememberShownCard, seats]);
 
   const refreshFinalServerRound = useCallback(async () => {
-    if (!finalServerRound || !serverRound?.seatTokens[0]) return;
+    if (!finalServerRound) return;
+    const tok = loadShowdownSeatToken(finalServerRound.round_code, authUserKey) ?? serverRound?.seatTokens[0];
+    if (!tok) return;
     setRefreshingResult(true);
     try {
-      const view = await fetchShowdownRound(finalServerRound.round_code, serverRound.seatTokens[0]);
+      const view = await fetchShowdownRound(finalServerRound.round_code, tok);
       if ("viewer_seat" in view && typeof view.viewer_seat === "number") {
         setFinalServerRound(view);
       }
     } finally {
       setRefreshingResult(false);
     }
-  }, [finalServerRound, serverRound]);
+  }, [authUserKey, finalServerRound, serverRound]);
 
   const resetToSetup = useCallback(() => {
     setActiveLinkRoundCode(null);
@@ -527,26 +557,43 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
               Give each player a different name. {PURE_LUCK} is the house player.
             </p>
           )}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              className={`${SHOWDOWN_PRIMARY} px-3 text-sm`}
-              onClick={start}
-              disabled={hasNameConflict || dealing}
-              data-testid="showdown-start"
-            >
-              Deal ten cards
-            </button>
-            <button
-              type="button"
-              className={`${SHOWDOWN_QUIET} min-h-[52px] w-full px-3`}
-              onClick={() => void startLinkRound()}
-              disabled={hasNameConflict || dealing}
-              data-testid="showdown-start-link"
-            >
-              {dealing ? "Dealing..." : "Play and send a link"}
-            </button>
-          </div>
+          {typed.length <= MAX_LINK_PLAYERS ? (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                className={`${SHOWDOWN_PRIMARY} px-3 text-sm`}
+                onClick={start}
+                disabled={hasNameConflict || dealing}
+                data-testid="showdown-start"
+              >
+                Deal ten cards
+              </button>
+              <button
+                type="button"
+                className={`${SHOWDOWN_QUIET} min-h-[52px] w-full px-3`}
+                onClick={() => void startLinkRound()}
+                disabled={hasNameConflict || dealing}
+                data-testid="showdown-start-link"
+              >
+                {dealing ? "Dealing..." : "Play and send a link"}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <button
+                type="button"
+                className={SHOWDOWN_PRIMARY}
+                onClick={start}
+                disabled={hasNameConflict || dealing}
+                data-testid="showdown-start"
+              >
+                Deal ten cards
+              </button>
+              <p className="text-sm text-text-secondary" data-testid="showdown-link-max-players-note">
+                Link rounds take up to {MAX_LINK_PLAYERS} players here so a friend has a seat.
+              </p>
+            </div>
+          )}
           {auth?.isAuthenticated && accountSyncPending && (
             <button
               type="button"

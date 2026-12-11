@@ -1,7 +1,8 @@
 "use client";
 
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useContext, useMemo, useState } from "react";
 
 import type { GuessApiError } from "@/lib/guess/api";
 import {
@@ -311,6 +312,7 @@ export function ShowdownSharedResult({
   onOpenRound?: (roundCode: string) => void;
   onStartFresh?: () => void;
 }) {
+  const appRouter = useContext(AppRouterContext);
   const [shareState, setShareState] = useState<"idle" | "copied" | "manual">("idle");
   const [rematchBusy, setRematchBusy] = useState(false);
   const [rematchError, setRematchError] = useState<string | null>(null);
@@ -398,24 +400,34 @@ export function ShowdownSharedResult({
     }
   }, [onRefresh]);
 
+  const openRoundByUrl = useCallback(
+    (roundCode: string, sharePath?: string | null) => {
+      const targetPath = sharePath || `/guess/showdown/r/${roundCode}`;
+      if (appRouter) {
+        appRouter.push(targetPath);
+        return;
+      }
+      if (onOpenRound) {
+        onOpenRound(roundCode);
+        return;
+      }
+      if (typeof window !== "undefined") {
+        window.location.assign(targetPath);
+      }
+    },
+    [appRouter, onOpenRound],
+  );
+
   const handleRematch = useCallback(async () => {
     setRematchError(null);
     if (round.rematch_round_code) {
-      if (onOpenRound) {
-        onOpenRound(round.rematch_round_code);
-      } else if (typeof window !== "undefined") {
-        window.location.assign(`/guess/showdown/r/${round.rematch_round_code}`);
-      }
+      openRoundByUrl(round.rematch_round_code);
       return;
     }
     setRematchBusy(true);
     try {
       const next = await createShowdownRematch(round.round_code, seatToken);
-      if (onOpenRound) {
-        onOpenRound(next.round_code);
-      } else if (typeof window !== "undefined") {
-        window.location.assign(next.share_path || `/guess/showdown/r/${next.round_code}`);
-      }
+      openRoundByUrl(next.round_code, next.share_path);
     } catch (err) {
       const msg =
         err instanceof Error && err.message
@@ -425,7 +437,7 @@ export function ShowdownSharedResult({
     } finally {
       setRematchBusy(false);
     }
-  }, [onOpenRound, round.rematch_round_code, round.round_code, seatToken]);
+  }, [openRoundByUrl, round.rematch_round_code, round.round_code, seatToken]);
 
   return (
     <>
@@ -439,22 +451,6 @@ export function ShowdownSharedResult({
           <p className="text-sm text-text-secondary">
             Send the link below so they play the same ten cards.
           </p>
-          {onRefresh && (
-            <button
-              type="button"
-              className={`${SHOWDOWN_QUIET} w-full`}
-              onClick={() => void handleCheckFriend()}
-              disabled={refreshing}
-              data-testid="showdown-check-friend"
-            >
-              {refreshing ? "Checking..." : "Check for friend's score"}
-            </button>
-          )}
-          {refreshError && (
-            <p role="status" className="text-sm font-semibold text-accent-danger" data-testid="showdown-check-error">
-              {refreshError}
-            </p>
-          )}
         </div>
       )}
 
@@ -514,6 +510,25 @@ export function ShowdownSharedResult({
           </div>
         )}
 
+        {onRefresh && round.seats_remaining > 0 && (
+          <div className="space-y-2">
+            <button
+              type="button"
+              className={`${SHOWDOWN_QUIET} w-full`}
+              onClick={() => void handleCheckFriend()}
+              disabled={refreshing}
+              data-testid="showdown-check-friend"
+            >
+              {refreshing ? "Refreshing..." : "Refresh results"}
+            </button>
+            {refreshError && (
+              <p role="status" className="text-sm font-semibold text-accent-danger" data-testid="showdown-check-error">
+                {refreshError}
+              </p>
+            )}
+          </div>
+        )}
+
         {!waitingForFriend && (
           <div className="space-y-2">
             <button
@@ -549,7 +564,7 @@ export function ShowdownSharedResult({
       </div>
 
       <ShowdownBoard
-        title={waitingForFriend ? "Standings so far" : "Final standings"}
+        title={round.seats_remaining > 0 ? "Current standings" : "Final standings"}
         seats={seats}
         chances={history[history.length - 1] ?? []}
         secondChances={[]}
