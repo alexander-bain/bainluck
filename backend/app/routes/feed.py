@@ -15310,19 +15310,22 @@ async def _score_events(
         from app.utils.unified_game_read import UnifiedGameReadBatch
 
         _preloaded_card_snaps: dict[int, list] | None = None
-        if (
-            isinstance(_unified_feed, UnifiedGameReadBatch)
-            and _unified_feed.odds_resolved
-            and _unified_feed.odds_complete
-        ):
-            _preloaded_card_snaps = {
-                eid: [
-                    s
-                    for s in read.latest_raw_snapshots
-                    if getattr(s, "event_id", None) == eid
-                ]
+        _folded_sources_by_id: dict[int, dict] | None = None
+        if isinstance(_unified_feed, UnifiedGameReadBatch):
+            _folded_sources_by_id = {
+                eid: read.folded_sources
                 for eid, read in _unified_feed.by_id.items()
+                if read.folded_sources is not None
             }
+            if _unified_feed.odds_resolved and _unified_feed.odds_complete:
+                _preloaded_card_snaps = {
+                    eid: [
+                        s
+                        for s in read.latest_raw_snapshots
+                        if getattr(s, "event_id", None) == eid
+                    ]
+                    for eid, read in _unified_feed.by_id.items()
+                }
         # #14819: expunge ORM Event rows before projected-pair/pregame reads so an
         # outer rollback in `_attach_card_projected_pairs` never expires `events`
         # prior to `_attach_pregame_projections` (both read already-loaded fields only).
@@ -15333,6 +15336,7 @@ async def _score_events(
             events,
             remaining_s=projection_budget_s() if projection_budget_s else None,
             preloaded_snapshots_by_event=_preloaded_card_snaps,
+            folded_sources_by_id=_folded_sources_by_id,
         )
         # #11296 — a finished card's pregame projection, by the same served status,
         # so no card carries both pairs, under its own bound inside what is left
@@ -15485,6 +15489,7 @@ async def _attach_card_projected_pairs(
     *,
     remaining_s: float | None = None,
     preloaded_snapshots_by_event: dict[int, list] | None = None,
+    folded_sources_by_id: dict[int, dict] | None = None,
 ) -> None:
     """Add the detail page's projected pair to each scheduled/live game card.
 
@@ -15507,6 +15512,7 @@ async def _attach_card_projected_pairs(
         card_projection_read_timeout_ms,
         read_card_projected_pairs_bounded,
     )
+    from app.utils.proven_duplicates import FoldedBlendView
 
     by_id = {e.id: e for e in events}
     cards: list[dict] = []
@@ -15517,9 +15523,19 @@ async def _attach_card_projected_pairs(
         event = by_id.get(data.get("id"))
         if event is None:
             continue
+        folded = (
+            folded_sources_by_id.get(event.id)
+            if folded_sources_by_id is not None
+            else None
+        )
         cards.append(
             card_projection_card(
-                event, served_status=data.get("status"), sport_key=data.get("sport")
+                event,
+                served_status=data.get("status"),
+                sport_key=data.get("sport"),
+                blend_view=(
+                    FoldedBlendView(event, folded) if folded is not None else None
+                ),
             )
         )
     if not cards:

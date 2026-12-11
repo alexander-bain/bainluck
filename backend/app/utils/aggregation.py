@@ -69,6 +69,42 @@ SOURCE_WEIGHTS: dict[str, float] = {
 #: `SOURCE_WEIGHTS`.
 LIVE_MARKET_SOURCES = frozenset({"kalshi", "polymarket"})
 
+#: Decision 763: A (#15527): live market consensus gate. In live play only,
+#: when both ``kalshi`` and ``polymarket`` have readings that already pass the
+#: blend's checks and sit within ``AGREE`` probability points (5 pp) of each
+#: other, any non-market source more than ``FAR`` probability points (15 pp)
+#: from both sits out of the live number until it moves back in range.
+LIVE_MARKET_CONSENSUS_AGREE = 0.05
+LIVE_MARKET_CONSENSUS_FAR = 0.15
+
+
+def live_market_consensus_outliers(
+    keys: list[str],
+    values: list[float],
+    weights: list[float],
+    *,
+    agree: float = LIVE_MARKET_CONSENSUS_AGREE,
+    far: float = LIVE_MARKET_CONSENSUS_FAR,
+) -> set[str]:
+    """Sources sitting > ``far`` from both active agreeing live markets."""
+    by_key = {k: (v, w) for k, v, w in zip(keys, values, weights)}
+    kalshi = by_key.get("kalshi")
+    polymarket = by_key.get("polymarket")
+    if kalshi is None or polymarket is None:
+        return set()
+    k_val, k_wt = kalshi
+    p_val, p_wt = polymarket
+    if k_wt <= 0 or p_wt <= 0 or abs(k_val - p_val) > agree + 1e-9:
+        return set()
+    return {
+        k
+        for k, v, w in zip(keys, values, weights)
+        if k not in LIVE_MARKET_SOURCES
+        and k not in _UNCAPPED_SOURCES
+        and w > 0
+        and min(abs(v - k_val), abs(v - p_val)) > far + 1e-9
+    }
+
 
 def _live_base_weight(source: str, weights: Optional[dict] = None) -> float:
     """A source's base weight in live play (`LIVE_MARKET_SOURCES`)."""
@@ -1446,11 +1482,22 @@ def compute_aggregated_probability(
         # both policies. Only the statistic changes for live observations.
         keys = [r.source for r in readings]
         values = [r.probability for r in readings]
-        wts = cap_weight_shares(
-            [r.weight for r in readings],
-            exempt=[r.source in _UNCAPPED_SOURCES for r in readings],
+        raw_weights = [r.weight for r in readings]
+        live_bucket_active = (
+            live_blend and not bucket_is_pregame and "final_result" not in keys
         )
-        if live_blend and not bucket_is_pregame and "final_result" not in keys:
+        if live_bucket_active:
+            outliers = live_market_consensus_outliers(keys, values, raw_weights)
+            if outliers:
+                kept = [i for i, key in enumerate(keys) if key not in outliers]
+                keys = [keys[i] for i in kept]
+                values = [values[i] for i in kept]
+                raw_weights = [raw_weights[i] for i in kept]
+        wts = cap_weight_shares(
+            raw_weights,
+            exempt=[key in _UNCAPPED_SOURCES for key in keys],
+        )
+        if live_bucket_active:
             # A broken pair must not manufacture a third number. History has
             # already dropped zero-weight arms and has no hero freshness floor.
             divergence = assess_divergence(*_gate_population(keys, values, wts, set()))
@@ -1849,6 +1896,35 @@ def _gate_population(
     )
 
 
+def _decayed_live_readings(
+    event, event_status: Optional[str] = None
+) -> tuple[list[str], list[float], list[float], set[str], set[str]]:
+    """Live tier-1 readings after #1829 staleness/undated refusal and 763: A."""
+    keys, values, weights, _floored, stamps = _decayed_source_weights(
+        event, event_status, floor=0.0
+    )
+    if not keys:
+        return [], [], [], set(), set()
+    refused = _undated_refusals(keys, stamps)
+    weights = [0.0 if key in refused else w for key, w in zip(keys, weights)]
+    outliers = live_market_consensus_outliers(keys, values, weights)
+    if outliers:
+        weights = [0.0 if key in outliers else w for key, w in zip(keys, weights)]
+    return keys, values, weights, refused, outliers
+
+
+def sportsbooks_sitting_out_live_blend(
+    event, event_status: Optional[str] = None
+) -> bool:
+    """True when Decision 763: A drops ``betting`` on this live game (Call 298)."""
+    keys, _values, _weights, _refused, outliers = _decayed_live_readings(
+        event, event_status
+    )
+    if not keys or not _takes_live_average(event, event_status, keys):
+        return False
+    return "betting" in outliers
+
+
 def _live_average_inputs(
     event, event_status: Optional[str] = None, *,
     source_keys: Optional[list[str]] = None,
@@ -1889,13 +1965,11 @@ def _live_average_inputs(
     runs first, on the hero-floor weights of the population left after rule 2
     (`_live_gate_population`), so an arm refused here cannot hold it off.
     """
-    keys, values, weights, _floored, stamps = _decayed_source_weights(
-        event, event_status, floor=0.0
+    keys, values, weights, _refused, _outliers = _decayed_live_readings(
+        event, event_status
     )
     if not keys:
         return None
-    refused = _undated_refusals(keys, stamps)
-    weights = [0.0 if key in refused else w for key, w in zip(keys, weights)]
     weights = cap_weight_shares(
         weights, exempt=[src in _UNCAPPED_SOURCES for src in keys]
     )
@@ -1950,18 +2024,21 @@ def _live_gate_population(
     read exactly as before. Weights are the hero-floor ones, as on the median
     path, so the primary of a governed pair is chosen the same way.
     """
-    keys, values, weights, floored, stamps = _decayed_source_weights(
+    keys, values, weights, floored, _stamps = _decayed_source_weights(
         event, event_status, floor=HERO_MIN_STALENESS_MULTIPLIER
     )
-    refused = _undated_refusals(keys, stamps)
-    kept = [i for i, key in enumerate(keys) if key not in refused]
+    _k_live, _v_live, _w_live, refused, outliers = _decayed_live_readings(
+        event, event_status
+    )
+    excluded = refused | outliers
+    kept = [i for i, key in enumerate(keys) if key not in excluded]
     keys = [keys[i] for i in kept]
     values = [values[i] for i in kept]
     weights = cap_weight_shares(
         [weights[i] for i in kept],
         exempt=[src in _UNCAPPED_SOURCES for src in keys],
     )
-    return _gate_population(keys, values, weights, floored - refused)
+    return _gate_population(keys, values, weights, floored - excluded)
 
 
 #: Current tiers, in the order tried. TIER_OPENING remains import-compatible for older
