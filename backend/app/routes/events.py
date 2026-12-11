@@ -296,7 +296,7 @@ from app.utils.search_intent import (
     parse_intent,
     promote_answering_rows,
 )
-from app.utils.city_entity_ties import cincinnati_market_connections
+from app.utils.city_entity_ties import city_market_connections, city_search_scope
 from app.utils.explicit_search import explicit_search
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
 from app.utils.search_cache import (
@@ -11871,7 +11871,7 @@ async def search_events(
     #
     # The read is guarded on `debug_timing` alone, and the write below adds
     # `degraded` — see each site for why the two conditions are not the same.
-    _cincinnati_query = q.strip().casefold() == "cincinnati"
+    _city_scope = city_search_scope(q)
     _explicit_search = explicit_search(q)
     _next_games = _explicit_search.next_games if _explicit_search else None
     _search_cache_key = search_response_cache_key(
@@ -11885,7 +11885,7 @@ async def search_events(
     )
     if _explicit_search:
         _search_cache_key += ":explicit-v1"
-    if _cincinnati_query:
+    if _city_scope is not None:
         _search_cache_key += ":city-ties-v1"
     # #3526: `_force_search_cache_rebuild` joins the READ condition and ONLY the
     # read. The warmer sets it so this call skips the cached body and rebuilds,
@@ -12723,18 +12723,18 @@ async def search_events(
     _city_connections: dict[int, list[dict]] = {}
     _city_arm = None
     _city_order = []
-    if _cincinnati_query:
+    if _city_scope is not None:
         try:
             async with db.begin_nested():
                 await _apply_search_statement_timeout(
                     db, _deadline, bound_ms=min(500, _stage_timeout_ms(_deadline))
                 )
-                _city_ranks, _city_connections = await cincinnati_market_connections(
-                    db, _futures_open_now, per_identity=_SEARCH_FUTURES_WINDOW
+                _city_ranks, _city_connections = await city_market_connections(
+                    db, _city_scope, _futures_open_now, per_identity=_SEARCH_FUTURES_WINDOW
                 )
         except Exception:
-            logger.warning("Search could not read Cincinnati connections", exc_info=True)
-            degraded.append("cincinnati_ties")
+            logger.warning("Search could not read city connections for %s", _city_scope.city_id, exc_info=True)
+            degraded.append("city_ties")
         finally:
             await _apply_search_statement_timeout(db, _deadline)
 

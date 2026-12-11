@@ -1,4 +1,4 @@
-"""The nine identity ties reviewed for Cincinnati search in #13756.
+"""Sourced city ties for Search, starting with the nine reviewed in #13756.
 
 Entity.entity_metadata["city_tie"] holds the city's Wikidata ID and name, the
 connection, the source URL, and the date the connection was checked.
@@ -6,6 +6,7 @@ connection, the source URL, and the date the connection was checked.
 
 import json
 from collections import defaultdict
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -41,14 +42,32 @@ def reviewed_cincinnati_ties() -> dict[str, dict]:
     }
 
 
-async def cincinnati_market_connections(
+@dataclass(frozen=True)
+class CitySearchScope:
+    city_id: str
+    identities: dict[str, dict]
+
+
+@lru_cache(maxsize=1)
+def city_search_scopes() -> dict[str, CitySearchScope]:
+    return {
+        "cincinnati": CitySearchScope(CINCINNATI_CITY_ID, reviewed_cincinnati_ties())
+    }
+
+
+def city_search_scope(query: str) -> CitySearchScope | None:
+    return city_search_scopes().get(query.strip().casefold())
+
+
+async def city_market_connections(
     db: AsyncSession,
+    scope: CitySearchScope,
     open_now: tuple[ColumnElement[bool], ...],
     *,
     per_identity: int,
 ) -> tuple[dict[int, int], dict[int, list[dict]]]:
     """Read a bounded pool of sourced open markets, ranked within each identity."""
-    reviewed = reviewed_cincinnati_ties()
+    reviewed = scope.identities
     tie = Entity.entity_metadata[CITY_TIE_KEY]
     candidates = (
         select(
@@ -70,7 +89,7 @@ async def cincinnati_market_connections(
             tuple_(Entity.wikidata_id, Entity.kind).in_(
                 [(item_id, record["kind"]) for item_id, record in reviewed.items()]
             ),
-            tie["city_id"].as_string() == CINCINNATI_CITY_ID,
+            tie["city_id"].as_string() == scope.city_id,
             MarketEntity.confidence >= 0.95,
             *open_now,
         )
