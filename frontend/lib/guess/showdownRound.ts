@@ -1,4 +1,5 @@
 import { RODEO_TOPICS, type RodeoCard } from "./rodeo";
+import type { ShowdownPublicCard } from "./showdownApi";
 import { MAX_PLAYERS, PURE_LUCK, SHOWDOWN_CARDS, type Seat } from "./showdown";
 
 export interface ShowdownRound {
@@ -16,6 +17,14 @@ export interface ShowdownRound {
   roundId: string;
   readLabel: string;
   served: boolean;
+  /** Present when this round was dealt by the server so a friend can join by link. */
+  serverRound?: {
+    roundCode: string;
+    sharePath: string;
+    cards: ShowdownPublicCard[];
+    seatTokens: string[];
+    guessesByCard: number[][];
+  } | null;
 }
 
 function percents(value: unknown, count: number): value is number[] {
@@ -23,6 +32,39 @@ function percents(value: unknown, count: number): value is number[] {
     Array.isArray(value) &&
     value.length === count &&
     value.every((n) => Number.isFinite(n) && n >= 0 && n <= 100)
+  );
+}
+
+function isValidServerRound(
+  value: unknown,
+  players: number,
+  index: number,
+): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== "object") return false;
+  const sr = value as Partial<NonNullable<ShowdownRound["serverRound"]>>;
+  return (
+    typeof sr.roundCode === "string" &&
+    sr.roundCode.length > 0 &&
+    typeof sr.sharePath === "string" &&
+    sr.sharePath.length > 0 &&
+    Array.isArray(sr.cards) &&
+    sr.cards.length === SHOWDOWN_CARDS &&
+    sr.cards.every(
+      (c) =>
+        c &&
+        typeof c.id === "string" &&
+        typeof c.prompt === "string" &&
+        typeof c.sub === "string" &&
+        typeof c.topic === "string",
+    ) &&
+    Array.isArray(sr.seatTokens) &&
+    sr.seatTokens.length === players &&
+    sr.seatTokens.every((t) => typeof t === "string" && t.length >= 16) &&
+    Array.isArray(sr.guessesByCard) &&
+    sr.guessesByCard.length >= index &&
+    sr.guessesByCard.length <= SHOWDOWN_CARDS &&
+    sr.guessesByCard.every((row) => percents(row, players))
   );
 }
 
@@ -40,6 +82,17 @@ function isRound(value: unknown): value is ShowdownRound {
     return false;
   }
   const players = r.names.length;
+  if (!isValidServerRound(r.serverRound, players, r.index!)) return false;
+  if (r.serverRound) {
+    return (
+      r.phase === "guess" &&
+      percents(r.guesses, players) &&
+      typeof r.roundId === "string" &&
+      r.roundId.length > 0 &&
+      typeof r.readLabel === "string" &&
+      typeof r.served === "boolean"
+    );
+  }
   const locked = r.index! + (r.phase === "reveal" ? 1 : 0);
   return (
     Array.isArray(r.cards) &&
@@ -88,6 +141,31 @@ function slot(owner: string | null): string {
   return owner
     ? `bainluck:guess:showdown-round:v1:user:${owner}`
     : "bainluck:guess:showdown-round:v1:guest";
+}
+
+function seatTokenSlot(roundCode: string): string {
+  return `bainluck:guess:showdown-seat-token:v1:${roundCode}`;
+}
+
+/** Read a stored Showdown seat token for a shared round, or null when unavailable. */
+export function loadShowdownSeatToken(roundCode: string): string | null {
+  try {
+    const raw = window.localStorage.getItem(seatTokenSlot(roundCode));
+    return raw && raw.trim().length >= 16 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Save a Showdown seat token for a shared round so refreshing restores the viewer's results. */
+export function saveShowdownSeatToken(roundCode: string, seatToken: string): void {
+  try {
+    if (seatToken.trim().length >= 16) {
+      window.localStorage.setItem(seatTokenSlot(roundCode), seatToken.trim());
+    }
+  } catch {
+    // Shared Showdown stays playable even when browser storage is blocked.
+  }
 }
 
 /** Load an in-progress Showdown round for the current signed-in user or guest, if valid. */

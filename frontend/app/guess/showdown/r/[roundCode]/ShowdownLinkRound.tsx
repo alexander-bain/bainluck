@@ -1,0 +1,382 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { GuessApiError } from "@/lib/guess/api";
+import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
+import {
+  MAX_NAME_LENGTH,
+  placeChancesByCards,
+  PURE_LUCK,
+  PURE_LUCK_GUESS,
+  type Seat,
+  seatName,
+  seededShowdownChanceRandom,
+  SHOWDOWN_CARD_RULE_LINE,
+  SHOWDOWN_CARDS,
+  winnersByCards,
+} from "@/lib/guess/showdown";
+import {
+  fetchShowdownRound,
+  isValidShowdownRoundCode,
+  newShowdownToken,
+  submitShowdownEntry,
+  type ShowdownSubmittedRoundView,
+  type ShowdownUnsubmittedRoundView,
+} from "@/lib/guess/showdownApi";
+import { loadShowdownSeatToken, saveShowdownSeatToken } from "@/lib/guess/showdownRound";
+
+import {
+  buildServerRoundState,
+  SHOWDOWN_PANEL,
+  SHOWDOWN_PRIMARY,
+  SHOWDOWN_QUIET,
+  ShowdownBoard,
+  ShowdownSharedResult,
+  ShowdownSliderList,
+} from "../../ShowdownSharedResult";
+
+type LinkPhase = "loading" | "error" | "setup" | "play" | "final";
+
+export default function ShowdownLinkRound({
+  initialRoundCode,
+  onBackToFresh,
+}: {
+  initialRoundCode: string;
+  onBackToFresh?: () => void;
+}) {
+  const [activeCode, setActiveCode] = useState(initialRoundCode);
+  const [phase, setPhase] = useState<LinkPhase>("loading");
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const [openRound, setOpenRound] = useState<ShowdownUnsubmittedRoundView | null>(null);
+  const [submittedRound, setSubmittedRound] = useState<ShowdownSubmittedRoundView | null>(null);
+  const [typedName, setTypedName] = useState("");
+  const [cardIndex, setCardIndex] = useState(0);
+  const [currentGuess, setCurrentGuess] = useState(PURE_LUCK_GUESS);
+  const [guesses, setGuesses] = useState<number[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const seatTokenRef = useRef<string | null>(null);
+
+  const loadRound = useCallback(async (code: string, quiet = false) => {
+    if (!isValidShowdownRoundCode(code)) {
+      setErrorStatus(404);
+      setErrorDetail("Showdown round not found.");
+      setPhase("error");
+      return;
+    }
+    if (!quiet) {
+      setPhase("loading");
+      setErrorDetail(null);
+      setErrorStatus(null);
+    } else {
+      setRefreshing(true);
+    }
+    const storedToken = seatTokenRef.current ?? loadShowdownSeatToken(code);
+    seatTokenRef.current = storedToken;
+    try {
+      const view = await fetchShowdownRound(code, storedToken);
+      if ("viewer_seat" in view && typeof view.viewer_seat === "number") {
+        setSubmittedRound(view);
+        setOpenRound(null);
+        setPhase("final");
+      } else {
+        setOpenRound(view);
+        setSubmittedRound(null);
+        setPhase("setup");
+      }
+    } catch (err) {
+      if (!quiet) {
+        const status = err instanceof GuessApiError ? err.status : null;
+        setErrorStatus(status);
+        setErrorDetail(
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not open this Showdown round right now.",
+        );
+        setPhase("error");
+      } else {
+        throw err;
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setActiveCode(initialRoundCode);
+    seatTokenRef.current = loadShowdownSeatToken(initialRoundCode);
+    void loadRound(initialRoundCode);
+  }, [initialRoundCode, loadRound]);
+
+  const handleOpenNextRound = useCallback(
+    (nextCode: string) => {
+      setActiveCode(nextCode);
+      setCardIndex(0);
+      setGuesses([]);
+      setCurrentGuess(PURE_LUCK_GUESS);
+      setSubmitError(null);
+      seatTokenRef.current = loadShowdownSeatToken(nextCode);
+      void loadRound(nextCode);
+    },
+    [loadRound],
+  );
+
+  const friendDisplayName = useMemo(
+    () => seatName(typedName, openRound ? openRound.seat_count : 0),
+    [openRound, typedName],
+  );
+
+  const playSeats = useMemo<Seat[]>(() => {
+    if (!openRound) return [];
+    const existing: Seat[] = openRound.seats.map((s) => ({
+      name: s.nickname,
+      misses: [],
+      isLuck: false,
+    }));
+    return [
+      ...existing,
+      { name: friendDisplayName, misses: [], isLuck: false },
+      { name: PURE_LUCK, misses: [], isLuck: true },
+    ];
+  }, [friendDisplayName, openRound]);
+
+  const startingChances = useMemo(() => {
+    if (!openRound || playSeats.length === 0) return { first: [] as number[], second: [] as number[] };
+    const neutralAnswers = Array.from({ length: SHOWDOWN_CARDS }, () => PURE_LUCK_GUESS);
+    return placeChancesByCards(
+      playSeats,
+      SHOWDOWN_CARDS,
+      neutralAnswers,
+      seededShowdownChanceRandom(openRound.round_code, 0),
+    );
+  }, [openRound, playSeats]);
+
+  const startFriendPlay = useCallback(() => {
+    if (!openRound || openRound.seats_remaining <= 0) return;
+    setCardIndex(0);
+    setCurrentGuess(PURE_LUCK_GUESS);
+    setGuesses([]);
+    setSubmitError(null);
+    setPhase("play");
+    trackGuessShowdownStart({ player_count: Math.max(1, openRound.seat_count + 1) });
+    if (typeof window !== "undefined") window.scrollTo(0, 0);
+  }, [openRound]);
+
+  const handleNextOrSubmit = useCallback(async () => {
+    if (!openRound || submitting) return;
+    const nextGuesses = [...guesses.slice(0, cardIndex), currentGuess];
+    setGuesses(nextGuesses);
+    setSubmitError(null);
+
+    if (cardIndex + 1 < openRound.cards.length) {
+      setCardIndex(cardIndex + 1);
+      setCurrentGuess(PURE_LUCK_GUESS);
+      if (typeof window !== "undefined") window.scrollTo(0, 0);
+      return;
+    }
+
+    const token = seatTokenRef.current ?? newShowdownToken("st");
+    seatTokenRef.current = token;
+    saveShowdownSeatToken(openRound.round_code, token);
+    setSubmitting(true);
+    try {
+      const completed = await submitShowdownEntry(openRound.round_code, {
+        nickname: friendDisplayName,
+        guesses: nextGuesses,
+        seatToken: token,
+      });
+      setSubmittedRound(completed);
+      setOpenRound(null);
+      setPhase("final");
+      const { seats } = buildServerRoundState(completed);
+      const pureLuckWon = winnersByCards(seats).some((w) => w.isLuck);
+      trackGuessShowdownFinish({
+        player_count: Math.max(1, completed.seats.length),
+        pure_luck_won: pureLuckWon,
+      });
+      if (typeof window !== "undefined") window.scrollTo(0, 0);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error && err.message
+          ? err.message
+          : "Could not save your guesses right now. Try again.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }, [cardIndex, currentGuess, friendDisplayName, guesses, openRound, submitting]);
+
+  const card = openRound?.cards[cardIndex];
+  const playerSliderSeats: Seat[] = [{ name: friendDisplayName, misses: [], isLuck: false }, { name: PURE_LUCK, misses: [], isLuck: true }];
+
+  return (
+    <>
+      {phase === "loading" && (
+        <p className={`${SHOWDOWN_PANEL} text-center text-base font-bold text-text-primary`} data-testid="guess-deck-opening" role="status">
+          Opening.
+        </p>
+      )}
+
+      {phase === "error" && (
+        <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-link-error">
+          <h2 className="text-xl font-black text-text-primary">
+            {errorStatus === 410 ? "Round expired" : errorStatus === 404 ? "Round not found" : "Could not open round"}
+          </h2>
+          <p className="text-base text-text-secondary">
+            {errorDetail ?? "Could not open this Showdown round right now."}
+          </p>
+          {errorStatus !== 404 && errorStatus !== 410 && (
+            <button
+              type="button"
+              className={SHOWDOWN_QUIET}
+              onClick={() => void loadRound(activeCode)}
+              data-testid="showdown-link-retry"
+            >
+              Try again
+            </button>
+          )}
+          <Link
+            href="/guess/showdown"
+            className={`${SHOWDOWN_PRIMARY} flex items-center justify-center`}
+            data-testid="showdown-link-new"
+          >
+            Start a fresh Showdown
+          </Link>
+        </div>
+      )}
+
+      {phase === "setup" && openRound && (
+        <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-link-setup">
+          <p className="text-base font-bold text-text-primary" data-testid="showdown-rule-line">
+            {SHOWDOWN_CARD_RULE_LINE}
+          </p>
+          {openRound.seats.length > 0 ? (
+            <p className="text-base font-bold text-text-primary" data-testid="showdown-link-inviter">
+              {openRound.seats.map((s) => s.nickname).join(" and ")} already played. Play the same ten cards to see who won.
+            </p>
+          ) : (
+            <p className="text-base font-bold text-text-primary" data-testid="showdown-link-inviter">
+              Fresh ten-card rematch. Play the ten cards, then send the link back.
+            </p>
+          )}
+          <ul className="list-disc space-y-1 pl-5 text-base text-text-primary">
+            <li>No sign-in needed.</li>
+            <li>Everyone&apos;s guesses stay hidden until you finish all ten cards.</li>
+            <li>{PURE_LUCK} plays too, with a random guess on each card.</li>
+          </ul>
+          {openRound.seats_remaining <= 0 ? (
+            <>
+              <p className="text-sm font-semibold text-accent-danger" role="status">
+                This Showdown round already has 6 players.
+              </p>
+              <Link
+                href="/guess/showdown"
+                className={`${SHOWDOWN_PRIMARY} flex items-center justify-center`}
+                data-testid="showdown-link-full-new"
+              >
+                Start a fresh Showdown
+              </Link>
+            </>
+          ) : (
+            <>
+              <label htmlFor="showdown-link-name" className="block text-sm font-bold text-text-primary">
+                Your name (optional)
+              </label>
+              <input
+                id="showdown-link-name"
+                type="text"
+                value={typedName}
+                maxLength={MAX_NAME_LENGTH}
+                autoComplete="off"
+                placeholder={`Player ${openRound.seat_count + 1}`}
+                aria-label="Your name"
+                onChange={(e) => setTypedName(e.target.value)}
+                className="min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-base font-semibold text-text-primary"
+              />
+              <button
+                type="button"
+                className={SHOWDOWN_PRIMARY}
+                onClick={startFriendPlay}
+                data-testid="showdown-link-start"
+              >
+                Play the ten cards
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {phase === "play" && openRound && card && (
+        <>
+          <p className="text-center text-base font-black text-text-primary" data-testid="showdown-count">
+            Card {cardIndex + 1} of {openRound.cards.length}
+          </p>
+          <div className={`${SHOWDOWN_PANEL} space-y-3`} data-testid="showdown-card">
+            <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
+              {card.topic}
+            </span>
+            <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
+            <p className="text-base text-text-secondary">{card.sub}</p>
+            <p className="text-base font-bold text-text-primary">
+              What chance does the world give this?
+            </p>
+            <ShowdownSliderList
+              seats={playerSliderSeats}
+              guesses={[currentGuess]}
+              onChangeGuess={(_seatIdx, val) => setCurrentGuess(val)}
+            />
+            {submitError && (
+              <p role="status" className="text-sm font-semibold text-accent-danger" data-testid="showdown-submit-error">
+                {submitError}
+              </p>
+            )}
+            <button
+              type="button"
+              className={SHOWDOWN_PRIMARY}
+              onClick={() => void handleNextOrSubmit()}
+              disabled={submitting}
+              data-testid={cardIndex + 1 < openRound.cards.length ? "showdown-next-card" : "showdown-submit"}
+            >
+              {submitting
+                ? "Saving..."
+                : cardIndex + 1 < openRound.cards.length
+                  ? "Next card"
+                  : "See who won"}
+            </button>
+          </div>
+          {cardIndex === 0 ? (
+            <ShowdownBoard
+              title="Before card 1"
+              seats={playSeats}
+              chances={startingChances.first}
+              secondChances={startingChances.second}
+              before={null}
+              beforeSecond={null}
+              said={null}
+              cardsRemain={true}
+            />
+          ) : (
+            <p className="text-center text-sm text-text-secondary" data-testid="showdown-blind-note">
+              Your guesses stay hidden until card {openRound.cards.length}.
+            </p>
+          )}
+        </>
+      )}
+
+      {phase === "final" && submittedRound && (
+        <ShowdownSharedResult
+          round={submittedRound}
+          seatToken={seatTokenRef.current ?? ""}
+          onRefresh={() => loadRound(activeCode, true)}
+          refreshing={refreshing}
+          onOpenRound={handleOpenNextRound}
+          onStartFresh={onBackToFresh}
+        />
+      )}
+    </>
+  );
+}
