@@ -443,21 +443,41 @@ export function shownChance(percent: number, cardsRemain: boolean): number {
   return cardsRemain ? Math.min(99, Math.max(1, rounded)) : rounded;
 }
 
-/** Show all seats on one 100-point board while a card is still to play. */
+/** Show all seats near a 100-point board while a card is still to play, never splitting tied equal seats (Call 292). */
 export function boardChances(chances: number[]): number[] {
   if (chances.length === 0) return [];
   const shown = chances.map((chance) => shownChance(chance, true));
   let left = 100 - shown.reduce((sum, chance) => sum + chance, 0);
+  const eps = 1e-9;
   while (left !== 0 && shown.length > 1) {
     const step = Math.sign(left);
-    let best = -1;
+    let bestDiff = -Infinity;
+    const bestIndices: number[] = [];
     for (let i = 0; i < shown.length; i += 1) {
       const next = shown[i] + step;
       if (next < 1 || next > 99) continue;
-      if (best === -1 || step * (chances[i] - shown[i]) > step * (chances[best] - shown[best])) best = i;
+      const diff = step * (chances[i] - shown[i]);
+      if (diff > bestDiff + eps) {
+        bestDiff = diff;
+        bestIndices.length = 0;
+        bestIndices.push(i);
+      } else if (Math.abs(diff - bestDiff) <= eps) {
+        bestIndices.push(i);
+      }
     }
-    if (best === -1) break;
-    shown[best] += step;
+    if (bestIndices.length === 0) break;
+    const sameChanceInBest = bestIndices.filter(
+      (i) => Math.abs(chances[i] - chances[bestIndices[0]]) <= eps,
+    );
+    if (sameChanceInBest.length > 1) {
+      if (sameChanceInBest.length > Math.abs(left)) break;
+      for (const i of sameChanceInBest) {
+        shown[i] += step;
+        left -= step;
+      }
+      continue;
+    }
+    shown[bestIndices[0]] += step;
     left -= step;
   }
   return shown;
