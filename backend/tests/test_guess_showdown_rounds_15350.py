@@ -138,7 +138,7 @@ async def test_showdown_create_redacted_read_entries_and_rematch_15350(monkeypat
             assert r_unknown.status_code == 404
             assert r_unknown.headers["cache-control"] == "no-store"
 
-            # Create round (server deals 10 cards + 10 Pure Luck draws).
+            # Create round (server deals 10 cards + 10 Pure Luck draws, returning public view only).
             r_create = await client.post(
                 "/api/guess/showdown/rounds",
                 json={"create_key": "create-key-round-1"},
@@ -149,18 +149,20 @@ async def test_showdown_create_redacted_read_entries_and_rematch_15350(monkeypat
             code = created["round_code"]
             assert created["share_path"] == f"/guess/showdown/r/{code}"
             assert len(created["cards"]) == 10
-            assert len(created["luck_guesses"]) == 10
-            assert all(5 <= c["answer"] <= 95 for c in created["cards"])
-            assert all(0 <= g <= 100 for g in created["luck_guesses"])
+            assert "luck_guesses" not in created
+            assert all("answer" not in c for c in created["cards"])
 
-            # Idempotent create_key replay returns 200 with identical deal.
+            # Idempotent create_key replay returns 200 with public view only (no answers/draws).
             r_replay_create = await client.post(
                 "/api/guess/showdown/rounds",
                 json={"create_key": "create-key-round-1"},
             )
             assert r_replay_create.status_code == 200
-            assert r_replay_create.json()["round_code"] == code
-            assert r_replay_create.json()["cards"] == created["cards"]
+            replay_body = r_replay_create.json()
+            assert replay_body["round_code"] == code
+            assert replay_body["cards"] == created["cards"]
+            assert "luck_guesses" not in replay_body
+            assert all("answer" not in c for c in replay_body["cards"])
 
             # Unsubmitted caller sees only card prompts & no answers/draws/guesses.
             r_anon = await client.get(f"/api/guess/showdown/rounds/{code}")
@@ -173,8 +175,15 @@ async def test_showdown_create_redacted_read_entries_and_rematch_15350(monkeypat
             assert "completed" not in anon_body
             assert all("answer" not in c for c in anon_body["cards"])
 
-            # Seat 1 submits exact answers (wins all 10 cards).
-            exact_answers = [c["answer"] for c in created["cards"]]
+            # Seat 1 submits exact answers (read from DB in test; never exposed before entry).
+            stored_round = sync_sess.scalar(
+                select(GuessShowdownRound).where(GuessShowdownRound.round_code == code)
+            )
+            assert stored_round is not None
+            assert len(stored_round.luck_guesses) == 10
+            assert all(0 <= g <= 100 for g in stored_round.luck_guesses)
+            exact_answers = [c["answer"] for c in stored_round.cards_json]
+            assert all(5 <= a <= 95 for a in exact_answers)
             r_s1 = await client.post(
                 f"/api/guess/showdown/rounds/{code}/entries",
                 json={

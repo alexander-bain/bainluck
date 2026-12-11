@@ -1,12 +1,10 @@
 """Link-shared Showdown round routes (#15350, Calls 272 & 273, Decision 745: A).
 
 Server deals 10 Rodeo cards (`5..95`) and 10 Pure Luck draws (`0..100`) at round
-creation. Per Call 273, `POST /rounds` returns the deal (including `answer` and
-`luck_guesses`) to the creator's phone so it can play on the spot, while
-`GET /rounds/{round_code}` strictly withholds answers, Pure Luck draws, and
-submitted guesses from link holders until the caller holds a submitted seat
-token for that round. All responses set ``Cache-Control: no-store``, and no raw
-token or game payload is logged.
+creation. Answers, Pure Luck draws, and submitted guesses are strictly withheld
+on create, create replay, and GET until the caller holds a submitted seat token
+for that round. All responses set ``Cache-Control: no-store``, and no raw token
+or game payload is logged.
 """
 
 from __future__ import annotations
@@ -321,6 +319,16 @@ def _public_card_view(card: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _public_round_create_payload(round_row: GuessShowdownRound) -> dict[str, Any]:
+    return {
+        "round_code": round_row.round_code,
+        "share_path": f"/guess/showdown/r/{round_row.round_code}",
+        "cards": [_public_card_view(card) for card in round_row.cards_json],
+        "created_at": _as_utc(round_row.created_at).isoformat(),
+        "expires_at": _as_utc(round_row.expires_at).isoformat(),
+    }
+
+
 def _serialize_round_view(
     round_row: GuessShowdownRound,
     seats: Sequence[GuessShowdownSeat],
@@ -423,17 +431,7 @@ async def create_showdown_round(
             )
         )
         if existing is not None:
-            return _no_store_json(
-                200,
-                {
-                    "round_code": existing.round_code,
-                    "share_path": f"/guess/showdown/r/{existing.round_code}",
-                    "cards": list(existing.cards_json),
-                    "luck_guesses": list(existing.luck_guesses),
-                    "created_at": _as_utc(existing.created_at).isoformat(),
-                    "expires_at": _as_utc(existing.expires_at).isoformat(),
-                },
-            )
+            return _no_store_json(200, _public_round_create_payload(existing))
 
     try:
         await _enforce_showdown_windows(
@@ -495,30 +493,10 @@ async def create_showdown_round(
                 )
             )
             if existing is not None:
-                return _no_store_json(
-                    200,
-                    {
-                        "round_code": existing.round_code,
-                        "share_path": f"/guess/showdown/r/{existing.round_code}",
-                        "cards": list(existing.cards_json),
-                        "luck_guesses": list(existing.luck_guesses),
-                        "created_at": _as_utc(existing.created_at).isoformat(),
-                        "expires_at": _as_utc(existing.expires_at).isoformat(),
-                    },
-                )
+                return _no_store_json(200, _public_round_create_payload(existing))
         raise
 
-    return _no_store_json(
-        201,
-        {
-            "round_code": row.round_code,
-            "share_path": f"/guess/showdown/r/{row.round_code}",
-            "cards": list(row.cards_json),
-            "luck_guesses": list(row.luck_guesses),
-            "created_at": _as_utc(row.created_at).isoformat(),
-            "expires_at": _as_utc(row.expires_at).isoformat(),
-        },
-    )
+    return _no_store_json(201, _public_round_create_payload(row))
 
 
 @router.get("/rounds/{round_code}")
