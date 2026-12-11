@@ -1775,7 +1775,12 @@ struct DailyGameView12619: View {
                           !(isSignedIn && (accountSyncController.state == .saved || vm.restoredAccountGame != nil)) {
                     if hasSentFinishedScoreToBoard {
                         if isActiveBoardReadFailed {
-                            Text(DailyGameCopy12619.boardSentReadFailedNote)
+                            Text(
+                                DailyGameCopy12619.boardSentReadFailedNote(
+                                    isTodaysDaily: vm.isShowingTodaysDaily,
+                                    isGroupBoard: activeGroupBoardCode != nil
+                                )
+                            )
                                 .font(.caption)
                                 .foregroundStyle(DS.textSecondaryReadable)
                                 .fixedSize(horizontal: false, vertical: true)

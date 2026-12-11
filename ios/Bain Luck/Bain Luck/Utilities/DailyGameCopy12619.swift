@@ -20,6 +20,11 @@ enum DailyGameCopy12619 {
     static let keptOnPhoneNote = "Kept on this phone for now"
     #endif
     static let boardSentReadFailedNote = "Your score is on today's board. It could not be loaded just now."
+    static let boardSentReadFailedThisGameNote = "Your score is on this game's board. It could not be loaded just now."
+
+    static func boardSentReadFailedNote(isTodaysDaily: Bool, isGroupBoard: Bool = false) -> String {
+        (isTodaysDaily && !isGroupBoard) ? boardSentReadFailedNote : boardSentReadFailedThisGameNote
+    }
 
     static func editionSubtitle(asOf: String) -> String {
         let trimmed = asOf.trimmingCharacters(in: .whitespacesAndNewlines)
