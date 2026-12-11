@@ -318,11 +318,13 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                         value: "\(summary.gamesPlayed)",
                         identifier: "playDoor14973.welcomeBack.gamesPlayed"
                     )
-                    welcomeBackStatBox(
-                        label: PlayDoorCopy14973.welcomeBackDaysInARowLabel,
-                        value: "\(summary.streakDays)",
-                        identifier: "playDoor14973.welcomeBack.streak"
-                    )
+                    if summary.streakDays > 0 {
+                        welcomeBackStatBox(
+                            label: PlayDoorCopy14973.welcomeBackDaysInARowLabel,
+                            value: "\(summary.streakDays)",
+                            identifier: "playDoor14973.welcomeBack.streak"
+                        )
+                    }
                 }
                 VStack(spacing: 10) {
                     welcomeBackStatBox(
@@ -330,11 +332,13 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                         value: "\(summary.gamesPlayed)",
                         identifier: "playDoor14973.welcomeBack.gamesPlayed"
                     )
-                    welcomeBackStatBox(
-                        label: PlayDoorCopy14973.welcomeBackDaysInARowLabel,
-                        value: "\(summary.streakDays)",
-                        identifier: "playDoor14973.welcomeBack.streak"
-                    )
+                    if summary.streakDays > 0 {
+                        welcomeBackStatBox(
+                            label: PlayDoorCopy14973.welcomeBackDaysInARowLabel,
+                            value: "\(summary.streakDays)",
+                            identifier: "playDoor14973.welcomeBack.streak"
+                        )
+                    }
                 }
             }
             .accessibilityIdentifier("playDoor14973.welcomeBackStats")
