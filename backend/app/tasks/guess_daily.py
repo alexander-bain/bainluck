@@ -320,7 +320,11 @@ async def run_guess_daily_maintenance(
     today = today_pt(now)
 
     async with get_task_session() as db:
+        from app.routes.guess_showdown import sweep_expired_showdown_rounds
+
         swept = await sweep_expired_guess_data(db, today=today)
+        showdown_swept = await sweep_expired_showdown_rounds(db, now_utc=now)
+        swept = {**swept, **showdown_swept}
         edition_frozen = False
         edition_error: Optional[str] = None
         fallback_used = False
