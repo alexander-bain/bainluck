@@ -1177,6 +1177,7 @@ struct DailyGameView12619: View {
                         value: first,
                         range: 0...100,
                         sliderLabel: card.parts[0].label,
+                        stepSubjectLabel: card.parts[0].label,
                         sliderIdentifier: "dailyGame12619.duoSlider.0",
                         stepDownIdentifier: "dailyGame12619.duoSlider.0.stepDown",
                         stepUpIdentifier: "dailyGame12619.duoSlider.0.stepUp",
@@ -1190,6 +1191,7 @@ struct DailyGameView12619: View {
                         value: second,
                         range: 0...100,
                         sliderLabel: card.parts[1].label,
+                        stepSubjectLabel: card.parts[1].label,
                         sliderIdentifier: "dailyGame12619.duoSlider.1",
                         stepDownIdentifier: "dailyGame12619.duoSlider.1.stepDown",
                         stepUpIdentifier: "dailyGame12619.duoSlider.1.stepUp",
@@ -1276,7 +1278,7 @@ struct DailyGameView12619: View {
         let pointsString = DailyGameCopy12619.revealScoreLine(
             points: reveal.points,
             miss: missDistance,
-            isTap: DailyGameScoring12619.isTap(card),
+            isChance: card.kind == .chance,
             isExact: isExact
         )
 
@@ -1749,11 +1751,13 @@ struct DailyGameView12619: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
                 }
-                Text(DailyGameCopy12619.newCardsMidnightPacificLine)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(DS.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("dailyGame12619.newCardsMidnightPacific")
+                if vm.isShowingTodaysDaily {
+                    Text(DailyGameCopy12619.newCardsMidnightPacificLine)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dailyGame12619.newCardsMidnightPacific")
+                }
                 if isSignedIn && accountSyncController.state == .failed {
                     Button {
                         accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)

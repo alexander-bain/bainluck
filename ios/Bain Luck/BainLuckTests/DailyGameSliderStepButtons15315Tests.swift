@@ -217,7 +217,7 @@ final class DailyGameSliderStepButtons15315Tests: XCTestCase {
         XCTAssertEqual(count.strings.filter { $0 == "Up 1" }.count, 1, "Expected 1 Up 1 button on .count")
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: count.image).isEmpty)
 
-        // 3. Duo card (two sliders -> two Down 1 and two Up 1 buttons)
+        // 3. Duo card (two sliders -> each pair names its own slider in VoiceOver)
         let duo = renderPlayCard(
             edition: edition,
             index: 2,
@@ -227,8 +227,12 @@ final class DailyGameSliderStepButtons15315Tests: XCTestCase {
         )
         XCTAssertTrue(duo.strings.contains { $0.contains("64%") }, "Missing duo first slider value in \(duo.strings)")
         XCTAssertTrue(duo.strings.contains { $0.contains("36%") }, "Missing duo second slider value in \(duo.strings)")
-        XCTAssertEqual(duo.strings.filter { $0 == "Down 1" }.count, 2, "Expected 2 Down 1 buttons on .duo")
-        XCTAssertEqual(duo.strings.filter { $0 == "Up 1" }.count, 2, "Expected 2 Up 1 buttons on .duo")
+        XCTAssertEqual(duo.strings.filter { $0 == "Down 1, Harbor Gulls" }.count, 1, "Expected 1 Harbor Gulls step-down label in \(duo.strings)")
+        XCTAssertEqual(duo.strings.filter { $0 == "Up 1, Harbor Gulls" }.count, 1, "Expected 1 Harbor Gulls step-up label in \(duo.strings)")
+        XCTAssertEqual(duo.strings.filter { $0 == "Down 1, Iron Bay" }.count, 1, "Expected 1 Iron Bay step-down label in \(duo.strings)")
+        XCTAssertEqual(duo.strings.filter { $0 == "Up 1, Iron Bay" }.count, 1, "Expected 1 Iron Bay step-up label in \(duo.strings)")
+        XCTAssertEqual(duo.strings.filter { $0 == "Down 1" }.count, 0, "Duo buttons should not share unnamed Down 1 labels: \(duo.strings)")
+        XCTAssertEqual(duo.strings.filter { $0 == "Up 1" }.count, 0, "Duo buttons should not share unnamed Up 1 labels: \(duo.strings)")
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: duo.image).isEmpty)
     }
     #endif

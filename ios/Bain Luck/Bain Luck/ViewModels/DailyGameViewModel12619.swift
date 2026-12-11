@@ -265,6 +265,18 @@ final class DailyGameViewModel12619: ObservableObject {
         return pct
     }
 
+    /// True when the edition on screen is today's Daily rather than an earlier day
+    /// carried past midnight Pacific (`newerDailyAvailable`) or marked non-today by the server.
+    var isShowingTodaysDaily: Bool {
+        guard !newerDailyAvailable else { return false }
+        guard let edition else { return true }
+        if edition.isToday == false { return false }
+        if let todayDay = edition.todayDay, !todayDay.isEmpty, edition.day != todayDay {
+            return false
+        }
+        return true
+    }
+
     var hasPlayedCurrentPacificDay: Bool {
         if newerDailyAvailable {
             return tracker.isPlayedToday(dayPT: DailyGameBadge625A.pacificDayString())

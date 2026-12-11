@@ -456,7 +456,7 @@ final class Telemetry417CAnd424ATests: XCTestCase {
 
     func testApprovedPrivacyDisclosureSentenceMatchesVerbatimAcrossPromptAndPreferences() throws {
         let expected =
-            "Without a yes, the app sends only three anonymous counts: that it was opened for the first time, that setup was finished, and whether it crashed. Nothing in them says who you are."
+            "Without a yes, the app sends only anonymous counts: that it was opened, which first steps were taken, and whether it crashed. Nothing in them says who you are."
         XCTAssertEqual(AnonymousLifecycleCounts424A.privacyDisclosureSentence, expected)
 
         let testFile = URL(fileURLWithPath: #filePath)

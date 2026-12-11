@@ -5,6 +5,7 @@ struct PercentSliderStepRow15315: View {
     let value: Int
     let range: ClosedRange<Int>
     let sliderLabel: String?
+    let stepSubjectLabel: String?
     let sliderIdentifier: String
     let stepDownIdentifier: String
     let stepUpIdentifier: String
@@ -14,6 +15,7 @@ struct PercentSliderStepRow15315: View {
         value: Int,
         range: ClosedRange<Int> = 1...99,
         sliderLabel: String? = nil,
+        stepSubjectLabel: String? = nil,
         sliderIdentifier: String,
         stepDownIdentifier: String,
         stepUpIdentifier: String,
@@ -22,6 +24,7 @@ struct PercentSliderStepRow15315: View {
         self.value = value
         self.range = range
         self.sliderLabel = sliderLabel
+        self.stepSubjectLabel = stepSubjectLabel
         self.sliderIdentifier = sliderIdentifier
         self.stepDownIdentifier = stepDownIdentifier
         self.stepUpIdentifier = stepUpIdentifier
@@ -32,7 +35,7 @@ struct PercentSliderStepRow15315: View {
         HStack(spacing: 8) {
             stepButton(
                 title: "−1",
-                accessibilityLabel: "Down 1",
+                accessibilityLabel: stepAccessibilityLabel("Down 1"),
                 identifier: stepDownIdentifier,
                 disabled: value <= range.lowerBound
             ) {
@@ -43,13 +46,21 @@ struct PercentSliderStepRow15315: View {
 
             stepButton(
                 title: "+1",
-                accessibilityLabel: "Up 1",
+                accessibilityLabel: stepAccessibilityLabel("Up 1"),
                 identifier: stepUpIdentifier,
                 disabled: value >= range.upperBound
             ) {
                 onChange(min(range.upperBound, value + 1))
             }
         }
+    }
+
+    private func stepAccessibilityLabel(_ base: String) -> String {
+        guard let trimmed = stepSubjectLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return base
+        }
+        return "\(base), \(trimmed)"
     }
 
     @ViewBuilder
