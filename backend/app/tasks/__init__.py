@@ -3145,7 +3145,10 @@ def snapshot_discover_label_eval_run(
                 surface=surface,
                 reviewer=reviewer,
             )
+            row_count = int(run.row_count or 0)
             return {
+                "terminal": "complete" if row_count > 0 else "no_work",
+                "reason": "evaluated" if row_count > 0 else "no_judgments",
                 "status": run.status,
                 "run_id": run.run_id,
                 "row_count": run.row_count,
@@ -3415,8 +3418,8 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
         from app.tasks.bug_report_github import (
             GITHUB_TOKEN, build_labels, compute_severity,
             create_github_issue, format_issue_body, format_issue_title,
-            add_to_project_board, is_owner_email, should_file_individual_issue,
-            compute_fingerprint, comment_on_issue, FRONTEND_URL,
+            add_to_project_board, is_owner_email, is_server_testflight_session_id,
+            should_file_individual_issue, compute_fingerprint, comment_on_issue, FRONTEND_URL,
         )
         from app.tasks.bug_report_owner_email import send_owner_bug_report_email
         from app.utils.bug_report_privacy import is_private_only_bug_report
@@ -3535,16 +3538,18 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 return {"deduped_onto": prior.backlog_ref, "report_id": report_id, "fingerprint": fp}
 
             severity = compute_severity(report.description)
+            is_testflight = is_server_testflight_session_id(getattr(report, "session_id", None))
             title = format_issue_title(
                 report.description,
                 category=report.category,
                 app_state=report.app_state,
                 report_id=report.id,
                 is_admin=is_owner,
+                is_testflight=is_testflight,
             )
 
             screenshot_summary = None
-            if (report.app_state or {}).get("source") == "testflight" and report.screenshot_base64:
+            if is_testflight and report.screenshot_base64:
                 from app.services.testflight_feedback import summarize_testflight_screenshot
                 try:
                     screenshot_summary = await asyncio.wait_for(
@@ -3576,6 +3581,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 screenshot_summary=screenshot_summary,
                 is_admin=is_owner,
                 is_signed_in=getattr(report, "user_id", None) is not None,
+                is_testflight=is_testflight,
             )
             labels = build_labels(report.category, severity, is_owner=is_owner)
 
@@ -3627,6 +3633,7 @@ def digest_external_feature_requests_task(self):
             create_github_issue,
             format_digest_body,
             is_owner_email,
+            is_server_testflight_session_id,
         )
         from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.utils.issue_labels import priority_label
@@ -3671,12 +3678,13 @@ def digest_external_feature_requests_task(self):
             reports = [
                 {
                     "id": r.id,
-                    "page": _report_screen(getattr(r, "app_state", None)),
+                    "page": _report_screen(getattr(r, "app_state", None), is_admin=False),
                     "category": getattr(r, "category", None),
                     "app_state": getattr(r, "app_state", None),
                     "description": r.description,
                     "is_admin": False,
                     "is_signed_in": getattr(r, "user_id", None) is not None,
+                    "is_testflight": is_server_testflight_session_id(getattr(r, "session_id", None)),
                 }
                 for r in external
             ]

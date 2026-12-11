@@ -239,7 +239,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report this name?"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report name"), "\(v.name): \(ocr)")
-            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported. Hidden on this phone."), "\(v.name): \(ocr)")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported. Hidden on this device."), "\(v.name): \(ocr)")
             XCTAssertFalse(flat.localizedCaseInsensitiveContains("Morgan"), "\(v.name) must hide reported entry Morgan: \(ocr)")
             XCTAssertFalse(flat.localizedCaseInsensitiveContains("Drew"), "\(v.name) must hide reported entry Drew: \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Try again"), "\(v.name): \(ocr)")
@@ -663,7 +663,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
 
         let afterReport = renderBoth(groupVM: groupVM, pubVM: pubVM, day: "2026-12-07", controller: controller)
         XCTAssertFalse(afterReport.contains("BadAlias278"), "Reported entry 501 must leave both boards today: \(afterReport)")
-        XCTAssertTrue(afterReport.contains("Reported. Hidden on this phone."), afterReport)
+        XCTAssertTrue(afterReport.contains("Reported. Hidden on this device."), afterReport)
         XCTAssertTrue(afterReport.contains("Sam"), afterReport)
 
         // Fresh controller reload on same day: entry 501 stays gone, another entryId (502) with same text is NOT hidden

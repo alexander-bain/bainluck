@@ -473,4 +473,64 @@ final class AccountDeletionAppleGrant15370Tests: XCTestCase {
         }
     }
     #endif
+
+    // MARK: - Checker Row 2: Apple credential revocation race across account switches
+
+    func testCheckCredentialStateSkipsSignOutWhenAppleUserIdChangedAfterSwitch() async throws {
+        let manager = AuthManager(restoreOnInit: false)
+        let originalUser = AuthUser(
+            id: 99,
+            email: "mara@example.com",
+            displayName: "Mara",
+            photoUrl: nil,
+            onboardingCompleted: true,
+            createdAt: nil
+        )
+
+        var storedAppleUserId: String? = "apple-user-A"
+        var capturedCompletion: (@Sendable (ASAuthorizationAppleIDProvider.CredentialState) -> Void)?
+
+        // 1. Account switches before Apple's revocation callback returns: must NOT sign out current user.
+        manager.setAuthenticatedUserForTest14562(originalUser, accessLevel: "reader")
+        manager.checkCredentialState(
+            readAppleUserId: { storedAppleUserId },
+            fetchCredentialState: { queriedId, completion in
+                XCTAssertEqual(queriedId, "apple-user-A")
+                capturedCompletion = completion
+            }
+        )
+        storedAppleUserId = "apple-user-B"
+        capturedCompletion?(.revoked)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(manager.user?.id, 99, "Revocation reply for old Apple user must not sign out switched session")
+
+        // Also stays signed in if user already switched away from Apple (storedAppleUserId == nil).
+        storedAppleUserId = "apple-user-B"
+        capturedCompletion = nil
+        manager.checkCredentialState(
+            readAppleUserId: { storedAppleUserId },
+            fetchCredentialState: { _, completion in
+                capturedCompletion = completion
+            }
+        )
+        storedAppleUserId = nil
+        capturedCompletion?(.revoked)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(manager.user?.id, 99, "Stale revocation reply after clearing Apple user ID must not sign out")
+
+        // 2. Same stored Apple user ID + .revoked still signs out.
+        storedAppleUserId = "apple-user-B"
+        capturedCompletion = nil
+        manager.checkCredentialState(
+            readAppleUserId: { storedAppleUserId },
+            fetchCredentialState: { _, completion in
+                capturedCompletion = completion
+            }
+        )
+        capturedCompletion?(.revoked)
+        for _ in 0..<25 where manager.user != nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNil(manager.user, "Matching stored Apple user ID on .revoked must sign out")
+    }
 }

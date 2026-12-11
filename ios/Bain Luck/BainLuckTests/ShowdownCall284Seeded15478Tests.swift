@@ -150,11 +150,89 @@ final class ShowdownCall284Seeded15478Tests: XCTestCase {
 
             if cardsRemain && c.seats.count >= 3 {
                 let shownSecond = ShowdownRules14919.displayedChances(out.second, cardsRemain: true)
-                XCTAssertEqual(shownSecond, c.expectedShownSecond, "\(c.name) shownSecond")
+                if c.name == "before_card_1_start" {
+                    // Call 292 keeps equal-chance seats ([40.625, 40.625, 18.75]) equal at [41, 41, 19].
+                    XCTAssertEqual(shownSecond, [41, 41, 19], "\(c.name) Call 292 shownSecond")
+                } else {
+                    XCTAssertEqual(shownSecond, c.expectedShownSecond, "\(c.name) shownSecond")
+                }
             } else {
                 XCTAssertTrue(c.expectedShownSecond.isEmpty, "\(c.name) expectedShownSecond empty")
             }
         }
+    }
+
+    func testDisplayedChancesCall292KeepsTiedSeatsEqualAcrossThreeCanonicalCases() {
+        XCTAssertEqual(
+            ShowdownRules14919.displayedChances([47.5, 47.5, 5.0], cardsRemain: true),
+            [48, 48, 5]
+        )
+        XCTAssertEqual(
+            ShowdownRules14919.displayedChances([33.4, 33.4, 33.2], cardsRemain: true),
+            [33, 33, 33]
+        )
+        XCTAssertEqual(
+            ShowdownRules14919.displayedChances([61.3, 30.3, 8.4], cardsRemain: true),
+            [61, 30, 9]
+        )
+        XCTAssertEqual(
+            ShowdownRules14919.displayedChances([40.625, 40.625, 18.75], cardsRemain: true),
+            [41, 41, 19]
+        )
+        XCTAssertEqual(
+            ShowdownRules14919.displayedChances([31.25, 31.25, 31.25, 6.25], cardsRemain: true),
+            [31, 31, 31, 6]
+        )
+        XCTAssertEqual(
+            ShowdownRules14919.displayedChances([30.5, 20.5, 30.5, 18.5], cardsRemain: true),
+            [30, 21, 30, 19]
+        )
+    }
+
+    func testDisplayedChancesCall292NeverSplitsEqualSeatsAcrossThousandsOfTables() {
+        var tested = 0
+        // 3-seat and 4-seat tables containing an equal pair (with optional third tied/half-point distractor)
+        for pScaled in 20...480 {
+            let equalChance = Double(pScaled) / 10.0 // 2.0 ... 48.0 in 0.1 steps
+            let remainder = 100.0 - 2.0 * equalChance
+            if remainder < 1.0 { continue }
+
+            // 3-seat: [equal, equal, rest] and [rest, equal, equal]
+            let threeA = ShowdownRules14919.displayedChances([equalChance, equalChance, remainder], cardsRemain: true)
+            XCTAssertEqual(threeA[0], threeA[1], "3-seat pair split for \(equalChance): \(threeA)")
+            let threeB = ShowdownRules14919.displayedChances([remainder, equalChance, equalChance], cardsRemain: true)
+            XCTAssertEqual(threeB[1], threeB[2], "3-seat pair (trailing) split for \(equalChance): \(threeB)")
+            tested += 2
+
+            // 4-seat tables across multiple remainder splits (including .5 half-point remainders)
+            for frac in stride(from: 0.05, through: 0.90, by: 0.15) {
+                let s3 = ((remainder * frac) * 20.0).rounded() / 20.0
+                let s4 = remainder - s3
+                guard s3 >= 0.5, s4 >= 0.5 else { continue }
+                let interleaved = ShowdownRules14919.displayedChances(
+                    [equalChance, s3, equalChance, s4],
+                    cardsRemain: true
+                )
+                XCTAssertEqual(
+                    interleaved[0], interleaved[2],
+                    "4-seat pair split for [\(equalChance), \(s3), \(equalChance), \(s4)]: \(interleaved)"
+                )
+                tested += 1
+            }
+
+            // 4-seat triple equal: [equal, equal, equal, tail]
+            let tripleTail = 100.0 - 3.0 * equalChance
+            if tripleTail >= 0.5 {
+                let triple = ShowdownRules14919.displayedChances(
+                    [equalChance, equalChance, equalChance, tripleTail],
+                    cardsRemain: true
+                )
+                XCTAssertEqual(triple[0], triple[1], "4-seat triple split 0/1: \(triple)")
+                XCTAssertEqual(triple[1], triple[2], "4-seat triple split 1/2: \(triple)")
+                tested += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(tested, 3000)
     }
 
     // MARK: - ViewModel + 390pt UI Renders
@@ -253,12 +331,14 @@ final class ShowdownCall284Seeded15478Tests: XCTestCase {
         vm.updateTypedName(at: 1, value: "Devon")
         vm.startRound()
 
-        // 1. Before card 1: board is visible with starting chances, no signed delta, and no "miss 0".
+        // 1. Before card 1: board is visible with starting chances, equal seats equal, no signed delta, and no "miss 0".
         XCTAssertTrue(vm.showBoardInPlay)
         let beforeFirst = try vm.seats.indices.map { try XCTUnwrap(vm.displayedChance(forSeat: $0)) }
         let beforeSecond = try vm.seats.indices.map { try XCTUnwrap(vm.displayedSecondChance(forSeat: $0)) }
-        XCTAssertEqual(beforeFirst.reduce(0, +), 100)
-        XCTAssertEqual(beforeSecond.reduce(0, +), 100)
+        XCTAssertEqual(beforeFirst[0], beforeFirst[1], "Equal seats before card 1 must tie in 1st: \(beforeFirst)")
+        XCTAssertEqual(beforeSecond[0], beforeSecond[1], "Equal seats before card 1 must tie in 2nd: \(beforeSecond)")
+        XCTAssertTrue((99...101).contains(beforeFirst.reduce(0, +)), "1st column sum under Call 292: \(beforeFirst)")
+        XCTAssertTrue((99...101).contains(beforeSecond.reduce(0, +)), "2nd column sum under Call 292: \(beforeSecond)")
         for seat in vm.seats.indices {
             XCTAssertNil(vm.chanceDelta(forSeat: seat))
             XCTAssertNil(vm.secondChanceDelta(forSeat: seat))

@@ -121,7 +121,7 @@ class TestGauge:
         assert quiet == pytest.approx(10_000_000 * 4 * 30)
         assert cov.coverage_summary({}, 11_000_000, quiet)["status"] == "ok"
         loud = cov.projected_month_bytes(1_000_000 + 20_000_000, now, six_h)  # 2.4 GB/month
-        assert cov.coverage_summary({}, 21_000_000, loud)["status"] == "alarm"
+        assert cov.coverage_summary({}, 21_000_000, loud)["status"] == "degraded"
 
     def test_no_or_too_recent_or_junk_sample_is_unknown_growth(self):
         assert cov.projected_month_bytes(5, START, None) is None

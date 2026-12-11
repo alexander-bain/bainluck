@@ -24,6 +24,7 @@ def test_call_251_game_board_description_with_made_up_names_and_scores_is_withhe
         app_state={"platform": "ios", "source": "testflight", "current_page": "unknown"},
         has_screenshot=True,
         screenshot_summary=made_up_summary,
+        is_admin=True,
     )
     assert GAME_SCREEN_WITHHELD_NOTICE in body
     for leaked in ("Taro Chen", "Maren Lindqvist", "Sunday Picks", "1,420", "1,180", "950"):
@@ -42,6 +43,7 @@ def test_call_251_game_card_description_with_made_up_words_and_percent_is_withhe
         app_state={"platform": "ios", "source": "testflight"},
         has_screenshot=True,
         screenshot_summary=made_up_summary,
+        is_admin=True,
     )
     assert GAME_SCREEN_WITHHELD_NOTICE in body
     for leaked in ("Zephyr Harbor", "referendum", "63%", "37%", "Card 4 of 15"):
@@ -60,6 +62,7 @@ def test_call_251_game_card_result_description_is_withheld() -> None:
         app_state={"platform": "ios", "source": "testflight"},
         has_screenshot=True,
         screenshot_summary=made_up_summary,
+        is_admin=True,
     )
     assert GAME_SCREEN_WITHHELD_NOTICE in body
     for leaked in ("Silver Comet", "+120 pts", "Bold call paid off", "54%"):
@@ -79,6 +82,7 @@ def test_call_251_app_state_game_route_or_tab_withholds_even_generic_summary() -
             app_state=state,
             has_screenshot=True,
             screenshot_summary="A white screen with a blue primary button near the bottom edge.",
+            is_admin=True,
         )
         assert GAME_SCREEN_WITHHELD_NOTICE in body
         assert "blue primary button" not in body
@@ -96,10 +100,25 @@ def test_call_251_market_page_description_passes_through_whole() -> None:
         app_state={"platform": "ios", "current_page": "/events/12345", "source": "testflight"},
         has_screenshot=True,
         screenshot_summary=market_summary,
+        is_admin=True,
     )
     assert market_summary in body
     assert GAME_SCREEN_WITHHELD_NOTICE not in body
     assert PRIVACY_WITHHELD_NOTICE not in body
+
+    # Call 289: non-admin public issues withhold even safe picture descriptions.
+    non_admin_body = format_issue_body(
+        report_id=9005,
+        description="Spacing around chart legend is tight.",
+        category="ui",
+        app_state={"platform": "ios", "current_page": "/events/12345"},
+        has_screenshot=True,
+        screenshot_summary=market_summary,
+        is_admin=False,
+        is_testflight=True,
+    )
+    assert PRIVACY_WITHHELD_NOTICE in non_admin_body
+    assert "Celtics at Heat" not in non_admin_body
 
 
 def test_call_251_other_screen_with_email_you_or_name_score_is_withheld() -> None:
@@ -159,6 +178,7 @@ def test_call_251_game_title_signal_withholds_made_up_screen_without_other_signa
         app_state={"platform": "ios", "source": "testflight"},
         has_screenshot=True,
         screenshot_summary=made_up_summary,
+        is_admin=True,
     )
     assert GAME_SCREEN_WITHHELD_NOTICE in body
     for leaked in ("Oddly Fun", "Share link", "Not now button"):
@@ -176,6 +196,7 @@ def test_call_251_rodeo_name_signal_withholds_made_up_screen_without_other_signa
         app_state={"platform": "ios", "source": "testflight"},
         has_screenshot=True,
         screenshot_summary=made_up_summary,
+        is_admin=True,
     )
     assert GAME_SCREEN_WITHHELD_NOTICE in body
     for leaked in ("Rodeo", "Reset button", "Streak counter"):
@@ -193,6 +214,7 @@ def test_call_251_showdown_name_signal_withholds_made_up_screen_without_other_si
         app_state={"platform": "ios", "source": "testflight"},
         has_screenshot=True,
         screenshot_summary=made_up_summary,
+        is_admin=True,
     )
     assert GAME_SCREEN_WITHHELD_NOTICE in body
     for leaked in ("Showdown", "Submit choice button", "two toggles"):
