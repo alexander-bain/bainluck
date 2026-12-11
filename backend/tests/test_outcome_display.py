@@ -418,3 +418,63 @@ class TestF5FeedUsesSharedPipeline:
         assert src.index("display_rank_order") < src.index("sorted_outcomes[:10]"), (
             f"{fn_name}: display_rank_order must run BEFORE the top-10 slice"
         )
+
+
+class TestCall299Over100OneWinnerCap:
+    """#15539 / Call 299: one-winner fields above 100% scale to 100% even when incomplete."""
+
+    @pytest.mark.parametrize("field_complete", [False, True])
+    def test_twenty_outcome_field_over_100_scales_to_63_37_and_under_1(
+        self, field_complete
+    ):
+        from app.utils.outcome_display import normalize_display_probs
+
+        outs = [
+            {"id": 1, "name": "Candidate A", "probability": 0.635},
+            {"id": 2, "name": "Candidate B", "probability": 0.37},
+            *(
+                {"id": i, "name": f"Candidate {i}", "probability": 0.0005}
+                for i in range(3, 21)
+            ),
+        ]
+        scaled = normalize_display_probs(
+            outs,
+            mutually_exclusive=True,
+            field_complete=field_complete,
+        )
+        assert scaled is True
+        assert outs[0]["rendered_percent"] == 63
+        assert outs[1]["rendered_percent"] == 37
+        assert all(o["rendered_percent"] == 0 for o in outs[2:])
+        assert sum(o["rendered_percent"] for o in outs) == 100
+
+    def test_incomplete_field_at_96_percent_is_not_scaled(self):
+        from app.utils.outcome_display import normalize_display_probs
+
+        outs = [
+            {"id": 1, "name": "Alpha", "probability": 0.56},
+            {"id": 2, "name": "Beta", "probability": 0.40},
+        ]
+        scaled = normalize_display_probs(
+            outs, mutually_exclusive=True, field_complete=False
+        )
+        assert scaled is False
+        assert outs[0]["probability"] == 0.56
+        assert outs[1]["probability"] == 0.40
+        assert "rendered_percent" not in outs[0]
+
+    @pytest.mark.parametrize("field_complete", [False, True])
+    def test_non_exclusive_market_over_100_is_not_touched(self, field_complete):
+        from app.utils.outcome_display import normalize_display_probs
+
+        outs = [
+            {"id": 1, "name": "Yes A", "probability": 0.635},
+            {"id": 2, "name": "Yes B", "probability": 0.37},
+        ]
+        scaled = normalize_display_probs(
+            outs, mutually_exclusive=False, field_complete=field_complete
+        )
+        assert scaled is False
+        assert outs[0]["probability"] == 0.635
+        assert outs[1]["probability"] == 0.37
+        assert "rendered_percent" not in outs[0]

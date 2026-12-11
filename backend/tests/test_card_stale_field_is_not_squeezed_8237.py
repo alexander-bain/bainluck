@@ -133,7 +133,8 @@ class TestTheFixtureCanActuallyFail:
 
     def test_the_priced_legs_land_inside_the_squeeze_band(self):
         assert sum(r[2] for r in MLS_CUP if r[2] is not None) == pytest.approx(PRICED_SUM)
-        assert _feed_display_scale(_legs(), mutually_exclusive=True, field_complete=True) == 1.0  # unknown mass is not zero
+        # Call 299 (#15539): when priced legs sum > 100% (1.0585), display caps to 100%.
+        assert _feed_display_scale(_legs(), mutually_exclusive=True, field_complete=True) == pytest.approx(PRICED_SUM)
 
     def test_and_that_divisor_is_the_split_a_reader_saw(self):
         priced = [o for o in _legs() if o.current_probability is not None]
@@ -168,8 +169,7 @@ class TestTheGateReadsBothTermsOfThePagesUnion:
         scale = _feed_display_scale(
             _legs(), mutually_exclusive=True, field_complete=not incomplete
         )
-        assert scale == 1.0
-        assert PAGE_VANCOUVER / scale == pytest.approx(PAGE_VANCOUVER, abs=1e-9)
+        assert scale == pytest.approx(PRICED_SUM)
 
     def test_the_arms_term_still_answers_on_its_own(self):
         """#8237's first cut must not be traded away for its own residual."""
