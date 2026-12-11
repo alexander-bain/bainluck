@@ -50,6 +50,15 @@ struct ShowdownSharePlayEntryCard15250: View {
                     }
                     .accessibilityLabel(ShowdownSharePlayCopy15250.shareSheetTitle)
                     .accessibilityIdentifier("showdown15250.shareLink")
+                    .recordsShareOpened {
+                        AnalyticsService.trackShareOpened(
+                            contentType: "game",
+                            itemId: "showdown_shareplay",
+                            method: "native",
+                            itemName: ShowdownCopy14973.navigationTitle,
+                            sourceSection: "showdown_shareplay"
+                        )
+                    }
                 }
             }
         }
@@ -77,6 +86,9 @@ struct ShowdownSharePlayGameView15250: View {
             case .final:
                 finalSection
             }
+        }
+        .onAppear {
+            AnalyticsService.trackScreen(name: "showdown_shareplay", type: "guess_showdown")
         }
     }
 
