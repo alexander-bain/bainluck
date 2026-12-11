@@ -24,9 +24,12 @@ from run_cu_development_archive_13898 import (
 from app.utils.cu_eval_scorecard import CU_SCORECARD_FIELDS, score_cu_eval_run
 from app.utils.cu_event_facts import cu_event_facts
 from app.utils.cu_frame import sanitize_cu_frame
-from app.utils.cu_junk_flags import cu_junk_flags
 from app.utils.feed_market_quality import is_us_state_legislative_district
 from app.utils.sport_keys import get_llm_category_for_prefix, sport_family_key
+from scripts.cu_reference_evidence_13898 import (
+    matching_input_liveness,
+    reference_format_flags,
+)
 
 MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
 MONTH_DAY = rf"{MONTH}\s+\d{{1,2}}(?:,?\s+20\d{{2}})?"
@@ -130,26 +133,9 @@ def derive_case(row: Row) -> dict[str, tuple[object, str]]:
         refs["frame"] = frame, "explicit daily high or season threshold"
     if row["outcome_names"]:
         refs["junk_flags"] = (
-            cu_junk_flags(row["outcome_names"], []),
+            reference_format_flags(row["outcome_names"]),
             "frozen outcome labels",
         )
-    if row["status"] == "resolved":
-        refs["liveness"] = "resolved", "frozen market status"
-    elif row["status"] == "open":
-        probabilities = [
-            out["prob"] for out in row["outcomes"] if out["prob"] is not None
-        ]
-        if not probabilities:
-            liveness = "unknown"
-        else:
-            best = min(probabilities, key=lambda probability: abs(probability - 0.5))
-            if best <= 0.02 or best >= 0.98:
-                liveness = "dead"
-            elif best <= 0.05 or best >= 0.95:
-                liveness = "extreme"
-            else:
-                liveness = "active"
-        refs["liveness"] = liveness, "frozen status and closest-to-even price"
     return refs
 
 
@@ -172,26 +158,22 @@ def _totals(answers: list[Row], predictions: list[Row], writer_rev: int) -> dict
 
 
 def score_development(
-    profiles: Path, links: Path, reviews: Path, entities: Path
+    profiles: Path,
+    links: Path,
+    reviews: Path,
+    entities: Path,
+    *,
+    pilot_inputs: Path | None = None,
 ) -> Row:
     cases, dev_hash = _only_development()
     raw = profiles.read_bytes()
-    predictions, archived_facts, writer_rev = _profiles_and_facts(raw, cases)
+    predictions, _, writer_rev = _profiles_and_facts(raw, cases)
     pilot_ids = {pred["market_id"] for pred in predictions}
     refs = {mid: derive_case(row) for mid, row in cases.items()}
-    snapshot_activity = {
-        mid: {"liveness": fields.pop("liveness")}
-        for mid, fields in refs.items()
-        if "liveness" in fields
-    }
-    # The frozen market prices were captured at a different time from the
-    # writer profiles. The pilot's recorded no-price observations are concurrent.
-    for mid, fields in archived_facts.items():
-        if "liveness" in fields:
-            refs[mid]["liveness"] = (
-                fields["liveness"],
-                "pilot observation at profile time",
-            )
+    input_raw = pilot_inputs.read_bytes() if pilot_inputs is not None else None
+    liveness, omitted_liveness = matching_input_liveness(json.loads(raw), input_raw)
+    for mid, reference in liveness.items():
+        refs[mid]["liveness"] = reference, "matching archived writer input"
 
     archived_pairs = _development_rows(links, set(cases))
     reviewed = _link_checks(reviews, set(cases))
@@ -234,11 +216,6 @@ def score_development(
         if len(ids) == 1 and title_ids[mid] == ids
     }
     comparison = _totals(_answer_rows(refs, pilot_ids), predictions, writer_rev)
-    snapshot_scores = _totals(
-        _answer_rows(snapshot_activity, pilot_ids & snapshot_activity.keys()),
-        predictions,
-        writer_rev,
-    )
     provisional_names = {
         mid: {"entities": (sorted(names), "screened seed title link")}
         for mid, names in sure_names.items()
@@ -255,6 +232,7 @@ def score_development(
         "input_sha256": {
             "development": dev_hash,
             "profiles": sha256_bytes(raw),
+            "pilot_inputs": sha256_bytes(input_raw) if input_raw is not None else None,
             "screened_links": sha256_bytes(links.read_bytes()),
             "link_reviews": sha256_bytes(reviews.read_bytes()),
             "seed_entities": sha256_bytes(entities.read_bytes()),
@@ -262,7 +240,6 @@ def score_development(
         "references_sha256": _digest(
             {
                 "direct": refs,
-                "frozen_activity": snapshot_activity,
                 "seed_names": provisional_names,
             }
         ),
@@ -279,12 +256,10 @@ def score_development(
             }
             for spec in CU_SCORECARD_FIELDS
         },
-        "frozen_activity": {
-            "cases": len(snapshot_activity),
-            "values": dict(
-                Counter(fields["liveness"][0] for fields in snapshot_activity.values())
-            ),
-            "cross_snapshot_score": snapshot_scores["liveness"],
+        "matching_input_liveness": {
+            "cases": len(liveness),
+            "profiles_without_reference": omitted_liveness,
+            "values": dict(Counter(liveness.values())),
         },
         "seed_names": {
             "markets": len(sure_names),
@@ -305,10 +280,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("profiles", "links", "reviews", "entities"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--pilot-inputs", type=Path)
     args = parser.parse_args()
     print(
         json.dumps(
-            score_development(args.profiles, args.links, args.reviews, args.entities),
+            score_development(
+                args.profiles,
+                args.links,
+                args.reviews,
+                args.entities,
+                pilot_inputs=args.pilot_inputs,
+            ),
             indent=2,
             sort_keys=True,
         )
