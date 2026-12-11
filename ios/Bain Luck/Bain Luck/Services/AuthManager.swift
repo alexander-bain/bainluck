@@ -328,10 +328,87 @@ final class AuthManager: ObservableObject {
     /// this installation and to everything it did afterwards (#678,
     /// Guideline 5.1.1(v), CERT-2870). Ordered after the request so a failed
     /// deletion does not throw away an identity the account still uses.
-    func deleteAccount() async throws {
-        let _: [String: String] = try await APIClient.shared.deleteAccount()
-        await APIClient.shared.rotateSessionIdentity()
-        signOut()
+    func deleteAccount(useApple: Bool = false, manualIfMissing: Bool = false) async throws {
+        try await performDeleteAccount(
+            useApple: useApple,
+            manualIfMissing: manualIfMissing
+        )
+    }
+
+    /// Testable core for account deletion: fetches a fresh Apple
+    /// `authorization_code` when `useApple == true`, posts to the server, and
+    /// rotates the local session identity and signs out when the server confirms
+    /// `"deleted"` or `"deletion_pending"` (Call 286). Fails closed on every
+    /// other response so transient/auth errors keep the session intact.
+    internal func performDeleteAccount(
+        useApple: Bool = false,
+        manualIfMissing: Bool = false,
+        requestAppleAuthorizationCode: (() async throws -> String?)? = nil,
+        submitDeletion: ((_ authorizationCode: String?, _ manualIfMissing: Bool) async throws -> [String: String])? = nil,
+        rotateSession: (() async -> Void)? = nil,
+        onSignedOut: (() -> Void)? = nil
+    ) async throws {
+        var code: String?
+        if useApple {
+            if let requestAppleAuthorizationCode {
+                code = try await requestAppleAuthorizationCode()
+            } else {
+                let credential: ASAuthorizationAppleIDCredential = try await withCheckedThrowingContinuation { continuation in
+                    let coordinator = AppleSignInCoordinator { [weak self] result in
+                        self?.appleSignInCoordinator = nil
+                        continuation.resume(with: result)
+                    }
+                    self.appleSignInCoordinator = coordinator
+                    coordinator.performRequest()
+                }
+                code = credential.authorizationCode.flatMap { String(data: $0, encoding: .utf8) }
+            }
+            guard let code, !code.isEmpty else {
+                throw APIError.httpError(statusCode: 409, body: "apple_authorization_required")
+            }
+        }
+
+        let pendingError: Error?
+        do {
+            let response: [String: String]
+            if let submitDeletion {
+                response = try await submitDeletion(code, manualIfMissing)
+            } else {
+                response = try await APIClient.shared.deleteAccount(
+                    authorizationCode: code,
+                    manualIfMissing: manualIfMissing
+                )
+            }
+
+            if response["status"] == "deleted" {
+                pendingError = nil
+            } else if response["status"] == "deletion_pending" {
+                pendingError = APIError.httpError(statusCode: 503, body: "deletion_pending")
+            } else {
+                throw APIError.httpError(statusCode: 503, body: response["status"])
+            }
+        } catch {
+            if case .pending = AccountDeletionFlow15370.classify(error: error) {
+                pendingError = error
+            } else {
+                throw error
+            }
+        }
+
+        if let rotateSession {
+            await rotateSession()
+        } else {
+            await APIClient.shared.rotateSessionIdentity()
+        }
+        if let onSignedOut {
+            onSignedOut()
+        } else {
+            signOut()
+        }
+        if let pendingError {
+            logger.info("Account deletion started (pending), session identity rotated, and signed out")
+            throw pendingError
+        }
         logger.info("Account deleted, session identity rotated, and signed out")
     }
 
@@ -493,24 +570,36 @@ final class AuthManager: ObservableObject {
 
     // MARK: - Credential State Check
 
-    /// Checks whether the stored Apple credential was revoked and signs out if
-    /// Apple no longer considers it valid.
+    /// Checks whether the stored Apple credential was revoked and signs out only if
+    /// the stored Apple user id still matches the account that was queried.
     func checkCredentialState() {
-        guard let appleUserIdData = KeychainHelper.load(key: keychainAppleUserIdKey),
-              let appleUserId = String(data: appleUserIdData, encoding: .utf8) else {
+        checkCredentialState(
+            readAppleUserId: {
+                KeychainHelper.load(key: keychainAppleUserIdKey)
+                    .flatMap { String(data: $0, encoding: .utf8) }
+            },
+            fetchCredentialState: { userId, completion in
+                ASAuthorizationAppleIDProvider().getCredentialState(forUserID: userId) { state, _ in
+                    completion(state)
+                }
+            }
+        )
+    }
+
+    func checkCredentialState(
+        readAppleUserId: @escaping @MainActor () -> String?,
+        fetchCredentialState: (String, @escaping @Sendable (ASAuthorizationAppleIDProvider.CredentialState) -> Void) -> Void
+    ) {
+        guard let appleUserId = readAppleUserId(), !appleUserId.isEmpty else {
             return
         }
 
-        let signOut = { @MainActor [weak self] in
-            self?.signOut()
-            logger.info("Apple credential revoked — signed out")
-        }
-
-        ASAuthorizationAppleIDProvider().getCredentialState(forUserID: appleUserId) { state, _ in
-            if state == .revoked {
-                Task { @MainActor in
-                    signOut()
-                }
+        fetchCredentialState(appleUserId) { state in
+            guard state == .revoked else { return }
+            Task { @MainActor [weak self] in
+                guard let self, readAppleUserId() == appleUserId else { return }
+                self.signOut()
+                logger.info("Apple credential revoked — signed out")
             }
         }
     }
@@ -630,6 +719,8 @@ final class AuthManager: ObservableObject {
         let firstName = credential.fullName?.givenName
         let lastName = credential.fullName?.familyName
 
+        let authorizationCode = credential.authorizationCode.flatMap { String(data: $0, encoding: .utf8) }
+
         if let userIdData = credential.user.data(using: .utf8) {
             _ = KeychainHelper.save(key: keychainAppleUserIdKey, data: userIdData)
         }
@@ -638,7 +729,8 @@ final class AuthManager: ObservableObject {
             let response = try await APIClient.shared.signInWithApple(
                 idToken: identityToken,
                 firstName: firstName,
-                lastName: lastName
+                lastName: lastName,
+                authorizationCode: authorizationCode
             )
 
             guard let tokenData = response.idToken.data(using: .utf8) else {
@@ -1040,7 +1132,10 @@ private class AppleSignInCoordinator: NSObject, ASAuthorizationControllerDelegat
     }
 
     func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
-        guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential else { return }
+        guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential else {
+            completion(.failure(ASAuthorizationError(.invalidResponse)))
+            return
+        }
         completion(.success(credential))
     }
 

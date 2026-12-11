@@ -604,24 +604,28 @@ struct ShowdownStandingsBoardView14973: View {
         .accessibilityIdentifier("showdown14973.board")
     }
 
+    private var hasPlayedCards: Bool {
+        rows.contains { $0.last != nil }
+    }
+
     private var compactStandingsTable: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .bottom, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 4) {
                 Text(ShowdownCopy14973.columnPlayer)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if said != nil {
                     Text(ShowdownCopy14973.columnCard)
-                        .frame(width: 58, alignment: .trailing)
+                        .frame(width: 52, alignment: .trailing)
                 }
                 Text(ShowdownCopy14973.columnCards)
-                    .frame(width: 50, alignment: .trailing)
+                    .frame(width: 44, alignment: .trailing)
                 if cardsRemain {
                     Text(showSecond ? ShowdownCopy14973.columnChance1st : ShowdownCopy14973.columnChanceToWin)
-                        .frame(width: showSecond ? 52 : 68, alignment: .trailing)
+                        .frame(width: showSecond ? 58 : 74, alignment: .trailing)
                 }
                 if showSecond {
                     Text(ShowdownCopy14973.columnChance2nd)
-                        .frame(width: 52, alignment: .trailing)
+                        .frame(width: 58, alignment: .trailing)
                         .accessibilityIdentifier("showdown14973.secondHeader")
                 }
             }
@@ -632,7 +636,7 @@ struct ShowdownStandingsBoardView14973: View {
             ForEach(rows, id: \.seat) { row in
                 Divider()
                     .overlay(DS.border)
-                HStack(alignment: .top, spacing: 6) {
+                HStack(alignment: .top, spacing: 4) {
                     Text(row.name)
                         .font(.subheadline.weight(.heavy))
                         .foregroundStyle(row.isLuck ? DS.textSecondaryReadable : DS.textPrimary)
@@ -650,27 +654,29 @@ struct ShowdownStandingsBoardView14973: View {
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
-                        .frame(width: 58, alignment: .trailing)
+                        .frame(width: 52, alignment: .trailing)
                     }
 
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("\(row.cardsWon)")
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .foregroundStyle(DS.textPrimary)
-                        Text(ShowdownCopy14973.totalMissSubline(row.totalMiss))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                        if hasPlayedCards {
+                            Text(ShowdownCopy14973.totalMissSubline(row.totalMiss))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
-                    .frame(width: 50, alignment: .trailing)
+                    .frame(width: 44, alignment: .trailing)
 
                     if cardsRemain, let shown = displayedChance(row.seat) {
-                        chanceCell(shown: shown, delta: chanceDelta(row.seat), width: showSecond ? 52 : 68)
+                        chanceCell(shown: shown, delta: chanceDelta(row.seat), width: showSecond ? 58 : 74)
                     }
 
                     if showSecond, let shownSecond = displayedSecondChance(row.seat) {
-                        chanceCell(shown: shownSecond, delta: secondChanceDelta(row.seat), width: 52)
+                        chanceCell(shown: shownSecond, delta: secondChanceDelta(row.seat), width: 58)
                     }
                 }
             }
@@ -678,18 +684,18 @@ struct ShowdownStandingsBoardView14973: View {
     }
 
     private func chanceCell(shown: Int, delta: Int?, width: CGFloat) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
+        HStack(alignment: .firstTextBaseline, spacing: 2) {
             Text("\(shown)%")
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(DS.textPrimary)
             if let delta {
                 Text(ShowdownCopy14973.chanceDeltaLabel(delta))
-                    .font(.caption2.weight(.bold).monospacedDigit())
-                    .foregroundStyle(delta > 0 ? DS.greenReadable : DS.danger)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(DS.textPrimary)
             }
         }
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
         .frame(width: width, alignment: .trailing)
     }
 
@@ -707,7 +713,10 @@ struct ShowdownStandingsBoardView14973: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("Cards: \(row.cardsWon) (\(ShowdownCopy14973.totalMissSubline(row.totalMiss)))")
+            let cardsText = hasPlayedCards
+                ? "Cards: \(row.cardsWon) (\(ShowdownCopy14973.totalMissSubline(row.totalMiss)))"
+                : "Cards: \(row.cardsWon)"
+            Text(cardsText)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -732,17 +741,18 @@ struct ShowdownStandingsBoardView14973: View {
     }
 
     private func accessibilityChanceBlock(label: String, shown: Int, delta: Int?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(label): \(shown)%")
-                .font(.subheadline.weight(.semibold).monospacedDigit())
+        let base = Text("\(label): \(shown)%")
+            .font(.subheadline.weight(.semibold).monospacedDigit())
+            .foregroundStyle(DS.textPrimary)
+        let combined: Text
+        if let delta {
+            combined = base + Text(" \(ShowdownCopy14973.chanceDeltaLabel(delta))")
+                .font(.caption.monospacedDigit())
                 .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let delta {
-                Text(ShowdownCopy14973.chanceDeltaLabel(delta))
-                    .font(.subheadline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(delta > 0 ? DS.greenReadable : DS.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        } else {
+            combined = base
         }
+        return combined
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

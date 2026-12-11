@@ -36,16 +36,30 @@ logger = logging.getLogger(__name__)
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
+async def resolve_active_user_by_firebase_uid(
+    db: AsyncSession, firebase_uid: str
+) -> Optional[User]:
+    """Return the User for ``firebase_uid``, or ``None`` if missing or pending deletion."""
+    result = await db.execute(
+        select(User).where(User.firebase_uid == firebase_uid)
+    )
+    user = result.scalar_one_or_none()
+    if user is None:
+        return None
+    if user.deletion_retry_at is not None:
+        logger.info(
+            "Rejecting token for account with deletion in progress: uid=%s",
+            firebase_uid,
+        )
+        return None
+    return user
+
+
 async def _resolve_user(
     credentials: Optional[HTTPAuthorizationCredentials],
     db: AsyncSession,
 ) -> Optional[User]:
-    """Verify token and resolve to User. Returns None if not authenticated.
-
-    Safety net: if the token is valid but no User record exists in the DB
-    (e.g., because the background registerWithBackend call failed after sign-in),
-    auto-creates the User record so authenticated requests don't fail with 401.
-    """
+    """Verify token and resolve to User. Returns None if not authenticated."""
     if not credentials:
         return None
 
@@ -57,12 +71,6 @@ async def _resolve_user(
     if not firebase_uid:
         return None
 
-    # Look up user by firebase_uid
-    result = await db.execute(
-        select(User).where(User.firebase_uid == firebase_uid)
-    )
-    user = result.scalar_one_or_none()
-
     # SECURITY (Queue #252 Item 2): do NOT auto-create a User from a token that
     # has no matching DB row. The old "safety net" resurrected DELETED accounts —
     # a user could DELETE /me and their still-valid 30-day session token would
@@ -72,10 +80,11 @@ async def _resolve_user(
     # create the User row synchronously in /google, /apple and
     # /google-access-token, so no real user depends on this path; if a client's
     # registration genuinely failed, re-authenticating recreates the row.
+    user = await resolve_active_user_by_firebase_uid(db, firebase_uid)
     if user is None:
         logger.info(
-            "Rejecting token with no matching User row "
-            "(deleted account or unregistered): uid=%s",
+            "Rejecting token with no active matching User row "
+            "(deleted, pending deletion, or unregistered): uid=%s",
             firebase_uid,
         )
         return None
@@ -104,3 +113,21 @@ async def get_optional_user(
 ) -> Optional[User]:
     """Optional authentication. Returns User if authenticated, None otherwise."""
     return await _resolve_user(credentials, db)
+
+
+async def get_deletion_uid(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
+) -> str:
+    """Verify the caller's token independently of the local User row (#15370).
+
+    A completed deletion must still answer idempotently when the row is gone,
+    without ever creating a user record.
+    """
+    claims = verify_id_token(credentials.credentials) if credentials else None
+    if not claims or not claims.get("uid"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return claims["uid"]

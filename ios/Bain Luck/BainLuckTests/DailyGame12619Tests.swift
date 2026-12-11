@@ -599,6 +599,13 @@ final class DailyGame12619Tests: XCTestCase {
             let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             XCTAssertTrue(ocr.contains { $0.contains("Today's Result") }, "Missing finished headline: \(ocr)")
             XCTAssertTrue(ocr.contains { $0.contains("Played today") }, "Missing Played today pill: \(ocr)")
+            XCTAssertEqual(DailyGameCopy12619.newCardsMidnightPacificLine, "New cards at midnight Pacific.")
+            XCTAssertTrue(
+                ocr.contains { $0.contains(DailyGameCopy12619.newCardsMidnightPacificLine) },
+                "Missing D4 midnight Pacific line: \(ocr)"
+            )
+            let finishedEllipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
+            XCTAssertTrue(finishedEllipses.isEmpty, "Unexpected truncation on finished summary: \(finishedEllipses)")
             if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("12619-pr1-finished-light-390.png")) }
             h.tearDown()
         }
@@ -669,6 +676,57 @@ final class DailyGame12619Tests: XCTestCase {
             window.isHidden = true
             window.rootViewController = nil
         }
+    }
+
+    func testEarlierDailyAndNonTodayRecapOmitNewCardsMidnightPacificLine() async throws {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let old = try makeEdition(day: "2026-12-03")
+        let later = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-04T08:01:00Z"))
+        let suite = "DailyGameMidnightLineOmitted.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, sender: nil)
+        tracker.recordBetCheckAnswered()
+        let vm = DailyGameViewModel12619(loader: { old }, tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(old, startAtIndex: 14, answers: Array(repeating: 0, count: 14), phase: .playingCard)
+        await vm.reloadIfPacificDayChanged(date: later)
+        XCTAssertTrue(vm.newerDailyAvailable)
+        vm.updateSliderGuess(50)
+        vm.lockInCurrentAnswer()
+        vm.advanceAfterReveal()
+        XCTAssertEqual(vm.phase, .finished)
+        XCTAssertTrue(vm.newerDailyAvailable)
+        XCTAssertFalse(vm.isShowingTodaysDaily)
+
+        let h1 = mountHarness(NavigationStack { DailyGameView12619(vm: vm) }, scheme: .light)
+        let strings1 = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h1.host)
+        XCTAssertTrue(strings1.contains { $0.contains("This is an earlier Daily.") }, "Expected earlier-Daily banner: \(strings1)")
+        XCTAssertTrue(strings1.contains { $0.contains("Play today") }, "Expected Play today CTA: \(strings1)")
+        XCTAssertFalse(
+            strings1.contains { $0.contains(DailyGameCopy12619.newCardsMidnightPacificLine) },
+            "Recap after midnight rollover must omit '\(DailyGameCopy12619.newCardsMidnightPacificLine)': \(strings1)"
+        )
+        h1.tearDown()
+
+        let nonToday = DailyGameEdition12619(
+            day: "2026-12-02",
+            todayDay: "2026-12-03",
+            isToday: false,
+            editionCode: old.editionCode,
+            frozenAt: old.frozenAt,
+            pack: old.pack
+        )
+        let vm2 = DailyGameViewModel12619(loader: { nonToday }, tracker: tracker, runClockLoop: false)
+        vm2.seedForTesting(nonToday, startAtIndex: 14, answers: Array(repeating: 0, count: 15), phase: .finished)
+        XCTAssertFalse(vm2.isShowingTodaysDaily)
+
+        let h2 = mountHarness(NavigationStack { DailyGameView12619(vm: vm2) }, scheme: .light)
+        let strings2 = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h2.host)
+        XCTAssertFalse(
+            strings2.contains { $0.contains(DailyGameCopy12619.newCardsMidnightPacificLine) },
+            "Server-marked non-today recap must omit '\(DailyGameCopy12619.newCardsMidnightPacificLine)': \(strings2)"
+        )
+        h2.tearDown()
     }
 
     func testPartialSecondsAcrossCardsCountTowardsTheBoardTime() async throws {

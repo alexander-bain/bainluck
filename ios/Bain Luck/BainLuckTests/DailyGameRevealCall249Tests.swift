@@ -164,6 +164,72 @@ final class DailyGameRevealCall249Tests: XCTestCase {
         XCTAssertTrue(labels.joined(separator: " ").contains("Pure Luck picked: 40%"), "\(labels)")
     }
 
+    func testDraftD3AndCall290ShowAwayPhraseOnlyOnNonExactChanceReveals() throws {
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 16, miss: 4, isChance: true, isExact: false),
+            "4 points away. +16 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 19, miss: 1, isChance: true, isExact: false),
+            "1 point away. +19 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 20, miss: 0, isChance: true, isExact: true),
+            "+20 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 18, miss: 3, isChance: false, isExact: false),
+            "+18 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 10, miss: 0, isChance: false, isExact: true),
+            "+10 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 0, miss: 1, isChance: false, isExact: false),
+            "+0 pts"
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.revealScoreLine(points: 0, miss: nil, isChance: true, isExact: false),
+            "+0 pts"
+        )
+
+        let edition = makeEdition()
+
+        // 1. .chance (index 4, answer 64) with non-exact guess 58 => "6 points away. +14 pts".
+        let chanceCard = edition.pack.cards[4]
+        let chancePts = DailyGameScoring12619.pointsFor(chanceCard, guess: 58)
+        let awayView = makeRevealView(edition: edition, cardIndex: 4, guess: 58, points: chancePts)
+        let (awayImg, awayLabels, _) = Self.renderReveal(awayView, dynamicType: .large, uiSize: .large)
+        XCTAssertTrue(awayLabels.contains("6 points away. +14 pts"), "Missing '6 points away. +14 pts' in \(awayLabels)")
+        XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: awayImg).isEmpty)
+
+        // 2. .count (index 5) with non-exact guess 11 => earned points alone, no "away" phrase.
+        let countCard = edition.pack.cards[5]
+        let countPts = DailyGameScoring12619.pointsFor(countCard, guess: 11)
+        let countView = makeRevealView(edition: edition, cardIndex: 5, guess: 11, points: countPts)
+        let (_, countLabels, _) = Self.renderReveal(countView, dynamicType: .large, uiSize: .large)
+        XCTAssertTrue(countLabels.contains("+\(countPts) pts"), "Missing '+\(countPts) pts' on .count reveal: \(countLabels)")
+        XCTAssertFalse(countLabels.joined(separator: " ").contains("away"), ".count reveal must not show 'away': \(countLabels)")
+
+        // 3. .duo two-slider (index 6) with non-exact guess => earned points alone, no "away" phrase.
+        let duoCard = edition.pack.cards[6]
+        let duoGuess = 62 * DailyGameScoring12619.duoBase + 38
+        let duoPts = DailyGameScoring12619.pointsFor(duoCard, guess: duoGuess)
+        let duoView = makeRevealView(edition: edition, cardIndex: 6, guess: duoGuess, points: duoPts)
+        let (_, duoLabels, _) = Self.renderReveal(duoView, dynamicType: .large, uiSize: .large)
+        XCTAssertTrue(duoLabels.contains("+\(duoPts) pts"), "Missing '+\(duoPts) pts' on .duo reveal: \(duoLabels)")
+        XCTAssertFalse(duoLabels.joined(separator: " ").contains("away"), ".duo reveal must not show 'away': \(duoLabels)")
+
+        // 4. Tap card (.side, index 0) => earned points alone, no "away" phrase.
+        let sideCard = edition.pack.cards[0]
+        let sidePts = DailyGameScoring12619.pointsFor(sideCard, guess: 1)
+        let sideView = makeRevealView(edition: edition, cardIndex: 0, guess: 1, points: sidePts)
+        let (_, sideLabels, _) = Self.renderReveal(sideView, dynamicType: .large, uiSize: .large)
+        XCTAssertTrue(sideLabels.contains("+\(sidePts) pts"), "Missing '+\(sidePts) pts' on tap reveal: \(sideLabels)")
+        XCTAssertFalse(sideLabels.joined(separator: " ").contains("away"), "Tap reveal must not show 'away': \(sideLabels)")
+    }
+
     func testEveryCardKindDrawsVerdictMarkAndRowCardsShowChipsWithoutSentencesAndWholeAX5() throws {
         let beforeOutDir = ProcessInfo.processInfo.environment["EXPORT_15232_BEFORE_DIR"]
             ?? ProcessInfo.processInfo.environment["TEST_RUNNER_EXPORT_15232_BEFORE_DIR"]
@@ -227,6 +293,14 @@ final class DailyGameRevealCall249Tests: XCTestCase {
                     } else {
                         XCTAssertFalse(flat.contains(DailyGameCopy12619.correctHeading), "\(card.kind) non-exact answer must not show Right on heading: \(flat)")
                     }
+                    let miss = DailyGameScoring12619.missFor(card, guess: guess)
+                    let expectedScoreLine = DailyGameCopy12619.revealScoreLine(
+                        points: points,
+                        miss: miss,
+                        isChance: card.kind == .chance,
+                        isExact: isExact
+                    )
+                    XCTAssertTrue(labels.contains(expectedScoreLine), "\(card.kind) right=\(isRightCase) missing '\(expectedScoreLine)' in \(labels)")
 
                     if !card.tapOptions.isEmpty {
                         XCTAssertFalse(flat.contains("Your pick:"), "\(card.kind) row card must not draw 'Your pick:' sentence: \(flat)")

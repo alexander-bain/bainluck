@@ -3145,7 +3145,10 @@ def snapshot_discover_label_eval_run(
                 surface=surface,
                 reviewer=reviewer,
             )
+            row_count = int(run.row_count or 0)
             return {
+                "terminal": "complete" if row_count > 0 else "no_work",
+                "reason": "evaluated" if row_count > 0 else "no_judgments",
                 "status": run.status,
                 "run_id": run.run_id,
                 "row_count": run.row_count,
@@ -3410,18 +3413,30 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
     """Create a GitHub Issue from a rage-shake bug report."""
 
     async def _create():
+        from app.routes.admin_utils import effective_access_level
         from app.tasks.base import get_task_session
         from app.tasks.bug_report_github import (
             GITHUB_TOKEN, build_labels, compute_severity,
             create_github_issue, format_issue_body, format_issue_title,
-            add_to_project_board, is_owner_email, should_file_individual_issue,
-            compute_fingerprint, comment_on_issue, FRONTEND_URL,
+            add_to_project_board, is_owner_email, is_server_testflight_session_id,
+            should_file_individual_issue, compute_fingerprint, comment_on_issue, FRONTEND_URL,
+            resolve_public_report_screen,
         )
         from app.tasks.bug_report_owner_email import send_owner_bug_report_email
         from app.utils.bug_report_privacy import is_private_only_bug_report
-        from app.models.models import BugReport
+        from app.models.models import BugReport, User
         from sqlalchemy import select, update as sa_update
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+        async def _is_admin_sender(db_session, rpt) -> bool:
+            if is_owner_email(getattr(rpt, "user_email", None)):
+                return True
+            uid = getattr(rpt, "user_id", None)
+            if uid is not None and hasattr(db_session, "get"):
+                user_row = await db_session.get(User, uid)
+                if user_row is not None and effective_access_level(user_row) in ("admin", "owner"):
+                    return True
+            return False
 
         async with get_task_session() as db:
             report = await db.get(BugReport, report_id)
@@ -3461,7 +3476,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             # misunderstanding is taken "with a grain of salt" — NOT filed
             # individually (it remains in the admin staging archive). Bugs from
             # anyone are filed and severity-labeled.
-            is_owner = is_owner_email(report.user_email)
+            is_owner = await _is_admin_sender(db, report)
             if not should_file_individual_issue(report.category, is_owner):
                 logger.info(
                     "Bug report #%d is an external '%s' (non-bug) — skipping "
@@ -3524,10 +3539,24 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 return {"deduped_onto": prior.backlog_ref, "report_id": report_id, "fingerprint": fp}
 
             severity = compute_severity(report.description)
-            title = format_issue_title(report.description)
+            is_testflight = is_server_testflight_session_id(getattr(report, "session_id", None))
+            verified_screen = await resolve_public_report_screen(
+                report.app_state,
+                db=db,
+                is_admin=is_owner,
+            )
+            title = format_issue_title(
+                report.description,
+                category=report.category,
+                app_state=report.app_state,
+                report_id=report.id,
+                is_admin=is_owner,
+                is_testflight=is_testflight,
+                verified_screen=verified_screen,
+            )
 
             screenshot_summary = None
-            if (report.app_state or {}).get("source") == "testflight" and report.screenshot_base64:
+            if is_testflight and report.screenshot_base64:
                 from app.services.testflight_feedback import summarize_testflight_screenshot
                 try:
                     screenshot_summary = await asyncio.wait_for(
@@ -3557,6 +3586,10 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 app_state=report.app_state,
                 has_screenshot=bool(report.screenshot_base64),
                 screenshot_summary=screenshot_summary,
+                is_admin=is_owner,
+                is_signed_in=getattr(report, "user_id", None) is not None,
+                is_testflight=is_testflight,
+                verified_screen=verified_screen,
             )
             labels = build_labels(report.category, severity, is_owner=is_owner)
 
@@ -3600,13 +3633,19 @@ def digest_external_feature_requests_task(self):
     """
 
     async def _digest():
+        from app.routes.admin_utils import effective_access_level
         from app.tasks.base import get_task_session
         from app.tasks.bug_report_github import (
-            GITHUB_TOKEN, create_github_issue, format_digest_body, is_owner_email,
+            GITHUB_TOKEN,
+            create_github_issue,
+            format_digest_body,
+            is_owner_email,
+            is_server_testflight_session_id,
+            resolve_public_report_screen,
         )
         from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.utils.issue_labels import priority_label
-        from app.models.models import BugReport
+        from app.models.models import BugReport, User
         from sqlalchemy import select, update as sa_update
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
 
@@ -3628,29 +3667,43 @@ def digest_external_feature_requests_task(self):
                 .limit(500)
             )
             rows = result.scalars().all()
-            # external-only (owner feature-requests are filed individually, but
+            # external-only (owner/admin feature-requests are filed individually, but
             # guard anyway in case provenance changes), never private-only kinds
-            external = [
-                r
-                for r in rows
-                if not is_owner_email(r.user_email)
-                and not is_private_only_bug_report(r.app_state)
-            ]
+            external = []
+            for r in rows:
+                if is_private_only_bug_report(r.app_state) or is_owner_email(r.user_email):
+                    continue
+                uid = getattr(r, "user_id", None)
+                if uid is not None and hasattr(db, "get"):
+                    user_row = await db.get(User, uid)
+                    if user_row is not None and effective_access_level(user_row) in ("admin", "owner"):
+                        continue
+                external.append(r)
             if not external:
                 logger.info("Feature-request digest: nothing external this week")
                 return {"digested": 0}
 
-            reports = [
-                {
-                    "id": r.id,
-                    "page": (r.app_state or {}).get("current_page")
-                    or (r.app_state or {}).get("current_tab")
-                    or "?",
-                    "description": r.description,
-                    "user_email": r.user_email,
-                }
-                for r in external
-            ]
+            reports = []
+            for r in external:
+                state = getattr(r, "app_state", None)
+                resolved_screen = await resolve_public_report_screen(
+                    state,
+                    db=db,
+                    is_admin=False,
+                )
+                reports.append(
+                    {
+                        "id": r.id,
+                        "page": resolved_screen,
+                        "verified_screen": resolved_screen,
+                        "category": getattr(r, "category", None),
+                        "app_state": state,
+                        "description": r.description,
+                        "is_admin": False,
+                        "is_signed_in": getattr(r, "user_id", None) is not None,
+                        "is_testflight": is_server_testflight_session_id(getattr(r, "session_id", None)),
+                    }
+                )
             week_label = now.strftime("%Y-%m-%d")
             body = format_digest_body(reports, week_label)
             title = f"Weekly external feature-request digest — {week_label} ({len(reports)})"
@@ -8876,7 +8929,26 @@ def probe_live_tennis_scores():
     return run_async(run_live_tennis_probe())
 
 
+@celery_app.task(
+    name="app.tasks.retry_provider_account_deletions",
+    soft_time_limit=220,
+    time_limit=240,
+)
+def retry_provider_account_deletions():
+    """Retry deferred Apple grant revocations and Firebase identity deletions (#15370)."""
+    from app.routes.auth import retry_pending_deletions
+
+    return _tracked_run("retry_provider_account_deletions", retry_pending_deletions())
+
+
 celery_app.conf.beat_schedule = {
+    "retry-provider-account-deletions": {
+        "task": "app.tasks.retry_provider_account_deletions",
+        # 5-minute cadence avoiding the 10:31-10:44 UTC settlement-sweep window
+        # and keeping the background interval floor unchanged (#15370).
+        "schedule": crontab(minute="2,7,12,17,22,27,47,52,57"),
+        "options": {"queue": "background", "expires": 290},
+    },
     "activitykit-runtime": {
         # #10542 step 5: 15 s beat so pinned Live Activities read ESPN and push
         # score changes within ~15 s instead of waiting behind the 60 s full-slate

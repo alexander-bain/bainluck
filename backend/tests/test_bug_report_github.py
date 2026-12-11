@@ -56,28 +56,41 @@ class TestComputeRootCause:
 
 
 class TestFormatIssueTitle:
-    def test_normal_description(self):
-        title = format_issue_title("The odds page is broken")
+    def test_non_admin_default_redacts_description_and_shows_metadata(self):
+        title = format_issue_title(
+            "The odds page is broken",
+            category="ui",
+            app_state={"current_page": "/futures/42"},
+            report_id=12,
+        )
+        assert "The odds page is broken" not in title
+        assert "rage shake (ui)" in title
+        assert "on /futures (" in title
+        assert "/futures/42" not in title
+        assert "report #12" in title
+
+    def test_admin_normal_description(self):
+        title = format_issue_title("The odds page is broken", is_admin=True)
         assert title == "[Bug Report] The odds page is broken"
 
-    def test_long_description_truncated(self):
+    def test_admin_long_description_truncated(self):
         long_desc = "a" * 100
-        title = format_issue_title(long_desc)
+        title = format_issue_title(long_desc, is_admin=True)
         assert len(title) <= 95
         assert title.endswith("...")
         assert title.startswith("[Bug Report]")
 
-    def test_no_description(self):
-        assert "screenshot only" in format_issue_title(None).lower()
+    def test_admin_no_description(self):
+        assert "screenshot only" in format_issue_title(None, is_admin=True).lower()
 
-    def test_empty_description(self):
-        assert "screenshot only" in format_issue_title("").lower()
+    def test_admin_empty_description(self):
+        assert "screenshot only" in format_issue_title("", is_admin=True).lower()
 
-    def test_whitespace_only(self):
-        assert "screenshot only" in format_issue_title("   ").lower()
+    def test_admin_whitespace_only(self):
+        assert "screenshot only" in format_issue_title("   ", is_admin=True).lower()
 
-    def test_newlines_stripped(self):
-        title = format_issue_title("line one\nline two")
+    def test_admin_newlines_stripped(self):
+        title = format_issue_title("line one\nline two", is_admin=True)
         assert "\n" not in title
         assert "line one line two" in title
 
@@ -130,9 +143,13 @@ class TestFormatIssueBody:
         body = format_issue_body(42, "test", "data_quality", None, False)
         assert "data_quality" in body
 
-    def test_body_contains_description(self):
-        body = format_issue_body(42, "odds are wrong", "ui", None, False)
-        assert "odds are wrong" in body
+    def test_body_withholds_non_admin_description_and_keeps_admin_description(self):
+        non_admin_body = format_issue_body(42, "odds are wrong", "ui", None, False)
+        assert "odds are wrong" not in non_admin_body
+        assert "Typed report words withheld (Ruling 760: A)" in non_admin_body
+
+        admin_body = format_issue_body(42, "odds are wrong", "ui", None, False, is_admin=True)
+        assert "odds are wrong" in admin_body
 
     def test_body_contains_device_context(self):
         body = format_issue_body(
@@ -169,7 +186,7 @@ class TestFormatIssueBody:
         assert "rage shake" in body.lower()
 
     def test_body_empty_description(self):
-        body = format_issue_body(42, None, "ui", None, False)
+        body = format_issue_body(42, None, "ui", None, False, is_admin=True)
         assert "(no description)" in body
 
     def test_body_empty_app_state(self):
@@ -265,6 +282,8 @@ class TestFingerprintDedupAndDigest:
         assert "#1" in body and "#2" in body
         assert "2026-06-24" in body
         assert "2 external" in body or "2 " in body
+        assert "wish it had dark mode" not in body
+        assert "add team filters" not in body
 
     def test_dedup_wiring_present(self):
         """The submit task must compute a fingerprint and comment-on-existing

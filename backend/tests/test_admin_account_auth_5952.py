@@ -75,7 +75,7 @@ def _request(token=None, path="/api/admin/dashboard"):
 
 
 def _alex_row():
-    return SimpleNamespace(id=ALEX_USER_ID, email=ALEX_EMAIL)
+    return SimpleNamespace(id=ALEX_USER_ID, email=ALEX_EMAIL, deletion_retry_at=None)
 
 
 @pytest.fixture(autouse=True)
@@ -125,7 +125,7 @@ async def test_authorization_is_by_server_side_id_not_by_the_tokens_email_claim(
     request = _request(token="token-claiming-to-be-alex")
 
     stamped = await admin_utils._stamp_account_admin(
-        request, db=_DB(SimpleNamespace(id=999999, email="stranger@example.com"))
+        request, db=_DB(SimpleNamespace(id=999999, email="stranger@example.com", deletion_retry_at=None))
     )
 
     assert stamped is None
@@ -142,7 +142,7 @@ async def test_admin_email_allowlist_still_authorizes_when_configured(monkeypatc
     request = _request(token="ops-account-token")
 
     stamped = await admin_utils._stamp_account_admin(
-        request, db=_DB(SimpleNamespace(id=555, email="ops@example.com"))
+        request, db=_DB(SimpleNamespace(id=555, email="ops@example.com", deletion_retry_at=None))
     )
 
     assert stamped == "ops@example.com"
@@ -191,7 +191,7 @@ async def test_ordinary_signed_in_reader_is_refused(monkeypatch):
     request = _request(token="an-ordinary-readers-token")
 
     stamped = await admin_utils._stamp_account_admin(
-        request, db=_DB(SimpleNamespace(id=451, email="fan@example.com"))
+        request, db=_DB(SimpleNamespace(id=451, email="fan@example.com", deletion_retry_at=None))
     )
 
     assert stamped is None
@@ -236,7 +236,7 @@ async def test_revoking_admin_takes_effect_on_the_next_request(monkeypatch):
     thing that changes is the server-side assignment, and access ends at once.
     """
     _verifies_as(monkeypatch, {"uid": "firebase-ops", "email": "ops@example.com"})
-    row = SimpleNamespace(id=555, email="ops@example.com")
+    row = SimpleNamespace(id=555, email="ops@example.com", deletion_retry_at=None)
 
     monkeypatch.setenv("ADMIN_USER_EMAILS", "ops@example.com")
     assert await admin_utils._stamp_account_admin(_request(token="t"), db=_DB(row))
@@ -509,7 +509,7 @@ def test_end_to_end_an_ordinary_reader_is_refused(client, monkeypatch):
     _as_account(
         monkeypatch,
         {"uid": "firebase-reader", "email": "fan@example.com"},
-        SimpleNamespace(id=451, email="fan@example.com"),
+        SimpleNamespace(id=451, email="fan@example.com", deletion_retry_at=None),
     )
 
     response = client.get(

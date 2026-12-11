@@ -147,7 +147,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
 
         struct Boom: Error {}
         let store = DailyGameBoardReportedStore15010(defaults: defaults)
-        _ = store.markReported(day: "2026-12-07", entryId: 103, displayName: "Morgan")
+        _ = store.markReported(day: "2026-12-07", entryId: 103)
 
         let controller = DailyGameBoardReportController15010(store: store) { submission in
             if submission.appState?["entry_id"] == "104" {
@@ -156,8 +156,8 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             return BugReportResponse(status: "ok", id: 106)
         }
         // Trigger failed state for entry 104, confirmed hidden report for 106 ("Drew"), and confirming for 102.
-        await controller.submitReport(day: "2026-12-07", board: .publicBoard, groupCode: nil, entryId: 104, displayName: "Taylor")
-        await controller.submitReport(day: "2026-12-07", board: .group, groupCode: "grp15010ab", entryId: 106, displayName: "Drew")
+        await controller.submitReport(day: "2026-12-07", board: .publicBoard, groupCode: nil, entryId: 104)
+        await controller.submitReport(day: "2026-12-07", board: .group, groupCode: "grp15010ab", entryId: 106)
         controller.beginConfirm(entryId: 102, day: "2026-12-07")
 
         let sam = DailyGameGroupBoardEntry12619(entryId: 101, nickname: "Sam", points: 150, totalTimeSeconds: 82)
@@ -239,7 +239,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report this name?"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report name"), "\(v.name): \(ocr)")
-            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported. Hidden on this phone."), "\(v.name): \(ocr)")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported. Hidden on this device."), "\(v.name): \(ocr)")
             XCTAssertFalse(flat.localizedCaseInsensitiveContains("Morgan"), "\(v.name) must hide reported entry Morgan: \(ocr)")
             XCTAssertFalse(flat.localizedCaseInsensitiveContains("Drew"), "\(v.name) must hide reported entry Drew: \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Try again"), "\(v.name): \(ocr)")
@@ -648,37 +648,43 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         let before = renderBoth(groupVM: groupVM, pubVM: pubVM, day: "2026-12-07", controller: controller)
         XCTAssertTrue(before.contains("BadAlias278"), before)
 
-        // Report on group board: payload stays exact, row disappears immediately from BOTH boards, confirmation visible
+        // Report on group board: payload stays exact, entry 501 disappears immediately from BOTH boards today
         await controller.submitReport(
             day: "2026-12-07",
             board: .group,
             groupCode: "grpcall278",
-            entryId: 501,
-            displayName: "BadAlias278"
+            entryId: 501
         )
         XCTAssertEqual(sentPayloads.count, 1)
         XCTAssertEqual(sentPayloads[0].appState?["entry_id"], "501")
         XCTAssertEqual(sentPayloads[0].appState?["kind"], "guess_board_name_report")
         XCTAssertNil(sentPayloads[0].appState?["nickname"])
+        XCTAssertNil(defaults.object(forKey: "bainluck_guess_hidden_names_v1"))
 
         let afterReport = renderBoth(groupVM: groupVM, pubVM: pubVM, day: "2026-12-07", controller: controller)
-        XCTAssertFalse(afterReport.contains("BadAlias278"), "Reported entry must leave both boards immediately: \(afterReport)")
-        XCTAssertTrue(afterReport.contains("Reported. Hidden on this phone."), afterReport)
+        XCTAssertFalse(afterReport.contains("BadAlias278"), "Reported entry 501 must leave both boards today: \(afterReport)")
+        XCTAssertTrue(afterReport.contains("Reported. Hidden on this device."), afterReport)
         XCTAssertTrue(afterReport.contains("Sam"), afterReport)
 
-        // Fresh controller reload on same day: stays gone
+        // Fresh controller reload on same day: entry 501 stays gone, another entryId (502) with same text is NOT hidden
+        defaults.set(["badalias278"], forKey: "bainluck_guess_hidden_names_v1")
         let reloaded = DailyGameBoardReportController15010(store: DailyGameBoardReportedStore15010(defaults: defaults))
+        XCTAssertNil(defaults.object(forKey: "bainluck_guess_hidden_names_v1"))
         let afterReload = renderBoth(groupVM: groupVM, pubVM: pubVM, day: "2026-12-07", controller: reloaded)
-        XCTAssertFalse(afterReload.contains("BadAlias278"), "Reported entry must stay gone on reload: \(afterReload)")
+        XCTAssertFalse(afterReload.contains("BadAlias278"), "Reported entry 501 must stay gone on reload: \(afterReload)")
+        XCTAssertFalse(
+            reloaded.isEntryHidden(entryId: 502, day: "2026-12-07", isCurrentPlayer: false),
+            "Same display name on a different entryId must never be hidden"
+        )
 
-        // Later day (2026-12-08) with different entryId (601) carrying the same name (different case): still hidden
+        // Later day (2026-12-08) with another entry carrying the same text (assigned names repeat across days): stays visible
         let groupDay2 = DailyGameGroupBoardResponse12619(
             day: "2026-12-08",
             editionCode: "ED-2",
             groupCode: "grpcall278",
             entries: [
                 samGroup,
-                DailyGameGroupBoardEntry12619(entryId: 601, nickname: " badalias278 ", points: 130, totalTimeSeconds: 90),
+                DailyGameGroupBoardEntry12619(entryId: 601, nickname: "BadAlias278", points: 130, totalTimeSeconds: 90),
             ]
         )
         let groupVM2 = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupDay2 }, submitter: { _, _ in groupDay2 })
@@ -693,7 +699,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             totalPages: 1,
             entries: [
                 samPub,
-                DailyGamePublicBoardEntry12619(entryId: 601, rank: 2, nickname: "BADALIAS278", points: 130),
+                DailyGamePublicBoardEntry12619(entryId: 601, rank: 2, nickname: "BadAlias278", points: 130),
             ],
             me: samPub,
             pureLuck: DailyGamePublicBoardPureLuck12619(nickname: "Pure Luck", isPureLuck: true, rank: 3, points: 95)
@@ -702,7 +708,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         await pubVM2.load(day: "2026-12-08", page: 1, entryId: 401)
 
         let nextDay = renderBoth(groupVM: groupVM2, pubVM: pubVM2, day: "2026-12-08", controller: reloaded)
-        XCTAssertFalse(nextDay.localizedCaseInsensitiveContains("BadAlias278"), "Same name on later day must stay hidden: \(nextDay)")
+        XCTAssertTrue(nextDay.contains("BadAlias278"), "Same name on a later day must remain visible (hidden state is keyed by entryId and day only): \(nextDay)")
         XCTAssertTrue(nextDay.contains("Sam"), nextDay)
     }
     #endif

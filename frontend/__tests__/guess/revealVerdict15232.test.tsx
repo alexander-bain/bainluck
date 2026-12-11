@@ -137,6 +137,10 @@ function invokeClick(node: DomNode): void {
   onClick();
 }
 
+function srOnlyText(node: DomNode): string | undefined {
+  return walk(node).find((child) => String(getProps(child).className ?? "") === "sr-only")?.textContent;
+}
+
 describe("#15232 Call 249 reveal verdict first", () => {
   let container: DomNode | null = null;
   let root: Root | null = null;
@@ -158,9 +162,9 @@ describe("#15232 Call 249 reveal verdict first", () => {
     root = null;
   });
 
-  async function renderAndEnterFirstCard() {
+  async function renderAndEnterFirstCard(pack: GamePack = SAMPLE_PACK) {
     await act(async () => {
-      root!.render(<ChanceGame pack={SAMPLE_PACK} />);
+      root!.render(<ChanceGame pack={pack} />);
     });
     const startBtn = findByTestId(container!, "start-button");
     if (startBtn) {
@@ -268,9 +272,46 @@ describe("#15232 Call 249 reveal verdict first", () => {
     const rightVerdict = findByTestId(rightReveal, "reveal-verdict")!;
     expect(getProps(rightVerdict)["data-outcome"]).toBe("right");
     expect(String(getProps(findByTestId(rightVerdict, "verdict-mark")!).className ?? "")).toContain("bg-accent-brand");
+    expect(findByTestId(rightVerdict, "reveal-verdict-miss")).toBeUndefined();
+    expect(rightVerdict.textContent).not.toContain("Dead on");
     expect(String(getProps(findByTestId(rightVerdict, "reveal-verdict-points")!).className ?? "")).toContain("text-kit-accent");
+    expect(srOnlyText(rightVerdict)).toBe("Right, +20 points");
 
-    // Re-render fresh game for slider wrong case (guess 10 vs answer 62 => 0 pts => wrong).
+    // Slider wrong-points-away case (guess 58 vs answer 62 => 4 points away, +16, right outcome).
+    localStore.clear();
+    await act(async () => {
+      root!.unmount();
+    });
+    container = doc.createElement("div");
+    root = createRoot(container as unknown as Element);
+    await renderAndEnterFirstCard();
+
+    await act(async () => {
+      invokeClick(findByTestId(container!, "tap-0")!);
+    });
+    await act(async () => {
+      invokeClick(findByTestId(container!, "lock-button")!);
+    });
+    await act(async () => {
+      invokeClick(findByTestId(container!, "next-button")!);
+    });
+
+    const sliderAway = findByTestId(container!, "guess-number-slider")!;
+    const onChangeAway = getProps(sliderAway).onChange as (e: { target: { value: string } }) => void;
+    await act(async () => {
+      onChangeAway({ target: { value: "58" } });
+    });
+    await act(async () => {
+      invokeClick(findByTestId(container!, "lock-button")!);
+    });
+    const awayReveal = findByTestId(container!, "reveal")!;
+    const awayVerdict = findByTestId(awayReveal, "reveal-verdict")!;
+    expect(findByTestId(awayVerdict, "reveal-verdict-miss")?.textContent).toBe("4 points away.");
+    expect(findByTestId(awayVerdict, "reveal-verdict-points")?.textContent).toBe("+16");
+    expect(String(getProps(findByTestId(awayVerdict, "reveal-verdict-miss")!).className ?? "")).toContain("text-kit-accent");
+    expect(srOnlyText(awayVerdict)).toBe("Right, 4 points away. +16 points");
+
+    // Re-render fresh game for slider wrong case (guess 10 vs answer 62 => 52 points away, 0 pts => wrong).
     localStore.clear();
     await act(async () => {
       root!.unmount();
@@ -302,6 +343,109 @@ describe("#15232 Call 249 reveal verdict first", () => {
     const wrongVerdict = findByTestId(wrongReveal, "reveal-verdict")!;
     expect(getProps(wrongVerdict)["data-outcome"]).toBe("wrong");
     expect(String(getProps(findByTestId(wrongVerdict, "verdict-mark")!).className ?? "")).toContain("bg-accent-danger");
+    expect(findByTestId(wrongVerdict, "reveal-verdict-miss")?.textContent).toBe("52 points away.");
+    expect(String(getProps(findByTestId(wrongVerdict, "reveal-verdict-miss")!).className ?? "")).toContain("text-text-primary");
     expect(String(getProps(findByTestId(wrongVerdict, "reveal-verdict-points")!).className ?? "")).toContain("text-text-primary");
+    expect(srOnlyText(wrongVerdict)).toBe("Missed, 52 points away. +0 points");
+  });
+
+  it("shows '1 point away.' on chance cards and omits 'points away' on count (step > 1) and duo cards", async () => {
+    const SLIDER_KINDS_PACK: GamePack = {
+      id: "daily-15232-kinds-test",
+      code: "t3",
+      asOf: "Afternoon edition",
+      perRound: 3,
+      steps: [{ name: "Step 1", how: "Check numeric kinds." }],
+      topics: ["Hockey"],
+      cards: [
+        {
+          id: "c-chance-1pt",
+          kind: "chance",
+          flavor: "straight",
+          ours: false,
+          topic: "Hockey",
+          emoji: "🏒",
+          prompt: "Chance Harbor Gulls win",
+          short: "Harbor Gulls win",
+          context: "Context.",
+          extras: [],
+          answer: 62,
+        },
+        {
+          id: "c-count-step5",
+          kind: "count",
+          flavor: "count",
+          ours: true,
+          topic: "Hockey",
+          emoji: "🏒",
+          prompt: "How many teams clear 50%?",
+          short: "Teams over 50%",
+          context: "Context.",
+          answer: 6,
+          max: 12,
+          step: 5,
+          noun: "teams",
+        },
+        {
+          id: "c-duo-avg",
+          kind: "duo",
+          flavor: "duo",
+          ours: true,
+          topic: "Hockey",
+          emoji: "🏒",
+          prompt: "Both playoff chances?",
+          short: "Both chances",
+          context: "Context.",
+          parts: [
+            { label: "Harbor Gulls", short: "Gulls", emoji: "🕊️", answer: 60 },
+            { label: "Bay Foxes", short: "Foxes", emoji: "🦊", answer: 40 },
+          ],
+          roastFar: "Far off.",
+        },
+      ],
+    };
+
+    await renderAndEnterFirstCard(SLIDER_KINDS_PACK);
+    const chanceSlider = findByTestId(container!, "guess-number-slider")!;
+    await act(async () => {
+      (getProps(chanceSlider).onChange as (e: { target: { value: string } }) => void)({ target: { value: "61" } });
+    });
+    await act(async () => {
+      invokeClick(findByTestId(container!, "lock-button")!);
+    });
+    const chanceVerdict = findByTestId(findByTestId(container!, "reveal")!, "reveal-verdict")!;
+    expect(findByTestId(chanceVerdict, "reveal-verdict-miss")?.textContent).toBe("1 point away.");
+    expect(findByTestId(chanceVerdict, "reveal-verdict-points")?.textContent).toBe("+19");
+    expect(srOnlyText(chanceVerdict)).toBe("Right, 1 point away. +19 points");
+
+    await act(async () => {
+      invokeClick(findByTestId(container!, "next-button")!);
+    });
+    const countSlider = findByTestId(container!, "guess-number-slider")!;
+    await act(async () => {
+      (getProps(countSlider).onChange as (e: { target: { value: string } }) => void)({ target: { value: "3" } });
+    });
+    await act(async () => {
+      invokeClick(findByTestId(container!, "lock-button")!);
+    });
+    const countVerdict = findByTestId(findByTestId(container!, "reveal")!, "reveal-verdict")!;
+    expect(findByTestId(countVerdict, "reveal-verdict-miss")).toBeUndefined();
+    expect(findByTestId(countVerdict, "reveal-verdict-points")?.textContent).toBe("+5");
+
+    await act(async () => {
+      invokeClick(findByTestId(container!, "next-button")!);
+    });
+    await act(async () => {
+      (getProps(findByTestId(container!, "guess-number-1-slider")!).onChange as (e: { target: { value: string } }) => void)({ target: { value: "60" } });
+    });
+    await act(async () => {
+      (getProps(findByTestId(container!, "guess-number-2-slider")!).onChange as (e: { target: { value: string } }) => void)({ target: { value: "30" } });
+    });
+    await act(async () => {
+      invokeClick(findByTestId(container!, "lock-button")!);
+    });
+    const duoVerdict = findByTestId(findByTestId(container!, "reveal")!, "reveal-verdict")!;
+    expect(findByTestId(duoVerdict, "reveal-verdict-miss")).toBeUndefined();
+    expect(findByTestId(duoVerdict, "reveal-verdict-points")?.textContent).toBe("+15");
   });
 });
