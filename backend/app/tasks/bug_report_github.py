@@ -8,6 +8,7 @@ Pure formatting functions live here. The Celery task wrapper lives in
 tasks/__init__.py following the same pattern as send_bug_fixed_email_task.
 """
 
+import functools
 import importlib.util
 import logging
 import os
@@ -345,13 +346,8 @@ def _report_kind_label(
     return f"rage shake ({cat})" if cat else "rage shake"
 
 
-_PRODUCERS_REGISTERED: bool = False
-
-
+@functools.lru_cache(maxsize=1)
 def _ensure_collection_producers_registered() -> None:
-    global _PRODUCERS_REGISTERED
-    if _PRODUCERS_REGISTERED:
-        return
     from app.utils.roundup_containers import (
         _register_builtin_producers,
         ensure_optional_roundup_candidates,
@@ -361,7 +357,6 @@ def _ensure_collection_producers_registered() -> None:
     ensure_optional_roundup_candidates()
     if importlib.util.find_spec("app.utils.biggest_movers") is not None:
         importlib.import_module("app.utils.biggest_movers")
-    _PRODUCERS_REGISTERED = True
 
 
 def _is_collection_served_to_readers(slug: str) -> bool:
