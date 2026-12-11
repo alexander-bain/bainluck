@@ -442,7 +442,7 @@ async def test_suspended_kind_and_licence_violation_never_write_clean_empty_and_
         lambda payload, **_kw: ("machinery-violating-kind", "settled_member_leaked"),
     )
     monkeypatch.setattr(
-        "app.utils.grouping_licences.record_runtime_kind_suspension",
+        "app.utils.grouping_licence_registry.record_runtime_kind_suspension",
         lambda *_a, **_kw: None,
     )
     monkeypatch.setattr(

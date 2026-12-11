@@ -1112,6 +1112,9 @@ export interface FuturesMarket {
   // weather/entertainment) then a hub-less sport's sport page (soccer, …).
   category_page?: string | null;
   sport_page_key?: string | null;
+  /** #15378: count of withheld outcome prices and explicit no-recent-probability flag for search rows. */
+  prices_withheld?: number | null;
+  no_recent_probability?: boolean | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1734,6 +1737,12 @@ export interface UserPreferencesResponse {
   sport_affinities: Record<string, number>;
   onboarding_completed: boolean;
   favorites: UserFavoriteItem[];
+  email_preferences?: {
+    digest?: boolean;
+    bug_updates?: boolean;
+    market_alerts?: boolean;
+    oddly_fun?: boolean;
+  };
 }
 
 export interface OnboardingSubmission {

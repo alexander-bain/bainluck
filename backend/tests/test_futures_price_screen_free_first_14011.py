@@ -321,8 +321,8 @@ async def test_load_pg_screen_wave_reuses_preloaded_markets_and_falls_back_when_
                 )
             return _Res(
                 [
-                    (5011, 501, 0.4, 0.39, 0.41, None, False, 100.0, now, now),
-                    (5021, 502, 0.2, 0.19, 0.21, None, False, 100.0, now, now),
+                    (5011, 501, 0.4, 0.39, 0.41, None, False, 100.0, now, now, "K-501-YES"),
+                    (5021, 502, 0.2, 0.19, 0.21, None, False, 100.0, now, now, "K-502-YES"),
                 ]
             )
 
@@ -331,6 +331,7 @@ async def test_load_pg_screen_wave_reuses_preloaded_markets_and_falls_back_when_
         _FakeDB(), [501], preloaded_markets={501: m_complete}
     )
     assert len(res_reuse) == 1 and res_reuse[0].id == 501 and res_reuse[0].updated_at == now
+    assert res_reuse[0].outcomes[0].external_id == "K-501-YES"
     assert not any("FROM futures_markets" in s for s in executed_sql)
     assert any("FROM futures_outcomes" in s for s in executed_sql)
 

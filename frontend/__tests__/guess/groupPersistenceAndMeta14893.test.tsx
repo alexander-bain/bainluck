@@ -324,7 +324,7 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     expect(loadPendingGroup("2026-12-05")).toBe("grpalpha1");
     expect(loadPendingGroup("2026-12-06")).toBeNull();
     expect(loadTodayPendingPlayHref(new Date("2026-12-05T19:00:00Z"))).toBe(
-      "/guess?group=grpalpha1&day=2026-12-05",
+      "/guess?group=grpalpha1",
     );
 
     // Clear and test full browser flow via GuessPageClient + nav bars (Call 208: unplayed -> /guess/start).
@@ -398,7 +398,7 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     );
     expect(playLinks).toHaveLength(2);
     for (const link of playLinks) {
-      expect(link.href).toBe("/guess?group=grpfriend1&day=2026-12-05");
+      expect(link.href).toBe("/guess?group=grpfriend1");
     }
     await act(async () => {
       root?.unmount();
@@ -416,7 +416,7 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     });
     await flushUi();
     expect(findByTestId(host, "earlier-players")?.textContent).toContain("Maya");
-    expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "/guess?group=grpfriend1&day=2026-12-05");
+    expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "/guess?group=grpfriend1");
   });
 
   it("offers a one-tap first-name suggestion beside the name box without prefilling the input", async () => {

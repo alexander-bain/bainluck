@@ -110,6 +110,7 @@ const PlayerPropsDashboard = dynamic(() => import("@/components/PlayerPropsDashb
 // one would paint a skeleton in the one slot the page is supposed to answer first.
 import PropDivergenceRail from "@/components/PropDivergenceRail";
 import OriginBackControl from "@/components/OriginBackControl";
+import ReminderStoryAnswerCard from "@/components/ReminderStoryAnswerCard";
 import { gameOrigin } from "@/lib/futuresReturnOrigin";
 const SpecialEventMarkets = dynamic(() => import("@/components/SpecialEventMarkets"), { ssr: false });
 const MarketBrowser = dynamic(() => import("@/components/event/MarketBrowser"), { ssr: false });
@@ -134,7 +135,7 @@ const PropsSection = dynamic(() => import("@/components/event/PropsSection"), { 
 import type { PropMark } from "@/components/event/PropsSection";
 import { indexPropRowsByScriptKey, verifyScriptGrade } from "@/lib/propGrade";
 import { isChildTitleMark } from "@/lib/propFamily";
-import { groupPlayerPropsWithCoverage, type BoxScorePlayer } from "@/lib/playerPropsGrouping";
+import { countDrawnPlayerProps, groupPlayerPropsWithCoverage, type BoxScorePlayer } from "@/lib/playerPropsGrouping";
 import { dropScriptRowsTheFoldDraws, isKnownPregameForScript } from "@/lib/pregamePropsScript10340";
 import { countOf } from "@/lib/plural";
 import LoadingSpinner from "@/components/LoadingSpinner";
@@ -3194,6 +3195,8 @@ export default function EventPage({ params }: EventPageProps) {
         )}
       </div>
 
+      <ReminderStoryAnswerCard pathname={`/events/${eventId}`} />
+
       <div
         data-testid="event-desktop-two-col-shell"
         className="flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1.36fr)_minmax(404px,1fr)] xl:grid-cols-[minmax(0,1.52fr)_minmax(448px,1fr)] lg:gap-6 lg:items-start"
@@ -3739,10 +3742,27 @@ export default function EventPage({ params }: EventPageProps) {
               <DuringPlayerPropsMatrix key={event.id} data={duringPlayerProps} />
             </SectionErrorBoundary>}
 
-            {gameMarkets.player_props.length > 0 && <SectionErrorBoundary label="Player props" resetKey={gameMarkets}>
+            {gameMarkets.player_props.length > 0 && (() => {
+              const foldBoxScore = event.box_score_data as { players?: BoxScorePlayer[] } | null | undefined;
+              const drawnPropsCount = countDrawnPlayerProps({
+                playerProps: gameMarkets.player_props,
+                other: gameMarkets.other,
+                homeTeam: event.home_team,
+                awayTeam: event.away_team,
+                homeColor: effectiveHomePrimary,
+                awayColor: effectiveAwayPrimary,
+                boxScorePlayers:
+                  foldBoxScore?.players != null && foldBoxScore.players.length > 0
+                    ? foldBoxScore.players
+                    : null,
+              });
+              const headingPropsCount =
+                drawnPropsCount > 0 ? drawnPropsCount : gameMarkets.player_props.length;
+              return (
+            <SectionErrorBoundary label="Player props" resetKey={gameMarkets}>
             <details open={!duringPlayerProps} className="group bg-surface-card rounded-card shadow-card overflow-hidden p-4">
               <summary className="cursor-pointer select-none px-4 sm:px-5 py-3 text-[13px] font-semibold text-text-primary marker:content-none">
-                All {countOf(gameMarkets.player_props.length, "prop", "props")}
+                All {countOf(headingPropsCount, "prop", "props")}
                 <span className="ml-1.5 text-[11px] font-normal text-text-muted group-open:hidden">
                   show
                 </span>
@@ -3764,7 +3784,9 @@ export default function EventPage({ params }: EventPageProps) {
                 boxScore={event.box_score_data}
               />
             </details>
-            </SectionErrorBoundary>}
+            </SectionErrorBoundary>
+              );
+            })()}
             </div>
           )}
 

@@ -1,0 +1,86 @@
+{
+  "slug": "machinery-nba-cup-final-2026",
+  "stage": "preview",
+  "look": "bars",
+  "membership": "computed-produced",
+  "kind": "roundup",
+  "relations": [
+    "same_event",
+    "sibling"
+  ],
+  "level": "member",
+  "kicker": "NBA CUP",
+  "name": "NBA Cup Final",
+  "category": "basketball",
+  "tag": "NBA CUP",
+  "section_title": "Spurs at Celtics",
+  "footer": "",
+  "rule": {
+    "producer": "container_machinery",
+    "refusal": "all-or-nothing",
+    "materialize": "read-time",
+    "valid_from": "2026-12-09T00:00:00-08:00",
+    "valid_until": "2026-12-12T00:00:00-08:00",
+    "require_fresh_members": true,
+    "card_rows": 1,
+    "card_section_key": "cup_final",
+    "suppress_card_photo": true,
+    "sections": [
+      {
+        "key": "cup_final",
+        "title": "Spurs at Celtics",
+        "item_noun": "games",
+        "note": "Each team’s chance to win the final.",
+        "atom_query": {
+          "kind": "events",
+          "schedule_group": "nba-cup-final-2026",
+          "include_completed": true,
+          "order_by": "kickoff_asc",
+          "min_items": 1,
+          "max_items": 1,
+          "initial_visible_limit": 1
+        }
+      },
+      {
+        "key": "cup_mvp",
+        "title": "Cup MVP",
+        "item_noun": "players",
+        "note": "Players with a chance to win the award on their own.",
+        "atom_query": {
+          "kind": "markets",
+          "awards_ceremony": "nba-cup",
+          "awards_edition": 2026,
+          "awards_role": "mvp",
+          "shape": "any",
+          "order_by": "lead_prob_desc",
+          "min_items": 1,
+          "max_items": 1,
+          "max_outcomes": 5,
+          "initial_visible_limit": 3,
+          "min_priced_outcomes": 2
+        }
+      },
+      {
+        "key": "cup_team",
+        "title": "All-Tournament Team",
+        "item_noun": "players",
+        "note": "Players who could be picked for the Cup team. More than one can be picked.",
+        "atom_query": {
+          "kind": "markets",
+          "awards_ceremony": "nba-cup",
+          "awards_edition": 2026,
+          "awards_role": "team",
+          "shape": "any",
+          "order_by": "lead_prob_desc",
+          "min_items": 1,
+          "max_items": 1,
+          "max_outcomes": 5,
+          "initial_visible_limit": 3,
+          "independent_outcomes": true,
+          "min_priced_outcomes": 2
+        }
+      }
+    ],
+    "card_subtitle": "San Antonio and Boston play for the Cup."
+  }
+}

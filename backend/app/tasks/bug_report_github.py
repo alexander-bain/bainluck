@@ -18,6 +18,7 @@ from app.utils.issue_labels import ensure_taxonomy, priority_label, triage_at_bi
 
 GAME_SCREEN_WITHHELD_NOTICE = "A game screen. Its description is in Admin."
 PRIVACY_WITHHELD_NOTICE = "Screenshot description withheld. Its description is in Admin."
+TYPED_DESCRIPTION_WITHHELD_NOTICE = "Typed report words withheld (Ruling 760: A). Full report is in Admin."
 
 _EMAIL_IN_SUMMARY_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _YOU_MARKER_RE = re.compile(r"\(\s*you\s*\)", re.IGNORECASE)
@@ -34,12 +35,15 @@ _RANKED_SCORE_LINE_RE = re.compile(
 )
 _GAME_ROUTE_OR_TAB_RE = re.compile(
     r"(?:^|/)(?:guess|play|rodeo|showdown)(?:/|$|\?)"
-    r"|\b(?:play|guess|rodeo|showdown|daily[_\s-]?game|pure[_\s-]?luck|leaderboard|standings|friends?[_\s-]?board)\b",
+    r"|\b(?:play|guess|rodeo|showdown|oddly[_\s-]?fun|daily[_\s-]?game|pure[_\s-]?luck|leaderboard|standings|friends?[_\s-]?board)\b",
     re.IGNORECASE,
 )
 _GAME_TEXT_SIGNAL_RE = re.compile(
     r"(?:"
-    r"\bpure\s+luck\b"
+    r"\boddly\s+fun\b"
+    r"|\brodeo\b"
+    r"|\bshowdown\b"
+    r"|\bpure\s+luck\b"
     r"|\byou\s+vs\.?\s+pure\s+luck\b"
     r"|\bdaily\s+(?:game|guess|board|challenge|rodeo|showdown|set|slate|picks?)\b"
     r"|\b(?:leaderboard|standings)\b"
@@ -196,7 +200,75 @@ def compute_root_cause(description: str | None) -> str:
     return "UI/display issue"
 
 
-def format_issue_title(description: str | None) -> str:
+def _report_kind_label(app_state: dict | None, category: str | None = None) -> str:
+    state = app_state or {}
+    if state.get("source") == "testflight":
+        return "TestFlight crash" if state.get("testflight_kind") == "crash" else "TestFlight screenshot"
+    kind = str(state.get("kind") or "").strip()
+    if kind:
+        return kind
+    cat = (category or "").strip()
+    return f"rage shake ({cat})" if cat else "rage shake"
+
+
+_CHALLENGE_SCREEN_RE = re.compile(
+    r"^(?:\s*Challenge\s*\(.*|(?:/guess)?/challenge/[^/?#]+.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _sanitize_public_screen(raw: object) -> str:
+    val = str(raw or "").strip()
+    if not val:
+        return "?"
+    if _CHALLENGE_SCREEN_RE.match(val):
+        return "Challenge"
+    return val
+
+
+def _report_screen(app_state: dict | None) -> str:
+    state = app_state or {}
+    for key in ("current_page", "current_tab", "screen", "screen_name", "page"):
+        val = str(state.get(key) or "").strip()
+        if val:
+            return _sanitize_public_screen(val)
+    return "?"
+
+
+def _report_build(app_state: dict | None) -> str:
+    state = app_state or {}
+    version = str(state.get("app_version") or state.get("cf_bundle_short_version") or "").strip()
+    build = str(state.get("build") or state.get("build_number") or state.get("cf_bundle_version") or "").strip()
+    if version and build and build != version:
+        return f"{version} ({build})"
+    return build or version or "unknown"
+
+
+def _resolve_signed_in(app_state: dict | None, *, is_signed_in: bool | None = None) -> bool:
+    if is_signed_in is not None:
+        return bool(is_signed_in)
+    state = app_state or {}
+    raw_name = str(state.get("user_name") or "").strip()
+    return bool(state.get("user_id")) or (
+        bool(raw_name) and raw_name.lower() != "anonymous"
+    )
+
+
+def format_issue_title(
+    description: str | None,
+    *,
+    category: str | None = None,
+    app_state: dict | None = None,
+    report_id: int | None = None,
+    is_admin: bool = False,
+) -> str:
+    if not is_admin:
+        kind = _report_kind_label(app_state, category)
+        screen = _report_screen(app_state).replace("\n", " ")
+        if len(screen) > 48:
+            screen = screen[:45] + "..."
+        suffix = f" (report #{report_id})" if report_id is not None else ""
+        return f"[Bug Report] {kind} on {screen}{suffix}"
     if not description or not description.strip():
         return "[Bug Report] No description (screenshot only)"
     clean = description.strip().replace("\n", " ")
@@ -213,21 +285,23 @@ def format_issue_body(
     has_screenshot: bool,
     *,
     screenshot_summary: str | None = None,
+    is_admin: bool = False,
+    is_signed_in: bool | None = None,
 ) -> str:
-    desc = description or "(no description)"
+    desc = (description or "(no description)") if is_admin else TYPED_DESCRIPTION_WITHHELD_NOTICE
     severity = compute_severity(description)
     cat = category or "other"
     root_cause = compute_root_cause(description)
 
     state = app_state or {}
+    kind = _report_kind_label(state, category)
     platform = state.get("platform", "unknown")
     device = state.get("device_model", "?")
     os_version = state.get("os_version", "?")
-    page = state.get("current_page") or state.get("current_tab", "?")
+    page = _report_screen(state)
+    build = _report_build(state)
     network = state.get("network", "?")
-    user_name = state.get("user_name", "")
-    user_id = state.get("user_id", "")
-    user_display = user_name if user_name and user_name != "anonymous" else (f"user {user_id}" if user_id else "anonymous")
+    user_display = "signed in" if _resolve_signed_in(state, is_signed_in=is_signed_in) else "not signed in"
 
     admin_url = f"{FRONTEND_URL}/admin/bug-reports?id={report_id}"
 
@@ -244,10 +318,13 @@ def format_issue_body(
         "### Device Context",
         "| Field | Value |",
         "|-------|-------|",
+        f"| Kind | {kind} |",
         f"| Platform | {platform} {os_version}, {device} |",
+        f"| Build | {build} |",
         f"| Page | {page} |",
         f"| Network | {network} |",
         f"| User | {user_display} |",
+        f"| Report ID | #{report_id} |",
         "",
     ]
 
@@ -431,10 +508,7 @@ def close_issue(issue_number: int, comment: str | None = None) -> None:
 
 
 def format_digest_body(reports: list[dict], week_label: str) -> str:
-    """#975: roll up the past week's external feature-requests into one issue.
-
-    `reports` is a list of dicts with keys: id, page, description, user_email.
-    """
+    """#975 / Ruling 760: A: roll up weekly external feature-requests without typed words or PII."""
     lines = [
         f"## External feature-requests — week of {week_label}",
         "",
@@ -442,15 +516,27 @@ def format_digest_body(reports: list[dict], week_label: str) -> str:
         "shake(s) this week. These are NOT individually filed (taken with a grain "
         "of salt per #885); reviewed in aggregate here.",
         "",
-        "| Report | Page | Summary |",
-        "|--------|------|---------|",
+        "| Report | Kind | Screen | Build | User | Summary |",
+        "|--------|------|--------|-------|------|---------|",
     ]
     for r in reports:
-        desc = (r.get("description") or "(no description)").replace("\n", " ").strip()
-        if len(desc) > 100:
-            desc = desc[:97] + "..."
-        page = r.get("page") or "?"
-        lines.append(f"| #{r['id']} | {page} | {desc} |")
+        state = r.get("app_state") if isinstance(r.get("app_state"), dict) else None
+        kind = str(r.get("kind") or _report_kind_label(state, r.get("category"))).replace("|", "/")
+        screen = _sanitize_public_screen(
+            r.get("screen") or r.get("page") or _report_screen(state)
+        ).replace("|", "/")
+        build = str(r.get("build") or _report_build(state)).replace("|", "/")
+        signed_in = r.get("is_signed_in")
+        if signed_in is None:
+            signed_in = bool(r.get("user_id") or r.get("user_email"))
+        user_display = "signed in" if signed_in else "not signed in"
+        if r.get("is_admin") is True:
+            desc = (r.get("description") or "(no description)").replace("\n", " ").strip()
+            if len(desc) > 100:
+                desc = desc[:97] + "..."
+        else:
+            desc = "Withheld (Ruling 760: A; see Admin)"
+        lines.append(f"| #{r['id']} | {kind} | {screen} | {build} | {user_display} | {desc} |")
     lines.append("")
     lines.append("*Auto-generated weekly digest (rage-shake v2, #885/#975).*")
     return "\n".join(lines)

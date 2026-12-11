@@ -10,8 +10,8 @@ WHAT ONE LINE SAYS (``PREVIEW_RECEIPT_FORMAT``):
 
 * counts for the minute: ``published`` blends, ``revoked``, ``recomposed``,
   ``superseded``, ``withdrawn``, ``fenced``, ``authority_refused``,
-  ``publish_errors``, ``no_reading`` — deltas of the refresher's cumulative
-  counters, read only when the minute closes;
+  ``preview_errors`` (delta of ``publish_errors``), ``no_reading`` — deltas of
+  the refresher's cumulative counters, read only when the minute closes;
 * ``refused=`` the ledger's refusals by status, plus ``local_*`` drops the
   authority adapter made before any Redis call (``-`` when none);
 * ``committed`` — committed input revisions handed to this arm (per event,
@@ -29,7 +29,7 @@ THE SHIP'S SUBSETS (appended after ``capacity_end``; every field above keeps
 its meaning so earlier lines stay comparable):
 
 * ``observation_timeouts`` — observation-preview reads that ran past their
-  budget (they preview only unchanged repeats); no longer in ``publish_errors``;
+  budget (they preview only unchanged repeats); no longer in ``preview_errors``;
 * ``read_required=`` the ``read_required`` refusals by ledger phase
   (``propose``, ``retire``, ``retire_idle``, ...; ``-`` when none);
 * ``first`` / ``repeat`` — charged blends with no earlier published blend for
@@ -44,6 +44,10 @@ its meaning so earlier lines stay comparable):
 * ``live_moved_late`` — live, moved blends whose charge was purged as older
   than ``PREVIEW_RECEIPT_AWAIT_S`` (also in ``unpreviewed``; never timed).
   Marks purged at the minute close had no blend and stay unclassified.
+* ``error_at=`` — per-step breakdown of ``preview_errors`` (``admission``,
+  ``capacity``, ``claim``, ``compose``, ``ledger_settle``, ``observation``,
+  ``publish``, ``retire``, ``settle``; ``-`` when none), so a skipped
+  provisional admission read can be told from a real failure at a glance.
 
 ATTRIBUTION. A published blend for an event is charged to the newest committed
 revision of that event not yet charged, at most once. A blend composed before
@@ -111,7 +115,7 @@ PREVIEW_RECEIPT_COUNTS = (
 PREVIEW_RECEIPT_FORMAT = (
     "blend_preview[%s]: preview-receipt run=%s window_start=%s window_s=%.3f "
     "published=%d revoked=%d recomposed=%d superseded=%d withdrawn=%d fenced=%d "
-    "authority_refused=%d publish_errors=%d no_reading=%d refused=%s "
+    "authority_refused=%d preview_errors=%d no_reading=%d refused=%s "
     "committed=%d measured=%d coalesced=%d unpreviewed=%d latency_clock=mono "
     "p50_ms=%s p90_ms=%s p99_ms=%s max_ms=%s latency_dropped=%d worst=%s "
     "capacity_passes=%d capacity_error=%d capacity_end=%s "
@@ -119,7 +123,8 @@ PREVIEW_RECEIPT_FORMAT = (
     "live_measured=%d live_p50_ms=%s live_p90_ms=%s live_p99_ms=%s live_max_ms=%s "
     "moved_measured=%d moved_p50_ms=%s moved_p90_ms=%s moved_p99_ms=%s moved_max_ms=%s "
     "live_moved_measured=%d live_moved_p50_ms=%s live_moved_p90_ms=%s "
-    "live_moved_p99_ms=%s live_moved_max_ms=%s live_moved_worst=%s live_moved_late=%d"
+    "live_moved_p99_ms=%s live_moved_max_ms=%s live_moved_worst=%s live_moved_late=%d "
+    "error_at=%s"
 )
 
 
@@ -194,8 +199,9 @@ class PreviewReceipt:
     """The per-minute preview receipt of one refresher arm (module doc).
 
     ``counters`` returns this arm's CUMULATIVE counts — the
-    ``PREVIEW_RECEIPT_COUNTS`` keys plus ``refused:<status>`` and
-    ``capacity:<end>`` — and is called only when a minute opens or closes.
+    ``PREVIEW_RECEIPT_COUNTS`` keys plus ``refused:<status>``, ``read_required:<phase>``,
+    ``capacity:<end>``, and ``error_at:<step>`` — and is called only when a minute
+    opens or closes.
     """
 
     def __init__(self, source: str, counters: Callable[[], dict], *,
@@ -370,6 +376,8 @@ class PreviewReceipt:
         capacity = {k.split(":", 1)[1]: v for k, v in delta.items() if k.startswith("capacity:")}
         read_required = {k.split(":", 1)[1]: v for k, v in delta.items()
                          if k.startswith("read_required:")}
+        error_at = {k.split(":", 1)[1]: v for k, v in delta.items()
+                    if k.startswith("error_at:")}
         ordered = sorted(latency for latency, _eid in self._samples)
         worst = sorted(self._samples, key=lambda s: (-s[0], s[1]))[:PREVIEW_RECEIPT_WORST]
         if self._max is not None and self._dropped and self._max not in worst:
@@ -388,7 +396,7 @@ class PreviewReceipt:
             self._first, self._repeat,
             *self._live.fields(), *self._moved.fields(), *self._live_moved.fields(),
             _worst(self._live_moved.samples, self._live_moved.top),
-            self._live_moved_late,
+            self._live_moved_late, _pairs(error_at),
         )
         self.lines += 1
         self._reset()

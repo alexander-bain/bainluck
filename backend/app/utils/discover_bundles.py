@@ -16,6 +16,7 @@ from app.utils.congress_control_story import (
     has_congress_control_story_prefix,
     is_congress_control_story_key,
 )
+from app.utils.container_presentation import container_public_href
 from app.utils.deadline_family_story import (
     is_deadline_family_story_key,
     verify_and_select_deadline_family,
@@ -3205,7 +3206,7 @@ NFL_DIVISION_ROUNDUP_FOOTER = "The 4 closest of 8 divisions"
 NFL_DIVISION_ROUNDUP_ROWS = 4
 NFL_DIVISION_ROUNDUP_ID = "roundup:nfl-division-front-runners"
 NFL_DIVISION_ROUNDUP_SLUG = "roundup-nfl-division-front-runners"
-NFL_DIVISION_ROUNDUP_HREF = f"/collections/{NFL_DIVISION_ROUNDUP_SLUG}"
+NFL_DIVISION_ROUNDUP_HREF = container_public_href(NFL_DIVISION_ROUNDUP_SLUG)
 NFL_DIVISION_ROUNDUP_COLLECTION_REF: dict[str, str] = {
     "slug": NFL_DIVISION_ROUNDUP_SLUG,
     "href": NFL_DIVISION_ROUNDUP_HREF,
@@ -3547,6 +3548,7 @@ async def produce_nfl_division_roundup(db: Any) -> Any:
 
     from app.models import FuturesMarket
     from app.routes.futures import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import project_dated_trade_market
 
     identities = register_identities()
     clauses = [
@@ -3652,6 +3654,8 @@ async def produce_nfl_division_roundup(db: Any) -> Any:
                 )
                 return RoundupRefusal(((b.division, "withheld_kalshi_price"),))
         try:
+            if not isinstance(m_row, Mapping):
+                m_row = project_dated_trade_market(m_row, w_ids)
             kalshi_cards[k_id] = _format_kalshi_roundup_base_card(m_row, w_ids)
         except Exception:  # noqa: BLE001
             log.exception("nfl_division_roundup: kalshi market %s card failed", k_id)

@@ -119,6 +119,26 @@ def _sample_outcomes_for_query(
     prob: float,
     with_opening_delta: float = 0.0,
 ) -> list[dict[str, Any]]:
+    explicit_names = [
+        str(n).strip()
+        for n in (aq.get("required_outcomes") or aq.get("allowed_outcomes") or ())
+        if str(n).strip()
+    ]
+    if explicit_names:
+        out_rows: list[dict[str, Any]] = []
+        for oidx, name in enumerate(explicit_names):
+            p_val = round(max(0.05, min(0.85, prob / (oidx + 1))), 4)
+            op_val = max(0.02, min(0.98, round(p_val - with_opening_delta, 4)))
+            out_rows.append(
+                {
+                    "id": base_id * 10 + oidx + 1,
+                    "name": name,
+                    "probability": p_val,
+                    "opening_probability": op_val,
+                    "last_updated": now_iso,
+                }
+            )
+        return out_rows
     shape = str(aq.get("shape") or "any").strip().lower()
     open_p = max(0.02, min(0.98, round(prob - with_opening_delta, 4)))
     if shape == "binary":
@@ -214,12 +234,20 @@ def build_synthetic_snapshot_for_definition(
         kind = str(aq.get("kind") or "markets")
 
         if kind == "events":
-            sport_key = str(
-                aq.get("sport_key")
-                or ((aq.get("sport_keys") or ["basketball_nba"])[0])
-            )
+            from app.utils.container_machinery import _SCHEDULE_GROUPS
+
+            schedule_group = aq.get("schedule_group")
+            fixture_keys: tuple[str, ...] = ()
+            if schedule_group and str(schedule_group) in _SCHEDULE_GROUPS:
+                sport_key, fixture_keys = _SCHEDULE_GROUPS[str(schedule_group)]
+                needed = len(fixture_keys)
+            else:
+                sport_key = str(
+                    aq.get("sport_key")
+                    or ((aq.get("sport_keys") or ["basketball_nba"])[0])
+                )
+                needed = max(int(aq.get("min_items") or 3), 4)
             sport_name = "NFL" if "nfl" in sport_key else ("NBA" if "nba" in sport_key else sport_key)
-            needed = max(int(aq.get("min_items") or 3), 4)
             teams = [
                 ("Lakers", "Celtics"),
                 ("Knicks", "Heat"),
@@ -239,44 +267,57 @@ def build_synthetic_snapshot_for_definition(
                 if eid in seen_eids:
                     continue
                 seen_eids.add(eid)
-                events.append(
-                    {
-                        "id": eid,
-                        "sport": sport_key,
-                        "sport_name": sport_name,
-                        "away_team": away,
-                        "home_team": home,
-                        "commence_time": (cur_now + timedelta(hours=3 + eidx * 4)).isoformat(),
-                        "status": "scheduled",
-                        "hero_probability": hp,
-                        "hero_probability_away": ap,
-                        "current_odds": {
-                            "away_probability": ap,
-                            "home_probability": hp,
-                            "away_rendered_percent": int(a_pct),
-                            "home_rendered_percent": int(h_pct),
-                        },
-                    }
-                )
+                ev_payload: dict[str, Any] = {
+                    "id": eid,
+                    "sport": sport_key,
+                    "sport_name": sport_name,
+                    "away_team": away,
+                    "home_team": home,
+                    "commence_time": (cur_now + timedelta(hours=3 + eidx * 4)).isoformat(),
+                    "status": "scheduled",
+                    "hero_probability": hp,
+                    "hero_probability_away": ap,
+                    "hero_probability_observed_at": now_iso,
+                    "current_odds": {
+                        "away_probability": ap,
+                        "home_probability": hp,
+                        "away_rendered_percent": int(a_pct),
+                        "home_rendered_percent": int(h_pct),
+                    },
+                }
+                if fixture_keys:
+                    ev_payload["espn_id"] = fixture_keys[eidx]
+                events.append(ev_payload)
             continue
 
         if kind == "paired_stage":
             continue
 
         sub_tag = str(aq.get("fun_sub_tag") or "").strip().lower()
-        row_specs: list[tuple[int, str]] = []
+        awards_ceremony = str(aq.get("awards_ceremony") or "").strip().lower()
+        awards_edition = aq.get("awards_edition")
+        awards_role = str(aq.get("awards_role") or "").strip().lower() or None
+        row_specs: list[tuple[int, str, str, Optional[str]]] = []
         if sub_tag and sub_tag in curated_by_tag:
             for e in curated_by_tag[sub_tag]:
-                row_specs.append((int(e["id"]), str(e.get("short_label") or f"Market {e['id']}")))
+                row_specs.append((int(e["id"]), str(e.get("short_label") or f"Market {e['id']}"), "kalshi", None))
         elif sub_tag:
             for mid in fun_reg.ordered_market_ids:
                 meta = fun_reg.markets[mid]
                 if any(st.lower() == sub_tag for st in meta.sub_tags):
-                    row_specs.append((int(mid), meta.title))
+                    row_specs.append((int(mid), meta.title, "kalshi", None))
+        elif awards_ceremony and awards_edition is not None:
+            from app.utils.event_awards import awards_edition_provider_keys
+
+            for idx, (src, ext_id) in enumerate(
+                awards_edition_provider_keys(awards_ceremony, int(awards_edition), role=awards_role)
+            ):
+                mid = 940000 + sidx * 100 + idx
+                row_specs.append((mid, str(sec.get("title") or ext_id), src, ext_id))
         elif isinstance(aq.get("market_ids"), Sequence):
             for mid_raw in aq["market_ids"]:
                 mid = int(mid_raw)
-                row_specs.append((mid, f"Configured market {mid}"))
+                row_specs.append((mid, f"Configured market {mid}", "kalshi", None))
         else:
             all_tokens = [str(t) for t in (aq.get("title_all_tokens") or ())]
             any_tokens = [str(t) for t in (aq.get("any_tokens") or ())]
@@ -287,20 +328,20 @@ def build_synthetic_snapshot_for_definition(
             if "engaged" in [t.lower() for t in all_tokens]:
                 for i in range(max(count, 4)):
                     mid = 930000 + sidx * 100 + i
-                    row_specs.append((mid, f"{couples[i % len(couples)]} engaged"))
+                    row_specs.append((mid, f"{couples[i % len(couples)]} engaged", "kalshi", None))
             elif any_tokens:
                 for i in range(max(count, min(len(any_tokens), int(aq.get("max_items") or count)))):
                     tok = any_tokens[i % len(any_tokens)].strip()
                     missing_tokens = [t for t in all_tokens if t.lower() not in tok.lower()]
                     title = " ".join([tok, *missing_tokens]).strip()
                     mid = 930000 + sidx * 100 + i
-                    row_specs.append((mid, title))
+                    row_specs.append((mid, title, "kalshi", None))
             else:
                 for i in range(count):
                     mid = 930000 + sidx * 100 + i
                     suffix = cities[i % len(cities)]
                     title = f"{base_tokens or sec.get('title') or 'Item'} {suffix}".strip()
-                    row_specs.append((mid, title))
+                    row_specs.append((mid, title, "kalshi", None))
 
         prob_band = aq.get("prob_band")
         is_single_duel = (
@@ -322,7 +363,7 @@ def build_synthetic_snapshot_for_definition(
         span = max(1, len(row_specs) - 1)
         is_history = kind == "market_history"
         content_kind = str(aq.get("content_kind") or "futures")
-        for idx, (mid, title) in enumerate(row_specs):
+        for idx, (mid, title, m_src, m_ext) in enumerate(row_specs):
             if mid in seen_mids:
                 continue
             seen_mids.add(mid)
@@ -334,24 +375,26 @@ def build_synthetic_snapshot_for_definition(
                 prob=prob,
                 with_opening_delta=0.14 if is_history else 0.0,
             )
-            markets.append(
-                {
-                    "id": mid,
-                    "name": title,
-                    "title": title,
-                    "status": "open",
-                    "source": "kalshi",
-                    "content_kind": content_kind,
-                    "category": category,
-                    "llm_sport_category": category,
-                    "market_tier": 1,
-                    "volume": float(max(50000.0, (req_vol or 1000) * 5)),
-                    "resolution_date": res_future,
-                    "newest_outcome_updated_at": now_iso,
-                    "top_outcomes": outs,
-                    "outcomes": outs,
-                }
-            )
+            mkt_dict: dict[str, Any] = {
+                "id": mid,
+                "name": title,
+                "title": title,
+                "status": "open",
+                "source": m_src,
+                "mutually_exclusive": not bool(aq.get("independent_outcomes")),
+                "content_kind": content_kind,
+                "category": category,
+                "llm_sport_category": category,
+                "market_tier": 1,
+                "volume": float(max(50000.0, (req_vol or 1000) * 5)),
+                "resolution_date": res_future,
+                "newest_outcome_updated_at": now_iso,
+                "top_outcomes": outs,
+                "outcomes": outs,
+            }
+            if m_ext is not None:
+                mkt_dict["external_id"] = m_ext
+            markets.append(mkt_dict)
             if is_history:
                 lead_oid = int(outs[0]["id"])
                 market_histories[lead_oid] = [

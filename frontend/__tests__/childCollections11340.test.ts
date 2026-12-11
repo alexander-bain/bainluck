@@ -135,7 +135,7 @@ describe("child collections from an event hub (#11340)", () => {
       {
         key: "container:roundup-closest-races",
         name: "Closest races · 2026",
-        href: "/collections/roundup-closest-races",
+        href: "/containers/roundup-closest-races",
       },
     ]);
 
@@ -143,7 +143,7 @@ describe("child collections from an event hub (#11340)", () => {
     expect(childHub.parent).toEqual({
       slug: "midterms-2026",
       name: "Midterms 2026",
-      href: "/collections/midterms-2026",
+      href: "/containers/midterms-2026",
     });
   });
 
@@ -357,8 +357,8 @@ describe("child collections from an event hub (#11340)", () => {
     const oscarsHub = parseCollection(oscarsParentPayload, "oscars-2027");
     expect(oscarsHub.note).toBeNull();
     expect(oscarsHub.children.map((c) => c.href)).toEqual([
-      "/collections/oscars-2027-nominations",
-      "/collections/oscars-2027-subject-the-odyssey",
+      "/containers/oscars-2027-nominations",
+      "/containers/oscars-2027-subject-the-odyssey",
     ]);
 
     const odysseyHub = parseCollection(odysseyChildPayload, "oscars-2027-subject-the-odyssey");
@@ -368,7 +368,7 @@ describe("child collections from an event hub (#11340)", () => {
     expect(odysseyHub.parent).toEqual({
       slug: "oscars-2027",
       name: "Oscars 2027",
-      href: "/collections/oscars-2027",
+      href: "/containers/oscars-2027",
     });
     expect(odysseyHub.sections.map((s) => s.title)).toEqual([
       "Award Winner Markets",

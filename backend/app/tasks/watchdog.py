@@ -20,7 +20,9 @@ signal goes bad:
 import json
 import logging
 import re
+import time
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 import sentry_sdk
 from sqlalchemy import or_, select, text as sa_text
@@ -1160,6 +1162,333 @@ async def _run_nba_kalshi_pregame_watchdog(now: datetime) -> dict:
     }
 
 
+async def _run_sports_tab_completeness_watchdog(now: datetime) -> dict:
+    """Compare Sports tab eligible games in DB vs served Sports tab games (#15300 Step 3).
+
+    Logs ``sports_tab_completeness: db_games=N served_games=M missing_games=K status=ok|red``
+    on every run and fires ``_alert("sports_tab_games_missing", "sports_tab", ...)`` when
+    ``missing_games != 0``.
+    """
+    from collections import Counter
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.orm import defer, selectinload
+
+    from app.models import Event, Sport
+    from app.routes.feed import (
+        MARQUEE_UPCOMING_SPORT_KEYS,
+        MARQUEE_UPCOMING_WINDOW_HOURS,
+        _score_events,
+        apply_discover_display_chain,
+    )
+    from app.tasks.base import get_task_session
+    from app.utils.aggregation import compute_aggregate_probability
+    from app.utils.event_completion import EVENT_SUSPENDED
+    from app.utils.feed_event_candidates import (
+        candidate_window_conditions,
+        sports_tab_event_ids,
+    )
+    from app.utils.feed_snapshot_fallback import read_snapshot_fallbacks
+    from app.utils.hero_probability import resolve_hero
+    from app.utils.personalization import PersonalizationContext
+    from app.utils.proven_duplicates import folded_card_numbers_batch
+    from app.utils.sports_all_order import order_sports_all_feed
+    from app.utils.unified_game_read import load_unified_game_reads
+
+    started_mono = time.monotonic()
+    check_now = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    recent_cutoff = check_now - timedelta(hours=24)
+    upcoming_cutoff = check_now + timedelta(hours=12)
+    live_start_cutoff = check_now + timedelta(hours=1)
+    marquee_upcoming_cutoff = check_now + timedelta(hours=MARQUEE_UPCOMING_WINDOW_HOURS)
+
+    candidate_conditions = candidate_window_conditions(
+        now=check_now,
+        live_start_cutoff=live_start_cutoff,
+        upcoming_cutoff=upcoming_cutoff,
+        recent_cutoff=recent_cutoff,
+        marquee_upcoming_cutoff=marquee_upcoming_cutoff,
+        marquee_sport_keys=MARQUEE_UPCOMING_SPORT_KEYS,
+    )
+    db_stmt = (
+        select(Event)
+        .join(Sport, Event.sport_id == Sport.id)
+        .options(selectinload(Event.sport))
+        .options(defer(Event.box_score_data, raiseload=True))
+        .where(*candidate_conditions)
+        .where(Event.id.in_(sports_tab_event_ids(candidate_conditions)))
+        .order_by(Event.id)
+    )
+
+    async with get_task_session(statement_timeout_ms=5_000) as session:
+        raw_events = list((await session.execute(db_stmt)).scalars().all())
+        try:
+            unified = await load_unified_game_reads(
+                session,
+                raw_events,
+                sport_key=None,
+                collapse_in_page=True,
+                include_same_league_external=True,
+                include_odds=True,
+                fold_card_fn=folded_card_numbers_batch,
+                fault_tolerant_external=True,
+                fault_tolerant_odds=True,
+                now=check_now,
+            )
+            canonical_events = list(unified.events)
+            unified_by_id = unified.by_id
+        except Exception:
+            logger.warning(
+                "sports_tab_completeness: unified game read failed; falling back to raw event rows",
+                exc_info=True,
+            )
+            canonical_events = raw_events
+            unified_by_id = {}
+
+        def _ev_blend_view(ev):
+            uread = unified_by_id.get(int(ev.id)) if unified_by_id else None
+            return uread.blend_view if uread is not None else ev
+
+        # Match `_score_events` probability resolution so games carrying a valid
+        # snapshot fallback in `win_prob_snapshots` (e.g., scheduled/completed
+        # rows with no current aggregate or opening price) are expected by both.
+        snapshot_fallbacks: dict[int, float] = {}
+        events_needing_fallback = [
+            ev
+            for ev in canonical_events
+            if compute_aggregate_probability(_ev_blend_view(ev)) is None
+            and getattr(_ev_blend_view(ev), "opening_home_probability", None) is None
+            and not (
+                (settled_hero := resolve_hero(_ev_blend_view(ev))) is not None
+                and settled_hero.source == "settled"
+            )
+        ]
+        if events_needing_fallback:
+            fallback_answer = await read_snapshot_fallbacks(
+                session, [int(ev.id) for ev in events_needing_fallback], now=check_now
+            )
+            for event_id, home in fallback_answer.items():
+                snapshot_fallbacks[int(event_id)] = round(float(home), 6)
+
+        db_expected_ids: set[int] = set()
+        stale_live_cutoff = check_now - timedelta(hours=8)
+        for ev in canonical_events:
+            commence = ev.commence_time
+            if commence is not None and commence.tzinfo is None:
+                commence = commence.replace(tzinfo=timezone.utc)
+            if ev.status == "live" and commence is not None and commence < stale_live_cutoff:
+                continue
+
+            ev_view = _ev_blend_view(ev)
+
+            prob = compute_aggregate_probability(ev_view)
+            if prob is None:
+                final_hero = resolve_hero(ev_view)
+                if final_hero is not None and final_hero.source == "settled":
+                    prob = final_hero.home_probability
+            if prob is None and int(ev.id) in snapshot_fallbacks:
+                prob = snapshot_fallbacks[int(ev.id)]
+
+            if prob is None and ev.status == "scheduled":
+                continue
+            if (
+                prob is None
+                and ev.status in ("completed", "closed", EVENT_SUSPENDED)
+                and not ev.home_score
+                and not ev.away_score
+            ):
+                continue
+            db_expected_ids.add(int(ev.id))
+
+        if isinstance(session, AsyncSession):
+            session.expunge_all()
+
+        empty_ctx = PersonalizationContext()
+        scored_items = await _score_events(
+            session,
+            check_now,
+            None,
+            empty_ctx,
+            sports_mode=True,
+            share_inputs=False,
+            share_scored_events=False,
+        )
+        chain_items, _ = apply_discover_display_chain(
+            list(scored_items),
+            limit=max(len(scored_items), 50),
+            ctx=empty_ctx,
+            event_pct=None,
+            include_events=True,
+            include_futures=True,
+            my_teams_only=False,
+            sports_mode=True,
+            now=check_now,
+        )
+        ordered_items = order_sports_all_feed(chain_items, now=check_now)
+
+    served_id_list = [
+        int(it["data"]["id"])
+        for it in ordered_items
+        if it.get("type") == "event"
+        and isinstance(it.get("data"), dict)
+        and it["data"].get("id") is not None
+    ]
+    served_ids = set(served_id_list)
+    duplicate_ids = sorted(
+        eid for eid, count in Counter(served_id_list).items() if count > 1
+    )
+    db_games = len(db_expected_ids)
+    served_games = len(served_id_list)
+    missing_ids = sorted(db_expected_ids - served_ids)
+    extra_ids = sorted(served_ids - db_expected_ids)
+    missing_games = db_games - served_games
+    status = (
+        "ok"
+        if missing_games == 0 and not missing_ids and not extra_ids and not duplicate_ids
+        else "red"
+    )
+    elapsed_ms = int(round((time.monotonic() - started_mono) * 1000))
+
+    logger.info(
+        "sports_tab_completeness: db_games=%d served_games=%d missing_games=%d status=%s elapsed_ms=%d",
+        db_games,
+        served_games,
+        missing_games,
+        status,
+        elapsed_ms,
+    )
+    if status == "red":
+        dup_part = f", sample_duplicate={duplicate_ids[:10]}" if duplicate_ids else ""
+        _alert(
+            "sports_tab_games_missing",
+            "sports_tab",
+            (
+                f"Sports tab completeness gap: db_games={db_games} "
+                f"served_games={served_games} missing_games={missing_games} "
+                f"(sample_missing={missing_ids[:10]}, sample_extra={extra_ids[:10]}{dup_part})"
+            ),
+        )
+    else:
+        _clear_alert_cooldown("sports_tab_games_missing", "sports_tab")
+
+    return {
+        "status": status,
+        "db_games": db_games,
+        "served_games": served_games,
+        "missing_games": missing_games,
+        "missing_event_ids": missing_ids[:20],
+        "elapsed_ms": elapsed_ms,
+    }
+
+
+def _run_kalshi_scan_coverage_watchdog(
+    report: Optional[dict] = None,
+    *,
+    now: Optional[datetime] = None,
+    max_report_age_hours: float = 6.0,
+) -> dict:
+    """Evaluate Kalshi main-scan open-future coverage from the latest KalshiScanReport (#15432, #15445).
+
+    Keeps an unreadable, stale, or incomplete scan strictly distinct (``status='unreadable'``)
+    from a verified fresh scan (``status='fresh'`` with ``unreached_open_future == 0``).
+    """
+    if report is None:
+        from app.utils.kalshi_scan_report import load_scan_report
+
+        report = load_scan_report()
+
+    if not isinstance(report, dict):
+        return {
+            "status": "unreadable",
+            "reason": "scan_report_unavailable",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": None,
+            "alerted": False,
+        }
+
+    now_utc = now or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+
+    finished_raw = report.get("finished_at")
+    if not isinstance(finished_raw, str) or not finished_raw.strip():
+        return {
+            "status": "unreadable",
+            "reason": "scan_report_stale",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": report.get("estimated_full_pass_hours"),
+            "alerted": False,
+        }
+    try:
+        finished_dt = datetime.fromisoformat(finished_raw.replace("Z", "+00:00"))
+    except ValueError:
+        return {
+            "status": "unreadable",
+            "reason": "scan_report_stale",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": report.get("estimated_full_pass_hours"),
+            "alerted": False,
+        }
+    if finished_dt.tzinfo is None:
+        finished_dt = finished_dt.replace(tzinfo=timezone.utc)
+    if (now_utc - finished_dt).total_seconds() > max_report_age_hours * 3600.0:
+        return {
+            "status": "unreadable",
+            "reason": "scan_report_stale",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": report.get("estimated_full_pass_hours"),
+            "alerted": False,
+        }
+
+    unreached_open = report.get("unreached_open_future")
+    verdict = report.get("verdict")
+    if unreached_open is None or isinstance(unreached_open, bool) or verdict in (
+        "instrument_broken",
+        "not_run",
+        "fetch_wall",
+    ):
+        return {
+            "status": "unreadable",
+            "reason": "scan_report_incomplete",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": report.get("estimated_full_pass_hours"),
+            "alerted": False,
+        }
+
+    unreached_count = int(unreached_open)
+    oldest_age_h = report.get("unreached_open_future_oldest_age_h")
+    est_hours = report.get("estimated_full_pass_hours")
+    if unreached_count > 0:
+        msg = (
+            f"Kalshi main scan left {unreached_count} open/recent-close events unreached "
+            f"(oldest_age_h={oldest_age_h}, est_full_pass_hours={est_hours})"
+        )
+        alerted = _alert("kalshi_open_future_unreached", "kalshi", msg)
+        return {
+            "status": "starved",
+            "reason": "open_future_unreached",
+            "unreached_open_future": unreached_count,
+            "oldest_age_h": oldest_age_h,
+            "estimated_full_pass_hours": est_hours,
+            "alerted": alerted,
+        }
+
+    _clear_alert_cooldown("kalshi_open_future_unreached", "kalshi")
+    return {
+        "status": "fresh",
+        "reason": "all_open_future_reached",
+        "unreached_open_future": 0,
+        "oldest_age_h": None,
+        "estimated_full_pass_hours": est_hours,
+        "alerted": False,
+    }
+
+
 async def _run_freshness_watchdog():
     """Combined entry: creation-freshness (async DB) + phase-heartbeat (Redis)."""
     creation = await _run_creation_freshness_watchdog()
@@ -1191,12 +1520,39 @@ async def _run_freshness_watchdog():
     except Exception:
         logger.exception("watchdog: NBA pregame check raised")
         nba_pregame = {"status": "unavailable", "reason": "raised"}
+    try:
+        sports_tab_completeness = await _run_sports_tab_completeness_watchdog(now)
+    except Exception as exc:
+        logger.exception("watchdog: Sports tab completeness check raised")
+        try:
+            _alert(
+                "sports_tab_games_missing",
+                "sports_tab",
+                f"Sports tab completeness check unavailable ({type(exc).__name__}: {exc})",
+            )
+        except Exception:
+            logger.exception("watchdog: alerting on Sports tab completeness failure raised")
+        sports_tab_completeness = {"status": "unavailable", "reason": "raised"}
+    try:
+        kalshi_scan_coverage = _run_kalshi_scan_coverage_watchdog(now=now)
+    except Exception:
+        logger.exception("watchdog: Kalshi scan coverage check raised")
+        kalshi_scan_coverage = {
+            "status": "unreadable",
+            "reason": "raised",
+            "unreached_open_future": None,
+            "oldest_age_h": None,
+            "estimated_full_pass_hours": None,
+            "alerted": False,
+        }
     summary = {
         "creation": creation,
         "phase_heartbeat": phase,
         "bookmaker_curve": bookmaker_curve,
         "vacuum_block": vacuum_block,
         "nba_kalshi_pregame": nba_pregame,
+        "sports_tab_completeness": sports_tab_completeness,
+        "kalshi_scan_coverage": kalshi_scan_coverage,
         "generated_at": now.isoformat(),
     }
     # Persist the latest result so the admin dashboard / health surface can show

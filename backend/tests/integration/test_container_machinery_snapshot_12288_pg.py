@@ -991,7 +991,7 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
         (108273, "KXSP-SPX", "Will SpaceX land anything successfully on Mars before 2030?", "tech", [("Yes", 0.24, 0.24)]),
         # 10. #12288 Batch 3 preview groupings (2026 Summed Up, Cast/Delayed/Cancelled, Stage & Cover, Musk Side Quests)
         (109517, "KXB3-SPOTART", "Top artist on Spotify in 2026?", "entertainment", [("Bad Bunny", 0.96, 0.96), ("Drake", 0.03, 0.03)]),
-        (109614, "KXB3-GOTY", "The Game Awards: Game of the Year", "entertainment", [("Grand Theft Auto VI", 0.92, 0.92), ("Resident Evil Requiem", 0.03, 0.03)]),
+        (109614, "KXGAMEAWARDS-2026", "The Game Awards: Game of the Year", "entertainment", [("Grand Theft Auto VI", 0.92, 0.92), ("Resident Evil Requiem", 0.03, 0.03)]),
         (109527, "KXB3-WRAPPED", "When will Spotify release 2026 Wrapped?", "entertainment", [("Before Dec 5, 2026", 0.88, 0.88), ("Before Dec 4, 2026", 0.87, 0.87)]),
         (109214, "KXB3-AVENGERS", "Avengers: Doomsday: Cast", "entertainment", [("Hugh Jackman as Wolverine?", 0.97, 0.97), ("Ryan Reynolds as Deadpool?", 0.96, 0.96)]),
         (59172754, "KXB3-DUNEAV", "Dune vs Avengers: Highest Rotten Tomatoes Score", "entertainment", [("Dune: Part Three", 0.84, 0.84), ("Avengers: Doomsday", 0.25, 0.25)]),
@@ -1002,9 +1002,6 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
         (109412, "KXB3-RYANAIR", "Will Elon purchase Ryanair?", "politics", [("Yes", 0.05, 0.05)]),
         (109633, "KXB3-SUPERMAN", "Next Superman film: Will Elon Musk be cast?", "entertainment", [("Yes", 0.05, 0.05)]),
         # 11. #12288 Batch 4 preview groupings (Game Awards, 2026-27 Championships, Unsolved Big Problems, AI & Big Tech)
-        (58399979, "PMB4-TGADIR", "The Game Awards: Best Game Direction", "entertainment", [("Grand Theft Auto VI", 0.84, 0.84), ("Control Resonant", 0.10, 0.10)]),
-        (58399941, "PMB4-TGANAR", "The Game Awards: Best Narrative", "entertainment", [("Grand Theft Auto VI", 0.79, 0.79), ("The Blood of Dawnwalker", 0.08, 0.08)]),
-        (58399980, "PMB4-TGAAUD", "The Game Awards: Best Audio Design", "entertainment", [("Grand Theft Auto VI", 0.72, 0.72), ("Ace Combat 8", 0.08, 0.08)]),
         (57792807, "PMB4-HEISMAN", "NCAA Football: 2026 Heisman Award Winner", "football", [("Jeremiah Smith", 0.63, 0.63), ("Darian Mensah", 0.17, 0.17)]),
         (66031970, "PMB4-NBAMVP", "NBA: 2026-27 MVP", "basketball", [("Victor Wembanyama", 0.39, 0.39), ("Luka Doncic", 0.38, 0.38)]),
         (70732924, "PMB4-UCL27", "UEFA Champions League: 2027 Champion", "soccer", [("Barcelona", 0.22, 0.22), ("Paris Saint-Germain", 0.18, 0.18)]),
@@ -1020,6 +1017,22 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
             external_id=ext,
             name=name,
             category=cat,
+            outcomes=outs,
+        )
+
+    for mid, ext, src, name, outs in (
+        (58321581, "797729", "polymarket", "The Game Awards: Game of the Year", [("Grand Theft Auto VI", 0.94, 0.94), ("Resident Evil Requiem", 0.03, 0.03), ("Studio Gamma", 0.02, 0.02)]),
+        (58399979, "800697", "polymarket", "The Game Awards: Best Game Direction", [("Grand Theft Auto VI", 0.84, 0.84), ("Control Resonant", 0.10, 0.10)]),
+        (58399941, "800698", "polymarket", "The Game Awards: Best Narrative", [("Grand Theft Auto VI", 0.79, 0.79), ("The Blood of Dawnwalker", 0.08, 0.08)]),
+        (58399980, "800688", "polymarket", "The Game Awards: Best Audio Design", [("Grand Theft Auto VI", 0.72, 0.72), ("Ace Combat 8", 0.08, 0.08)]),
+        (61484880, "KXGAMEAWARDSBGD-2026", "kalshi", "Game Awards: Best Game Direction", [("Grand Theft Auto VI", 0.86, 0.86), ("Control Resonant", 0.09, 0.09)]),
+    ):
+        await _add_market(
+            market_id=mid,
+            external_id=ext,
+            source=src,
+            name=name,
+            category="entertainment",
             outcomes=outs,
         )
 
@@ -1074,6 +1087,7 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
             category=cat,
             outcomes=outs,
         )
+
     await _add_market(
         market_id=61484904,
         external_id="KXB6-GGNOM",
@@ -1239,6 +1253,45 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
             outcomes=outs,
             with_history=hist,
         )
+    # Dated events use official fixture and award keys. Use later start times so
+    # these rows exercise the scheduled-key read without changing generic slates.
+    for index, (sport, espn_key, away, home) in enumerate((
+        (nba, "401909456", "San Antonio Spurs", "Boston Celtics"),
+        (ncaaf, "401874295", "Indiana Hoosiers", "BYU Cougars"),
+        (ncaaf, "401874296", "Iowa Hawkeyes", "Tennessee Volunteers"),
+        (ncaaf, "401874297", "Boise State Broncos", "Texas Longhorns"),
+        (ncaaf, "401874298", "Texas Tech Red Raiders", "Miami Hurricanes"),
+    )):
+        session.add(Event(
+            sport_id=sport.id, external_id=f"fixture-{espn_key}", espn_id=espn_key,
+            home_team_name=home, away_team_name=away, status="scheduled",
+            commence_time=now_dt + timedelta(days=14, hours=index),
+            win_probability_sources=_wps(0.55),
+        ))
+
+    # Test values for the existing all-candidate preview test, including the
+    # positive controls that the dated public replies could not supply.
+    for provider, external, label, category, rows, exclusive in (
+        ("polymarket", "1308956", "NBA: 2026 NBA Cup MVP", "basketball",
+         [("Victor Wembanyama", .57), ("Jayson Tatum", .43)], True),
+        ("kalshi", "KXNBACUP1STTEAM-26", "Pro Basketball Cup All-Tournament Team Selections",
+         "basketball", [("Victor Wembanyama", .71), ("Jayson Tatum", .54)], False),
+        ("kalshi", "KXHEISMAN-27", "Heisman Trophy Winner", "football",
+         [("Jeremiah Smith", .55), ("Devon Dampier", .25), ("Darian Mensah", .15), ("Gio Lopez", .05)], True),
+        ("kalshi", "KXHEISMANSPECIAL-26CONF", "Conference of Heisman Trophy Winner", "football",
+         [("Big Ten", .55), ("Big 12", .25), ("ACC", .20)], True),
+        ("polymarket", "801462", "NCAA Football: Conference of Heisman Winner", "football",
+         [("Big Ten", .51), ("Big 12", .27), ("ACC", .22)], True),
+        ("kalshi", "KXHEISMANSPECIAL-26CLASS", "Class of Heisman Trophy Winner", "football",
+         [("Junior", .60), ("Senior/Graduate", .40)], True),
+        ("polymarket", "796722", "NCAA Football: Class of Heisman Winner", "football",
+         [("Junior", .40), ("Senior/Graduate", .60)], True),
+        ("kalshi", "KXHEISMANSPECIAL-26UNANIMOUS", "Will the 2026 Heisman Trophy winner be unanimous?",
+         "football", [("Yes", .07)], True),
+    ):
+        await _add_market(external_id=external, source=provider, name=label, category=category,
+                          outcomes=[(name, p, p) for name, p in rows], mutually_exclusive=exclusive)
+
     await session.commit()
 
 

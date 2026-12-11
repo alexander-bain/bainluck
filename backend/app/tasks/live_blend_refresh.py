@@ -3872,6 +3872,9 @@ class LiveBlendRefresher:
             # like a quiet market (gotcha #53).
             "published": 0,
             "publish_errors": 0,
+            "publish_errors_not_sent": 0,
+            "publish_errors_keep_failed": 0,
+            "publish_errors_unanswered": 0,
             # #10090 — committed frames sent without `source_snapshot`
             # (no exact singleton revision, or a map that is not strict JSON).
             "source_snapshot_omitted": 0,
@@ -3971,6 +3974,7 @@ class LiveBlendRefresher:
         #: #10090 preview receipt — capacity passes by `end`, and the
         #: per-minute line itself (`app.utils.preview_receipt`). Log only.
         self._capacity_ends: dict[str, int] = {}
+        self._preview_error_steps: dict[str, int] = {}
         self.preview_receipt = None
         if self.preview:
             from app.utils.preview_receipt import PreviewReceipt
@@ -5309,6 +5313,11 @@ class LiveBlendRefresher:
         if confirmed is not None and (acknowledged or unacknowledged):
             self._receipt_call(confirmed.published, acknowledged, unacknowledged)
 
+    def _record_preview_error(self, step: str) -> None:
+        """Increment cumulative ``publish_errors`` and its per-step ``error_at`` breakdown."""
+        self.preview_stats["publish_errors"] = self.preview_stats.get("publish_errors", 0) + 1
+        self._preview_error_steps[step] = self._preview_error_steps.get(step, 0) + 1
+
     def _preview_receipt_counters(self) -> dict:
         """This arm's cumulative counts for the preview receipt. Reads the
         process registry only if one was already built — never builds it."""
@@ -5328,6 +5337,8 @@ class LiveBlendRefresher:
                 counts[f"read_required:{phase}"] = n
         for end, n in self._capacity_ends.items():
             counts[f"capacity:{end}"] = n
+        for step, n in self._preview_error_steps.items():
+            counts[f"error_at:{step}"] = n
         return counts
 
     def _preview_observer(self, *, authority_bound: bool = False):
@@ -8070,6 +8081,7 @@ class LiveBlendRefresher:
         sent = 0
         retention_answered = False
         accounted = 0
+        chunk_on_wire = 0
         exact_trace = getattr(self.receipts, "exact_trace", None)
         try:
             import asyncio
@@ -8094,6 +8106,7 @@ class LiveBlendRefresher:
                                 event_revisions.append(frame.get("rev"))
                             except Exception:
                                 accounted += 1
+                                self.stats["publish_errors_not_sent"] += 1
                                 self.stats["publish_errors"] += 1
                                 logger.warning(
                                     "live_blend_refresh[%s]: frame failed for event %s",
@@ -8105,18 +8118,22 @@ class LiveBlendRefresher:
                             continue
                         # Same direct pool protocol as committed MARKET signals.
                         # Pipeline.execute can retry an ambiguous transport write.
-                        await connection.send_packed_command(
-                            connection.pack_commands(commands)
-                        )
+                        packed = connection.pack_commands(commands)
+                        chunk_on_wire = len(commands)
+                        await connection.send_packed_command(packed)
                         for event_id, revision in zip(event_ids, event_revisions):
                             try:
                                 reply = await connection.read_response()
                             except ResponseError as exc:
+                                chunk_on_wire -= 1
                                 if str(exc) == "normal price replay retention failed after PUBLISH":
                                     # Lua already published and Redis answered. Keep
                                     # the healthy connection, but do not pay the
                                     # durable intent without replay custody.
                                     retention_answered = True
+                                    self.stats["publish_errors_keep_failed"] += 1
+                                else:
+                                    self.stats["publish_errors_unanswered"] += 1
                                 if exact_trace is not None:
                                     with contextlib.suppress(Exception):
                                         exact_trace.publication(event_id, revision, "REDIS_ERROR")
@@ -8131,6 +8148,7 @@ class LiveBlendRefresher:
                                 continue
                             if type(reply) is not int or reply < 0:
                                 raise ValueError("invalid Redis PUBLISH acknowledgment")
+                            chunk_on_wire -= 1
                             accounted += 1
                             sent += 1
                             if isinstance(revision, dict) and type(revision.get(str(event_id))) is int:
@@ -8150,7 +8168,12 @@ class LiveBlendRefresher:
                 if sent == 0 and not retention_answered:
                     self._redis = None
         except Exception:
-            self.stats["publish_errors"] += len(frames) - accounted
+            unaccounted = len(frames) - accounted
+            unanswered_count = min(unaccounted, chunk_on_wire)
+            not_sent_count = unaccounted - unanswered_count
+            self.stats["publish_errors_unanswered"] += unanswered_count
+            self.stats["publish_errors_not_sent"] += not_sent_count
+            self.stats["publish_errors"] += unaccounted
             self._redis = None
             logger.warning(
                 "live_blend_refresh[%s]: publication incomplete: acknowledged=%s queued=%s",
@@ -8494,9 +8517,12 @@ class LiveBlendRefresher:
             if selections:
                 self._stage_trace("selections_closed", selections.values())
             # The read's own budget is not a publish failure; nothing was sent.
-            key = ("observation_timeouts" if isinstance(exc, _ObservationReadTimeout)
-                   else "publish_errors")
-            self.preview_stats[key] = self.preview_stats.get(key, 0) + 1
+            if isinstance(exc, _ObservationReadTimeout):
+                self.preview_stats["observation_timeouts"] = (
+                    self.preview_stats.get("observation_timeouts", 0) + 1
+                )
+            else:
+                self._record_preview_error("observation")
             logger.warning(
                 "live_blend_refresh[%s]: optional observation preview unavailable read_timing=%s "
                 "detached_reads=%s",
@@ -10294,7 +10320,7 @@ class LiveBlendRefresher:
                 )
                 frames.extend(ops)
             except Exception:
-                self.preview_stats["publish_errors"] += 1
+                self._record_preview_error("compose")
                 logger.warning(
                     "live_blend_refresh[%s]: preview for event %s not composed",
                     self.source, event_id, exc_info=True,
@@ -10354,7 +10380,7 @@ class LiveBlendRefresher:
                 # Also ends an expired chain with nothing pending (R4).
                 frames.extend(preview.refused(event_id, self.source, reason))
             except Exception:
-                self.preview_stats["publish_errors"] += 1
+                self._record_preview_error("settle")
                 logger.warning(
                     "live_blend_refresh[%s]: preview for event %s not settled",
                     self.source, event_id, exc_info=True,
@@ -10636,7 +10662,7 @@ class LiveBlendRefresher:
             if getattr(preview, "authority", False) is None:
                 self._note_unbound_preview(_mono())
                 return None
-            self.preview_stats["publish_errors"] += 1
+            self._record_preview_error("claim")
             logger.warning(
                 "live_blend_refresh[%s]: preview display claim failed at startup",
                 self.source, exc_info=True,
@@ -10890,7 +10916,7 @@ class LiveBlendRefresher:
                 self._note_preview_authority_stopped("capacity", preview)
             else:
                 end = "error"
-                self.preview_stats["publish_errors"] += 1
+                self._record_preview_error("capacity")
                 logger.warning("live_blend_refresh[%s]: preview capacity maintenance incomplete",
                                self.source, exc_info=True)
         finally:
@@ -11129,7 +11155,7 @@ class LiveBlendRefresher:
             if _is_preview_authority_stopped(preview, exc):
                 self._note_preview_authority_stopped("admission", preview)
                 return None
-            self.preview_stats["publish_errors"] += 1
+            self._record_preview_error("admission")
             logger.warning("live_blend_refresh[%s]: preview admission read unavailable", self.source,
                            exc_info=True)
             return None
@@ -11210,7 +11236,7 @@ class LiveBlendRefresher:
             if _is_preview_authority_stopped(preview, exc):
                 self._note_preview_authority_stopped("retirement", preview)
                 return
-            self.preview_stats["publish_errors"] += 1
+            self._record_preview_error("retire")
             logger.warning("live_blend_refresh[%s]: preview retirement incomplete", self.source,
                            exc_info=True)
 
@@ -11315,7 +11341,7 @@ class LiveBlendRefresher:
                 if idle:
                     raise PreviewSettlementUncertain("authority stopped") from exc
                 return []
-            self.preview_stats["publish_errors"] += 1
+            self._record_preview_error("ledger_settle")
             logger.warning(
                 "live_blend_refresh[%s]: ledger preview settlement incomplete (%s operations)",
                 self.source, len(items), exc_info=True,
@@ -11473,7 +11499,7 @@ class LiveBlendRefresher:
             if _is_preview_authority_stopped(preview, exc):
                 self._note_preview_authority_stopped("publication", preview)
                 return
-            self.preview_stats["publish_errors"] += 1
+            self._record_preview_error("publish")
             if prepare_frames is not None and isinstance(exc, TimeoutError):
                 self._receipt_lock_wait[3] += 1
             if phase == "lock_wait":

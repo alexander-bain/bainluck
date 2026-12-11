@@ -401,6 +401,10 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                 navCoordinator?.navigate(to: .dailyLabeling14562(), tab: .myStuff)
             }
         case .dailyGame:
+            guard navCoordinator != nil else {
+                _ = performHandoff(IntentLinks10873.dailyGame)
+                return
+            }
             performClose {
                 if let guessURL = URL(string: "https://bainluck.com/guess"),
                    navCoordinator?.handleURL(guessURL) == true {

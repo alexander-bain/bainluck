@@ -39,23 +39,12 @@ struct EarnedSignInCard212A: View {
             }
 
             VStack(spacing: 10) {
-                Button(action: onAppleSignIn) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "apple.logo")
-                        Text("Continue with Apple")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .foregroundStyle(Color.white)
-                    .background(Color.black, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
+                SystemAppleSignInButton14822(
+                    minHeight: 46,
+                    accessibilityIdentifier: "earnedSignIn212A.apple",
+                    action: onAppleSignIn
+                )
                 .disabled(isSigningIn)
-                .accessibilityIdentifier("earnedSignIn212A.apple")
 
                 Button(action: onGoogleSignIn) {
                     HStack(spacing: 8) {

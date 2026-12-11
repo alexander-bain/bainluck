@@ -21,7 +21,9 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
     @Published private(set) var currentPage: Int = 1
     @Published private(set) var lastPointsByPage: [Int: Int] = [:]
 
+    private var requestNumber = 0
     private var trackedDay: String?
+    private var lastLoadedRequestKey: String?
     private let loader: @Sendable (String?, Int, Int, Int?) async throws -> DailyGamePublicBoardResponse12619
 
     init(
@@ -42,10 +44,28 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
         return lastPointsByPage[page - 1]
     }
 
+    /// Loads initial board state only if this exact `(day, page, entryId)` tuple is not
+    /// already `.loaded`, preventing `.task` from flashing `ProgressView()` over an
+    /// already-rendered board on view mounts or re-entries. Explicit pull-to-refresh, retry,
+    /// and page-change actions continue to call `load(...)`.
+    func loadIfNeeded(day: String? = nil, page: Int = 1, entryId: Int? = nil) async {
+        let targetPage = max(1, page)
+        let requestedDay = day ?? DailyGameBadge625A.pacificDayString()
+        let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)"
+        if case .loaded = state, lastLoadedRequestKey == requestKey {
+            return
+        }
+        await load(day: requestedDay, page: targetPage, entryId: entryId)
+    }
+
     func load(day: String? = nil, page: Int = 1, entryId: Int? = nil) async {
         let targetPage = max(1, page)
+        let requestedDay = day ?? DailyGameBadge625A.pacificDayString()
+        let requestKey = "\(requestedDay)|\(targetPage)|\(entryId ?? -1)"
+        requestNumber += 1
+        let currentRequest = requestNumber
         let hasExistingBoard: Bool = {
-            if case .loaded = state { return true }
+            if case .loaded(let board) = state { return board.day == requestedDay }
             return false
         }()
 
@@ -54,11 +74,15 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             refreshError = nil
         } else {
             state = .loading
+            isRefreshing = false
+            currentPage = 1
+            lastPointsByPage.removeAll()
             refreshError = nil
         }
 
         do {
-            let response = try await loader(day, targetPage, Self.defaultPageSize, entryId)
+            let response = try await loader(requestedDay, targetPage, Self.defaultPageSize, entryId)
+            guard currentRequest == requestNumber else { return }
             if trackedDay != response.day {
                 trackedDay = response.day
                 lastPointsByPage = [:]
@@ -70,14 +94,18 @@ final class DailyGamePublicBoardViewModel12619: ObservableObject {
             }
             currentPage = max(1, response.page)
             state = .loaded(response)
+            lastLoadedRequestKey = requestKey
             refreshError = nil
         } catch {
+            guard currentRequest == requestNumber else { return }
             if hasExistingBoard {
                 refreshError = DailyGameCopy12619.publicBoardRefreshError
             } else {
                 state = .failed(DailyGameCopy12619.publicBoardLoadError)
             }
         }
-        isRefreshing = false
+        if currentRequest == requestNumber {
+            isRefreshing = false
+        }
     }
 }

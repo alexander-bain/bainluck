@@ -124,11 +124,11 @@ const CATEGORIES = [
   ["Tennis", "/hub/tennis"],
   ["Esports", "/hub/esports"],
   ["Politics", "/politics"],
-  ["2026 Midterms", "/collections/midterms-2026"],
+  ["2026 Midterms", "/containers/midterms-2026"],
   ["Entertainment", "/entertainment"],
   ["Economics", "/economics"],
   ["Weather", "/weather"],
-  ["AI", "/collections/ai"],
+  ["AI", "/containers/ai"],
   ["About", "/about"],
 ];
 
@@ -168,8 +168,8 @@ describe("#10476 only hubs Discover would open become Browse links", () => {
   test("the published Week 4 and Week 5 hubs, in served order, at their canonical pages", () => {
     const entries = admitBrowseCollections(LIVE_BODY)!;
     expect(entries.map((e) => [e.name, e.href])).toEqual([
-      ["NFL 2026 · Week 4", "/collections/nfl-2026-week-4"],
-      ["NFL 2026 · Week 5", "/collections/nfl-2026-week-5"],
+      ["NFL 2026 · Week 4", "/containers/nfl-2026-week-4"],
+      ["NFL 2026 · Week 5", "/containers/nfl-2026-week-5"],
     ]);
     expect(entries[0].subtitle).toBe("16 games · 3431 markets");
   });
@@ -186,7 +186,7 @@ describe("#10476 only hubs Discover would open become Browse links", () => {
     ["no name", { name: "  " }],
   ])("%s never becomes a link, and its sibling still does", (_label, overrides) => {
     const entries = admitBrowseCollections({ collections: [nflWeek(4), nflWeek(5, overrides)] })!;
-    expect(entries.map((e) => e.href)).toEqual(["/collections/nfl-2026-week-4"]);
+    expect(entries.map((e) => e.href)).toEqual(["/containers/nfl-2026-week-4"]);
   });
 
   test("garbage cards and a card that throws on read are dropped alone", () => {
@@ -204,7 +204,7 @@ describe("#10476 only hubs Discover would open become Browse links", () => {
   });
 
   test("whatever week is served is what shows — nothing is pinned to Week 4", () => {
-    expect(admitBrowseCollections({ collections: [nflWeek(9)] })!.map((e) => e.href)).toEqual(["/collections/nfl-2026-week-9"]);
+    expect(admitBrowseCollections({ collections: [nflWeek(9)] })!.map((e) => e.href)).toEqual(["/containers/nfl-2026-week-9"]);
     for (const file of ["lib/browseCollections.ts", "components/collections/PublishedCollectionsMenu.tsx", "components/DesktopNav.tsx", "components/BottomNav.tsx"]) {
       const src = readFileSync(join(process.cwd(), file), "utf8");
       expect(src).not.toMatch(/week-\d|nfl-20\d\d|Week \d/);
@@ -338,17 +338,17 @@ describe("#10476 the Collections block renders only what it may link", () => {
     const html = menu(await readyLoader());
     expect(html).toContain('role="group"');
     expect(html).toMatch(/aria-labelledby="([^"]+)"[\s\S]*id="\1"[^>]*>Collections</);
-    expect(html).toContain('<a href="/collections/nfl-2026-week-4"');
-    expect(html).toContain('<a href="/collections/nfl-2026-week-5"');
+    expect(html).toContain('<a href="/containers/nfl-2026-week-4"');
+    expect(html).toContain('<a href="/containers/nfl-2026-week-5"');
     expect(html).toContain("NFL 2026 · Week 4");
     expect(html).toContain("15 games · 38 markets");
     expect(html).not.toContain("aria-current");
   });
 
   test("the hub a reader is on is marked current", async () => {
-    const html = menu(await readyLoader(), true, "/collections/nfl-2026-week-4");
-    expect(html).toMatch(/<a href="\/collections\/nfl-2026-week-4" aria-current="page"/);
-    expect(html).not.toMatch(/<a href="\/collections\/nfl-2026-week-5" aria-current/);
+    const html = menu(await readyLoader(), true, "/containers/nfl-2026-week-4");
+    expect(html).toMatch(/<a href="\/containers\/nfl-2026-week-4" aria-current="page"/);
+    expect(html).not.toMatch(/<a href="\/containers\/nfl-2026-week-5" aria-current/);
   });
 
   test("loading: a short status line, no links, marked busy", () => {
@@ -391,11 +391,11 @@ describe("#12090 desktop and phone Browse retain hubs without collection entries
   test.each([
     ["desktop", () => <DesktopNav />, "desktop-browse-panel"],
     ["phone", () => <BottomNav />, "mobile-browse-panel"],
-  ])("%s: only AI leads to /collections/, dynamic feed collections stay absent, and order holds", (_label, render, panelId) => {
+  ])("%s: only AI leads to /containers/, dynamic feed collections stay absent, and order holds", (_label, render, panelId) => {
     const html = renderToStaticMarkup(render());
     const hrefs = hrefsIn(html);
-    expect(hrefs.filter((href) => href.startsWith("/collections/"))).toEqual(["/collections/ai"]);
-    const kept = CATEGORIES.filter(([, href]) => href === "/collections/ai" || !href.startsWith("/collections/"));
+    expect(hrefs.filter((href) => href.startsWith("/containers/"))).toEqual(["/containers/ai"]);
+    const kept = CATEGORIES.filter(([, href]) => href === "/containers/ai" || !href.startsWith("/containers/"));
     const categories = kept.map(([, href]) => hrefs.indexOf(href));
     expect(categories.every((i) => i >= 0)).toBe(true);
     expect(categories).toEqual([...categories].sort((a, b) => a - b));
@@ -428,7 +428,7 @@ describe("#12090 desktop and phone Browse retain hubs without collection entries
   test("shut, neither nav renders a collection link — Discover, Sports, Play and My Stuff stay where they were", () => {
     forceOpen.value = false;
     for (const html of [renderToStaticMarkup(<DesktopNav />), renderToStaticMarkup(<BottomNav />)]) {
-      expect(hrefsIn(html).filter((h) => h.startsWith("/collections/"))).toEqual([]);
+      expect(hrefsIn(html).filter((h) => h.startsWith("/containers/"))).toEqual([]);
       expect(hrefsIn(html)).toEqual(["/", "/sports", "/guess/start", "/my-stuff"]);
       expect(html).toContain('aria-expanded="false"');
       expect(html).not.toContain("aria-controls");

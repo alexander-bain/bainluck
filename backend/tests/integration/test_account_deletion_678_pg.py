@@ -104,6 +104,13 @@ _OWNED_TABLES = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def offline_firebase(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.apple_account_grant.delete_firebase_user", lambda uid: None
+    )
+
+
 @pytest.fixture
 async def db():
     """A real Postgres carrying the tables this gate needs.
@@ -125,7 +132,13 @@ async def db():
     from app.services.database import Base
 
     engine = create_async_engine(DB_URL)
-    tables = [Base.metadata.tables[name] for name in _TABLES]
+    from app.models.models import RankingGrade
+    from app.routes.auth import _ACCOUNT_DEIDENTIFIED_ROWS, _ACCOUNT_OWNED_ROWS
+
+    tables = {Base.metadata.tables[name] for name in _TABLES}
+    tables.add(RankingGrade.__table__)
+    tables.update(model.__table__ for model, _ in _ACCOUNT_OWNED_ROWS)
+    tables.update(model.__table__ for model, _, _ in _ACCOUNT_DEIDENTIFIED_ROWS)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all, tables=tables, checkfirst=True)
 
@@ -297,14 +310,16 @@ async def _delete_account(session, user_id: int, load_in=None) -> None:
     the handler one cached session.
     """
     import app.models.models as m
-    from app.routes.auth import delete_account
+    from app.routes.auth import DeletionRequest, delete_account
 
     loader = load_in or session
     user = (
         await loader.execute(select(m.User).where(m.User.id == user_id))
     ).scalar_one()
 
-    result = await delete_account(user=user, db=session)
+    result = await delete_account(
+        user=user, db=session, body=DeletionRequest(manual_if_missing=True)
+    )
     assert result == {"status": "deleted"}
     await session.commit()
 

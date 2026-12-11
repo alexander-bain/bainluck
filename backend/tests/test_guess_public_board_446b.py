@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import json
@@ -425,7 +426,12 @@ async def test_public_board_paging_order_privacy_cache_and_admin_hide(public_boa
     b2 = p2.json()
     assert len(b2["entries"]) == 4
     assert b2["me"]["entry_id"] == created_ids["Player 13"]
-    assert b2["me"]["nickname"] == "Player 13"
+    assert b2["me"]["nickname"] != "Player 13"
+    assert any(
+        e["entry_id"] == created_ids["Player 13"] and e["nickname"] == b2["me"]["nickname"]
+        for e in b2["entries"]
+    )
+    assert "Player 13" not in json.dumps(b2)
     assert _contains_forbidden_group_code(b2, group_codes) == []
 
     # Admin hide requires header bearer auth (not missing, not ?secret=)
@@ -591,7 +597,10 @@ async def test_public_board_before_playing_has_no_entry_id_cards_or_answers_467a
     payload = res.json()
     assert payload["me"] is None
     assert payload["total_count"] == 2
-    assert [e["nickname"] for e in payload["entries"]] == ["Daphné", "Alex B."]
+    assert len(payload["entries"]) == 2
+    assert [e["nickname"] for e in payload["entries"]] != ["Daphné", "Alex B."]
+    assert "Daphné" not in json.dumps(payload)
+    assert "Alex B." not in json.dumps(payload)
 
     expected_entry_keys = {
         "rank",
@@ -660,8 +669,14 @@ async def test_public_board_dedups_same_name_and_answers_while_preserving_distin
     assert board_res.status_code == 200
     board = board_res.json()
     assert board["total_count"] == 3
-    assert len(board["entries"]) == 3
-    assert [e["nickname"] for e in board["entries"]] == ["Alex", "Sam", "Alex"]
+    assert [e["entry_id"] for e in board["entries"]] == [
+        id1,
+        res3.json()["entry_id"],
+        res4.json()["entry_id"],
+    ]
+    assert len({e["nickname"] for e in board["entries"]}) == 3
+    assert "Alex" not in json.dumps(board)
+    assert "Sam" not in json.dumps(board)
     assert board["me"]["entry_id"] == id1
 
 
@@ -702,7 +717,12 @@ async def test_public_board_carries_pure_luck_row_with_slider_and_legacy_50_fall
     assert pl["is_pure_luck"] is True
     assert pl["points"] == sum(pl["step_points"])
     assert pl["rank"] == 2  # Behind Topper (rank 1), ahead of Trailing
-    assert [e["nickname"] for e in board["entries"]] == ["Topper", "Trailing"]
+    assert [e["entry_id"] for e in board["entries"]] == [
+        r_top.json()["entry_id"],
+        r_trail.json()["entry_id"],
+    ]
+    assert "Topper" not in json.dumps(board)
+    assert "Trailing" not in json.dumps(board)
 
     # Expected Pure Luck score matches pack coinTaps + coinSliders exactly.
     expected_answers = [
@@ -785,4 +805,48 @@ async def test_public_board_score_curve_704a_random_below_30_and_players_at_30(p
     assert curve30["player_count"] == 30
     assert sum(curve30["player_counts"].values()) == 30
     assert curve30["random_games_count"] == 10_000
+
+
+@pytest.mark.asyncio
+async def test_board_keeps_a_confirmed_finish_when_an_older_read_fills_the_cache(
+    public_board_env, monkeypatch
+):
+    client, _, _, _, _, _ = public_board_env
+    today = await client.get("/api/guess/today")
+    day = today.json()["day"]
+    answers = [full_guess(card) for card in today.json()["pack"]["cards"]]
+    captured = asyncio.Event()
+    release = asyncio.Event()
+    build = guess_routes.build_public_board_snapshot
+
+    async def pause_first_read(db, edition):
+        result = await build(db, edition)
+        if not captured.is_set():
+            captured.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(guess_routes, "build_public_board_snapshot", pause_first_read)
+    slow_read = asyncio.create_task(client.get(f"/api/guess/board?day={day}"))
+    try:
+        await asyncio.wait_for(captured.wait(), timeout=5)
+        saved = await client.post(
+            "/api/guess/groups/crew123456/entries",
+            json={
+                "day": day,
+                "nickname": "Player",
+                "answers": answers,
+                "step_times": [1, 2, 3],
+            },
+        )
+        assert saved.status_code == 201
+    finally:
+        release.set()
+        await slow_read
+
+    entry_id = saved.json()["entry_id"]
+    board = await client.get(f"/api/guess/board?day={day}&entry_id={entry_id}")
+    assert board.status_code == 200
+    assert board.json()["me"] is not None
+    assert board.json()["me"]["entry_id"] == entry_id
 

@@ -415,6 +415,17 @@ actor APIClient {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
     }
 
+    #if DEBUG
+    /// Decodes a server payload with the exact `.convertFromSnakeCase` decoder used by
+    /// `postEncodable`/`fetch`/`delete` so model tests match production (#15231).
+    internal func decodeWithSharedDecoderForTesting<T: Decodable & Sendable>(
+        _ type: T.Type,
+        from data: Data
+    ) throws -> T {
+        try decoder.decode(type, from: data)
+    }
+    #endif
+
     // MARK: - Generic Fetch
 
     private func fetch<T: Decodable & Sendable>(
@@ -1408,13 +1419,37 @@ actor APIClient {
 
     // MARK: - Auth
 
-    /// Exchanges an Apple identity token for a Bain Luck backend session.
-    func signInWithApple(idToken: String, firstName: String?, lastName: String?) async throws -> AppleAuthResponse {
-        return try await post("/api/auth/apple", body: [
+    /// Builds the JSON payload sent to `POST /api/auth/apple`.
+    nonisolated static func appleSignInRequestBody(
+        idToken: String,
+        firstName: String?,
+        lastName: String?,
+        authorizationCode: String?
+    ) -> [String: String?] {
+        [
             "id_token": idToken,
+            "authorization_code": authorizationCode,
             "first_name": firstName,
             "last_name": lastName,
-        ])
+        ]
+    }
+
+    /// Exchanges an Apple identity token for a Bain Luck backend session.
+    func signInWithApple(
+        idToken: String,
+        firstName: String?,
+        lastName: String?,
+        authorizationCode: String? = nil
+    ) async throws -> AppleAuthResponse {
+        return try await post(
+            "/api/auth/apple",
+            body: Self.appleSignInRequestBody(
+                idToken: idToken,
+                firstName: firstName,
+                lastName: lastName,
+                authorizationCode: authorizationCode
+            )
+        )
     }
 
     // MARK: - Weather
@@ -1476,9 +1511,43 @@ actor APIClient {
         return try await fetch("/api/auth/status")
     }
 
+    struct AccountDeletionRequest15370: Encodable, Sendable {
+        let authorizationCode: String?
+        let manualIfMissing: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case authorizationCode
+            case manualIfMissing
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(authorizationCode, forKey: .authorizationCode)
+            try container.encode(manualIfMissing, forKey: .manualIfMissing)
+        }
+    }
+
     /// Deletes the currently authenticated user's account and all associated data.
-    func deleteAccount() async throws -> [String: String] {
-        return try await delete("/api/auth/me")
+    ///
+    /// Calls `POST /api/auth/me/deletion` with optional Sign in with Apple
+    /// `authorization_code` and `manual_if_missing`. Falls back to the legacy
+    /// `DELETE /api/auth/me` route only on `404`/`405` so deletion works against
+    /// servers that have not deployed `POST /api/auth/me/deletion` yet.
+    func deleteAccount(
+        authorizationCode: String? = nil,
+        manualIfMissing: Bool = false
+    ) async throws -> [String: String] {
+        do {
+            return try await postEncodable(
+                "/api/auth/me/deletion",
+                body: AccountDeletionRequest15370(
+                    authorizationCode: authorizationCode,
+                    manualIfMissing: manualIfMissing
+                )
+            )
+        } catch APIError.httpError(statusCode: let code, _) where code == 404 || code == 405 {
+            return try await delete("/api/auth/me")
+        }
     }
 
     // MARK: - Onboarding
@@ -2113,19 +2182,92 @@ actor APIClient {
         }
     }
 
+    nonisolated struct ReturnForecastSelectionResult15268: Equatable, Sendable {
+        let recorded: Bool
+        let predictedPct: Int?
+        let isNotApplicable: Bool
+
+        init(recorded: Bool, predictedPct: Int?, isNotApplicable: Bool = false) {
+            self.recorded = recorded
+            self.predictedPct = predictedPct
+            self.isNotApplicable = isNotApplicable
+        }
+    }
+
     private nonisolated struct ReturnForecastActivityBody14893: Encodable, Sendable {
         let dayPt: String
         let stage: String
-        let selfForecast: String
+        let selfForecast: String?
     }
 
     private nonisolated struct ReturnForecastActivityResponse14893: Decodable, Sendable {
+        let recorded: Bool?
         let predictedPct: Int?
+        let day: String?
+        let stage: String?
+    }
+
+    private nonisolated static func buildReturnForecastSelectionResult15268(
+        from response: ReturnForecastActivityResponse14893
+    ) -> ReturnForecastSelectionResult15268 {
+        let recorded = response.recorded == true
+        let validPct = response.predictedPct.flatMap { (0...100).contains($0) ? $0 : nil }
+        let hasDay = !(response.day?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasStage = !(response.stage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        // `guess.py:1766-1768` returns `{recorded:false, day, stage}` as a terminal no-op for
+        // returning signed-in players without a first-session row; DB failures at `guess.py:1863`
+        // omit `day`/`stage` (`{recorded:false}`).
+        let isNotApplicable = (response.recorded == false) && hasDay && hasStage
+        return ReturnForecastSelectionResult15268(
+            recorded: recorded,
+            predictedPct: validPct,
+            isNotApplicable: isNotApplicable
+        )
+    }
+
+    nonisolated static func decodeReturnForecastActivityResponse15268(
+        from data: Data
+    ) throws -> ReturnForecastSelectionResult15268 {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let response = try decoder.decode(ReturnForecastActivityResponse14893.self, from: data)
+        return buildReturnForecastSelectionResult15268(from: response)
+    }
+
+    private nonisolated struct FirstReturnResponse15395: Decodable, Sendable {
+        struct Grade: Decodable, Sendable { let line: String }
+        let mode: String
+        let stage: String
+        let day: String
+        let yesterday: Grade?
+    }
+
+    /// Reads the signed-in account's first-return forecast grade line for `day` (`GET /api/guess/return-forecast`).
+    func firstReturnLine(day: String) async throws -> String? {
+        let forecast: FirstReturnResponse15395 = try await fetch("/api/guess/return-forecast")
+        guard forecast.mode == "account", forecast.stage == "first_return", forecast.day == day,
+              let line = forecast.yesterday?.line, !line.isEmpty else { return nil }
+        return line
+    }
+
+    /// Marks the signed-in account's one-time first-return grade as shown once rendered in the foreground.
+    func markFirstReturnGradeShown(day: String) async throws {
+        let body = ReturnForecastActivityBody14893(dayPt: day, stage: "grade_shown", selfForecast: nil)
+        let _: ReturnForecastActivityResponse14893 = try await postEncodable(
+            "/api/guess/return-forecast/activity",
+            body: body
+        )
     }
 
     /// Sends signed-in `"Back tomorrow?"` `self_forecast` selection matching
     /// `frontend/lib/guess/returnForecast.ts` (`POST /api/guess/return-forecast/activity`).
-    func recordGuessReturnForecastSelection(dayPT: String, selfForecast: String) async throws -> Int? {
+    /// Treats `{recorded:true}` as saved, `{recorded:false, day, stage}` (returning player
+    /// no-op from `guess.py:1766-1768`) as terminal without error, and missing/`{recorded:false}`
+    /// failures (`guess.py:1863`) as retryable (`#15268` Child E2).
+    func recordGuessReturnForecastSelection(
+        dayPT: String,
+        selfForecast: String
+    ) async throws -> ReturnForecastSelectionResult15268 {
         let body = ReturnForecastActivityBody14893(
             dayPt: dayPT,
             stage: "signal_update",
@@ -2135,10 +2277,39 @@ actor APIClient {
             "/api/guess/return-forecast/activity",
             body: body
         )
-        if let pct = response.predictedPct, (0...100).contains(pct) {
-            return pct
+        return Self.buildReturnForecastSelectionResult15268(from: response)
+    }
+
+    /// Checks whether the signed-in account is still in its first-session forecast stage for `day`.
+    func canOfferFirstSessionForecast(day: String) async throws -> Bool {
+        struct ForecastStage: Decodable, Sendable {
+            let day: String
+            let stage: String
         }
-        return nil
+        let response: ForecastStage = try await fetch("/api/guess/return-forecast")
+        return response.day == day && response.stage == "first_session"
+    }
+
+    /// Reads the signed-in player's saved Daily game and streak for `dayPT` (`#15290`).
+    func fetchAccountDaily15290(dayPT: String) async throws -> DailyGameAccountRead15290 {
+        try await fetch(
+            "/api/guess/me/games",
+            query: ["day": dayPT, "game_kind": "daily", "include_answers": "true"]
+        )
+    }
+
+    /// Saves a finished Daily game for the signed-in player (`POST /api/guess/me/games`, `#15290`).
+    func saveGuessDailyGame15290(
+        _ payload: DailyGameSyncSavePayload15290
+    ) async throws -> DailyGameSyncSaveResponse15290 {
+        try await postEncodable("/api/guess/me/games", body: payload)
+    }
+
+    /// Carries in finished on-device Daily games on sign-in (`POST /api/guess/me/games/carry-in`, `#15290`).
+    func carryInGuessDailyGames15290(
+        _ games: [DailyGameSyncSavePayload15290]
+    ) async throws -> DailyGameSyncCarryInResponse15290 {
+        try await postEncodable("/api/guess/me/games/carry-in", body: DailyGameCarryInRequest15290(games: games))
     }
 
     /// Fetches one Pacific day's paged public standings (`GET /api/guess/board`).

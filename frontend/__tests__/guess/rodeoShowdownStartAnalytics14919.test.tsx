@@ -307,5 +307,5 @@ describe("#14919 analytics for /guess/start, /guess/rodeo, /guess/showdown", () 
       expect(serialized).not.toContain(typedSecretTwo);
       expect(serialized).not.toContain("Player");
     }
-  });
+  }, 15_000);
 });

@@ -509,6 +509,7 @@ def test_count_ladder_middle_bracket_rejected_but_threshold_allowed_683a():
             resolution_date=end_iso,
         ),
     }
+    ladder_details[970003]["description"] = "Launches include Falcon 9 and Falcon Heavy missions in calendar 2025."
 
     # 1. Single middle bracket on side, four, and chance is refused with ladder_slice.
     for step_key, kind, extra in (
@@ -1678,12 +1679,18 @@ async def test_hand_written_day_completes_through_real_evening_task_with_recordi
     details[930001] = _detail_for(930001, [("Yes", 0.66), ("No", 0.34)], stamp=stamp, name="Will Boston Celtics win the NBA championship?")
     details[930002] = _detail_for(930002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Edmonton Oilers win the Stanley Cup championship?")
     details[930003] = _detail_for(930003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Will Kansas City win the Super Bowl championship?")
+    details[930003]["description"] = "Kansas City enters playoffs."
     details[930004] = _detail_for(930004, [("Yes", 0.68), ("No", 0.32)], stamp=stamp, name="Will Dune win Best Sound at the 2025 Oscars?")
+    details[930004]["description"] = "Sound branch members vote on nominees and winners."
     details[930005] = _detail_for(930005, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Will Severance win Best Drama at the 2025 Emmys?")
+    details[930005]["description"] = "Television Academy voters cast drama ballots in August."
     details[930006] = _detail_for(930006, [("Yes", 0.72), ("No", 0.28)], stamp=stamp, name="Will Wicked pass box office milestone?")
+    details[930006]["description"] = "Wicked plays theaters worldwide."
     details[930007] = _detail_for(930007, [("Yes", 0.64), ("No", 0.36)], stamp=stamp, name="Will Starship finish orbital test?")
     details[930008] = _detail_for(930008, [("Yes", 0.62), ("No", 0.38)], stamp=stamp, name="Will Portland finish above Seattle?")
+    details[930008]["description"] = "Portland faces Seattle in league play."
     details[930009] = _detail_for(930009, [("Yes", 0.35), ("No", 0.65)], stamp=stamp, name="Will The Bear win comedy trophy?")
+    details[930009]["description"] = "The Bear enters television voting."
     for offset in range(10, 26):
         details[930000 + offset] = _detail_for(
             930000 + offset,
@@ -1823,6 +1830,7 @@ def test_market_series_colon_prefix_and_league_labels_do_not_collide_684a():
     details = _past_details()
     stamp = (now - timedelta(hours=1)).isoformat()
     details[940001] = _detail_for(940001, [("Yes", 0.34), ("No", 0.66)], stamp=stamp, name="Pro Football: 2025 Champion")
+    details[940001]["description"] = "Single-elimination playoffs follow a 17-game regular season."
     details[940002] = _detail_for(940002, [("Yes", 0.31), ("No", 0.69)], stamp=stamp, name="Pro Football: MVP")
     details[940003] = _detail_for(940003, [("Yes", 0.28), ("No", 0.72)], stamp=stamp, name="Pro Football: AFC North Winner")
 
@@ -1959,3 +1967,18 @@ def test_writer_brief_allows_gov_money_with_daily_cap_693b():
         "foreign politicians and central banks",
     ):
         assert kept in text
+
+
+def test_writer_brief_awards_cap_and_call271_rules_15352():
+    from app.utils.guess_daily_writer import WRITER_BRIEF_PATH
+
+    text = WRITER_BRIEF_PATH.read_text(encoding="utf-8")
+    assert '"this season"' not in text
+    assert '"the 2026-27 season"' in text
+    assert "At most three awards-show cards in a day's fifteen," in text
+    assert "The same person, team or title does not appear on two days running." in text
+    assert "An awards show is limited by the cap, not by this rule." in text
+    assert "## Do not over-correct" in text
+    for item_num in range(11, 19):
+        assert f"\n{item_num}. **" in text
+    assert not re.search(r"\b\d+(?:\.\d+)?\s*(?:%|percent\b)", text, re.IGNORECASE)

@@ -269,7 +269,7 @@ describe("#12288 Slice 1 — topic-free container machinery renderer", () => {
       </div>,
     );
     expect(html).toContain('data-testid="machinery-discover-card"');
-    expect(html).toContain('href="/collections/machinery-2028-presidential"');
+    expect(html).toContain('href="/containers/2028-presidential"');
     expect(html).toContain("Jon Ossoff");
     expect(html).toContain("One Battle After Another");
     expect(html).toContain("Buffalo Bills");
@@ -340,7 +340,7 @@ describe("#12288 Slice 1 — topic-free container machinery renderer", () => {
     );
     expect(html).toContain('data-testid="roundup-card-slot"');
     expect(html).toContain('data-testid="machinery-discover-card"');
-    expect(html).toContain('href="/collections/machinery-2028-presidential"');
+    expect(html).toContain('href="/containers/2028-presidential"');
     expect(html).toContain("Jon Ossoff");
 
     // Oscars paired card with empty legacy footer + machinery_card link
@@ -409,7 +409,7 @@ describe("#12288 Slice 1 — topic-free container machinery renderer", () => {
       />,
     );
     expect(oscarsHtml).toContain("The Odyssey");
-    expect(oscarsHtml).toContain('href="/collections/machinery-oscars-best-picture"');
+    expect(oscarsHtml).toContain('href="/containers/oscars-best-picture"');
     expect(oscarsHtml).toContain("Open all 4 sections");
 
     // No container, no card invariant still holds when collectionRef is absent.

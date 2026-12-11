@@ -1,3 +1,5 @@
+import Combine
+import Network
 import SwiftUI
 import UserNotifications
 
@@ -8,6 +10,7 @@ import UserNotifications
 struct DailyGameView12619: View {
     @ObservedObject var vm: DailyGameViewModel12619
     let isSignedIn: Bool
+    let accountUserId: String?
     let playerName: String?
     let groupCode: String?
     let isSigningIn: Bool
@@ -16,29 +19,58 @@ struct DailyGameView12619: View {
     let onAppleSignIn: () -> Void
     let onGoogleSignIn: () -> Void
     let onRequestSignIn: (() async -> Bool)?
-    let onRequestReminder: (() async -> Bool)?
+    let onRequestReminder: (() async throws -> Bool)?
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
     @StateObject private var publicBoardVM: DailyGamePublicBoardViewModel12619
     @StateObject private var boardReportController: DailyGameBoardReportController15010
     @StateObject private var cardRatingController: DailyGameCardRatingController15018
+    @StateObject private var accountSyncController: DailyGameAccountSyncController15290
     private let groupStore: DailyGameGroupStore12619
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
     private let boardAutoSender: DailyGameBoardAutoSenderCall211
+    private let morningReminder: DailyGameMorningReminder14725
+    private let initialNotificationsAuthorized: Bool?
+    private let initialMorningReminderEnabled: Bool?
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.followManager295A) private var followManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var finishedScoreFontSize: CGFloat = 32
+    @ScaledMetric(relativeTo: .title2) private var revealVerdictMarkSize: CGFloat = 24
+    @ScaledMetric(relativeTo: .subheadline) private var revealRowMarkSize: CGFloat = 18
     @Environment(\.scenePhase) private var scenePhase
+    @State private var reminderSchedulingFailed: Bool
     @State private var isReminderBusy = false
     @State private var isSignInBusy = false
+    @State private var firstForecastAccountKey: String?
+
+    private var forecastAccountKey: String? {
+        guard isSignedIn, let user = accountUserId, let day = vm.edition?.day else { return nil }
+        return "\(user)|\(day)"
+    }
+
+    private var offersFirstForecast: Bool {
+        guard vm.isFirstForecastDayOnDevice else { return false }
+        if vm.backTomorrowChoice != nil { return true }
+        return !isSignedIn || (forecastAccountKey != nil && firstForecastAccountKey == forecastAccountKey)
+    }
+
+    @State private var reminderPermissionNote: String?
+    @State private var notificationsAuthorizedState = false
+    @State private var morningReminderEnabledState = false
+    @State private var confirmLeaveOlderDaily = false
+    @State private var showChecklistSignInChoices = false
     @State private var lastLoadedBoardKey: String?
     @State private var canReloadExistingBoard = false
     @State private var keptGroupCodeState: String?
     @State private var savedBoardNameState: String?
     @State private var activeBoardNicknameState: String?
+    @State private var boardPostError: String?
+    @State private var isPostingFinishedScore = false
     @State private var boardNameSavedNote: String?
     @State private var draftBoardName: String = ""
     @State private var boardNamePromptPurpose: BoardNamePromptPurpose?
+    @State private var challengeShareFailed: Bool
     @State private var pendingShareItem: DailyGameShareItem12619?
     @State private var queuedShareItemAfterNameSheet: DailyGameShareItem12619?
     @State private var isPreparingChallenge = false
@@ -46,6 +78,8 @@ struct DailyGameView12619: View {
     @State private var crownOfferAppliedInSession = false
     @State private var crownOfferError: String?
     @State private var showPrePlayPublicBoard = false
+    @State private var pastedEarlierBoard: DailyGameGroupBoardLogic12619.EarlierBoard?
+    @State private var gameOnScreen = false
     @State private var showPrePlayBoardSheet = false
     @State private var showInPlayGraphsCall218 = false
 
@@ -65,6 +99,7 @@ struct DailyGameView12619: View {
     init(
         vm: DailyGameViewModel12619,
         isSignedIn: Bool = false,
+        accountUserId: String? = nil,
         playerName: String? = nil,
         groupCode: String? = nil,
         isSigningIn: Bool = false,
@@ -73,18 +108,26 @@ struct DailyGameView12619: View {
         onAppleSignIn: @escaping () -> Void = {},
         onGoogleSignIn: @escaping () -> Void = {},
         onRequestSignIn: (() async -> Bool)? = nil,
-        onRequestReminder: (() async -> Bool)? = nil,
+        onRequestReminder: (() async throws -> Bool)? = nil,
         groupBoardVM: DailyGameGroupBoardViewModel12619? = nil,
         groupStore: DailyGameGroupStore12619 = .shared,
         crownSwitch: DailyGameWinnerCrownSwitch640A = .shared,
         publicBoardVM: DailyGamePublicBoardViewModel12619? = nil,
         boardReportController: DailyGameBoardReportController15010? = nil,
         cardRatingController: DailyGameCardRatingController15018? = nil,
+        accountSyncController: DailyGameAccountSyncController15290? = nil,
         boardAutoSender: DailyGameBoardAutoSenderCall211? = nil,
-        initialShowInPlayGraphsCall218: Bool = false
+        morningReminder: DailyGameMorningReminder14725 = .shared,
+        initialShowInPlayGraphsCall218: Bool = false,
+        initialNotificationsAuthorized: Bool? = nil,
+        initialMorningReminderEnabled: Bool? = nil,
+        initialChallengeShareFailed: Bool = false,
+        initialReminderPermissionNote: String? = nil,
+        initialReminderSchedulingFailed: Bool = false
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
+        self.accountUserId = accountUserId
         self.playerName = playerName
         self.groupCode = groupCode
         self.isSigningIn = isSigningIn
@@ -98,13 +141,22 @@ struct DailyGameView12619: View {
         self._publicBoardVM = StateObject(wrappedValue: publicBoardVM ?? DailyGamePublicBoardViewModel12619())
         self._boardReportController = StateObject(wrappedValue: boardReportController ?? .shared)
         self._cardRatingController = StateObject(wrappedValue: cardRatingController ?? DailyGameCardRatingController15018())
+        self._accountSyncController = StateObject(wrappedValue: accountSyncController ?? DailyGameAccountSyncController15290())
         self.groupStore = groupStore
         self.crownSwitch = crownSwitch
         self.boardAutoSender = boardAutoSender ?? DailyGameBoardAutoSenderCall211(store: groupStore)
+        self.morningReminder = morningReminder
+        self.initialNotificationsAuthorized = initialNotificationsAuthorized
+        self.initialMorningReminderEnabled = initialMorningReminderEnabled
+        self._notificationsAuthorizedState = State(initialValue: initialNotificationsAuthorized ?? false)
+        self._morningReminderEnabledState = State(initialValue: initialMorningReminderEnabled ?? morningReminder.isEnabled)
         self._keptGroupCodeState = State(initialValue: groupStore.keptGroupCode)
         self._savedBoardNameState = State(initialValue: groupStore.boardName)
         self._activeBoardNicknameState = State(initialValue: groupStore.boardName)
         self._showInPlayGraphsCall218 = State(initialValue: initialShowInPlayGraphsCall218)
+        self._challengeShareFailed = State(initialValue: initialChallengeShareFailed)
+        self._reminderPermissionNote = State(initialValue: initialReminderPermissionNote)
+        self._reminderSchedulingFailed = State(initialValue: initialReminderSchedulingFailed)
     }
 
     var body: some View {
@@ -141,6 +193,7 @@ struct DailyGameView12619: View {
 
             case .betCheckGate:
                 dailyGameScrollPage {
+                    firstReturnReceipt
                     betCheckCard(choice: vm.betCheckChoice)
                 }
 
@@ -148,6 +201,7 @@ struct DailyGameView12619: View {
                 if let pack = vm.pack, let card = vm.currentCard {
                     dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
+                            if vm.currentIndex == 0 { firstReturnReceipt }
                             headerSection(pack: pack)
                             cardProgressMarksRow(pack: pack, currentPlayed: false)
                             if let scoreboard = vm.inPlayScoreboard {
@@ -158,7 +212,10 @@ struct DailyGameView12619: View {
                                 )
                             }
                             if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
-                                card1IntroBanner(betCheckChoice: vm.betCheckBannerChoice)
+                                card1IntroBanner(
+                                    betCheckChoice: vm.betCheckBannerChoice,
+                                    yesPercent: vm.edition?.betCheckYesPct
+                                )
                             }
                             cardPlaySection(card: card, pack: pack)
                             if vm.currentIndex == 0 && vm.answers.allSatisfy({ $0 == nil }) {
@@ -200,6 +257,7 @@ struct DailyGameView12619: View {
                 if let pack = vm.pack {
                     dailyGameScrollPage {
                         VStack(alignment: .leading, spacing: 14) {
+                            firstReturnReceipt
                             headerSection(pack: pack)
                             finishedSection(pack: pack)
                         }
@@ -212,26 +270,95 @@ struct DailyGameView12619: View {
                         }
                         await publicBoardVM.load(
                             day: currentBoardDayPT,
-                            page: publicBoardVM.currentPage,
+                            page: currentPublicBoardPage,
                             entryId: currentPlayerPublicBoardEntryId
                         )
                     }
                 }
             }
         }
+        .safeAreaInset(edge: .top) {
+            if vm.newerDailyAvailable {
+                VStack(spacing: 0) {
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("This is an earlier Daily.")
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                playTodaysDailyBannerButton
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            HStack(spacing: 12) {
+                                Text("This is an earlier Daily.")
+                                    .foregroundStyle(DS.textSecondaryReadable)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                playTodaysDailyBannerButton
+                            }
+                        }
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.surface)
+                    Divider()
+                }
+            }
+        }
+        .confirmationDialog("Leave this unfinished game?", isPresented: $confirmLeaveOlderDaily) {
+            Button("Leave and play today", role: .destructive) { Task { await vm.load() } }
+            Button("Keep playing", role: .cancel) {}
+        }
         .navigationTitle(DailyGameCopy12619.navigationTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .sheet(item: $pastedEarlierBoard) { board in
+            EarlierGroupBoardSheet(board: board)
+        }
         .sheet(isPresented: $showPrePlayBoardSheet) {
             prePlayPublicBoardSheet
         }
         .onAppear {
+            gameOnScreen = true
+            vm.setGameVisible(scenePhase == .active)
             AnalyticsService.trackScreen(name: "daily_game", type: "daily_game")
             if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : nil {
                 groupStore.saveKeptGroupCode(incoming)
                 keptGroupCodeState = incoming
             }
+        }
+        .onDisappear {
+            gameOnScreen = false
+            vm.setGameVisible(false)
+        }
+        .task {
+            await refreshNotificationAuthorizationState()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            vm.setGameVisible(gameOnScreen && phase == .active)
+            if phase == .active {
+                Task { await refreshNotificationAuthorizationState() }
+            }
+        }
+        .onReceive(MinuteClock.shared.$now) { date in
+            guard !vm.newerDailyAvailable, !vm.answers.isEmpty, vm.phase != .finished,
+                  let day = vm.pack?.id, day != DailyGameBadge625A.pacificDayString(for: date) else { return }
+            Task { await vm.reloadIfPacificDayChanged(date: date) }
+        }
+        .onChange(of: isSignedIn) { _, signedIn in
+            if signedIn {
+                showChecklistSignInChoices = false
+            }
+        }
+        .task(id: forecastAccountKey) {
+            firstForecastAccountKey = nil
+            guard vm.isFirstForecastDayOnDevice, let key = forecastAccountKey, let day = vm.edition?.day else { return }
+            let eligible = try? await APIClient.shared.canOfferFirstSessionForecast(day: day)
+            if !Task.isCancelled, eligible == true { firstForecastAccountKey = key }
         }
         .onChange(of: groupCode) { _, newCode in
             if let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(newCode) ? newCode : nil {
@@ -243,16 +370,69 @@ struct DailyGameView12619: View {
             guard played else { return }
             let streak = vm.currentStreak
             Task {
-                await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
+                if vm.newerDailyAvailable {
+                    await DailyGameMorningReminder14725.shared.syncFromDeviceState()
+                } else {
+                    await DailyGameMorningReminder14725.shared.sync(playedToday: true, streak: streak)
+                }
             }
         }
-        .onChange(of: vm.phase) { _, newPhase in
+        .onChange(of: vm.phase) { oldPhase, newPhase in
             switch newPhase {
-            case .loading, .stepComplete, .finished:
+            case .loading, .stepComplete:
                 showInPlayGraphsCall218 = false
+            case .finished:
+                showInPlayGraphsCall218 = false
+                if !vm.isPracticeReplay, vm.restoredAccountGame == nil, let pack = vm.pack, isSignedIn {
+                    let uid = resolvedAccountUserId
+                    accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
+                    let payload = buildFinishedSyncPayload(pack: pack, source: oldPhase == .loading ? "device" : "live")
+                    if oldPhase == .loading {
+                        if accountSyncController.state == .failed {
+                            accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: uid)
+                        } else if accountSyncController.state == .idle {
+                            accountSyncController.carryInIfNeeded(payload: payload, isSignedIn: true, userId: uid)
+                        }
+                    } else {
+                        accountSyncController.saveFinishedDaily(payload: payload, isSignedIn: true, userId: uid)
+                    }
+                }
             case .failed, .betCheckGate, .playingCard, .revealedCard:
                 break
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                vm.flushPendingBackTomorrowIfNeeded(isSignedIn: isSignedIn)
+                if isSignedIn {
+                    accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+                }
+            }
+        }
+        .onChange(of: isSignedIn) { _, signedIn in
+            guard signedIn else { return }
+            vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
+            guard vm.phase == .finished, !vm.isPracticeReplay, vm.restoredAccountGame == nil, let pack = vm.pack else { return }
+            let uid = resolvedAccountUserId
+            accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
+            let payload = buildFinishedSyncPayload(pack: pack, source: "device")
+            accountSyncController.carryInIfNeeded(payload: payload, isSignedIn: true, userId: uid)
+        }
+        .task(id: "\(vm.phase == .finished)-\(isSignedIn)-\(vm.backTomorrowSyncState == .failed)") {
+            guard vm.phase == .finished,
+                  isSignedIn,
+                  vm.backTomorrowSyncState == .failed else {
+                return
+            }
+            await monitorBackTomorrowReconnect()
+        }
+        .task(id: "\(vm.phase == .finished)-\(isSignedIn)-\(accountSyncController.state == .failed)") {
+            guard vm.phase == .finished,
+                  isSignedIn,
+                  accountSyncController.state == .failed else {
+                return
+            }
+            await monitorAccountSyncReconnect15290()
         }
         .sheet(
             item: $boardNamePromptPurpose,
@@ -266,13 +446,19 @@ struct DailyGameView12619: View {
             boardNameSheet(purpose: purpose)
                 .presentationDetents([.medium])
         }
-        .sheet(
-            item: $pendingShareItem,
-            onDismiss: {
+        .sheet(item: $pendingShareItem, onDismiss: {
+            let outcome: DailyGameShareOutcome12619 = challengeShareFailed
+                ? .failed
+                : (vm.hasSentChallengeToday ? .finished : .cancelled)
+            if Self.shouldAdvancePostResultAskOnShareDismiss(outcome) {
                 vm.advancePostResultAsk(isSignedIn: isSignedIn)
             }
-        ) { item in
-            DailyGameShareSheet12619(text: item.text)
+        }) { item in
+            DailyGameShareSheet12619(text: item.text, onFailure: {
+                challengeShareFailed = true
+            }) { completed in
+                Self.handleChallengeShareCompletion728(completed: completed, vm: vm)
+            }
                 .onAppear {
                     AnalyticsService.trackShareOpened(
                         contentType: OutgoingShareContentType14758.game.rawValue,
@@ -282,6 +468,18 @@ struct DailyGameView12619: View {
                     )
                 }
         }
+    }
+
+    private var playTodaysDailyBannerButton: some View {
+        Button("Play today’s Daily") {
+            if vm.phase == .finished {
+                Task { await vm.load() }
+            } else {
+                confirmLeaveOlderDaily = true
+            }
+        }
+        .fontWeight(.semibold)
+        .foregroundStyle(DS.blueReadable)
     }
 
     /// Top-aligned scrolling page wrapper so shorter reveal/summary phases stay directly
@@ -316,7 +514,7 @@ struct DailyGameView12619: View {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     titleBlock
-                    if vm.isPlayedToday {
+                    if vm.hasPlayedCurrentPacificDay {
                         playedTodayBadgeView
                     }
                 }
@@ -324,7 +522,7 @@ struct DailyGameView12619: View {
                 HStack(alignment: .center, spacing: 10) {
                     titleBlock
                     Spacer()
-                    if vm.isPlayedToday {
+                    if vm.hasPlayedCurrentPacificDay {
                         playedTodayBadgeView
                     }
                 }
@@ -506,10 +704,10 @@ struct DailyGameView12619: View {
         .accessibilityIdentifier("dailyGame12619.progressMarks")
     }
 
-    private func card1IntroBanner(betCheckChoice: DailyGameBetCheckChoice12619?) -> some View {
+    private func card1IntroBanner(betCheckChoice: DailyGameBetCheckChoice12619?, yesPercent: Int? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let choice = betCheckChoice {
-                Text(DailyGameCopy12619.betCheckReply(choice))
+                Text(DailyGameCopy12619.betCheckReply(choice, yesPercent: yesPercent))
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -932,15 +1130,15 @@ struct DailyGameView12619: View {
                             .foregroundStyle(DS.blueReadable)
                     }
                 }
-                Slider(
-                    value: Binding(
-                        get: { Double(vm.draftGuess ?? 50) },
-                        set: { vm.updateSliderGuess(Int($0.rounded())) }
-                    ),
-                    in: 0...100,
-                    step: 1
+                PercentSliderStepRow15315(
+                    value: current,
+                    range: 0...100,
+                    sliderLabel: DailyGameCopy12619.chanceSliderHint,
+                    sliderIdentifier: "dailyGame12619.chanceSlider",
+                    stepDownIdentifier: "dailyGame12619.chanceSlider.stepDown",
+                    stepUpIdentifier: "dailyGame12619.chanceSlider.stepUp",
+                    onChange: { vm.updateSliderGuess($0) }
                 )
-                .tint(DS.blueReadable)
             }
 
         case .count:
@@ -956,15 +1154,15 @@ struct DailyGameView12619: View {
                         .font(.title3.weight(.heavy).monospacedDigit())
                         .foregroundStyle(DS.blueReadable)
                 }
-                Slider(
-                    value: Binding(
-                        get: { Double(vm.draftGuess ?? (upper / 2)) },
-                        set: { vm.updateSliderGuess(Int($0.rounded())) }
-                    ),
-                    in: 0...Double(upper),
-                    step: 1
+                PercentSliderStepRow15315(
+                    value: current,
+                    range: 0...upper,
+                    sliderLabel: DailyGameCopy12619.countSliderHint,
+                    sliderIdentifier: "dailyGame12619.countSlider",
+                    stepDownIdentifier: "dailyGame12619.countSlider.stepDown",
+                    stepUpIdentifier: "dailyGame12619.countSlider.stepUp",
+                    onChange: { vm.updateSliderGuess($0) }
                 )
-                .tint(DS.blueReadable)
             }
 
         case .duo:
@@ -975,28 +1173,30 @@ struct DailyGameView12619: View {
                 if card.parts.indices.contains(0) {
                     Text("\(card.parts[0].label): \(first)%")
                         .font(.subheadline.weight(.bold).monospacedDigit())
-                    Slider(
-                        value: Binding(
-                            get: { Double(first) },
-                            set: { vm.updateSliderGuess(Int($0.rounded()) * DailyGameScoring12619.duoBase + second) }
-                        ),
-                        in: 0...100,
-                        step: 1
+                    PercentSliderStepRow15315(
+                        value: first,
+                        range: 0...100,
+                        sliderLabel: card.parts[0].label,
+                        stepSubjectLabel: card.parts[0].label,
+                        sliderIdentifier: "dailyGame12619.duoSlider.0",
+                        stepDownIdentifier: "dailyGame12619.duoSlider.0.stepDown",
+                        stepUpIdentifier: "dailyGame12619.duoSlider.0.stepUp",
+                        onChange: { vm.updateSliderGuess($0 * DailyGameScoring12619.duoBase + second) }
                     )
-                    .tint(DS.blueReadable)
                 }
                 if card.parts.indices.contains(1) {
                     Text("\(card.parts[1].label): \(second)%")
                         .font(.subheadline.weight(.bold).monospacedDigit())
-                    Slider(
-                        value: Binding(
-                            get: { Double(second) },
-                            set: { vm.updateSliderGuess(first * DailyGameScoring12619.duoBase + Int($0.rounded())) }
-                        ),
-                        in: 0...100,
-                        step: 1
+                    PercentSliderStepRow15315(
+                        value: second,
+                        range: 0...100,
+                        sliderLabel: card.parts[1].label,
+                        stepSubjectLabel: card.parts[1].label,
+                        sliderIdentifier: "dailyGame12619.duoSlider.1",
+                        stepDownIdentifier: "dailyGame12619.duoSlider.1.stepDown",
+                        stepUpIdentifier: "dailyGame12619.duoSlider.1.stepUp",
+                        onChange: { vm.updateSliderGuess(first * DailyGameScoring12619.duoBase + $0) }
                     )
-                    .tint(DS.blueReadable)
                 }
             }
         }
@@ -1062,6 +1262,9 @@ struct DailyGameView12619: View {
     ) -> some View {
         let full = DailyGameScoring12619.fullPoints(card)
         let isExact = reveal.points == full
+        let isRight = DailyGameScoring12619.isCardMarkRight(card, guess: reveal.guess)
+        let hasRows = !card.tapOptions.isEmpty
+        let rightOptionIndex: Int? = hasRows ? DailyGameScoring12619.fullGuess(card) : nil
         let isLastCard = reveal.cardIndex + 1 >= pack.cards.count
         let isStepEnd = (reveal.cardIndex + 1) % vm.perStepCount == 0
         let currentStepName = pack.steps.indices.contains(vm.currentStepIndex) ? pack.steps[vm.currentStepIndex].name : ""
@@ -1070,6 +1273,14 @@ struct DailyGameView12619: View {
             if isStepEnd { return DailyGameCopy12619.seeStepSummaryButton(stepName: currentStepName) }
             return DailyGameCopy12619.nextCardButton
         }()
+        let verdictHeading: String? = isExact ? DailyGameCopy12619.correctHeading : nil
+        let missDistance = reveal.guess.map { DailyGameScoring12619.missFor(card, guess: $0) }
+        let pointsString = DailyGameCopy12619.revealScoreLine(
+            points: reveal.points,
+            miss: missDistance,
+            isChance: card.kind == .chance,
+            isExact: isExact
+        )
 
         return VStack(alignment: .leading, spacing: 12) {
             if reveal.timedOut {
@@ -1082,72 +1293,182 @@ struct DailyGameView12619: View {
                     .clipShape(Capsule())
             }
 
-            let revealTitle = Text(isExact ? DailyGameCopy12619.correctHeading : DailyGameCopy12619.lockedHeading)
-                .font(.headline)
-                .foregroundStyle(DS.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-            let pointsBadge = Text(DailyGameCopy12619.pointsEarnedBadge(reveal.points))
-                .font(.subheadline.weight(.heavy).monospacedDigit())
-                .foregroundStyle(reveal.points > 0 ? DS.greenReadable : DS.textSecondaryReadable)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background((reveal.points > 0 ? DS.greenReadable : DS.textMuted).opacity(0.14))
-                .clipShape(RoundedRectangle(cornerRadius: dynamicTypeSize.isAccessibilitySize ? 12 : 999, style: .continuous))
+            let verdictCircle = ZStack {
+                Circle()
+                    .fill(isRight ? DS.greenReadable : DS.danger)
+                Image(systemName: isRight ? "checkmark" : "xmark")
+                    .font(.system(size: revealVerdictMarkSize * 0.52, weight: .heavy))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: revealVerdictMarkSize, height: revealVerdictMarkSize)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(isRight ? "Right" : "Not right")
+            .accessibilityIdentifier(
+                isRight
+                    ? "dailyGame12619.revealVerdictMark.right"
+                    : "dailyGame12619.revealVerdictMark.wrong"
+            )
 
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    revealTitle
-                    pointsBadge
+            let verdictPointsText = Text(pointsString)
+                .font(.title2.weight(.heavy).monospacedDigit())
+                .foregroundStyle(isRight ? DS.greenReadable : DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 8) {
+                    verdictCircle
+                    if let verdictHeading {
+                        Text(verdictHeading)
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Text(pointsString)
+                        .font(.title2.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(isRight ? DS.greenReadable : DS.textPrimary)
+                        .lineLimit(1)
                 }
-            } else {
-                HStack {
-                    revealTitle
-                    Spacer()
-                    pointsBadge
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 8) {
+                        verdictCircle
+                        if let verdictHeading {
+                            Text(verdictHeading)
+                                .font(.title2.weight(.bold))
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    verdictPointsText
                 }
             }
 
-            Text(DailyGameCopy12619.worldAnswerSummary(DailyGameScoring12619.answerSummaryText(for: card)))
-                .font(.title3.weight(.bold))
-                .foregroundStyle(DS.textPrimary)
+            if !hasRows {
+                Text(DailyGameCopy12619.worldAnswerSummary(DailyGameScoring12619.answerSummaryText(for: card)))
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            Text(DailyGameCopy12619.yourPickSummary(DailyGameScoring12619.guessSummaryText(for: card, guess: reveal.guess)))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(DS.textSecondaryReadable)
+                Text(DailyGameCopy12619.yourPickSummary(DailyGameScoring12619.guessSummaryText(for: card, guess: reveal.guess)))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             let luckPose = pureLuckRevealPose(pack: pack, cardIndex: reveal.cardIndex)
+            let luckGuess = DailyGameWinChanceA9.coinGuess(pack: pack, index: reveal.cardIndex)
 
-            if !card.tapOptions.isEmpty {
+            if hasRows {
                 VStack(spacing: 6) {
                     ForEach(Array(card.tapOptions.enumerated()), id: \.offset) { idx, opt in
-                        HStack(spacing: 6) {
-                            Text("\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(DS.textPrimary)
-                            Spacer()
-                            if reveal.coinTapIndex == idx {
-                                HStack(spacing: 4) {
-                                    PureLuckFaceView716A(pose: luckPose, size: 22)
-                                    Text(DailyGameCopy12619.inPlayPureLuckLabel)
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(DS.textSecondaryReadable)
+                        let isRightRow = rightOptionIndex == idx
+                        let isPlayerRow = reveal.guess == idx
+                        let isPureLuckRow = luckGuess == idx
+                        let rowLabel = "\(opt.emoji ?? "") \(opt.label)".trimmingCharacters(in: .whitespaces)
+
+                        let rightMarkView = ZStack {
+                            Circle()
+                                .fill(DS.greenReadable)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: revealRowMarkSize * 0.52, weight: .heavy))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: revealRowMarkSize, height: revealRowMarkSize)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Right answer")
+                        .accessibilityIdentifier("dailyGame12619.revealRowRight")
+
+                        let youChipView = Text("You")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(DS.cardBg)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(DS.textPrimary, lineWidth: 1))
+                            .accessibilityIdentifier("dailyGame12619.revealOptionYouChip")
+
+                        let pureLuckChipView = HStack(spacing: 4) {
+                            PureLuckFaceView716A(pose: luckPose, size: 22)
+                            Text(DailyGameCopy12619.inPlayPureLuckLabel)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(DS.cardBg)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("dailyGame12619.revealOptionPureLuckChip")
+                        let percentText = Text("\(opt.percent)%")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        let trailingBadges = ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                if isPlayerRow {
+                                    youChipView
                                 }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(DS.cardBg)
-                                .clipShape(Capsule())
-                                .overlay(Capsule().stroke(DS.border, lineWidth: 1))
-                                .accessibilityElement(children: .combine)
-                                .accessibilityIdentifier("dailyGame12619.revealOptionPureLuckChip")
+                                if isPureLuckRow {
+                                    pureLuckChipView
+                                }
+                                percentText
                             }
-                            Text("\(opt.percent)%")
-                                .font(.caption.weight(.bold).monospacedDigit())
-                                .foregroundStyle(DS.textPrimary)
+
+                            VStack(alignment: .trailing, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    if isPlayerRow {
+                                        youChipView
+                                    }
+                                    percentText
+                                }
+                                if isPureLuckRow {
+                                    pureLuckChipView
+                                }
+                            }
+                        }
+
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                if isRightRow {
+                                    rightMarkView
+                                }
+                                Text(rowLabel)
+                                    .font(.caption.weight(isRightRow ? .bold : .medium))
+                                    .foregroundStyle(DS.textPrimary)
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
+                                trailingBadges
+                            }
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .top, spacing: 6) {
+                                    if isRightRow {
+                                        rightMarkView
+                                    }
+                                    Text(rowLabel)
+                                        .font(.caption.weight(isRightRow ? .bold : .medium))
+                                        .foregroundStyle(DS.textPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                HStack(spacing: 6) {
+                                    Spacer(minLength: 0)
+                                    trailingBadges
+                                }
+                            }
                         }
                         .padding(8)
                         .background(DS.trackBg)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(isRightRow ? DS.textPrimary : DS.border, lineWidth: isRightRow ? 2 : 1)
+                        )
                     }
                 }
             }
@@ -1169,11 +1490,11 @@ struct DailyGameView12619: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if card.tapOptions.isEmpty, let coinPick = reveal.coinTapIndex {
-                let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: coinPick)
+            if card.tapOptions.isEmpty {
+                let coinSummary = DailyGameScoring12619.guessSummaryText(for: card, guess: luckGuess)
                 HStack(alignment: .center, spacing: 6) {
                     PureLuckFaceView716A(pose: luckPose, size: 22)
-                    Text(coinPick == reveal.guess
+                    Text(luckGuess == reveal.guess
                          ? DailyGameCopy12619.coinSamePick
                          : "\(DailyGameCopy12619.coinCompareTitle): \(coinSummary)")
                         .font(.caption.weight(.medium))
@@ -1288,11 +1609,16 @@ struct DailyGameView12619: View {
                 localGuesses.append(guess)
             }
         }
+        let selfGroupEntryId = currentPlayerGroupEntryId()
         var players: [DailyGameRoastPlayer14803] = []
         if case .loaded(let board) = groupBoardVM.state, !board.entries.isEmpty {
             for entry in board.entries where !entry.answers.isEmpty {
                 let entryClean = DailyGameChallengeLink639A.cleanNickname(entry.nickname) ?? "You"
-                if entryClean.caseInsensitiveCompare(localClean) != .orderedSame {
+                if let selfGroupEntryId {
+                    if entry.entryId != selfGroupEntryId {
+                        players.append(DailyGameRoastPlayer14803(name: entryClean, guesses: entry.answers))
+                    }
+                } else if entryClean.caseInsensitiveCompare(localClean) != .orderedSame {
                     players.append(DailyGameRoastPlayer14803(name: entryClean, guesses: entry.answers))
                 }
             }
@@ -1343,6 +1669,20 @@ struct DailyGameView12619: View {
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dailyGame12619.stepComplete.runningTotals")
+
+            if let stepComparison = vm.cardByCardComparison(upTo: completedCards) {
+                Text(
+                    DailyGameCopy12619.cardByCardSummaryLine(
+                        playerBetter: stepComparison.playerBetter,
+                        pureLuckBetter: stepComparison.coinBetter,
+                        level: stepComparison.level
+                    )
+                )
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dailyGame12619.stepComplete.cardByCard")
+            }
 
             DailyGameResultGraphsViewCall213(
                 pack: pack,
@@ -1399,18 +1739,38 @@ struct DailyGameView12619: View {
                     if let finishedLuckPose {
                         PureLuckFaceView716A(pose: finishedLuckPose, size: 24)
                     }
-                    Text(DailyGameCopy12619.finishedTotalsSummaryLine(yourTotal: vm.totalPoints, pureLuckTotal: vm.pureLuckTotalPoints))
+                    Text(
+                        DailyGameCopy12619.finishedTotalsSummaryLine(
+                            yourTotal: vm.totalPoints,
+                            pureLuckTotal: vm.pureLuckTotalPoints,
+                            maxPoints: vm.maxPossiblePoints
+                        )
+                    )
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(DS.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("dailyGame12619.finishedTotalsLine")
                 }
-                Text(DailyGameCopy12619.scoreRatioLabel(points: vm.totalPoints, maxPoints: vm.maxPossiblePoints))
-                    .font(.system(size: finishedScoreFontSize, weight: .heavy).monospacedDigit())
-                    .foregroundStyle(DS.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 2)
-                if postResultBoardContextLine == nil {
+                if vm.isShowingTodaysDaily {
+                    Text(DailyGameCopy12619.newCardsMidnightPacificLine)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dailyGame12619.newCardsMidnightPacific")
+                }
+                if isSignedIn && accountSyncController.state == .failed {
+                    Button {
+                        accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+                    } label: {
+                        Text(DailyGameCopy12619.cardRatingNotSaved)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("dailyGame15290.result.notSavedRetry")
+                } else if postResultBoardContextLine == nil,
+                          !(isSignedIn && (accountSyncController.state == .saved || vm.restoredAccountGame != nil)) {
                     Text(DailyGameCopy12619.keptOnPhoneNote)
                         .font(.caption)
                         .foregroundStyle(DS.textSecondaryReadable)
@@ -1442,13 +1802,21 @@ struct DailyGameView12619: View {
                 EmptyView()
             }
 
-            backTomorrowCard
+            if challengeShareFailed {
+                Text("The challenge couldn’t be sent. Try sending it again.")
+                    .font(.footnote)
+            }
+            if offersFirstForecast {
+                backTomorrowCard
 
-            if let forecastPercent = vm.returnForecastPercent {
-                returnForecastBanner(percent: forecastPercent)
+                if let forecastPercent = vm.returnForecastPercent {
+                    returnForecastBanner(percent: forecastPercent)
+                }
             }
 
-            postResultAskCard(pack: pack)
+            if !offersFirstForecast || vm.backTomorrowChoice != .yes {
+                postResultAskCard(pack: pack)
+            }
 
             if let boardContextLine = postResultBoardContextLine {
                 Text(boardContextLine)
@@ -1463,6 +1831,7 @@ struct DailyGameView12619: View {
                     vm: groupBoardVM,
                     groupCode: activeGroupCode,
                     day: effectiveGroupDay,
+                    currentPlayerEntryId: currentPlayerGroupEntryId(for: activeGroupCode, dayPT: effectiveGroupDay),
                     currentPlayerNickname: activeBoardDisplayNickname(for: activeGroupCode),
                     senderNickname: groupStore.senderNickname(forGroupCode: activeGroupCode),
                     addScoreTitle: boardAddScoreTitle(for: activeGroupCode),
@@ -1477,7 +1846,12 @@ struct DailyGameView12619: View {
                     nameSavedNote: boardNameSavedNote,
                     onJoinFriendInput: { rawInput in
                         await joinFriendBoard(rawInput: rawInput, pack: pack)
-                    }
+                    },
+                    onChallengeFriend: {
+                        triggerChecklistChallengeSend()
+                    },
+                    isChallengeBusy: isPreparingChallenge || groupBoardVM.isSubmitting,
+                    isChecklistOpen: offersFirstForecast && vm.backTomorrowChoice == .yes
                 )
                 .task(id: "\(activeGroupCode)|\(effectiveGroupDay ?? "")") {
                     await syncGroupBoardAndWinnerCrown(groupCode: activeGroupCode, day: effectiveGroupDay)
@@ -1505,6 +1879,13 @@ struct DailyGameView12619: View {
                     )
                 }
             }
+            if let boardPostError {
+                Text(boardPostError).font(.footnote)
+                Button("Retry posting my score") {
+                    Task { await autoSyncFinishedBoard(pack: pack) }
+                }
+                .disabled(isPostingFinishedScore)
+            }
             Color.clear
                 .frame(height: 0)
                 .task(id: "\(pack.id)|\(vm.edition?.day ?? "")") {
@@ -1527,7 +1908,7 @@ struct DailyGameView12619: View {
                     Task {
                         await publicBoardVM.load(
                             day: currentBoardDayPT,
-                            page: publicBoardVM.currentPage,
+                            page: currentPublicBoardPage,
                             entryId: currentPlayerPublicBoardEntryId
                         )
                     }
@@ -1535,9 +1916,9 @@ struct DailyGameView12619: View {
                 reportController: boardReportController
             )
             .task(id: "\(currentBoardDayPT ?? "")|\(currentPlayerPublicBoardEntryId ?? -1)") {
-                await publicBoardVM.load(
+                await publicBoardVM.loadIfNeeded(
                     day: currentBoardDayPT,
-                    page: publicBoardVM.currentPage,
+                    page: currentPublicBoardPage,
                     entryId: currentPlayerPublicBoardEntryId
                 )
             }
@@ -1591,23 +1972,23 @@ struct DailyGameView12619: View {
                 }
             }
 
-            if let coin = vm.coinComparison {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 4) {
-                            coinComparisonLabels(coin: coin)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        HStack {
-                            coinComparisonLabels(coin: coin)
-                        }
-                    }
-                }
+            if let comparison = vm.coinComparison {
+                Text(
+                    DailyGameCopy12619.cardByCardSummaryLine(
+                        playerBetter: comparison.playerBetter,
+                        pureLuckBetter: comparison.coinBetter,
+                        level: comparison.level
+                    )
+                )
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(DS.cardBg)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(DS.border, lineWidth: 1))
+                .accessibilityIdentifier("dailyGame12619.cardByCardSummary")
             }
 
             DailyGameResultGraphsViewCall213(
@@ -1675,7 +2056,13 @@ struct DailyGameView12619: View {
                             cardId: card.id
                         )
                     } label: {
-                        Text("\(card.emoji) \(card.short)")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(card.emoji) \(card.short)")
+                            if let error = cardRatingController.errorMessage(forDay: vm.edition?.day ?? pack.id, cardId: card.id),
+                               cardRatingController.vote(forDay: vm.edition?.day ?? pack.id, cardId: card.id) == nil {
+                                Text(error)
+                            }
+                        }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(isSelected ? DS.textOnAccent : DS.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1718,6 +2105,10 @@ struct DailyGameView12619: View {
         guard !wasSelected else { return nil }
         return Task { @MainActor in
             await cardRatingController.submitVote(day: day, cardId: cardId, vote: .up)
+            if cardRatingController.vote(forDay: day, cardId: cardId) == nil,
+               vm.likedCardIds.contains(cardId) {
+                vm.toggleLikedCard(cardId)
+            }
         }
     }
 
@@ -1739,30 +2130,15 @@ struct DailyGameView12619: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DS.border, lineWidth: 1))
     }
 
-    @ViewBuilder
-    private func coinComparisonLabels(coin: (playerCorrect: Int, coinCorrect: Int, totalTaps: Int)) -> some View {
-        Text(DailyGameCopy12619.coinComparisonHeading)
-            .font(.caption.weight(.bold))
-            .foregroundStyle(DS.textSecondaryReadable)
-            .fixedSize(horizontal: false, vertical: true)
-        if !dynamicTypeSize.isAccessibilitySize {
-            Spacer()
-        }
-        Text(DailyGameCopy12619.coinComparisonValue(
-            playerTapsCorrect: coin.playerCorrect,
-            coinTapsCorrect: coin.coinCorrect,
-            tapCardCount: coin.totalTaps
-        ))
-        .font(.subheadline.weight(.bold).monospacedDigit())
-        .foregroundStyle(coin.playerCorrect >= coin.coinCorrect ? DS.greenReadable : DS.textPrimary)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
     // MARK: - Group Board & Winner Crown (`#12619` Slice 2 + `640: A`)
 
     private var activeGroupBoardCode: String? {
         if let groupCode, DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) {
             return groupCode
+        }
+        if let group = vm.restoredAccountGame?.metaJson?.groupCode,
+           DailyGameGroupBoardLogic12619.isValidGroupCode(group) {
+            return group
         }
         return keptGroupCodeState ?? groupStore.keptGroupCode
     }
@@ -1786,13 +2162,90 @@ struct DailyGameView12619: View {
             ?? groupStore.boardName
     }
 
-    private var currentPlayerPublicBoardEntryId: Int? {
-        guard case .loaded(let board) = groupBoardVM.state else { return nil }
+    private var currentPublicBoardPage: Int {
+        guard case .loaded(let board) = publicBoardVM.state, board.day == currentBoardDayPT else { return 1 }
+        return publicBoardVM.currentPage
+    }
+
+    private func currentPlayerGroupEntryId(
+        for groupCode: String? = nil,
+        dayPT: String? = nil,
+        boardEntries: [DailyGameGroupBoardEntry12619]? = nil
+    ) -> Int? {
+        let code = groupCode ?? activeGroupBoardCode
+        let targetDay = dayPT ?? currentBoardDayPT ?? effectiveGroupDay
+        if let code, let targetDay,
+           let storedId = groupStore.submittedEntryId(groupCode: code, dayPT: targetDay) {
+            return storedId
+        }
+        let loadedBoardCode: String? = {
+            if case .loaded(let board) = groupBoardVM.state,
+               code == nil || board.groupCode == code,
+               targetDay == nil || board.day == targetDay {
+                return board.groupCode
+            }
+            return nil
+        }()
+        let loadedEntries: [DailyGameGroupBoardEntry12619]? = {
+            if let boardEntries { return boardEntries }
+            if case .loaded(let board) = groupBoardVM.state,
+               code == nil || board.groupCode == code,
+               targetDay == nil || board.day == targetDay {
+                return board.entries
+            }
+            return nil
+        }()
+        if let restored = vm.restoredAccountGame,
+           targetDay == nil || restored.dayPt == targetDay {
+            if let restoredId = restored.boardEntryId, restoredId > 0 {
+                if let loadedEntries {
+                    return loadedEntries.contains(where: { $0.entryId == restoredId }) ? restoredId : nil
+                }
+                if code == nil || restored.metaJson?.groupCode == code {
+                    return restoredId
+                }
+                return nil
+            }
+            if let resolvedCode = code ?? loadedBoardCode,
+               restored.metaJson?.groupCode == resolvedCode,
+               let loadedEntries, let pack = vm.pack {
+                let ownAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
+                if ownAnswers.count == pack.cards.count {
+                    let answerMatches = loadedEntries.filter { entry in
+                        entry.answers.count == ownAnswers.count
+                            && zip(entry.answers, ownAnswers).allSatisfy { $0 == $1 }
+                    }
+                    if answerMatches.count == 1 {
+                        return answerMatches[0].entryId
+                    }
+                }
+            }
+            return nil
+        }
+        guard case .loaded(let board) = groupBoardVM.state,
+              code == nil || board.groupCode == code else {
+            return nil
+        }
         let boardNickname = activeBoardDisplayNickname(for: board.groupCode)
         return DailyGamePublicBoardLogic12619.currentPlayerEntryId(
             from: board,
             playerNickname: boardNickname
         )
+    }
+
+    private var currentPlayerPublicBoardEntryId: Int? {
+        if let restoredId = vm.restoredAccountGame?.boardEntryId, restoredId > 0 {
+            return restoredId
+        }
+        if let stored = currentPlayerGroupEntryId() {
+            return stored
+        }
+        if case .loaded(let pubBoard) = publicBoardVM.state,
+           let meEntryId = pubBoard.me?.entryId,
+           meEntryId > 0 {
+            return meEntryId
+        }
+        return nil
     }
 
     @ViewBuilder
@@ -1833,7 +2286,7 @@ struct DailyGameView12619: View {
                         Task {
                             await publicBoardVM.load(
                                 day: currentBoardDayPT,
-                                page: publicBoardVM.currentPage,
+                                page: currentPublicBoardPage,
                                 entryId: nil
                             )
                         }
@@ -1841,7 +2294,7 @@ struct DailyGameView12619: View {
                     reportController: boardReportController
                 )
                 .task(id: currentBoardDayPT ?? "") {
-                    await publicBoardVM.load(day: currentBoardDayPT, page: 1, entryId: nil)
+                    await publicBoardVM.loadIfNeeded(day: currentBoardDayPT, page: 1, entryId: nil)
                 }
             }
         }
@@ -1882,7 +2335,7 @@ struct DailyGameView12619: View {
                         Task {
                             await publicBoardVM.load(
                                 day: currentBoardDayPT,
-                                page: publicBoardVM.currentPage,
+                                page: currentPublicBoardPage,
                                 entryId: nil
                             )
                         }
@@ -1911,6 +2364,7 @@ struct DailyGameView12619: View {
 
     private func boardAddScoreTitle(for groupCode: String) -> String? {
         guard let dayPT = currentBoardDayPT,
+              vm.restoredAccountGame?.metaJson?.groupCode != groupCode,
               !groupStore.hasSubmitted(groupCode: groupCode, dayPT: dayPT) else {
             return nil
         }
@@ -1958,6 +2412,7 @@ struct DailyGameView12619: View {
         let hasSubmitted = groupStore.hasSubmitted(groupCode: board.groupCode, dayPT: board.day)
         return DailyGameGroupBoardLogic12619.isCurrentPlayerDayWinner(
             entries: board.entries,
+            currentPlayerEntryId: currentPlayerGroupEntryId(for: board.groupCode, dayPT: board.day, boardEntries: board.entries),
             playerNickname: boardNickname,
             hasSubmittedOnThisDevice: hasSubmitted
         )
@@ -1998,15 +2453,24 @@ struct DailyGameView12619: View {
             }
             let sender = groupStore.senderNickname(forGroupCode: activeGroupCode)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedSelfId = currentPlayerGroupEntryId(
+                for: activeGroupCode,
+                dayPT: targetDay,
+                boardEntries: board.entries
+            )
             let rows = DailyGameGroupBoardLogic12619.annotatedRows(
                 from: board.entries,
+                currentPlayerEntryId: resolvedSelfId,
                 currentPlayerNickname: activeBoardDisplayNickname(for: activeGroupCode),
                 senderNickname: sender
             )
-            guard rows.contains(where: { $0.isSelf }) else {
+            guard let selfRow = rows.first(where: { $0.isSelf }) else {
                 return nil
             }
-            if let sender, !sender.isEmpty {
+            let ownNorm = selfRow.ranked.entry.nickname
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if let sender, !sender.isEmpty, sender.lowercased() != ownNorm {
                 return DailyGameCopy12619.postResultBoardInviteContext(sender: sender)
             }
             return DailyGameCopy12619.postResultBoardSoloContext
@@ -2023,6 +2487,77 @@ struct DailyGameView12619: View {
 
     // MARK: - Post-Result Cards (`627: A` & `633`)
 
+    private var resolvedAccountUserId: String? {
+        guard isSignedIn else { return nil }
+        let trimmed = accountUserId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty == false) ? trimmed : "signed-in"
+    }
+
+    private func buildFinishedSyncPayload(
+        pack: DailyGamePack12619,
+        source: String,
+        overrideBoardEntryId: Int? = nil,
+        overrideGroupCode: String? = nil
+    ) -> DailyGameSyncSavePayload15290 {
+        DailyGameAccountSyncBuilder15290.buildDailyPayload(
+            pack: pack,
+            dayPT: vm.edition?.day ?? pack.id,
+            answers: vm.answers,
+            stepTimes: vm.stepTimes,
+            boardEntryId: overrideBoardEntryId ?? currentPlayerPublicBoardEntryId,
+            groupCode: overrideGroupCode ?? activeGroupBoardCode,
+            source: source
+        )
+    }
+
+    private func syncBoardEntryIdToAccountIfNeeded(
+        pack: DailyGamePack12619,
+        groupCode: String,
+        entryId: Int?
+    ) {
+        guard isSignedIn, !vm.isPracticeReplay, vm.restoredAccountGame == nil else { return }
+        let resolvedEntryId = entryId
+            ?? groupStore.submittedEntryId(groupCode: groupCode, dayPT: vm.edition?.day ?? pack.id)
+            ?? currentPlayerPublicBoardEntryId
+        guard let resolvedEntryId, resolvedEntryId > 0 else { return }
+        let uid = resolvedAccountUserId
+        accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: uid)
+        let payload = buildFinishedSyncPayload(
+            pack: pack,
+            source: "live",
+            overrideBoardEntryId: resolvedEntryId,
+            overrideGroupCode: groupCode
+        )
+        accountSyncController.saveFinishedDaily(payload: payload, isSignedIn: true, userId: uid)
+    }
+
+    @MainActor
+    private func monitorAccountSyncReconnect15290() async {
+        let monitor = NWPathMonitor()
+        let queue = DispatchQueue(label: "com.bainluck.daily-sync-reconnect")
+        var sawOffline = false
+        let stream = AsyncStream<NWPath.Status> { continuation in
+            monitor.pathUpdateHandler = { path in
+                continuation.yield(path.status)
+            }
+            continuation.onTermination = { _ in
+                monitor.cancel()
+            }
+            monitor.start(queue: queue)
+        }
+        for await status in stream {
+            if Task.isCancelled { break }
+            if status != .satisfied {
+                sawOffline = true
+            } else if sawOffline {
+                accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: resolvedAccountUserId)
+                break
+            }
+        }
+        monitor.cancel()
+    }
+
+    @ViewBuilder
     private var backTomorrowCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(DailyGameCopy12619.backTomorrowPrompt)
@@ -2041,16 +2576,32 @@ struct DailyGameView12619: View {
                 }
 
                 if let chosen = vm.backTomorrowChoice {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(DS.blueReadable)
-                        Text(DailyGameCopy12619.backTomorrowConfirmation(for: chosen))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(DS.textSecondaryReadable)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if vm.backTomorrowSyncState == .failed && isSignedIn {
+                        Button {
+                            vm.retryPendingBackTomorrow(isSignedIn: isSignedIn)
+                        } label: {
+                            Text(DailyGameCopy12619.cardRatingNotSaved)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("dailyGame12619.backTomorrow.notSavedRetry")
+                    } else if chosen == .yes {
+                        backTomorrowChecklistView
+                    } else {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(DS.blueReadable)
+                            Text(DailyGameCopy12619.backTomorrowConfirmation(for: chosen))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityIdentifier("dailyGame12619.backTomorrow.confirmation")
                     }
-                    .accessibilityIdentifier("dailyGame12619.backTomorrow.confirmation")
                 }
             }
         }
@@ -2062,7 +2613,34 @@ struct DailyGameView12619: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(DS.border, lineWidth: 1)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dailyGame12619.backTomorrowCard")
+    }
+
+    @MainActor
+    private func monitorBackTomorrowReconnect() async {
+        let monitor = NWPathMonitor()
+        let queue = DispatchQueue(label: "com.bainluck.back-tomorrow-reconnect")
+        var sawOffline = false
+        let stream = AsyncStream<NWPath.Status> { continuation in
+            monitor.pathUpdateHandler = { path in
+                continuation.yield(path.status)
+            }
+            continuation.onTermination = { _ in
+                monitor.cancel()
+            }
+            monitor.start(queue: queue)
+        }
+        for await status in stream {
+            if Task.isCancelled { break }
+            if status != .satisfied {
+                sawOffline = true
+            } else if sawOffline {
+                vm.flushPendingBackTomorrowIfNeeded(isSignedIn: true)
+                break
+            }
+        }
+        monitor.cancel()
     }
 
     @ViewBuilder
@@ -2089,6 +2667,281 @@ struct DailyGameView12619: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("dailyGame12619.backTomorrow.\(choice.rawValue)")
+        }
+    }
+
+    private var isChecklistReminderDone: Bool {
+        notificationsAuthorizedState && morningReminderEnabledState
+    }
+
+    private var backTomorrowChecklistDoneCount: Int {
+        (isSignedIn ? 1 : 0)
+            + (isChecklistReminderDone ? 1 : 0)
+            + (vm.hasSentChallengeToday ? 1 : 0)
+    }
+
+    @ViewBuilder
+    private var backTomorrowChecklistView: some View {
+        let doneCount = backTomorrowChecklistDoneCount
+        let allDone = doneCount == 3
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+                .overlay(DS.border)
+
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(DailyGameCopy12619.backTomorrowChecklistHeading)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(DailyGameCopy12619.backTomorrowChecklistCount(done: doneCount))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistCount")
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(DailyGameCopy12619.backTomorrowChecklistHeading)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Text(DailyGameCopy12619.backTomorrowChecklistCount(done: doneCount))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistCount")
+                    }
+                }
+            }
+
+            DailyGameChecklistRowView728(
+                showStatusCircle: true,
+                isDone: isSignedIn,
+                showActionButton: !allDone && !isSignedIn,
+                title: DailyGameCopy12619.checklistSignInTitle,
+                line: DailyGameCopy12619.checklistSignInLine,
+                cta: DailyGameCopy12619.checklistSignInCTA,
+                isBusy: isSignInBusy || isSigningIn,
+                isEnabled: true,
+                buttonAccessibilityId: "dailyGame12619.backTomorrow.checklist.signIn",
+                onTap: triggerChecklistSignIn
+            )
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.signIn")
+
+            if showChecklistSignInChoices && !isSignedIn && !allDone {
+                checklistSignInProviderButtons
+            }
+
+            DailyGameChecklistRowView728(
+                showStatusCircle: true,
+                isDone: isChecklistReminderDone,
+                showActionButton: !allDone && !isChecklistReminderDone,
+                title: DailyGameCopy12619.checklistNotificationsTitle,
+                line: DailyGameCopy12619.checklistNotificationsLine,
+                cta: DailyGameCopy12619.checklistNotificationsCTA,
+                isBusy: isReminderBusy,
+                isEnabled: true,
+                buttonAccessibilityId: "dailyGame12619.backTomorrow.checklist.notifications",
+                onTap: triggerChecklistReminderOptIn
+            )
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.notifications")
+            if reminderSchedulingFailed {
+                Text("Couldn’t turn on the reminder. Try again.").font(.footnote)
+            } else if let reminderPermissionNote, !notificationsAuthorizedState {
+                Text(reminderPermissionNote).font(.footnote)
+            }
+
+            DailyGameChecklistRowView728(
+                showStatusCircle: true,
+                isDone: vm.hasSentChallengeToday,
+                showActionButton: !allDone && !vm.hasSentChallengeToday,
+                title: DailyGameCopy12619.checklistChallengeTitle,
+                line: DailyGameCopy12619.checklistChallengeLine,
+                cta: DailyGameCopy12619.checklistChallengeCTA,
+                isBusy: isPreparingChallenge || groupBoardVM.isSubmitting,
+                isEnabled: true,
+                buttonAccessibilityId: "dailyGame12619.backTomorrow.checklist.challenge",
+                onTap: triggerChecklistChallengeSend
+            )
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklistRow.challenge")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dailyGame12619.backTomorrow.checklist")
+    }
+
+    private var checklistSignInProviderButtons: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onAppleSignIn) {
+                HStack(spacing: 8) {
+                    Image(systemName: "apple.logo")
+                        .font(.subheadline.weight(.semibold))
+                    Text(PlayDoorCopy14973.appleSignInButton)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(Color.white)
+                .background(Color.black, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isSigningIn)
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklist.appleSignIn")
+
+            Button(action: onGoogleSignIn) {
+                HStack(spacing: 8) {
+                    Image(systemName: "g.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Text(PlayDoorCopy14973.googleSignInButton)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(DS.textPrimary)
+                .background(DS.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(DS.border, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isSigningIn)
+            .accessibilityIdentifier("dailyGame12619.backTomorrow.checklist.googleSignIn")
+        }
+        .padding(.leading, 28)
+    }
+
+    @MainActor
+    private func refreshNotificationAuthorizationState() async {
+        if initialNotificationsAuthorized == nil {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            notificationsAuthorizedState = GameAlertsPreference13083.isNotificationAuthorized(settings.authorizationStatus)
+        }
+        if initialMorningReminderEnabled == nil {
+            morningReminderEnabledState = morningReminder.isEnabled
+        }
+    }
+
+    private func triggerChecklistSignIn() {
+        if onRequestSignIn != nil {
+            triggerAccountSignIn()
+        } else {
+            showChecklistSignInChoices.toggle()
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    static func performChecklistReminderOptIn728(
+        notificationsAuthorized: Bool,
+        vm: DailyGameViewModel12619,
+        isSignedIn: Bool,
+        playedToday: Bool,
+        onRequestReminder: (() async throws -> Bool)?,
+        morningReminder: DailyGameMorningReminder14725 = .shared,
+        fallbackPermissionRequester: () async -> Bool = {
+            let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
+            return GameAlertsPreference13083.isNotificationAuthorized(status)
+        }
+    ) async -> (accepted: Bool, authorized: Bool, reminderEnabled: Bool) {
+        if notificationsAuthorized {
+            morningReminder.setEnabled(true)
+            guard await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak) else {
+                morningReminder.setEnabled(false)
+                return (false, true, false)
+            }
+            vm.recordReminderOutcome(accepted: true)
+            vm.advancePostResultAsk(isSignedIn: isSignedIn)
+            return (true, true, morningReminder.isEnabled)
+        }
+        var authorizedDuringRequest = false
+        let accepted = await performReminderOptIn14725(
+            vm: vm,
+            isSignedIn: isSignedIn,
+            playedToday: playedToday,
+            onRequestReminder: onRequestReminder,
+            morningReminder: morningReminder,
+            fallbackPermissionRequester: fallbackPermissionRequester,
+            onSchedulingFailure: { authorizedDuringRequest = true }
+        )
+        return (accepted, accepted || authorizedDuringRequest, accepted && morningReminder.isEnabled)
+    }
+
+    private func triggerChecklistReminderOptIn() {
+        guard !isReminderBusy else { return }
+        isReminderBusy = true
+        reminderSchedulingFailed = false
+        reminderPermissionNote = nil
+        Task {
+            defer { isReminderBusy = false }
+            let result = await Self.performChecklistReminderOptIn728(
+                notificationsAuthorized: notificationsAuthorizedState,
+                vm: vm,
+                isSignedIn: isSignedIn,
+                playedToday: vm.hasPlayedCurrentPacificDay,
+                onRequestReminder: onRequestReminder,
+                morningReminder: morningReminder
+            )
+            if result.authorized {
+                notificationsAuthorizedState = true
+            } else {
+                await showReminderPermissionNote()
+            }
+            morningReminderEnabledState = result.reminderEnabled
+            reminderSchedulingFailed = result.authorized && !result.reminderEnabled
+        }
+    }
+
+    @MainActor
+    private func showReminderPermissionNote() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        reminderPermissionNote = settings.authorizationStatus == .denied
+            ? "Notifications are off. You can turn them on in Settings."
+            : "Couldn’t turn on the reminder. Try again."
+    }
+
+    private func triggerChecklistChallengeSend() {
+        let shareName = activeBoardDisplayNickname()
+            ?? groupStore.effectiveBoardName()
+        Task {
+            await runChallengeSend(usingName: shareName, persistExplicitName: groupStore.hasExplicitBoardName)
+        }
+    }
+
+    nonisolated enum DailyGameShareOutcome12619: Equatable, Sendable {
+        case finished
+        case cancelled
+        case failed
+    }
+
+    nonisolated static func shouldAdvancePostResultAskOnShareDismiss(
+        _ outcome: DailyGameShareOutcome12619
+    ) -> Bool {
+        outcome != .failed
+    }
+
+    @MainActor
+    static func handleChallengeShareCompletion728(
+        completed: Bool,
+        vm: DailyGameViewModel12619
+    ) {
+        guard completed else { return }
+        vm.recordChallengeInviteSent()
+    }
+
+    @ViewBuilder
+    private var firstReturnReceipt: some View {
+        if isSignedIn, !vm.isPracticeReplay, let user = accountUserId, let day = vm.edition?.day {
+            FirstReturnReceipt15395(day: day)
+                .id("\(user)|\(day)")
         }
     }
 
@@ -2261,7 +3114,10 @@ struct DailyGameView12619: View {
 
     @MainActor
     func autoSyncFinishedBoard(pack: DailyGamePack12619) async {
-        guard !vm.isPracticeReplay else { return }
+        guard vm.restoredAccountGame == nil else { return }
+        guard !vm.isPracticeReplay, !isPostingFinishedScore else { return }
+        isPostingFinishedScore = true
+        defer { isPostingFinishedScore = false }
         let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
@@ -2275,30 +3131,58 @@ struct DailyGameView12619: View {
         let syncedCode: String
         let syncedNickname: String?
         let explicitEntryId: Int?
+        let wasAlreadySent: Bool
         switch outcome {
         case .sent(let code, let nickname, let entryId):
             syncedCode = code
             syncedNickname = nickname
             explicitEntryId = entryId
+            wasAlreadySent = false
         case .alreadySent(let code, let nickname):
             syncedCode = code
             syncedNickname = nickname
             explicitEntryId = nil
-        case .skippedIncomplete, .skippedNoSavedGame, .failed:
+            wasAlreadySent = true
+        case .failed(let message):
+            boardPostError = message
+            return
+        case .skippedIncomplete, .skippedNoSavedGame:
             return
         }
 
+        boardPostError = nil
         keptGroupCodeState = syncedCode
         activeBoardNicknameState = syncedNickname
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(syncedCode)|\(dayPT)"
-        await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
+        let hasLoadedGroupBoardForDay: Bool = {
+            if case .loaded(let existing) = groupBoardVM.state {
+                return existing.groupCode == syncedCode && existing.day == dayPT
+            }
+            return false
+        }()
+        if !wasAlreadySent || !hasLoadedGroupBoardForDay {
+            await groupBoardVM.load(groupCode: syncedCode, day: dayPT)
+        }
         syncWinnerCrownFromLoadedBoard()
-        await publicBoardVM.load(
-            day: dayPT,
-            page: 1,
-            entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
+        syncBoardEntryIdToAccountIfNeeded(
+            pack: pack,
+            groupCode: syncedCode,
+            entryId: explicitEntryId
         )
+        if wasAlreadySent {
+            await publicBoardVM.loadIfNeeded(
+                day: dayPT,
+                page: currentPublicBoardPage,
+                entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
+            )
+        } else {
+            await publicBoardVM.load(
+                day: dayPT,
+                page: 1,
+                entryId: explicitEntryId ?? currentPlayerPublicBoardEntryId
+            )
+        }
     }
 
     @MainActor
@@ -2306,12 +3190,18 @@ struct DailyGameView12619: View {
         guard let parsed = DailyGameGroupBoardLogic12619.parseJoinInput(rawInput) else {
             return DailyGameCopy12619.boardJoinInvalidError
         }
+        let dayPT = vm.edition?.day ?? pack.id
+        if let earlier = DailyGameGroupBoardLogic12619.earlierBoard(
+            for: parsed.groupCode, day: parsed.day, currentDay: dayPT
+        ) {
+            pastedEarlierBoard = earlier
+            return nil
+        }
         groupStore.saveKeptGroupCode(parsed.groupCode)
         keptGroupCodeState = parsed.groupCode
         if let sender = parsed.senderNickname {
             groupStore.saveSenderNickname(sender, forGroupCode: parsed.groupCode)
         }
-        let dayPT = vm.edition?.day ?? pack.id
         let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
         let result = await groupBoardVM.autoAddFinishedScore(
             dayPT: dayPT,
@@ -2330,6 +3220,11 @@ struct DailyGameView12619: View {
             await groupBoardVM.load(groupCode: result.groupCode, day: dayPT)
         }
         syncWinnerCrownFromLoadedBoard()
+        syncBoardEntryIdToAccountIfNeeded(
+            pack: pack,
+            groupCode: result.groupCode,
+            entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT)
+        )
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
         return nil
     }
@@ -2357,6 +3252,7 @@ struct DailyGameView12619: View {
         guard !vm.isPracticeReplay else { return }
         guard !isPreparingChallenge else { return }
         guard let pack = vm.pack else { return }
+        challengeShareFailed = false
         isPreparingChallenge = true
         defer { isPreparingChallenge = false }
 
@@ -2398,6 +3294,11 @@ struct DailyGameView12619: View {
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(shareCode)|\(dayPT)"
         syncWinnerCrownFromLoadedBoard()
+        syncBoardEntryIdToAccountIfNeeded(
+            pack: pack,
+            groupCode: shareCode,
+            entryId: groupStore.submittedEntryId(groupCode: shareCode, dayPT: dayPT)
+        )
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
 
         let shareText = DailyGameCopy12619.challengeShareText(
@@ -2407,7 +3308,6 @@ struct DailyGameView12619: View {
             day: dayPT,
             groupCode: shareCode
         )
-        vm.recordChallengeInviteSent()
         let shareItem = DailyGameShareItem12619(text: shareText, dayPT: dayPT)
         if boardNamePromptPurpose != nil {
             queuedShareItemAfterNameSheet = shareItem
@@ -2441,6 +3341,11 @@ struct DailyGameView12619: View {
         canReloadExistingBoard = true
         lastLoadedBoardKey = "\(targetGroupCode)|\(dayPT)"
         syncWinnerCrownFromLoadedBoard()
+        syncBoardEntryIdToAccountIfNeeded(
+            pack: pack,
+            groupCode: targetGroupCode,
+            entryId: groupStore.submittedEntryId(groupCode: targetGroupCode, dayPT: dayPT)
+        )
         await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
         boardNamePromptPurpose = nil
     }
@@ -2562,6 +3467,11 @@ struct DailyGameView12619: View {
                 .font(.headline.weight(.bold))
                 .foregroundStyle(DS.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+            if reminderSchedulingFailed {
+                Text("Couldn’t turn on the reminder. Try again.").font(.footnote)
+            } else if let reminderPermissionNote {
+                Text(reminderPermissionNote).font(.footnote)
+            }
             Text(DailyGameCopy12619.reminderBody)
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
@@ -2623,39 +3533,60 @@ struct DailyGameView12619: View {
         vm: DailyGameViewModel12619,
         isSignedIn: Bool,
         playedToday: Bool,
-        onRequestReminder: (() async -> Bool)?,
+        onRequestReminder: (() async throws -> Bool)?,
         morningReminder: DailyGameMorningReminder14725 = .shared,
         fallbackPermissionRequester: () async -> Bool = {
             let status = await GameAlertsPreference13083.shared.optInAndRequestPermission()
             return GameAlertsPreference13083.isNotificationAuthorized(status)
-        }
+        },
+        onSchedulingFailure: () -> Void = {}
     ) async -> Bool {
         let accepted: Bool
         if let onRequestReminder {
-            accepted = await onRequestReminder()
+            do {
+                accepted = try await onRequestReminder()
+            } catch {
+                return false
+            }
         } else {
             accepted = await fallbackPermissionRequester()
         }
-        if accepted {
-            morningReminder.setEnabled(true)
-            await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak)
+        guard accepted else {
+            vm.recordReminderOutcome(accepted: false)
+            return false
         }
-        vm.recordReminderOutcome(accepted: accepted)
+        morningReminder.setEnabled(true)
+        guard await morningReminder.sync(playedToday: playedToday, streak: vm.currentStreak) else {
+            morningReminder.setEnabled(false)
+            onSchedulingFailure()
+            return false
+        }
+        vm.recordReminderOutcome(accepted: true)
         vm.advancePostResultAsk(isSignedIn: isSignedIn)
-        return accepted
+        return true
     }
 
     private func triggerReminderOptIn() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
+        reminderSchedulingFailed = false
+        reminderPermissionNote = nil
         Task {
             defer { isReminderBusy = false }
-            await Self.performReminderOptIn14725(
+            var schedulingFailed = false
+            let accepted = await Self.performReminderOptIn14725(
                 vm: vm,
                 isSignedIn: isSignedIn,
-                playedToday: vm.isPlayedToday,
-                onRequestReminder: onRequestReminder
+                playedToday: vm.hasPlayedCurrentPacificDay,
+                onRequestReminder: onRequestReminder,
+                morningReminder: morningReminder,
+                onSchedulingFailure: { schedulingFailed = true }
             )
+            if schedulingFailed {
+                reminderSchedulingFailed = true
+            } else if !accepted {
+                await showReminderPermissionNote()
+            }
         }
     }
 
@@ -2730,17 +3661,44 @@ struct DailyGameView12619: View {
     }
 }
 
+private struct FirstReturnReceipt15395: View {
+    @Environment(\.scenePhase) private var scenePhase
+    let day: String
+    @State private var line: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let line {
+                Text(line)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                    .accessibilityIdentifier("dailyGame.returnSettlement")
+                    .task(id: scenePhase) {
+                        guard scenePhase == .active else { return }
+                        // Consume the server's one-time receipt only after the grade renders in the foreground.
+                        try? await APIClient.shared.markFirstReturnGradeShown(day: day)
+                    }
+            }
+        }
+        .task {
+            let fetched = try? await APIClient.shared.firstReturnLine(day: day)
+            if !Task.isCancelled { line = fetched }
+        }
+    }
+}
+
 /// Host view for the `#12619` Play tab (`624: A` & `625: A`).
 /// Kept inside `DailyGameView12619.swift` (which emits `daily_game` screen tracking)
 /// and mounted only when `ReleaseSurfaces.dailyGameEnabled` is true.
 struct DailyGameTabHost12619: View {
     @StateObject private var vm = DailyGameViewModel12619()
+    @StateObject private var accountSyncController = DailyGameAccountSyncController15290()
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navCoordinator.playDoorPath) {
             if let groupCode = navCoordinator.activeDailyGameGroupCode, !groupCode.isEmpty {
                 dailyGameContent(groupCode: groupCode)
                     .navigationTitle("Play")
@@ -2752,6 +3710,11 @@ struct DailyGameTabHost12619: View {
                     isPlayedToday: vm.hasCompletedTodayOnDevice(),
                     hasFinishedAnyGame: vm.hasFinishedAnyGameOnDevice(),
                     isSignedIn: authManager.isAuthenticated,
+                    returningSummary: authManager.isAuthenticated
+                        ? vm.returningPlayDoorSummary(
+                            playerGivenName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName)
+                        )
+                        : nil,
                     isSigningIn: authManager.isSigningIn,
                     authErrorMessage: authManager.error,
                     onClearAuthError: { authManager.error = nil },
@@ -2771,6 +3734,13 @@ struct DailyGameTabHost12619: View {
                         ShowdownView14973()
                     }
                 )
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if navCoordinator.selectedTab == .play, let user = authManager.user, let day = vm.edition?.day {
+                        FirstReturnReceipt15395(day: day)
+                            .id("\(user.id)|\(day)")
+                            .padding(.horizontal)
+                    }
+                }
             }
         }
         .onAppear {
@@ -2778,8 +3748,10 @@ struct DailyGameTabHost12619: View {
         }
         .task {
             vm.refreshPlayedTodayFromTracker()
-            await PlayDoorExamplesStore14966.shared.prefetch()
             await reloadIfPacificDayChanged()
+        }
+        .task {
+            await PlayDoorExamplesStore14966.shared.prefetch()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -2791,8 +3763,14 @@ struct DailyGameTabHost12619: View {
                 Task { await reloadIfPacificDayChanged() }
             }
         }
+        .onChange(of: authManager.user?.id) { _, _ in
+            Task { await reloadIfPacificDayChanged() }
+        }
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }
+        }
+        .sheet(item: $navCoordinator.linkedEarlierBoard) { board in
+            EarlierGroupBoardSheet(board: board)
         }
     }
 
@@ -2800,6 +3778,7 @@ struct DailyGameTabHost12619: View {
         DailyGameView12619(
             vm: vm,
             isSignedIn: authManager.isAuthenticated,
+            accountUserId: authManager.user.map { String($0.id) },
             playerName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName),
             groupCode: groupCode,
             isSigningIn: authManager.isSigningIn,
@@ -2808,27 +3787,59 @@ struct DailyGameTabHost12619: View {
             onAppleSignIn: { authManager.signInWithApple() },
             onGoogleSignIn: { authManager.signInWithGoogle() },
             onRequestReminder: {
-                let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(
+                let granted = try await UNUserNotificationCenter.current().requestAuthorization(
                     options: [.alert, .sound, .badge]
-                )) ?? false
+                )
                 DailyGameBadge625A.setDailyReminderEnabled(granted)
                 await DailyGameBadge625A.syncAppIconBadge(
                     isPlayedToday: vm.isPlayedToday,
                     dailyReminderEnabled: granted
                 )
                 return granted
-            }
+            },
+            accountSyncController: accountSyncController
         )
     }
 
     @MainActor
     private func reloadIfPacificDayChanged() async {
-        await vm.reloadIfPacificDayChanged()
+        await vm.refreshForPlayDoor(accountUserID: authManager.user.map { String($0.id) })
+        vm.flushPendingBackTomorrowIfNeeded(isSignedIn: authManager.isAuthenticated)
+        syncFinishedDailyAccountState15290(source: "device")
         await syncBadgeState(playedToday: vm.isPlayedToday)
     }
 
     @MainActor
+    private func syncFinishedDailyAccountState15290(source: String) {
+        guard authManager.isAuthenticated,
+              vm.phase == .finished,
+              vm.restoredAccountGame == nil,
+              !vm.isPracticeReplay,
+              let pack = vm.pack,
+              let userId = authManager.user.map({ String($0.id) }) else {
+            return
+        }
+        accountSyncController.restorePendingState(dayPT: pack.id, isSignedIn: true, userId: userId)
+        if accountSyncController.state == .failed {
+            accountSyncController.flushPendingIfNeeded(isSignedIn: true, userId: userId)
+        } else if accountSyncController.state == .idle {
+            let payload = DailyGameAccountSyncBuilder15290.buildDailyPayload(
+                pack: pack,
+                dayPT: vm.edition?.day ?? pack.id,
+                answers: vm.answers,
+                stepTimes: vm.stepTimes,
+                source: source
+            )
+            accountSyncController.carryInIfNeeded(payload: payload, isSignedIn: true, userId: userId)
+        }
+    }
+
+    @MainActor
     private func syncBadgeState(playedToday: Bool) async {
+        if vm.newerDailyAvailable {
+            await navCoordinator.refreshDailyGamePlayedToday625A()
+            return
+        }
         navCoordinator.isDailyGamePlayedToday625A = playedToday
         await DailyGameBadge625A.syncAppIconBadge(
             isPlayedToday: playedToday,
@@ -2846,16 +3857,48 @@ private struct DailyGameLockInButtonStyle: ButtonStyle {
 }
 
 #if os(iOS)
-private struct DailyGameShareSheet12619: UIViewControllerRepresentable {
+struct DailyGameShareSheet12619: UIViewControllerRepresentable {
     let text: String
+    var onFailure: (@MainActor () -> Void)? = nil
+    var onCompletion: (@MainActor (Bool) -> Void)? = nil
+
+    func makeActivityViewController() -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        let completionHandler = onCompletion
+        let failureHandler = onFailure
+        controller.completionWithItemsHandler = { _, completed, _, error in
+            let failed = error != nil
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    if failed {
+                        failureHandler?()
+                    } else {
+                        completionHandler?(completed)
+                    }
+                }
+            } else {
+                Task { @MainActor in
+                    if failed {
+                        failureHandler?()
+                    } else {
+                        completionHandler?(completed)
+                    }
+                }
+            }
+        }
+        return controller
+    }
+
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        makeActivityViewController()
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
 #else
-private struct DailyGameShareSheet12619: View {
+struct DailyGameShareSheet12619: View {
     let text: String
+    var onFailure: (@MainActor () -> Void)? = nil
+    var onCompletion: (@MainActor (Bool) -> Void)? = nil
     var body: some View {
         VStack(spacing: 12) {
             Text(DailyGameCopy12619.challengeShareCTA)
@@ -2869,3 +3912,44 @@ private struct DailyGameShareSheet12619: View {
     }
 }
 #endif
+
+struct EarlierGroupBoardSheet: View {
+    let board: DailyGameGroupBoardLogic12619.EarlierBoard
+    @StateObject private var model: DailyGameGroupBoardViewModel12619
+    @Environment(\.dismiss) private var dismiss
+
+    @MainActor
+    init(
+        board: DailyGameGroupBoardLogic12619.EarlierBoard,
+        model: DailyGameGroupBoardViewModel12619? = nil
+    ) {
+        self.board = board
+        self._model = StateObject(wrappedValue: model ?? DailyGameGroupBoardViewModel12619())
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(DailyGameGroupBoardLogic12619.earlierBoardHeading(forDayPT: board.day))
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    DailyGameGroupBoardCard12619(
+                        vm: model, groupCode: board.group, day: board.day, isChecklistOpen: true
+                    )
+                }
+                .padding()
+            }
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .task(id: board.id) { await model.load(groupCode: board.group, day: board.day) }
+    }
+}

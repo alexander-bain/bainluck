@@ -68,6 +68,7 @@ jobs:
       pr_shards: ${{ steps.pr_impact.outputs.pr_shards }}
       run_db_groups: ${{ steps.pr_impact.outputs.run_db_groups }}
       has_frontend: ${{ steps.pr_impact.outputs.has_frontend }}
+      backend_web_tests: ${{ steps.pr_impact.outputs.backend_web_tests }}
       frontend_reader_tests: ${{ steps.pr_impact.outputs.frontend_reader_tests }}
       needs_frontend_build: ${{ steps.pr_impact.outputs.needs_frontend_build }}
       has_ios: ${{ steps.pr_impact.outputs.has_ios }}
@@ -422,7 +423,7 @@ jobs:
     # bounded PRs (`pr_mode != 'full_pr'`), `fast-gate` ran the impacted tests and each leg
     # passes in seconds without checkout; on `master` (or `full_pr`), the 8 shards run 4
     # pytest processes apiece.
-    needs: [change-scope, fast-gate, native-backend-readers]
+    needs: [change-scope, fast-gate, native-backend-readers, website-backend-readers]
     if: ${{ !cancelled() && needs.fast-gate.result == 'success' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) && !(github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.fast-gate.outputs.superseded == 'true') }}
     runs-on: ubuntu-latest
     env:
@@ -482,6 +483,18 @@ jobs:
             exit 1
           fi
           echo "change scope is 'native'; native-backend-readers passed; shard ${{ matrix.shard }} intentionally ran nothing."
+
+      # #15349 (746: A): PRs touching listed backend files run targeted Jest suites
+      # in `website-backend-readers`; if it fails or is cancelled, fail required
+      # `backend-tests` contexts so merges stop immediately.
+      - name: Verify cross-tier website reader tests (#15349)
+        if: needs.website-backend-readers.result != 'success' && needs.website-backend-readers.result != 'skipped'
+        working-directory: .
+        env:
+          WEB_READERS_RESULT: ${{ needs.website-backend-readers.result }}
+        run: |
+          echo "::error::website-backend-readers ended with '$WEB_READERS_RESULT' — blocking merge"
+          exit 1
 
       - uses: actions/checkout@v6
         if: needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.reuse != 'true' && needs.change-scope.outputs.live != 'true' && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))
@@ -609,6 +622,29 @@ jobs:
           set -o pipefail
           npm ci
           npx jest --ci __tests__/ios/
+
+  website-backend-readers:
+    # #15349 (746: A): on a PR touching any backend/ path in
+    # .github/ci-backend-to-frontend-tests.txt, run ONLY the mapped non-build Jest
+    # suites (`npx jest --testPathPatterns=…`). No build, no typecheck, no other suite.
+    needs: [change-scope]
+    if: github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && !github.event.pull_request.draft && needs.change-scope.outputs.backend_web_tests != '[]' && needs.change-scope.outputs.backend_web_tests != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Run website Jest tests for changed backend files (#15349)
+        env:
+          BACKEND_WEB_TESTS: ${{ needs.change-scope.outputs.backend_web_tests }}
+        run: bash .github/scripts/run-backend-web-tests.sh
 
   shard-completeness:
     # #5007 — this proves the SHARD PARTITION is complete, so it is meaningful
@@ -3279,7 +3315,7 @@ jobs:
         # Same skip-detection as every gate in this job: a rejected submission
         # is an expensive way to find out the gate never ran.
         if: ${{ !cancelled() && (matrix.group == 'shared-tail-2' && needs.change-scope.outputs.reuse != 'true') }}
-        run: "set -o pipefail\npython -m pytest tests/integration/test_account_deletion_678_pg.py \\\n  -v -s -rs 2>&1 | tee /tmp/delete678.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/delete678.txt; then\n  echo \"::error::#678 account-deletion gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
+        run: "set -o pipefail\npython -m pytest tests/integration/test_account_deletion_678_pg.py tests/integration/test_provider_account_removal.py \\\n  -v -s -rs 2>&1 | tee /tmp/delete678.txt\nif grep -qiE \"[0-9]+ skipped\" /tmp/delete678.txt; then\n  echo \"::error::#678 account-deletion gate SKIPPED \u2014 the gate did not run\"\n  exit 1\nfi\n"
       - name: "#6221 folded market cross-sport net (real Postgres)"
         id: db_171_6221_folded_market_cross_sport_net_real_
         # The follow-up CERT-2879 named. #6221 made the soccer fold cross sport

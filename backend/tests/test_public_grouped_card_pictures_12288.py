@@ -18,6 +18,7 @@ import json
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.utils.container_presentation import normalize_container_asset_url
 from app.utils.container_machinery import (
     discover_machinery_candidate_paths,
     load_machinery_definition,
@@ -44,11 +45,15 @@ def test_four_public_grouped_cards_have_verified_pd_or_cc0_pictures_and_credits(
     paths_by_slug = {p.stem: p for p in discover_machinery_candidate_paths()}
     register_doc = json.loads(_REGISTER_PATH.read_text(encoding="utf-8"))
     allowed_hosts = set(register_doc.get("allowed_hosts") or [])
-    verified_urls = {
-        str(entry.get("url") or "").strip()
-        for entry in (register_doc.get("entries") or [])
-        if isinstance(entry, dict)
-    }
+    verified_urls: set[str] = set()
+    for entry in (register_doc.get("entries") or []):
+        if isinstance(entry, dict):
+            raw_url = str(entry.get("url") or "").strip()
+            if raw_url:
+                verified_urls.add(raw_url)
+                normalized_url = normalize_container_asset_url(raw_url)
+                if normalized_url:
+                    verified_urls.add(normalized_url)
     for slug in PICTURED_PUBLIC_SLUGS:
         assert slug in paths_by_slug
         defn = load_machinery_definition(paths_by_slug[slug])
@@ -96,9 +101,13 @@ def test_nba_night_and_nfl_week_keep_crest_rows_without_banner_picture() -> None
 
 def test_2028_presidential_first_party_card_art_route_serves_jpeg_under_250kb() -> None:
     client = TestClient(app)
-    resp = client.get("/api/containers/machinery-2028-presidential/card-art.jpg")
-    assert resp.status_code == 200
-    assert resp.headers["content-type"] == "image/jpeg"
-    assert resp.content.startswith(b"\xff\xd8\xff")
-    assert len(resp.content) <= 250_000
-    assert "max-age=" in resp.headers.get("cache-control", "")
+    for path in (
+        "/api/containers/2028-presidential/card-art.jpg",
+        "/api/containers/machinery-2028-presidential/card-art.jpg",
+    ):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "image/jpeg"
+        assert resp.content.startswith(b"\xff\xd8\xff")
+        assert len(resp.content) <= 250_000
+        assert "max-age=" in resp.headers.get("cache-control", "")

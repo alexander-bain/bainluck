@@ -23,7 +23,7 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
-from functools import lru_cache
+from functools import lru_cache, wraps
 from math import isfinite
 from typing import Any, Optional, Union
 
@@ -55,6 +55,7 @@ from app.dependencies.auth import get_optional_user
 # inside a function body, so there is no import-time cycle to break, and a lazy
 # import here would buy nothing while hiding the dependency from the reader.
 from app.routes.futures import withheld_price_outcome_ids_for_markets
+from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_market
 from app.utils.futures_verified_title import (
     SUPER_BOWL_2027_BOARD_ID,
     SUPER_BOWL_2027_PREVIEW_OUTCOME_LIMIT,
@@ -146,6 +147,7 @@ from app.utils.feed_event_candidates import (
     candidate_window_conditions,
     deduplicated_event_ids,
     event_candidate_ids,
+    sports_tab_event_ids,
 )
 from app.utils.sports_first_page_rails import SCHEDULED_TIPOFF_GRACE
 from app.utils.discover_card_archetypes import classify_discover_card_archetype
@@ -2509,6 +2511,7 @@ def apply_discover_display_chain(
     ctx: "PersonalizationContext",
     event_pct: float | None,
     include_events: bool = True,
+    include_futures: bool = True,
     my_teams_only: bool = False,
     sports_mode: bool = False,
     cold_start: bool | None = None,
@@ -2626,7 +2629,7 @@ def apply_discover_display_chain(
     # ranking, while followed/local/alma-mater teams and pinned cards remain
     # visible. Legacy "Nah" (0.0) stays rank-only (#1927).
     hidden_sport_filtered_count = 0
-    if surface_profile.surface == "discover" and ctx is not None:
+    if surface_profile.surface == "discover" and include_futures and ctx is not None:
         items, hidden_sport_filtered_count = filter_hidden_sport_items(
             items,
             ctx=ctx,
@@ -4567,7 +4570,30 @@ async def _load_live_sports_size_scores(
     return scores
 
 
+def _is_feed_prewarm(request: Request) -> bool:
+    return bool(
+        getattr(request, "scope", None) and request.scope.get(FEED_PREWARM_SCOPE_KEY)
+    )
+
+
+def _public_feed_response(handler):
+    """Finish every response at the route boundary, including cached pages."""
+
+    @wraps(handler)
+    async def wrapped(response: Response, request: Request, *args, **kwargs):
+        payload = await handler(response, request, *args, **kwargs)
+        if _is_feed_prewarm(request):
+            return payload  # The warmer republishes this as an internal cache entry.
+        from app.utils.container_nfl_leaders_cache import filter_week_leader_cards
+
+        payload = filter_week_leader_cards(payload, time.time())
+        return _finish_trade_backed_feed(payload, refresh=not kwargs.get("debug"))
+
+    return wrapped
+
+
 @router.get("")
+@_public_feed_response
 async def get_feed(
     response: Response,
     request: Request,
@@ -4797,23 +4823,30 @@ async def get_feed(
     # cannot force cold rebuilds (that would be a free DoS lever on the most
     # expensive endpoint we have). Only the in-process beat, which constructs its
     # own Request, can set it.
-    _prewarm_rebuild = bool(
-        getattr(request, "scope", None) and request.scope.get(FEED_PREWARM_SCOPE_KEY)
-    )
+    _prewarm_rebuild = _is_feed_prewarm(request)
 
     async def _finish_feed_payload(payload: dict) -> dict:
-        if not payload.get("items"):
-            return payload
-        from app.routes.title_feed_projection import (
-            project_registered_futures_cards,
-            project_super_bowl_card,
-        )
+        if payload.get("items"):
+            from app.routes.title_feed_projection import (
+                project_registered_futures_cards,
+                project_super_bowl_card,
+            )
+            from app.utils.roundup_containers import (
+                filter_available_read_time_roundups,
+            )
 
-        items = await project_registered_futures_cards(payload["items"])
-        if (mode or "").lower() == "sports":
-            wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
-            items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
-        return {**payload, "items": items} if items is not payload["items"] else payload
+            items = await project_registered_futures_cards(payload["items"])
+            if (mode or "").lower() == "sports":
+                wait_seconds = min(5.0, _feed_budget_remaining_s()) if _prewarm_rebuild else 0.0
+                items = await project_super_bowl_card(items, db, wait_seconds=wait_seconds)
+            items = await filter_available_read_time_roundups(
+                items,
+                db,
+                now=_request_now,
+            )
+            if items is not payload["items"]:
+                payload = {**payload, "items": items}
+        return payload
 
     # --- LAT-P271 (#2143): the warm rail refreshes its inputs, it does not
     # inherit them -------------------------------------------------------------
@@ -7142,6 +7175,7 @@ async def get_feed(
         # Degradation is an explicit stage result, never inferred from item count.
         _build_quality = "complete"
         _degraded_reason: str | None = None
+        _primary_base_capture: dict = {}
 
         # Futures scoring draws from the SAME one absolute request budget the
         # singleflight waiter and cold-compute admission consumed above (Queue
@@ -7181,7 +7215,6 @@ async def get_feed(
                     # Queue 305 (#1475): capture the primary pass's loaded, ordered
                     # candidate base so the #1090 broaden re-score can reuse it
                     # instead of re-paying the ~494ms market_load SELECT.
-                    _primary_base_capture: dict = {}
                     # LAT-P105 (#1459): the relaxed config is a pure function of
                     # the strict one, so it is derived BEFORE the pass instead of
                     # after it. That is the whole trick — knowing the broaden
@@ -7218,7 +7251,6 @@ async def get_feed(
                         ),
                         timeout=_futures_budget_s(),
                     )
-
                     # #1090: broaden recall when the post-filter pool collapses. The
                     # Open golf week + summer break strands real, open markets behind
                     # the freshness/no-movement filters that keep the feed lively
@@ -7418,6 +7450,7 @@ async def get_feed(
             ctx=ctx,
             event_pct=event_pct,
             include_events=include_events,
+            include_futures=include_futures,
             my_teams_only=my_teams_only,
             sports_mode=_is_sports_mode,
             reviewed_keys=reviewed_keys,
@@ -8044,6 +8077,11 @@ async def get_feed(
             edition_status=_edition_status,
             continuation_start=_continuation_start,
         )
+        if trade_refresh := _primary_base_capture.get("trade_refresh_candidates"):
+            payload["_trade_refresh_candidates"] = trade_refresh
+            payload["_trade_repair_market_ids"] = _primary_base_capture.get(
+                "trade_repair_market_ids", []
+            )
         _edition = payload.get(FEED_EDITION_FIELD)
 
 
@@ -9122,6 +9160,30 @@ async def _attach_missing_ground_truth_traces(
         item["db_trace"] = summarize_missing_ground_truth_db_trace(
             item, matches, now=now
         )
+
+
+def _finish_trade_backed_feed(payload: dict, *, refresh: bool) -> dict:
+    """Consider the served page's cards, including when it came from cache."""
+    if not any(key.startswith("_") for key in payload):
+        return payload
+    from app.routes.futures import request_served_trade_refreshes
+    from app.utils.feed_served_markets import market_ids_in_feed_payload
+
+    public_payload = {
+        key: value for key, value in payload.items() if not key.startswith("_")
+    }
+    candidates = payload.get("_trade_refresh_candidates")
+    if refresh and candidates:
+        eligible = set(market_ids_in_feed_payload(public_payload))
+        eligible.update(payload.get("_trade_repair_market_ids") or ())
+        served = {
+            market_id: candidates[str(market_id)]
+            for market_id in sorted(eligible)
+            if str(market_id) in candidates
+        }
+        if served:
+            request_served_trade_refreshes(served)
+    return public_payload
 
 
 def _publish_feed_item(item: dict) -> None:
@@ -13801,6 +13863,7 @@ def _build_personalization_trace(
 #: ``ix_events_status_commence``. Using ``(Event.sport_id + 0).in_(...)`` keeps
 #: Postgres on the time-window index while still filtering inside SQL (#11931).
 _EVENT_SPORT_ID_INDEX_CAP = 8
+SPORTS_TAB_FLOOD_LOG_THRESHOLD = 1000
 
 
 def _set_event_attr_untracked(event: Any, attr: str, value: Any) -> None:
@@ -13926,7 +13989,8 @@ async def _score_events(
         and _pic.shared_build_ttl_s("events_scored") > 0
     ):
         _events_cache_key = (
-            "v1",
+            "v2",
+            bool(sports_mode),
             sport_filter or "all",
             tuple(sorted(static_tag_filter)) if static_tag_filter else (),
             tuple(sorted(tag_filter)) if tag_filter else (),
@@ -13944,7 +14008,7 @@ async def _score_events(
                     my_teams_only=False,
                     tag_filter=tag_filter,
                     static_tag_filter=static_tag_filter,
-                    sports_mode=True,
+                    sports_mode=sports_mode,
                     projection_budget_s=projection_budget_s,
                     defer_personalization=True,
                     timing_records=timing_records,
@@ -14143,41 +14207,25 @@ async def _score_events(
             )
             query = query.limit(200)  # Safety cap (user's teams only)
         else:
-            # #2065: one ORDER BY + one LIMIT 500 across all three status tiers let a
-            # single tier — and a single SPORT — starve every other one. On
-            # 2026-08-21 it did: 2,911 live `esports` rows resolving to TEN distinct
-            # matchups (mean 291 copies each, zero singletons) took 488 of the 500
-            # slots, so ZERO scheduled and ZERO finished events were admitted and the
-            # feed served one real game, twice.
-            #
-            # Admit ids through an exact-duplicate collapse followed by per-tier
-            # quotas instead. Same total budget (500), same within-tier ordering; the
-            # fix is how the budget is DIVIDED. Still one round trip — the pass is an
-            # inlined subquery, not a second execute.
-            query = query.where(
-                Event.id.in_(
-                    event_candidate_ids(
-                        candidate_conditions, MARQUEE_UPCOMING_SPORT_KEYS
+            # #15300 (Call 266): the Sports tab's games come from the window
+            # without per-tier quotas or a candidate budget cut (duplicates +
+            # proven twins still collapse); Discover keeps its fixed 500-row
+            # tiered candidate budget.
+            if sports_mode:
+                query = query.where(
+                    Event.id.in_(sports_tab_event_ids(candidate_conditions))
+                )
+            else:
+                query = query.where(
+                    Event.id.in_(
+                        event_candidate_ids(
+                            candidate_conditions, MARQUEE_UPCOMING_SPORT_KEYS
+                        )
                     )
                 )
-            )
-            # Retained so ordering downstream of this function is unchanged, and as a
-            # belt-and-braces bound if the quotas are ever edited to sum higher.
             query = query.order_by(
                 case(
-                    # Q438/CERT-1924: live AND started. This tiering is the feed's
-                    # own (finished ranks ABOVE upcoming here, unlike the rails), so
-                    # only the first branch is shared — but it is the branch that
-                    # decides whether a game nobody has kicked off yet enters the
-                    # candidate pool as though it were in progress.
                     (started_live(now), 0),
-                    # live/048 — `suspended` rides with the finished tier, not with
-                    # the `else_` that holds `scheduled`. Tier 2 is sorted by
-                    # commence_time DESC over rows whose times are in the FUTURE, so
-                    # a suspended row (commence_time in the past, by construction)
-                    # would have sorted to the very bottom of it and been the first
-                    # thing the candidate budget cut. Same tier as the Final it
-                    # replaced, so the budget treats it the same way.
                     (
                         Event.status.in_(["completed", "closed", EVENT_SUSPENDED]),
                         1,
@@ -14186,7 +14234,8 @@ async def _score_events(
                 ),
                 Event.commence_time.desc(),
             )
-            query = query.limit(EVENT_CANDIDATE_BUDGET)  # Safety cap (all events)
+            if not sports_mode:
+                query = query.limit(EVENT_CANDIDATE_BUDGET)  # Safety cap (Discover only)
 
         if price_refresh_events is not None:
             # Already-painted exact identities, freshly loaded/folded by price-cards.
@@ -14199,6 +14248,16 @@ async def _score_events(
         else:
             result = await db.execute(query)
             events = result.scalars().all()
+            if (
+                sports_mode
+                and not my_teams_only
+                and len(events) > SPORTS_TAB_FLOOD_LOG_THRESHOLD
+            ):
+                logger.warning(
+                    "sports_tab_window_flood: %d games in window after duplicate collapse (>%d)",
+                    len(events),
+                    SPORTS_TAB_FLOOD_LOG_THRESHOLD,
+                )
             _mark_event_stage("query")
 
         if not events:
@@ -15331,17 +15390,28 @@ async def _score_events(
                 personalized_score = max(personalized_score, 35)
 
             is_low_affinity = any("sport_suppress" in r for r in p_result.reasons)
-            if is_low_affinity and not my_teams_only and day_events is None:
-                min_score = 55
-            elif my_teams_only or day_events is not None:
+            # #15300: live games in small/tier-4 leagues with thin_data or flat_line
+            # richness penalties can carry negative base_score (-5..-20); Call 266
+            # forbids score/rank from dropping games on sports_mode (and my_teams /
+            # day_events never gate on admission_score either).
+            skip_min_score_gate = (
+                my_teams_only or day_events is not None or sports_mode
+            )
+            if skip_min_score_gate:
                 min_score = 0
+            elif is_low_affinity:
+                min_score = 55
             elif p_result.is_personalized and p_result.multiplier >= 1.0:
                 min_score = 10
             else:
                 min_score = 30
 
             admission_score = _discover_admission_score(base_score, p_result)
-            if price_refresh_events is None and admission_score < min_score:
+            if (
+                price_refresh_events is None
+                and not skip_min_score_gate
+                and admission_score < min_score
+            ):
                 continue
 
             _rank_score = max(
@@ -15868,6 +15938,8 @@ async def _score_sports_mode_futures(
 
         scored_items: list[dict] = []
     for market in markets:
+        price_screen = withheld_by_market.get(market.id)
+        market = project_dated_trade_market(market, price_screen)
         # --- Staleness/settlement filters (same as _score_futures) ---
         if market.resolution_date:
             res_dt = _utc(market.resolution_date)
@@ -15931,6 +16003,7 @@ async def _score_sports_mode_futures(
             withheld_by_market.get(market.id),
             stale_ids=_stale_ids,
         )
+        field_complete = not _field_incomplete and not dated_trade_points(price_screen)
         _had_legs = bool(sorted_outcomes)
         sorted_outcomes = _drop_withheld_price_legs(
             market, sorted_outcomes, withheld_by_market.get(market.id)
@@ -16196,7 +16269,7 @@ async def _score_sports_mode_futures(
             card_outcomes,
             market.name,
             mutually_exclusive=_market_exclusivity(market),
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             market=market,
         )
         display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
@@ -16216,7 +16289,7 @@ async def _score_sports_mode_futures(
                 }
                 for o in card_outcomes
             ],
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             now=now,
         )
 
@@ -16363,7 +16436,7 @@ async def _score_sports_mode_futures(
             card_outcomes,
             market.name,
             mutually_exclusive=_market_exclusivity(market),
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             market=market,
         )
         mark_futures_card_rows(market, top_outcomes_data)
@@ -16606,7 +16679,7 @@ async def _score_sports_mode_futures(
         _annotate_distribution_allocations(
             discover_card, card_outcomes, market.name,
             mutually_exclusive=_market_exclusivity(market),
-            field_complete=not _field_incomplete,
+            field_complete=field_complete,
             market=market,
         )
 
@@ -17567,16 +17640,19 @@ async def _score_futures(
             # shared-cache MISS, so the cost is per BUILD, never per card — the
             # per-card query on `/api/feed` that decision (b) forbids.
             #
-            # Four queries at most whatever the pool size, not two per board:
-            # both database arms are `IN`-list reads keyed on a bookmaker, so
-            # `withheld_price_outcome_ids_for_markets` batches the Kalshi arm to
-            # one call and the midpoint arm to one per venue. See its docstring.
-            plain_rows = _futures_snapshot.to_plain(
-                loaded,
-                withheld_by_market=await withheld_price_outcome_ids_for_markets(
-                    db, loaded
-                ),
-            )
+            withheld = await withheld_price_outcome_ids_for_markets(db, loaded)
+            plain_rows = _futures_snapshot.to_plain(loaded, withheld_by_market=withheld)
+            trade_screens = {
+                mid: screen for mid, screen in withheld.items()
+                if getattr(screen, "refresh", None)
+            }
+            if trade_screens:
+                plain_rows["trade_refresh_candidates"] = {
+                    str(mid): screen.refresh for mid, screen in trade_screens.items()
+                }
+                plain_rows["trade_repair_market_ids"] = sorted(
+                    mid for mid, screen in trade_screens.items() if screen.needs_repair
+                )
             outcome_rows = [
                 outcome
                 for market in loaded
@@ -17629,6 +17705,12 @@ async def _score_futures(
         if capture_base is not None:
             capture_base["markets"] = markets
             capture_base["curator_ids"] = set(external_curator_recall_ids)
+            capture_base["trade_repair_market_ids"] = _snapshot_payload.get(
+                "trade_repair_market_ids", []
+            )
+            capture_base["trade_refresh_candidates"] = _snapshot_payload.get(
+                "trade_refresh_candidates"
+            )
             capture_base["fun_admission_ids"] = set(fun_admission_ids)
 
     if not markets:
@@ -17967,6 +18049,9 @@ async def _score_futures(
             _field_incomplete = _field_has_withheld_legs(
                 market, sorted_outcomes, stale_ids=_stale_ids
             )
+            field_complete = not _field_incomplete and not market.__dict__.get(
+                "has_dated_trade_prices", False
+            )
             _had_legs = bool(sorted_outcomes)
             sorted_outcomes = _drop_withheld_price_legs(market, sorted_outcomes)
             # #7586: the page refuses every leg, so there is no card to serve.
@@ -18123,7 +18208,7 @@ async def _score_futures(
                 card_outcomes,
                 market.name,
                 mutually_exclusive=_market_exclusivity(market),
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 market=market,
             )
             display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
@@ -18143,7 +18228,7 @@ async def _score_futures(
                     }
                     for o in card_outcomes
                 ],
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 now=now,
             )
 
@@ -18396,7 +18481,7 @@ async def _score_futures(
                 card_outcomes,
                 market.name,
                 mutually_exclusive=_market_exclusivity(market),
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 market=market,
             )
             mark_futures_card_rows(market, top_outcomes_data)
@@ -18979,7 +19064,7 @@ async def _score_futures(
             _annotate_distribution_allocations(
                 discover_card, card_outcomes, market.name,
                 mutually_exclusive=_market_exclusivity(market),
-                field_complete=not _field_incomplete,
+                field_complete=field_complete,
                 market=market,
             )
 

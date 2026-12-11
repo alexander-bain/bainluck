@@ -132,6 +132,56 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
         let day: String?
     }
 
+    struct EarlierBoard: Identifiable {
+        let group: String
+        let day: String
+        var id: String { "\(day)|\(group)" }
+    }
+
+    static func earlierBoard(for group: String?, day: String?, currentDay: String) -> EarlierBoard? {
+        guard let group, isValidGroupCode(group),
+              let day, !day.isEmpty, day != currentDay,
+              parsePacificDay(day) != nil else {
+            return nil
+        }
+        return EarlierBoard(group: group, day: day)
+    }
+
+    static func earlierBoardHeading(forDayPT dayPT: String) -> String {
+        let pacific = DailyGameReturnPing12619.pacificTimeZone
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = pacific
+        guard let noon = parsePacificDay(dayPT),
+              let formattedDay = Optional(noon).map({ date -> String in
+                  let formatter = DateFormatter()
+                  formatter.calendar = calendar
+                  formatter.timeZone = pacific
+                  formatter.locale = Locale(identifier: "en_US")
+                  formatter.dateFormat = "EEEE, MMMM d"
+                  return formatter.string(from: date)
+              }) else {
+            return "Earlier board"
+        }
+        return "Board for \(formattedDay)"
+    }
+
+    private static func parsePacificDay(_ raw: String) -> Date? {
+        guard raw.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        let pacific = DailyGameReturnPing12619.pacificTimeZone
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = pacific
+        let parser = DateFormatter()
+        parser.calendar = calendar
+        parser.timeZone = pacific
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        parser.isLenient = false
+        guard let midnight = parser.date(from: raw) else { return nil }
+        return calendar.date(bySettingHour: 12, minute: 0, second: 0, of: midnight)
+    }
+
     /// Extracts a group code (and optional sender name `n` / `day`) from a pasted `/guess` link,
     /// full challenge share text, scheme-less URL, or raw 8–24 char alphanumeric group code (`#15024`).
     static func parseJoinInput(_ raw: String) -> ParsedGroupJoinInput15024? {
@@ -191,9 +241,11 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
 
     static func annotatedRows(
         from entries: [DailyGameGroupBoardEntry12619],
+        currentPlayerEntryId: Int? = nil,
         currentPlayerNickname: String?,
         senderNickname: String?
     ) -> [AnnotatedRow15024] {
+        let resolvedSelfId = currentPlayerEntryId.flatMap { $0 > 0 ? $0 : nil }
         let selfNorm = currentPlayerNickname?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -204,7 +256,12 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
             let entryNorm = row.entry.nickname
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
-            let isSelf = (selfNorm?.isEmpty == false) && (selfNorm == entryNorm)
+            let isSelf: Bool
+            if let resolvedSelfId {
+                isSelf = (row.entry.entryId == resolvedSelfId)
+            } else {
+                isSelf = (selfNorm?.isEmpty == false) && (selfNorm == entryNorm)
+            }
             let isSender = !isSelf && (senderNorm?.isEmpty == false) && (senderNorm == entryNorm)
             return AnnotatedRow15024(ranked: row, isSelf: isSelf, isSender: isSender)
         }
@@ -241,12 +298,20 @@ nonisolated enum DailyGameGroupBoardLogic12619 {
     /// group board, at least 2 players are on the board, and the current player leads (`rank == 1`).
     static func isCurrentPlayerDayWinner(
         entries: [DailyGameGroupBoardEntry12619],
+        currentPlayerEntryId: Int? = nil,
         playerNickname: String?,
         hasSubmittedOnThisDevice: Bool = true
     ) -> Bool {
         guard hasSubmittedOnThisDevice,
-              entries.count >= 2,
-              let rawName = playerNickname?.trimmingCharacters(in: .whitespacesAndNewlines),
+              entries.count >= 2 else {
+            return false
+        }
+        if let currentPlayerEntryId, currentPlayerEntryId > 0 {
+            return rankedRows(from: entries).contains {
+                $0.isLeader && $0.entry.entryId == currentPlayerEntryId
+            }
+        }
+        guard let rawName = playerNickname?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawName.isEmpty else {
             return false
         }

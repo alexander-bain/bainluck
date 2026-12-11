@@ -176,7 +176,7 @@ describe("#6538 — one prop, one question, singular copy", () => {
       "utf8",
     );
     expect(src).toContain(
-      'All {countOf(gameMarkets.player_props.length, "prop", "props")}',
+      'All {countOf(headingPropsCount, "prop", "props")}',
     );
     // the bare form is what printed "All 1 props"
     expect(src).not.toContain("All {gameMarkets.player_props.length} props");

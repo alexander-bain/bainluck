@@ -7,7 +7,7 @@ import MachinerySectionRenderer, {
   MachineryDiscoverCard,
   type MachineryCardContract,
 } from "@/components/collections/MachinerySectionRenderer";
-import { parseCollection, type CollectionHub } from "@/lib/collections";
+import { normalizeContainerHref, parseCollection, type CollectionHub } from "@/lib/collections";
 import type { PairedMetricSet } from "@/lib/discover/visualForms";
 
 export interface MemberNumberParityReport {
@@ -270,10 +270,10 @@ export function PreviewGroupingColumn({
         <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-text-muted">
           <span>Discover card</span>
           <Link
-            href={`/collections/${entry.slug}`}
+            href={normalizeContainerHref(`/collections/${entry.slug}`)}
             className="text-accent-brand hover:underline"
           >
-            Open /collections/{entry.slug} ›
+            Open {normalizeContainerHref(`/collections/${entry.slug}`)} ›
           </Link>
         </div>
         {machineryCard?.form_id === "paired_stage_bars" && pairedSet ? (

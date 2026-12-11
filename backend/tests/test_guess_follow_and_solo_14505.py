@@ -425,4 +425,6 @@ async def test_solo_step1_five_cards_accepted_scored_and_leaves_boards_unchanged
     assert len(grp_ok.json()["entries"]) == 1
 
     board_after = (await client.get("/api/guess/board")).json()
-    assert [e["nickname"] for e in board_after["entries"]] == ["Alex"]
+    assert len(board_after["entries"]) == 1
+    assert board_after["entries"][0]["entry_id"] == grp_ok.json()["entry_id"]
+    assert board_after["entries"][0]["nickname"] != "Alex"

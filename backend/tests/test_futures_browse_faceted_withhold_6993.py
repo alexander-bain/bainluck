@@ -190,7 +190,11 @@ def _stub_union(monkeypatch, ids):
     async def _ids(_db, _market):
         return set(ids)
 
+    async def _ids_by_market(_db, markets):
+        return {market.id: set(ids) for market in markets}
+
     monkeypatch.setattr(fr, "_withheld_price_outcome_ids", _ids)
+    monkeypatch.setattr(fr, "withheld_price_outcome_ids_for_markets", _ids_by_market)
 
 
 async def _browse(monkeypatch, withheld, legs=None):
@@ -386,11 +390,14 @@ class TestTheRuleStaysInOnePlace:
 
         import app.routes.futures as fr
 
-        for fn in (fr.browse_futures, fr.faceted_futures_search):
+        trade_screen = inspect.getsource(fr._trade_supported_market_prices)
+        assert "_withheld_price_outcome_ids" in trade_screen
+        for fn, screen in (
+            (fr.browse_futures, "withheld_price_outcome_ids_for_markets"),
+            (fr.faceted_futures_search, "_trade_supported_market_prices"),
+        ):
             src = inspect.getsource(fn)
-            assert (
-                "_withheld_price_outcome_ids" in src
-            ), f"{fn.__name__} must ask the composed union"
+            assert screen in src, f"{fn.__name__} must ask the composed union"
             for arm in (
                 "_unsupported_price_outcome_ids",
                 "_refuted_midpoint_outcome_ids",

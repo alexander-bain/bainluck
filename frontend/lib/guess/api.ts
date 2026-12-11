@@ -382,15 +382,18 @@ export function groupEntryToPlayerEntry(pack: GamePack, row: GroupBoardEntry): P
 
 /**
  * Merge local players (`here`), stored group board players (`stored`), and
- * `#g=` fragment players (`fromLink`) with strictly ONE row per nickname.
+ * `#g=` fragment players (`fromLink`) with strictly ONE row per entry id or nickname.
  */
 export function mergeGroupPlayers(here: PlayerEntry[], stored: PlayerEntry[], fromLink: PlayerEntry[]): PlayerEntry[] {
   const out: PlayerEntry[] = [];
   const seen = new Set<string>();
+  const seenEntryIds = new Set<number>();
   const add = (entry: PlayerEntry) => {
     const key = entry.name.trim().toLowerCase();
-    if (!key || seen.has(key)) return;
+    const entryId = typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0 ? entry.entryId : null;
+    if (!key || seen.has(key) || (entryId !== null && seenEntryIds.has(entryId))) return;
     seen.add(key);
+    if (entryId !== null) seenEntryIds.add(entryId);
     out.push(entry);
   };
   for (const p of here) add(p);

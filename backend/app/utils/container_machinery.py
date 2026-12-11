@@ -35,8 +35,10 @@ from app.utils.plain_rate_outcome import (
 from app.utils.container_presentation import (
     MEMBER_EVENT,
     MEMBER_MARKET,
+    container_public_href,
     event_destination,
     market_destination,
+    normalize_container_asset_url,
 )
 from app.utils.discover_image_policy import filter_refused_image_url
 from app.utils.draw_priced_winner import printable_away
@@ -1874,6 +1876,81 @@ def _effective_market_volume(
     return None
 
 
+# Official December schedule entries. These are schedule IDs, never local member IDs.
+# The College Football Playoff lists four first-round games. Bowl games share both days.
+_SCHEDULE_GROUPS = {
+    "nba-cup-final-2026": ("basketball_nba", ("401909456",)),
+    "cfp-first-round-2026": (
+        "americanfootball_ncaaf", ("401874295", "401874296", "401874297", "401874298"),
+    ),
+}
+
+
+def _current_member_stamp(raw: Any, now: datetime) -> bool:
+    from app.utils.machinery_auto_promote import CALL_239_FRESHNESS_MAX_AGE_S
+
+    stamp = _parse_iso_dt_utc(raw)
+    return (
+        stamp is not None
+        and -300 <= (now - stamp).total_seconds() <= CALL_239_FRESHNESS_MAX_AGE_S
+    )
+
+
+def _dated_game_is_ready(event: Mapping[str, Any], now: datetime) -> bool:
+    status = str(event.get("status") or "").lower()
+    if status in {"completed", "closed", "final", "finished"}:
+        home, away = event.get("home_score"), event.get("away_score")
+        return (
+            (event.get("hero_probability_source") or event.get("hero_source")) == "settled"
+            and type(home) is int and type(away) is int and home != away
+        )
+    return (
+        status in {"scheduled", "upcoming", "live", "in_progress", "halftime"}
+        and _current_member_stamp(event.get("hero_probability_observed_at"), now)
+        and all(
+            isinstance(p, (float, int)) and not isinstance(p, bool) and 0 < p < 1
+            for p in (event.get("hero_probability"), event.get("hero_probability_away"))
+        )
+    )
+
+
+def _dated_award_rows(
+    market: Mapping[str, Any], query: Mapping[str, Any], now: datetime
+) -> dict[str, Any]:
+    # Keep the same screened rows as the member page. A timestamp on one player
+    # cannot make a withheld or old reading for a different player printable.
+    from app.utils.event_awards import awards_listing_provider_key
+    from app.utils.outcome_display import is_field_outcome, is_placeholder_outcome_name
+
+    key = awards_listing_provider_key(market)
+    # Some single-player listings share the parent field's group ID.
+    if not key or str(market.get("external_id") or "") != key[1]:
+        return {**market, "top_outcomes": [], "outcomes": []}
+    allowed = set(query.get("allowed_outcomes") or ())
+    raw = market.get("top_outcomes", market.get("outcomes")) or ()
+    if (
+        any(isinstance(row, Mapping) and row.get("is_winner") is True for row in raw)
+        or (query.get("independent_outcomes") and market.get("mutually_exclusive") is not False)
+    ):
+        return {**market, "top_outcomes": [], "outcomes": []}
+    rows = [
+        row for row in raw
+        if isinstance(row, Mapping)
+        and isinstance(row.get("name"), str) and row["name"].strip()
+        and not is_field_outcome(row["name"])
+        and not is_placeholder_outcome_name(row["name"])
+        and (not allowed or row["name"] in allowed)
+        and (allowed or row["name"].casefold() not in {"yes", "no"})
+        and _current_member_stamp(row.get("last_updated") or row.get("observed_at"), now)
+        and not (row.get("price_withheld") or row.get("withheld_reason"))
+        and isinstance(row.get("probability"), (float, int))
+        and not isinstance(row.get("probability"), bool)
+        and math.isfinite(float(row["probability"]))
+        and 0 < row["probability"] < 1
+    ]
+    return {**market, "top_outcomes": rows, "outcomes": rows}
+
+
 def _market_matches_query(
     market: Mapping[str, Any],
     query: Mapping[str, Any],
@@ -1905,7 +1982,46 @@ def _market_matches_query(
                 return False
 
     fun_sub_tag = str(query.get("fun_sub_tag") or "").strip()
-    if fun_sub_tag:
+    awards_ceremony = str(query.get("awards_ceremony") or "").strip().lower()
+    raw_awards_edition = query.get("awards_edition")
+    awards_edition: Optional[int] = None
+    if awards_ceremony and raw_awards_edition is not None and not isinstance(raw_awards_edition, bool):
+        try:
+            awards_edition = int(raw_awards_edition)
+        except (TypeError, ValueError):
+            return False
+    awards_role = str(query.get("awards_role") or "").strip().lower() or None
+
+    matched_award_spec = None
+    if awards_ceremony and awards_edition is not None:
+        from app.utils.event_awards import (
+            awards_listing_provider_key,
+            resolve_awards_edition_listing,
+        )
+
+        matched_award_spec = resolve_awards_edition_listing(
+            market,
+            ceremony=awards_ceremony,
+            edition=awards_edition,
+            role=awards_role,
+        )
+        if matched_award_spec is None:
+            # Strict Ruling 048 guard: any listing carrying an unrecognized or wrong-edition
+            # provider key, or any query without a fun_sub_tag fallback, never joins by name/year.
+            if not fun_sub_tag or awards_listing_provider_key(market) is not None:
+                return False
+
+    if matched_award_spec is not None:
+        # Admitted by explicit award + edition provider identity; run only taste guard.
+        from app.utils.discover_fun_tags import check_fun_taste_guard
+
+        taste_ok, _ = check_fun_taste_guard(
+            str(market.get("name") or market.get("title") or ""),
+            market.get("description"),
+        )
+        if not taste_ok:
+            return False
+    elif fun_sub_tag:
         from app.utils.discover_fun_tags import (
             check_fun_real_trading,
             check_fun_taste_guard,
@@ -2848,19 +2964,20 @@ def _hydrate_market_visual_item(
                 for fk_alias in (_norm_key(o_name), _ascii_fold_key(o_name)):
                     if fk_alias and fk_alias not in canon_by_key:
                         canon_by_key[fk_alias] = pct_val
-                outcomes_out.append(
-                    {
-                        "outcome_id": oid,
-                        "name": o_name,
-                        "probability": p,
-                        "rendered_percent": pct_val,
-                        "unfloored_percent": o.get("unfloored_percent"),
-                        "opening_probability": (
-                            o.get("opening_probability") if openings_ok else None
-                        ),
-                        "art": art,
-                    }
-                )
+                out_row: dict[str, Any] = {
+                    "outcome_id": oid,
+                    "name": o_name,
+                    "probability": p,
+                    "rendered_percent": pct_val,
+                    "unfloored_percent": o.get("unfloored_percent"),
+                    "opening_probability": (
+                        o.get("opening_probability") if openings_ok else None
+                    ),
+                    "art": art,
+                }
+                if isinstance(o.get("source_mark"), Mapping):
+                    out_row["source_mark"] = copy.deepcopy(dict(o["source_mark"]))
+                outcomes_out.append(out_row)
             # Direction 228 (#12885): numerical-scale markets run ascending by value, never by probability.
             scale_idx = numerical_scale_order_indices(outcomes_out)
             if scale_idx is not None:
@@ -2893,8 +3010,19 @@ def _hydrate_market_visual_item(
         )
         or ""
     )
+    _STRIP_CARD_KEYS = frozenset(
+        {
+            "market_metadata",
+            "_division_all_outcomes",
+            "external_id",
+            "group_id",
+            "_twin_market_ids",
+            "_awards_spec_label",
+            "blended_sources",
+        }
+    )
     card_copy = {
-        k: v for k, v in market.items() if k not in ("market_metadata", "_division_all_outcomes")
+        k: v for k, v in market.items() if k not in _STRIP_CARD_KEYS
     }
     card_copy["name"] = clean_raw_name
     card_copy["content_kind"] = effective_kind
@@ -2910,6 +3038,9 @@ def _hydrate_market_visual_item(
 
         base_title = fun_market_short_label(mid, sub_tag=fun_sub_tag)
         plain_base_title = fun_market_plain_short_label(mid, sub_tag=fun_sub_tag)
+    elif market.get("_awards_spec_label"):
+        base_title = str(market["_awards_spec_label"]).strip() or None
+        plain_base_title = base_title
     fallback_clean_title = clean_card_face_title(_clean_section_market_label(clean_raw_name))
     if not base_title:
         base_title = fallback_clean_title
@@ -3117,6 +3248,14 @@ def _hydrate_market_visual_item(
     }
     if unpriced_outcomes_out:
         hydrated["unpriced_outcomes"] = unpriced_outcomes_out
+    if market.get("_twin_market_ids"):
+        hydrated["_twin_market_ids"] = [
+            int(tid)
+            for tid in market["_twin_market_ids"]
+            if isinstance(tid, int) and not isinstance(tid, bool)
+        ]
+    if market.get("blended_sources"):
+        hydrated["blended_sources"] = list(market["blended_sources"])
     return hydrated
 
 
@@ -3331,6 +3470,83 @@ def _hydrate_event_visual_item(
         "member_page_numbers": ev_mpn,
         "card": card_ev,
     }
+
+
+def _event_item_team_keys(item: Mapping[str, Any]) -> frozenset[str]:
+    """Return normalized team names appearing in an event visual item."""
+    keys = {
+        str(item.get(field) or "").strip().lower()
+        for field in ("home_team", "away_team")
+    }
+    return frozenset(k for k in keys if k)
+
+
+def _is_multi_day_event_slate(
+    aq: Mapping[str, Any],
+    items: Sequence[Mapping[str, Any]],
+) -> bool:
+    """True when an event slate query spans multiple days (Call 254)."""
+    raw_window = aq.get("window_days_ahead")
+    if isinstance(raw_window, (int, float)) and not isinstance(raw_window, bool) and raw_window > 1:
+        return True
+    days = {
+        str(it.get("commence_time") or "").strip()[:10]
+        for it in items
+        if len(str(it.get("commence_time") or "").strip()) >= 10
+    }
+    return len(days) >= 2
+
+
+def _prioritize_distinct_teams_for_front_rows(
+    items: Sequence[dict[str, Any]],
+    *,
+    front_count: int = 3,
+) -> list[dict[str, Any]]:
+    """Put distinct-team events into the first ``front_count`` rows while preserving order.
+
+    When fewer than ``front_count`` team-disjoint games exist, remaining games
+    backfill in original order so the slate still fills its rows (Call 254).
+    """
+    if front_count <= 1 or len(items) <= 1:
+        return list(items)
+    front: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
+    seen_teams: set[str] = set()
+    for it in items:
+        teams = _event_item_team_keys(it)
+        if len(front) < front_count and teams and not (teams & seen_teams):
+            front.append(it)
+            seen_teams.update(teams)
+        else:
+            deferred.append(it)
+    return front + deferred
+
+
+def _select_event_section_items(
+    pool: Sequence[dict[str, Any]],
+    *,
+    aq: Mapping[str, Any],
+    min_items: int,
+    max_items: int,
+    initial_visible: int,
+) -> tuple[list[dict[str, Any]] | None, Any]:
+    """Apply Call 254 multi-day team diversity and Check-2 league repair to an event pool."""
+    ordered = (
+        _prioritize_distinct_teams_for_front_rows(
+            pool,
+            front_count=min(max_items, max(1, initial_visible)),
+        )
+        if _is_multi_day_event_slate(aq, pool)
+        else list(pool)
+    )
+    return repair_lopsided_group(
+        ordered[:max_items],
+        fallback_pool=ordered[max_items:],
+        traits=("league",),
+        min_members=min(2, min_items),
+        target_count=max_items,
+        id_fn=lambda it: it["event_id"],
+    )
 
 
 def _downsample_points(points: Sequence[dict[str, Any]], limit: int = 20) -> list[dict[str, Any]]:
@@ -3726,10 +3942,14 @@ async def _load_snapshot_from_db(
         and sec["atom_query"].get("kind") == "events"
         and sec["atom_query"].get("sport_key")
     }
-    if sport_keys:
-        horizon = now_dt + timedelta(days=9)
-        recent_floor = now_dt - timedelta(hours=6)
-        stmt = (
+    schedule_groups = {
+        _SCHEDULE_GROUPS[q["schedule_group"]]
+        for sec in sections_cfg if isinstance(sec, Mapping)
+        for q in (sec.get("atom_query") or {},)
+        if q.get("kind") == "events" and q.get("schedule_group") in _SCHEDULE_GROUPS
+    }
+    if sport_keys or schedule_groups:
+        event_query = (
             select(Event)
             .join(Sport, Event.sport_id == Sport.id)
             .options(
@@ -3737,18 +3957,25 @@ async def _load_snapshot_from_db(
                 joinedload(Event.home_team),
                 joinedload(Event.away_team),
             )
-            .where(
-                Sport.key.in_(sorted(sport_keys)),
-                Event.commence_time >= recent_floor,
-                Event.commence_time <= horizon,
-            )
-            .order_by(Event.commence_time.asc())
-            .limit(40)
         )
+        rows_by_id = {}
+        if sport_keys:
+            window_query = event_query.where(
+                Sport.key.in_(sorted(sport_keys)),
+                Event.commence_time >= now_dt - timedelta(hours=6),
+                Event.commence_time <= now_dt + timedelta(days=9),
+            ).order_by(Event.commence_time.asc()).limit(40)
+            rows_by_id.update((ev.id, ev) for ev in (await db.execute(window_query)).scalars().all())
+        for sport_key, fixture_keys in sorted(schedule_groups):
+            fixture_query = event_query.where(
+                Sport.key == sport_key, Event.espn_id.in_(fixture_keys)
+            ).order_by(Event.commence_time.asc())
+            rows_by_id.update((ev.id, ev) for ev in (await db.execute(fixture_query)).scalars().all())
+
         from app.utils.draw_priced_winner import sport_prices_a_draw
         from app.utils.settled_hero import is_finished_status, settled_current_chance
 
-        rows = (await db.execute(stmt)).scalars().all()
+        rows = rows_by_id.values()
         for ev in rows:
             # Slice 6 Item 2b: use resolve_hero (same authority as GET /api/events/{id})
             hero = resolve_hero(ev)
@@ -3819,6 +4046,7 @@ async def _load_snapshot_from_db(
             hero_obs = newest_source_reading_time(ev)
             ev_dict: dict[str, Any] = {
                 "id": ev.id,
+                **({"espn_id": ev.espn_id} if schedule_groups else {}),
                 "sport": sport_key_val,
                 "sport_name": sport_name_val,
                 "home_team": home_team_str,
@@ -3932,11 +4160,19 @@ async def _load_snapshot_from_db(
         division_race_mids: set[int] = set()
         if needs_markets and market_sections:
             fun_tag_sections: list[Mapping[str, Any]] = []
+            awards_edition_sections: list[Mapping[str, Any]] = []
             non_fun_sections: list[Mapping[str, Any]] = []
             for aq in market_sections:
-                if str(aq.get("fun_sub_tag") or "").strip():
+                has_fun = bool(str(aq.get("fun_sub_tag") or "").strip())
+                has_awards = bool(
+                    str(aq.get("awards_ceremony") or "").strip()
+                    and aq.get("awards_edition") is not None
+                )
+                if has_fun:
                     fun_tag_sections.append(aq)
-                else:
+                if has_awards:
+                    awards_edition_sections.append(aq)
+                if not has_fun and not has_awards:
                     non_fun_sections.append(aq)
             if fun_tag_sections:
                 from app.utils.discover_fun_tags import fun_market_ids_for_sub_tag
@@ -3947,6 +4183,64 @@ async def _load_snapshot_from_db(
                     title_matched_mids.update(tag_ints)
                     if aq.get("include_all_division_teams"):
                         division_race_mids.update(tag_ints)
+            if awards_edition_sections:
+                from app.utils.event_awards import awards_edition_provider_keys
+
+                kalshi_event_tickers: set[str] = set()
+                poly_event_ids: set[str] = set()
+                for aq in awards_edition_sections:
+                    ceremony_val = str(aq.get("awards_ceremony") or "").strip()
+                    try:
+                        edition_val = int(aq.get("awards_edition"))
+                    except (TypeError, ValueError):
+                        continue
+                    role_val = str(aq.get("awards_role") or "").strip() or None
+                    for src, eid in awards_edition_provider_keys(
+                        ceremony_val, edition_val, role=role_val
+                    ):
+                        if src == "kalshi":
+                            kalshi_event_tickers.add(eid)
+                        elif src == "polymarket":
+                            poly_event_ids.add(eid)
+                award_clauses = []
+                if kalshi_event_tickers:
+                    k_list = sorted(kalshi_event_tickers)
+                    k_groups = [f"kalshi:{k}" for k in k_list]
+                    award_clauses.append(
+                        and_(
+                            FuturesMarket.source == "kalshi",
+                            or_(
+                                FuturesMarket.external_id.in_(k_list),
+                                FuturesMarket.group_id.in_(k_groups),
+                                FuturesMarket.market_metadata["kalshi_event_ticker"].astext.in_(k_list),
+                            ),
+                        )
+                    )
+                if poly_event_ids:
+                    p_list = sorted(poly_event_ids)
+                    p_groups = [f"polymarket:{p}" for p in p_list]
+                    award_clauses.append(
+                        and_(
+                            FuturesMarket.source == "polymarket",
+                            or_(
+                                FuturesMarket.external_id.in_(p_list),
+                                FuturesMarket.group_id.in_(p_groups),
+                                FuturesMarket.market_metadata["polymarket_event_id"].astext.in_(p_list),
+                            ),
+                        )
+                    )
+                if award_clauses:
+                    aw_stmt = select(
+                        FuturesMarket.id, FuturesMarket.name, FuturesMarket.volume
+                    ).where(
+                        FuturesMarket.event_id.is_(None),
+                        FuturesMarket.status.in_(("open", "active")),
+                        or_(*award_clauses),
+                    )
+                    for mid_val, _nm_val, vol_val in (await db.execute(aw_stmt)).all():
+                        mid_i = int(mid_val)
+                        title_matched_mids.add(mid_i)
+                        title_volume_by_mid.setdefault(mid_i, float(vol_val or 0.0))
 
             cat_pool = (
                 _category_llm_pool_for_definition(definition)
@@ -4097,6 +4391,9 @@ async def _load_snapshot_from_db(
                     "name": fm.name,
                     "status": fm.status,
                     "source": fm.source,
+                    "external_id": getattr(fm, "external_id", None),
+                    "group_id": getattr(fm, "group_id", None),
+                    "market_metadata": getattr(fm, "market_metadata", None),
                     "mutually_exclusive": bool(getattr(fm, "mutually_exclusive", True)),
                     "market_type": getattr(fm, "market_type", None),
                     "volume": _effective_market_volume(
@@ -4343,6 +4640,12 @@ async def _load_snapshot_from_db(
                 continue
             screened_outs = detail_by_mid[mid]["top_outcomes"]
             if not screened_outs:
+                from app.utils.event_awards import resolve_awards_edition_listing
+
+                if resolve_awards_edition_listing(pm) is None:
+                    continue
+                pm["top_outcomes"] = []
+                markets_out.append(pm)
                 continue
             pm["top_outcomes"] = screened_outs
             if "division_all_outcomes" in detail_by_mid[mid]:
@@ -5611,7 +5914,22 @@ async def produce_container_machinery(
             band_lo = float(band[0]) if isinstance(band, Sequence) and len(band) == 2 else 0.0
             band_hi = float(band[1]) if isinstance(band, Sequence) and len(band) == 2 else 1.0
             ev_items: list[dict[str, Any]] = []
-            for raw_ev in all_events:
+            section_events = all_events
+            schedule_group = aq.get("schedule_group")
+            if schedule_group is not None:
+                if schedule_group not in _SCHEDULE_GROUPS:
+                    return RoundupRefusal((("container_machinery", f"unknown_schedule:{sec_key}"),))
+                sport_req, fixture_keys = _SCHEDULE_GROUPS[schedule_group]
+                section_events = [
+                    ev for ev in all_events
+                    if ev.get("sport") == sport_req and str(ev.get("espn_id")) in fixture_keys
+                ]
+                keys = [str(ev["espn_id"]) for ev in section_events]
+                if sorted(keys) != sorted(fixture_keys) or not all(
+                    _dated_game_is_ready(ev, now_dt) for ev in section_events
+                ):
+                    return RoundupRefusal((("container_machinery", f"incomplete_schedule:{sec_key}"),))
+            for raw_ev in section_events:
                 if sport_req and str(raw_ev.get("sport") or "").lower() != sport_req:
                     continue
                 ev_status = str(raw_ev.get("status") or "").strip().lower()
@@ -5674,13 +5992,12 @@ async def produce_container_machinery(
                 # web both show clean matchup rows with zero TOSS-UP badges).
                 in_band_items = [it for it in ev_items if _is_event_toss_up(it)]
                 if len(in_band_items) >= TOSS_UP_MIN_SECTION_COUNT:
-                    repaired_ev, repaired_ev_hit = repair_lopsided_group(
-                        in_band_items[:max_items],
-                        fallback_pool=in_band_items[max_items:],
-                        traits=("league",),
-                        min_members=min(2, min_items),
-                        target_count=max_items,
-                        id_fn=lambda it: it["event_id"],
+                    repaired_ev, repaired_ev_hit = _select_event_section_items(
+                        in_band_items,
+                        aq=aq,
+                        min_items=min_items,
+                        max_items=max_items,
+                        initial_visible=initial_visible,
                     )
                     if repaired_ev is None:
                         assert repaired_ev_hit is not None
@@ -5691,13 +6008,12 @@ async def produce_container_machinery(
                     for it in ev_items:
                         it["show_toss_up_tag"] = True
                 else:
-                    repaired_ev, repaired_ev_hit = repair_lopsided_group(
-                        ev_items[:max_items],
-                        fallback_pool=ev_items[max_items:],
-                        traits=("league",),
-                        min_members=min(2, min_items),
-                        target_count=max_items,
-                        id_fn=lambda it: it["event_id"],
+                    repaired_ev, repaired_ev_hit = _select_event_section_items(
+                        ev_items,
+                        aq=aq,
+                        min_items=min_items,
+                        max_items=max_items,
+                        initial_visible=initial_visible,
                     )
                     if repaired_ev is None:
                         assert repaired_ev_hit is not None
@@ -5711,13 +6027,12 @@ async def produce_container_machinery(
                         it["show_toss_up_tag"] = False
             else:
                 ev_items.sort(key=lambda x: x["commence_time"])
-                repaired_ev, repaired_ev_hit = repair_lopsided_group(
-                    ev_items[:max_items],
-                    fallback_pool=ev_items[max_items:],
-                    traits=("league",),
-                    min_members=min(2, min_items),
-                    target_count=max_items,
-                    id_fn=lambda it: it["event_id"],
+                repaired_ev, repaired_ev_hit = _select_event_section_items(
+                    ev_items,
+                    aq=aq,
+                    min_items=min_items,
+                    max_items=max_items,
+                    initial_visible=initial_visible,
                 )
                 if repaired_ev is None:
                     assert repaired_ev_hit is not None
@@ -5726,6 +6041,8 @@ async def produce_container_machinery(
                     )
                 ev_items = repaired_ev
             eff_min_ev = min(2, min_items) if repaired_ev_hit is not None else min_items
+            if schedule_group is not None and len(ev_items) != len(section_events):
+                return RoundupRefusal((("container_machinery", f"incomplete_game_rows:{sec_key}"),))
             if len(ev_items) < eff_min_ev:
                 return RoundupRefusal((("container_machinery", f"too_few_events:{sec_key}"),))
             # Games-in-play dynamic heading rule (Fable 2026-11-18):
@@ -5983,6 +6300,82 @@ async def produce_container_machinery(
         date_ladder_pick_val = str(aq.get("date_ladder_pick") or "").strip() or None
         include_all_div = bool(aq.get("include_all_division_teams"))
         append_res_date = bool(rule.get("append_resolution_date_if_missing")) if isinstance(rule, Mapping) else False
+
+        awards_cer_val = str(aq.get("awards_ceremony") or "").strip().lower() or None
+        raw_awards_ed = aq.get("awards_edition")
+        awards_role_val = str(aq.get("awards_role") or "").strip().lower() or None
+        raw_section_markets: list[Mapping[str, Any]]
+        if awards_cer_val and raw_awards_ed is not None and not isinstance(raw_awards_ed, bool):
+            from app.utils.event_awards import (
+                AwardsEditionListingSpec,
+                blend_awards_edition_markets,
+                resolve_awards_edition_listing,
+            )
+
+            awards_ed_int = int(raw_awards_ed)
+            preferred_fun_ids: set[int] = set()
+            if fun_sub_tag_val:
+                from app.utils.discover_fun_tags import fun_market_ids_for_sub_tag
+
+                preferred_fun_ids = set(fun_market_ids_for_sub_tag(fun_sub_tag_val))
+
+            grouped_specs: dict[str, AwardsEditionListingSpec] = {}
+            grouped_valid: dict[str, list[Mapping[str, Any]]] = {}
+            grouped_twins: dict[str, list[Mapping[str, Any]]] = {}
+            passthrough_markets: list[Mapping[str, Any]] = []
+            for m in all_markets:
+                m_id = m.get("id")
+                if not isinstance(m_id, int) or isinstance(m_id, bool):
+                    continue
+                if (MEMBER_MARKET, int(m_id)) in seen_member_keys:
+                    continue
+                spec = resolve_awards_edition_listing(
+                    m,
+                    ceremony=awards_cer_val,
+                    edition=awards_ed_int,
+                    role=awards_role_val,
+                )
+                if spec is not None:
+                    grouped_specs[spec.award_key] = spec
+                    if rule.get("require_fresh_members"):
+                        m = _dated_award_rows(m, aq, now_dt)
+                    if _market_matches_query(m, aq, now_dt=now_dt):
+                        grouped_valid.setdefault(spec.award_key, []).append(m)
+                    else:
+                        status_low = str(m.get("status") or "open").lower()
+                        if status_low in {"open", "active"} and not m.get("is_settled") and not m.get("settled_winner"):
+                            grouped_twins.setdefault(spec.award_key, []).append(m)
+                elif _market_matches_query(m, aq, now_dt=now_dt):
+                    passthrough_markets.append(m)
+
+            blended_awards_markets: list[Mapping[str, Any]] = []
+            for award_key, valid_list in grouped_valid.items():
+                blended = blend_awards_edition_markets(
+                    [*valid_list, *grouped_twins.get(award_key, ())],
+                    grouped_specs[award_key],
+                    preferred_ids=preferred_fun_ids,
+                )
+                if blended is not None:
+                    available = {
+                        row.get("name")
+                        for row in blended.get("top_outcomes", blended.get("outcomes")) or ()
+                        if isinstance(row, Mapping) and row.get("probability") is not None
+                    }
+                    if (
+                        len(available) < int(aq.get("min_priced_outcomes", 0))
+                        or not set(aq.get("required_outcomes") or ()).issubset(available)
+                    ):
+                        return RoundupRefusal((("container_machinery", f"incomplete_award_field:{sec_key}"),))
+                    blended_awards_markets.append(blended)
+            raw_section_markets = [*blended_awards_markets, *passthrough_markets]
+        else:
+            raw_section_markets = [
+                m
+                for m in all_markets
+                if (MEMBER_MARKET, int(m["id"])) not in seen_member_keys
+                and _market_matches_query(m, aq, now_dt=now_dt)
+            ]
+
         matched = [
             _hydrate_market_visual_item(
                 m,
@@ -5998,9 +6391,7 @@ async def produce_container_machinery(
                 include_all_division_teams=include_all_div,
                 append_resolution_date_if_missing=append_res_date,
             )
-            for m in all_markets
-            if (MEMBER_MARKET, int(m["id"])) not in seen_member_keys
-            and _market_matches_query(m, aq, now_dt=now_dt)
+            for m in raw_section_markets
         ]
         matched = _filter_unseen_twins(_dedupe_twin_markets(matched))
         order_by = str(aq.get("order_by") or "lead_prob_desc")
@@ -6057,6 +6448,8 @@ async def produce_container_machinery(
             allow_three_way_duel=sec_allow_3way_duel,
             include_all_division_teams=include_all_div,
         )
+        if aq.get("independent_outcomes") and len(matched) == 1:
+            form_id = "contender_spotlight"
         if form_id == "duel_bar" and sec_allow_3way_duel:
             for it in matched:
                 for out_item in it.get("outcomes") or ():
@@ -6374,7 +6767,7 @@ async def produce_container_machinery(
             )
 
     slug = str(definition["slug"])
-    dest_href = f"/collections/{slug}"
+    dest_href = container_public_href(slug)
     dynamic_title = assert_clean_grouping_title(
         _build_dynamic_title_from_set(definition, built_sections),
         slug=slug,
@@ -6476,7 +6869,7 @@ async def produce_container_machinery(
                 if isinstance(env, dict) and isinstance(env.get("card"), dict):
                     env["card"]["image_url"] = None
 
-    card_image_url = str(rule.get("card_image_url") or "").strip() or None
+    card_image_url = normalize_container_asset_url(rule.get("card_image_url"))
     card_image_alt = str(rule.get("card_image_alt") or "").strip() or None
     card_image_credit = str(rule.get("card_image_credit") or "").strip() or None
     card_image_author = str(rule.get("card_image_author") or "").strip() or None

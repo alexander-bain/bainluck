@@ -216,8 +216,8 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
           completed_at: "2025-11-15T20:00:00+00:00",
         };
         if (body?.game_kind === "daily") {
+          if (!storedAccountDaily) accountStreak += 1;
           storedAccountDaily = saved;
-          accountStreak = Math.max(accountStreak, 1);
         }
         return mockJsonResponse(200, { status: "saved", game: saved });
       }
@@ -304,6 +304,22 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
     host.remove();
     jest.useRealTimers();
     jest.restoreAllMocks();
+  });
+
+  test("shows the new streak immediately when a returning player finishes", async () => {
+    accountStreak = 1;
+    saveBetCheckAnswer("no");
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={DAY_TEST} autoStartFromDoor />);
+    });
+    await flushUi();
+    await finishAllCards(host, DAY_TEST);
+    await flushUi();
+    expect(accountStreak).toBe(2);
+    expect(host.querySelector('[data-testid="account-daily-streak"]')?.textContent).toBe(
+      "2-day streak on your account.",
+    );
   });
 
   test("Rule 1 & Rule 3 two-device flow: Device A saves Daily to account; Device B (empty localStorage) opens straight to results + marked board row without re-submitting", async () => {
@@ -595,11 +611,8 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
       if (roundBtn) {
         const stepEndNote = host.querySelector('[data-testid="in-progress-browser-save-note"]');
         if (roundBtn.textContent?.includes("On to")) {
-          expect(stepEndNote?.textContent).toBe(
-            "Your answers are saved in this browser. Come back here to finish.",
-          );
-          expect(stepEndNote?.className).toContain("text-sm");
-          expect(stepEndNote?.className).toContain("text-text-primary");
+          // #15273 Block 4: browser-resume confirmation is shown only once (card 1 reveal).
+          expect(stepEndNote).toBeNull();
           sawStepEndNote = true;
         }
         await act(async () => {
@@ -615,7 +628,7 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
     expect(fetchCalls.filter((c) => c.url.includes("/api/guess/me"))).toHaveLength(0);
     // Decision 692: C results lines
     expect(host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent).toBe(
-      "Add today's answers to your profile.",
+      "Add today's answers to your profile. Free.",
     );
     expect(host.querySelector('[data-testid="results-sign-in-button"]')?.textContent).toBe("Sign in");
     expect(host.querySelector('[data-testid="results-board-context"]')?.textContent).toBe(
@@ -647,6 +660,11 @@ describe("#15024 Decision 692: C — website signed-in cross-device sync", () =>
     await flushUi(6);
 
     expect(host.querySelector('[data-testid="start-today"]')?.textContent).toBe("See today's game");
+    const link = host.querySelector<HTMLAnchorElement>('[data-testid="start-today"]')!;
+    // The bare game URL sends a browser without a local game back to the door,
+    // and today's address never names `day` (Call 283).
+    expect(new URL(link.href).pathname).toBe("/guess");
+    expect(new URL(link.href).searchParams.get("day")).toBeNull();
     expect(host.querySelector('[data-testid="start-way-rodeo"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="start-way-showdown"]')).not.toBeNull();
   });

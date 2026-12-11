@@ -6,6 +6,7 @@ import os
 import re
 from contextvars import ContextVar
 from functools import wraps
+from hashlib import sha256
 from time import perf_counter
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -43,6 +44,7 @@ from app.services.futures_chart_cache import (
 from app.utils import futures_page_cache as _futures_page_cache
 from app.utils.discover_image_policy import filter_refused_image_url
 from app.utils import futures_price_screen, movement_pool, probability_to_american
+from app.utils.futures_dated_trades import TRADE_DISPLAY_MAX_AGE
 from app.utils.futures_league_key import resolved_futures_sport_key
 from app.utils.futures_chart_budget import (
     BYPASS_OFF_PATH_CHART_GATE,
@@ -58,6 +60,7 @@ from app.utils.futures_single_outcome_history import (
     fetch_single_outcome_window_snapshots as _fetch_single_outcome_window_snapshots,
     session_is_postgres as _session_is_postgres,
 )
+from app.utils.futures_dated_trades import SWING_WINDOW, marked_trade_outcome_ids, volatile_outcomes
 from app.utils.folded_futures_snapshots import (
     expand_folded_snapshot_rows as _expand_folded_snapshot_rows,
     fetch_straddling_folded_rows as _fetch_straddling_folded_rows,
@@ -113,6 +116,10 @@ from app.utils.futures_price_screen import (
     _unsupported_head_outcome_ids,
     _unsupported_price_candidates,
     _unsupported_price_verdicts,
+    dated_trade_points,
+    load_thin_midpoint_trades,
+    project_dated_trade_market,
+    served_outcome_probability,
 )
 from app.utils.futures_categorization import correct_rate_decision_category
 from app.utils.futures_verified_title import (
@@ -144,7 +151,11 @@ from app.utils.registered_futures_pairs import (
     get_registered_futures_pair,
     merge_registered_pair_history,
 )
-from app.utils.generic_market_history import captures_are_coarse, captures_cover_cell
+from app.utils.generic_market_history import (
+    TRADE_EXECUTION_TIER,
+    captures_are_coarse,
+    captures_cover_cell,
+)
 from app.utils.grid_out_division_legs import drop_out_division_legs, out_legs_by_market
 from app.utils.kalshi_archive_reader import (
     BASIS_HOURS as ARCHIVE_BASIS_HOURS,
@@ -1840,31 +1851,83 @@ async def list_canonical_keys(
     }
 
 
-@router.get("/browse")
-async def browse_futures(
+_BROWSE_FRESH_SECONDS = 15.0
+_BROWSE_LAST_GOOD_SECONDS = 300.0
+_BROWSE_PRICE_SCREEN_TIMEOUT_SECONDS = 2.0
+
+
+def _browse_sort_mode(sort: Optional[str]) -> str:
+    if isinstance(sort, str) and sort.strip().lower() == "soonest":
+        return "soonest"
+    return "biggest"
+
+
+def _browse_max_cache_age(payload: dict) -> float:
+    """Keep the last good page only while its markets and dated trades are live."""
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=_BROWSE_LAST_GOOD_SECONDS)
+    for market in payload["items"]:
+        if market["resolution_date"]:
+            closes = datetime.fromisoformat(market["resolution_date"])
+            if closes.tzinfo is None:
+                closes = closes.replace(tzinfo=timezone.utc)
+            deadline = min(deadline, closes)
+        for row in market["top_outcomes"]:
+            for source in row.get("source_mark", {}).get("sources", ()):
+                if observed_at := source.get("observed_at"):
+                    # Browse adds this timestamp only when it shows a dated trade.
+                    trade_at = datetime.fromisoformat(observed_at)
+                    deadline = min(deadline, trade_at + TRADE_DISPLAY_MAX_AGE)
+    return max(0.0, (deadline - datetime.now(timezone.utc)).total_seconds())
+
+
+@router.get("/browse", name="browse_futures")
+async def browse_futures_cached(
     category: Optional[str] = Query(None, description="Filter by llm_sport_category"),
     q: Optional[str] = Query(None, description="Search within market names"),
     sort: Optional[str] = Query(None, description="Sort order: biggest (default) or soonest"),
     limit: int = Query(50, description="Results per page", ge=1, le=200),
     offset: int = Query(0, description="Pagination offset", ge=0),
     db: AsyncSession = Depends(get_db),
-):
-    """
-    Paginated category browsing for the Search tab.
+) -> Response:
+    """Paginated category browsing with a last-good page during refresh (#15318)."""
+    sort_mode = _browse_sort_mode(sort)
+    params = (category or None, q or None, sort_mode, limit, offset)
+    # Keep arbitrary search strings out of the retained cache and flight keys.
+    page_key = sha256(repr(params).encode()).hexdigest()
 
-    Returns markets with their top 3 outcomes, total count, and pagination info.
-    Defaults to biggest markets first (volume, liquidity, source count, tier) with
-    15-minute up-or-down demotion and <=2 markets per template in the first ten
-    (Ruling 480: A); `sort=soonest` restores soonest-ending-first order.
-    """
+    async def refresh() -> dict:
+        from app.services.database import async_session_maker
+
+        async with async_session_maker() as refresh_db:
+            return await browse_futures(category, q, sort_mode, limit, offset, refresh_db)
+
+    return await _futures_page_cache.serve_cached_or_build(
+        key=("browse", page_key),
+        fresh=False,
+        build=lambda: browse_futures(category, q, sort_mode, limit, offset, db),
+        ttl_for=lambda _: _BROWSE_FRESH_SECONDS,
+        allow_stale=True,
+        refresh_build=refresh,
+        max_age_for=_browse_max_cache_age,
+    )
+
+
+async def browse_futures(
+    category: Optional[str] = None,
+    q: Optional[str] = None,
+    sort: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Build one page including the top three outcomes and pagination total."""
     from app.utils.browse_ranking import (
         BROWSE_REORDER_WINDOW,
         browse_intraday_sql_condition,
         reorder_browse_window,
     )
 
-    sort_value = sort if isinstance(sort, str) else None
-    sort_mode = "soonest" if (sort_value or "").strip().lower() == "soonest" else "biggest"
+    sort_mode = _browse_sort_mode(sort)
 
     base_filters = [
         FuturesMarket.status == "open",
@@ -1963,9 +2026,20 @@ async def browse_futures(
         else:
             fetch_limit = limit
             fetch_offset = offset
-        query = (
-            select(FuturesMarket, func.count().over().label("browse_total"))
-            .options(selectinload(FuturesMarket.outcomes))
+        volume = func.coalesce(FuturesMarket.volume, 0)
+        liquidity = func.coalesce(FuturesMarket.liquidity, 0)
+        # Count and sort narrow rows first. Selecting FuturesMarket here would
+        # carry every eligible market's full row through the window, before LIMIT.
+        ranked_page = (
+            select(
+                FuturesMarket.id.label("market_id"),
+                func.count().over().label("browse_total"),
+                intraday_demote.label("intraday_rank"),
+                biggest_score.label("size_score"),
+                vol24.label("volume_24h"),
+                volume.label("volume"),
+                liquidity.label("liquidity"),
+            )
             .outerjoin(
                 source_counts_subq,
                 FuturesMarket.canonical_market_key == source_counts_subq.c.cmk,
@@ -1975,12 +2049,28 @@ async def browse_futures(
                 intraday_demote.asc(),
                 biggest_score.desc(),
                 vol24.desc(),
-                func.coalesce(FuturesMarket.volume, 0).desc(),
-                func.coalesce(FuturesMarket.liquidity, 0).desc(),
+                volume.desc(),
+                liquidity.desc(),
                 FuturesMarket.id.asc(),
             )
             .limit(fetch_limit)
             .offset(fetch_offset)
+            .subquery("ranked_browse_page")
+        )
+        # The limited page has its membership already. Restore its order after
+        # joining the full rows that the price screen and serializer need.
+        query = (
+            select(FuturesMarket, ranked_page.c.browse_total)
+            .join(ranked_page, FuturesMarket.id == ranked_page.c.market_id)
+            .options(selectinload(FuturesMarket.outcomes))
+            .order_by(
+                ranked_page.c.intraday_rank.asc(),
+                ranked_page.c.size_score.desc(),
+                ranked_page.c.volume_24h.desc(),
+                ranked_page.c.volume.desc(),
+                ranked_page.c.liquidity.desc(),
+                ranked_page.c.market_id.asc(),
+            )
         )
     # `list()` and not a bare Result: an empty page must be falsy here, and it
     # is the empty page that decides whether the fallback below runs.
@@ -2056,6 +2146,22 @@ async def browse_futures(
         prefer_in_doubt_leader,
     )
 
+    # Use the same price verdicts as detail, with a single batch for the page.
+    price_screens = {}
+    if markets:
+        try:
+            async with asyncio.timeout(_BROWSE_PRICE_SCREEN_TIMEOUT_SECONDS):
+                price_screens = await withheld_price_outcome_ids_for_markets(db, markets)
+        except TimeoutError as exc:
+            raise HTTPException(504, "Futures price screening timed out") from exc
+    trade_refreshes = {
+        market_id: screen.refresh
+        for market_id, screen in price_screens.items()
+        if isinstance(screen, futures_price_screen.MarketPriceScreen) and screen.refresh
+    }
+    if trade_refreshes:
+        request_served_trade_refreshes(trade_refreshes)
+
     items = []
     for market in markets:
         # Q480: one condition, one outcome — drop a `_yes`/`_no` leg that duplicates
@@ -2091,19 +2197,17 @@ async def browse_futures(
         # and not one rung in a ladder: it was the market's entire one-line
         # description on the /search category browser, printed as 100%.
         #
-        # Cost, measured on production 2026-09-18 over the first 200-market browse
-        # page with the filters and ordering above: 16 of 200 markets hold a leg
-        # that reaches a candidate screen at all (an upper bound — the real screens
-        # are narrower than the bid/ask shape counted), so 184 pay no query. The
-        # reader's own page size is 20.
-        withheld = await _withheld_price_outcome_ids(db, market)
+        withheld = price_screens.get(market.id)
+        if withheld is None:
+            # An omitted screen means this board could not be checked.
+            withheld = {o.id for o in market.outcomes}
+        trades = dated_trade_points(withheld)
         # Sort on the SERVED value, matching `get_group`. Ordering by the raw
         # column is what put a withheld stored 1.0 at rank 1 in the first place,
         # and rank 1 is the only rank this payload's consumer renders.
         sorted_outcomes = sorted(
             real_outcomes,
-            key=lambda o: 0 if o.id in withheld
-            else (float(o.current_probability) if o.current_probability else 0),
+            key=lambda o: served_outcome_probability(o.id, o.current_probability, withheld) or 0,
             reverse=True,
         )
         # #4253: same drop as detail and search, and browse needs it for the same
@@ -2171,7 +2275,7 @@ async def browse_futures(
                     else None
                 ),
             }
-            if o.id in withheld:
+            if o.id in trades or o.id in withheld:
                 # Keyed on presence, as the detail and group arms are. `movement`
                 # is in `WITHHELD_PRICE_FIELDS` because it is this payload's
                 # spelling of `probability_change_24h` — a delta measured from the
@@ -2179,6 +2283,8 @@ async def browse_futures(
                 for field in WITHHELD_PRICE_FIELDS:
                     if field in od:
                         od[field] = None
+                probability = served_outcome_probability(o.id, o.current_probability, withheld)
+                od["probability"] = float(probability) if probability is not None else None
             display_outcomes.append(od)
         # Drop BEFORE the `[:3]` slice, then leader-pick: demotion alone only keeps
         # a row out of a top-N slot while the list is LONGER than N (UX-P163), and
@@ -2218,7 +2324,7 @@ async def browse_futures(
             is_graded_of=lambda o: graded_by_id.get(o["id"], False),
         )
         top3 = display_outcomes[:3]
-        mark_futures_card_rows(market, top3)
+        mark_futures_card_rows(project_dated_trade_market(market, withheld), top3)
         items.append({
             "id": market.id,
             "name": rewrite_playoff_round_shorthand(market.name),
@@ -2645,11 +2751,11 @@ async def faceted_futures_search(
         # served outcome `1597367` at `1.0` here and `null` on its own detail
         # route. Slicing `[:3]` after the sort means the sort key has to know about
         # the withhold or a refused leg takes a slot it then renders empty.
-        withheld = await _withheld_price_outcome_ids(db, market)
+        withheld = await _trade_supported_market_prices(db, market)
+        trades = dated_trade_points(withheld)
         sorted_outcomes = sorted(
             real_outcomes,
-            key=lambda o: 0 if o.id in withheld
-            else (float(o.current_probability) if o.current_probability else 0),
+            key=lambda o: served_outcome_probability(o.id, o.current_probability, withheld) or 0,
             reverse=True,
         )
         top3 = []
@@ -2677,12 +2783,14 @@ async def faceted_futures_search(
                     else None
                 ),
             }
-            if o.id in withheld:
+            if o.id in trades or o.id in withheld:
                 for field in WITHHELD_PRICE_FIELDS:
                     if field in od:
                         od[field] = None
+                probability = served_outcome_probability(o.id, o.current_probability, withheld)
+                od["probability"] = float(probability) if probability is not None else None
             top3.append(od)
-        mark_futures_card_rows(market, top3)
+        mark_futures_card_rows(project_dated_trade_market(market, withheld), top3)
         formatted.append({
             "id": market.id,
             "name": market.name,
@@ -2823,9 +2931,14 @@ async def list_futures_markets(
                 "sources": sorted(row.sources) if row.sources else [],
             }
 
+    withheld_by_market = (
+        await withheld_price_outcome_ids_for_markets(db, markets) if markets else {}
+    )
     return {
         "markets": [
-            _format_market_summary(market, source_count_map)
+            _format_market_summary(
+                market, source_count_map, withheld=withheld_by_market.get(market.id)
+            )
             for market in markets
         ],
         "count": len(markets),
@@ -5037,6 +5150,30 @@ def _support_filter(outcomes, exclusive_field_outcome_ids: set | None = None):
     )
 
 
+def _project_thin_history_reads(
+    market, snapshots: list, *, now: datetime | None = None
+) -> tuple[list, set[int]]:
+    """A volatile outcome's chart uses dated trades across its visible window."""
+    source = getattr(market, "source", None)
+    if source not in MIDPOINT_TRADE_SOURCES:
+        return snapshots, set()
+    selected = marked_trade_outcome_ids(market)
+    if getattr(market, "status", None) in {"open", "active"}:
+        now = now or datetime.now(timezone.utc)
+        selected |= volatile_outcomes(snapshots, venue=source, since=now - SWING_WINDOW, through=now)
+    if not selected:
+        return snapshots, selected
+    return [row for row in snapshots if row.outcome_id not in selected], selected
+
+
+def _without_unproved_thin_venue_quotes(rows: list, thin_outcomes: set[int]) -> list:
+    """Keep trades on trade-backed series and the usual readings elsewhere."""
+    return [
+        row for row in rows
+        if (row.outcome_id in thin_outcomes) == (getattr(row, "tier", None) == TRADE_EXECUTION_TIER)
+    ]
+
+
 def _drop_unsupported_snapshot_points(
     snapshots: list, outcomes, exclusive_field_outcome_ids: set | None = None
 ) -> list:
@@ -5375,7 +5512,8 @@ def _leg_side_label(side: str, question: str) -> str:
 
 
 async def _withheld_price_outcome_ids(
-    db: AsyncSession, market: FuturesMarket
+    db: AsyncSession,
+    market: FuturesMarket,
 ) -> set[int]:
     """Every outcome of this market whose served probability is refused.
 
@@ -5405,21 +5543,40 @@ async def _withheld_price_outcome_ids(
     ids = _book_refuted_outcome_ids(market)
     ids |= _empty_book_outcome_ids(market)
     ids |= futures_price_screen.zero_bid_outcome_ids(market)
+    trade_read = await load_thin_midpoint_trades(db, [market])
+    trades = trade_read.points
+    ids.difference_update(trades)
+    ids.update(oid for oid, price in trades.items() if price is None)
     if _unsupported_price_outcome_ids is _CANONICAL_UNSUPPORTED_PRICE_OUTCOME_IDS:
-        ids |= await _unsupported_price_outcome_ids(db, market, exclude_ids=ids)
+        ids |= await _unsupported_price_outcome_ids(db, market, exclude_ids=ids | trades.keys())
     else:
         ids |= await _unsupported_price_outcome_ids(db, market)
     if _refuted_midpoint_outcome_ids is _CANONICAL_REFUTED_MIDPOINT_OUTCOME_IDS:
-        ids |= await _refuted_midpoint_outcome_ids(db, market, exclude_ids=ids)
+        ids |= await _refuted_midpoint_outcome_ids(db, market, exclude_ids=ids | trades.keys())
     else:
         ids |= await _refuted_midpoint_outcome_ids(db, market)
     # Read the remaining outcomes rather than the stored rows: the gate is a
     # fact about the column a reader is actually shown. See the arm's docstring.
-    ids |= _unlocated_in_broken_field_outcome_ids(market, ids)
+    prices = trade_read.for_market(market, ids) if trades else None
+    view = project_dated_trade_market(market, prices)
+    ids |= _unlocated_in_broken_field_outcome_ids(view, ids) - trades.keys()
     # #8265, after every other arm for the same reason: its ceiling is read from
     # the legs a reader is actually shown.
-    ids |= _unsupported_head_outcome_ids(market, ids)
+    ids |= _unsupported_head_outcome_ids(view, ids) - trades.keys()
+    if prices is not None:
+        prices.update(ids)
+        return prices
     return ids
+
+
+async def _trade_supported_market_prices(
+    db: AsyncSession, market: FuturesMarket
+) -> set[int]:
+    """Ask for the usual refill when a served market has dated trades."""
+    prices = await _withheld_price_outcome_ids(db, market)
+    if isinstance(prices, futures_price_screen.MarketPriceScreen) and prices.refresh:
+        request_served_trade_refreshes({int(market.id): prices.refresh})
+    return prices
 
 
 @router.get("/{market_id}")
@@ -5532,7 +5689,7 @@ async def get_futures_market(
     # #6993 lifted this union into `_withheld_price_outcome_ids` so the group
     # route serves the same refusal. The composition is unchanged; it just has a
     # name now, and a second caller.
-    unsupported_price_ids = await _withheld_price_outcome_ids(db, market)
+    unsupported_price_ids = await _trade_supported_market_prices(db, market)
 
     # #8011: the one reader surface that heroes a single number, so the one that
     # has to answer "is anybody still observing this board". The fleet stamp is
@@ -5834,10 +5991,11 @@ def _verified_title_candidates_stmt(spec, edition: str, exclude_id: int):
 async def _verified_title_source_rows(
     db: AsyncSession, market: FuturesMarket
 ) -> list[dict]:
+    withheld = await _trade_supported_market_prices(db, market)
     return _format_market_detail(
         market,
         None,
-        await _withheld_price_outcome_ids(db, market),
+        withheld,
         fleet_newest_observation=await _fleet_newest_observation(db, market),
         normalize_numbers=False,  # blend/gate inputs remain the source probabilities
     )["outcomes"]
@@ -5854,7 +6012,7 @@ def _title_quote_rows(market: FuturesMarket, served: list[dict]) -> list[BoardRo
                 name=row["name"],
                 external_id=getattr(orm, "external_id", None),
                 probability=row["probability"],
-                observed_at=parse_aware(getattr(orm, "last_updated", None)),
+                observed_at=parse_aware(row.get("last_updated", getattr(orm, "last_updated", None))),
                 is_winner=row.get("is_winner"),
                 resolution_source=row.get("resolution_source"),
             )
@@ -6419,9 +6577,9 @@ async def _finish_verified_timeline(
         "source": market.source,
         "market_id": market.id,
     }
+    withheld = await _trade_supported_market_prices(db, market)
     board = _format_market_detail(
-        market, None, await _withheld_price_outcome_ids(db, market),
-        normalize_numbers=False,
+        market, None, withheld, normalize_numbers=False,
     )
     _apply_verified_title_to_detail(board, verdict, market)
     current = {row["id"]: row for row in board["outcomes"]}
@@ -8122,12 +8280,27 @@ async def _load_generic_venue_history(
         venue.applicable = True
         # Off the loop: the sync client is bounded (gotcha #39), but bounded at
         # seconds, and a chart read must not hold every other request for them.
-        payload = await asyncio.to_thread(
-            read_cached_history, market.id, _request_path_redis()
-        )
-        if payload is not None:
+        now = datetime.now(timezone.utc)
+        durable_trades = db is not None and bool(marked_trade_outcome_ids(market))
+        expired_quotes = False
+        if durable_trades:
+            # Card, detail and chart all read the committed execution bank. A
+            # failed Redis publish must not leave the chart on an older tape.
+            payload = await read_durable_history(
+                db, market.id, now=now, for_trade_retention=True
+            )
+            if payload is not None:
+                venue.tier = "durable"
+                built_at = payload_built_at(payload)
+                ttl = declared_ttl_seconds(settled=bool(payload.get("market_settled")))
+                expired_quotes = built_at is None or (now - built_at).total_seconds() > ttl
+        else:
+            payload = await asyncio.to_thread(
+                read_cached_history, market.id, _request_path_redis()
+            )
+        if payload is not None and not durable_trades:
             venue.tier = "cache"
-        elif db is not None:
+        elif payload is None and db is not None and not durable_trades:
             payload = await read_durable_history(db, market.id)
             if payload is not None:
                 venue.tier = "durable"
@@ -8164,6 +8337,11 @@ async def _load_generic_venue_history(
             accepted, payload, charted_outcomes, market=market
         )
         for oid, points in accepted.items():
+            points = [
+                point for point in points
+                if (point.tier == TRADE_EXECUTION_TIER and point.observed_at <= now)
+                or (point.tier != TRADE_EXECUTION_TIER and not expired_quotes)
+            ]
             rows = as_snapshot_rows(oid, market.source, points)
             supported = _drop_unsupported_snapshot_points(
                 rows, charted_outcomes, exclusive_field_ids
@@ -8364,6 +8542,53 @@ def _plan_and_dispatch_generic_history_fill(
         logger.warning("generic venue history: dispatch failed for market %s: %s",
                        market.id, str(exc)[:200])
         return "dispatch_failed"
+
+
+_pending_served_trade_refreshes: set[int] = set()
+
+
+def request_served_trade_refreshes(
+    candidates: dict[int, Sequence[str | None]],
+) -> None:
+    """Ask for the usual bounded background fill for trade-backed cards."""
+    from app.services.generic_market_history_cache import read_history_bank
+    from app.utils.generic_market_history import (
+        REFRESH_AFTER_SECONDS,
+        payload_age_seconds,
+    )
+    from app.utils.request_cache import schedule_background
+
+    now = datetime.now(timezone.utc)
+    due = {}
+    for market_id, (source, contract, attempted_at) in candidates.items():
+        if market_id in _pending_served_trade_refreshes:
+            continue
+        age = payload_age_seconds({"attempted_at": attempted_at}, now=now)
+        if age is None or age > REFRESH_AFTER_SECONDS:
+            due[market_id] = (source, contract)
+    if not due:
+        return
+
+    def dispatch() -> None:
+        for market_id, (source, contract) in due.items():
+            # The card can still be cached after a fill has just finished.
+            # Consult its newest attempt, including the worker's empty receipt.
+            cached = read_history_bank(market_id, _request_path_redis)
+            _plan_and_dispatch_generic_history_fill(
+                SimpleNamespace(id=market_id, source=source, status="open"),
+                [SimpleNamespace(external_id=contract)],
+                cached,
+                chart_is_thin=True,
+            )
+
+    async def run() -> None:
+        try:
+            await asyncio.to_thread(dispatch)
+        finally:
+            _pending_served_trade_refreshes.difference_update(due)
+
+    _pending_served_trade_refreshes.update(due)
+    schedule_background(run())
 
 
 async def _consider_generic_history_fill(
@@ -9160,12 +9385,15 @@ async def get_probability_timeline(
     # scale ruling rejected by name. On a squeezed board the line and the table
     # are therefore on different scales; the honest fix for that is the board
     # not being squeezed (#7274), not a second fiction here.
+    withheld = await _chart_db_stage(
+        db, lambda: _trade_supported_market_prices(db, market)
+    )
     canonical_board = {
         row["id"]: row
         for row in _format_market_detail(
             market,
             None,
-            await _chart_db_stage(db, lambda: _withheld_price_outcome_ids(db, market)),
+            withheld,
             unsupported_opening_ids=await _chart_db_stage(
                 db, lambda: load_unsupported_opening_ids(db, market.outcomes, {market.id: market})
             ),
@@ -9308,6 +9536,7 @@ async def get_probability_timeline(
     # published bucket value. Filtered on the same rule and before the same
     # sparse decision as `/history`.
     _field_ids = _exclusive_field_outcome_ids([market])
+    _timeline_rows, thin_windows = _project_thin_history_reads(market, _timeline_rows)
     snapshots = _drop_unsupported_snapshot_points(
         _timeline_rows, charted_outcomes, _field_ids
     )
@@ -9324,6 +9553,7 @@ async def get_probability_timeline(
     venue_rows = venue.in_window(
         ARCHIVE_LIFETIME_FLOOR if full_range else cutoff, snapshots, top_outcome_id_list
     )
+    venue_rows = _without_unproved_thin_venue_quotes(venue_rows, thin_windows)
     # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
     # observation, so it still claims the archive interval it sits in.
     venue_unknown: list = []
@@ -9371,11 +9601,14 @@ async def get_probability_timeline(
         + (f" or {_LEG_ABSENT_BASIS}" if _leg_absent else "")
         + (f" or {_HEADLINE_MOVED_BASIS}" if _moved else "")
     )
+    # Trade-backed series need the existing background fill even when the
+    # site's other outcomes already have enough quotes to draw.
     await _chart_async_stage(
         lambda: _consider_generic_history_fill(
             venue, market, charted_outcomes,
-            chart_is_thin=_thin, chart_is_coarse=_coarse or _leg_absent or _moved,
-            headline_moved=_moved,
+            chart_is_thin=_thin or bool(thin_windows),
+            chart_is_coarse=_coarse or _leg_absent or _moved,
+            headline_moved=_moved or bool(thin_windows - marked_trade_outcome_ids(market)),
         )
     )
 
@@ -9384,7 +9617,7 @@ async def get_probability_timeline(
     # are snapshot-dense, so extending would only re-introduce the pre-event dead
     # zone the clamp exists to remove.
     # And under `range=full`: the window already starts at the first capture.
-    _TIMELINE_EXTEND_TIERS = [] if clamped_to_start or full_range else [
+    _TIMELINE_EXTEND_TIERS = [] if clamped_to_start or full_range or thin_windows else [
         (20, 720),   # <20 snapshots -> try 30 days
         (10, 2160),  # <10 snapshots -> try 90 days
     ]
@@ -9445,17 +9678,24 @@ async def get_probability_timeline(
                     ),
                     deadline=_CURRENT_CHART_DEADLINE.get(),
                 )
+            _ext_timeline_rows, extended_thin_windows = _project_thin_history_reads(
+                market, _ext_timeline_rows
+            )
             extended_snapshots = _drop_unsupported_snapshot_points(
                 _ext_timeline_rows, charted_outcomes, _field_ids
             )
             extended_venue_rows = venue.in_window(
                 extended_cutoff, extended_snapshots, top_outcome_id_list
             )
+            extended_venue_rows = _without_unproved_thin_venue_quotes(
+                extended_venue_rows, extended_thin_windows
+            )
             if (len(extended_snapshots) + len(extended_venue_rows)) > (
                 len(snapshots) + len(venue_rows)
             ):
                 snapshots = extended_snapshots
                 venue_rows = extended_venue_rows
+                thin_windows = extended_thin_windows
                 actual_hours = extended_hours
                 window_start = extended_cutoff
 
@@ -9471,7 +9711,7 @@ async def get_probability_timeline(
     archive_by_outcome = archive.served(
         ARCHIVE_LIFETIME_FLOOR if full_range else window_start,
         claims=_timeline_claims,
-        outcome_ids=top_outcome_id_list,
+        outcome_ids=[oid for oid in top_outcome_id_list if oid not in thin_windows],
         unresolved=_timeline_unknown,
     )
     # Determine bucket size based on market state.
@@ -9525,7 +9765,6 @@ async def get_probability_timeline(
     capture_instants: dict[int, dict[int, dict[datetime, list[float]]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(list))
     )
-
     for snap in snapshots:
         if snap.probability is not None:
             ts = int(snap.captured_at.timestamp())
@@ -9764,7 +10003,10 @@ async def get_probability_timeline(
     _timeline_settled_at = getattr(market, "settled_at", None)
     await add_timeline_steps(
         db, entries_by_instant,
-        {oid: outcome_names[oid] for oid in top_outcome_ids if oid in outcome_names},
+        {
+            oid: outcome_names[oid] for oid in top_outcome_ids
+            if oid in outcome_names and oid not in thin_windows
+        },
         now=now,
         until=(
             _timeline_settled_at if _timeline_settled_at is not None
@@ -9782,13 +10024,14 @@ async def get_probability_timeline(
         # enrichment below stay on the ORM row deliberately — they are identity,
         # not display, and the ladder does not restate them.
         served = canonical_board[o.id]
+        waiting_for_tape = o.id in thin_windows and o.id not in marked_trade_outcome_ids(market)
         meta: dict = {
             "id": o.id,
             "name": served["name"],
-            "current_probability": served["probability"],
+            "current_probability": None if waiting_for_tape else served["probability"],
             "rank": o.rank,
-            "probability_change_24h": served["probability_change_24h"],
-            "opening_probability": served["opening_probability"],
+            "probability_change_24h": None if waiting_for_tape else served["probability_change_24h"],
+            "opening_probability": None if waiting_for_tape else served["opening_probability"],
         }
         # Team enrichment (logos, colors, record)
         if o.team:
@@ -10837,8 +11080,9 @@ async def get_futures_history(
     )
 
     _withheld_ids = await _chart_db_stage(
-        db, lambda: _withheld_price_outcome_ids(db, market)
+        db, lambda: _trade_supported_market_prices(db, market)
     )
+    trades = dated_trade_points(_withheld_ids)
     _stale_outcome_ids: set[int] = set()
     if getattr(market, "status", None) == "open":
         from app.utils.market_staleness import stale_observation_keys
@@ -10846,17 +11090,18 @@ async def get_futures_history(
         _stale_outcome_ids = stale_observation_keys(
             (o.id, o.last_updated) for o in charted_outcomes
         )
-        _withheld_ids = _withheld_ids | _stale_outcome_ids
+        _stale_outcome_ids.difference_update(trades)
+        _withheld_ids |= _stale_outcome_ids
     _no_bid_ids = fresh_kalshi_no_bid_outcome_ids(
         market, charted_outcomes, stale_outcome_ids=_stale_outcome_ids
     )
-    _field_complete = display_field_is_complete(
+    _field_complete = not trades and display_field_is_complete(
         market,
         charted_outcomes,
         withheld_ids=_withheld_ids,
         stale_outcome_ids=_stale_outcome_ids,
     )
-    _board_uses_scaled = board_uses_scaled_display(
+    _board_uses_scaled = not trades and board_uses_scaled_display(
         market,
         charted_outcomes,
         withheld_ids=_withheld_ids,
@@ -11018,6 +11263,7 @@ async def get_futures_history(
     # the denominator of the book's own overround, and a book's quoted column is
     # what it quoted. Dropping part of it would inflate every outcome that
     # survived — a second error to cover the first.
+    field_rows, thin_windows = _project_thin_history_reads(market, field_rows)
     _history_field_ids = _exclusive_field_outcome_ids([market])
     _supported_field = _drop_unsupported_snapshot_points(
         field_rows, charted_outcomes, _history_field_ids
@@ -11137,6 +11383,7 @@ async def get_futures_history(
         ARCHIVE_LIFETIME_FLOOR if full_range else cutoff,
         _supported_field, _field_outcome_ids,
     )
+    field_venue_rows = _without_unproved_thin_venue_quotes(field_venue_rows, thin_windows)
     # An UNKNOWN venue point (rule 5) is not drawn, but it is a real venue
     # observation, so it still claims the archive interval it sits in.
     field_venue_unknown: list = []
@@ -11198,11 +11445,11 @@ async def get_futures_history(
     await _chart_async_stage(
         lambda: _consider_generic_history_fill(
             venue, market, charted_outcomes,
-            chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0],
+            chart_is_thin=len(snapshots) < _EXTEND_TIERS[0][0] or bool(thin_windows),
             chart_is_coarse=captures_are_coarse(
                 _capture_lines(snapshots), window_hours=actual_hours
             ) or _leg_absent or _moved,
-            headline_moved=_moved,
+            headline_moved=_moved or bool(thin_windows - marked_trade_outcome_ids(market)),
         )
     )
 
@@ -11212,6 +11459,7 @@ async def get_futures_history(
         # #7936 makes the count keep that word, so a refused series counts zero.
         if (
             not full_range
+            and not thin_windows
             and (len(snapshots) + venue_density) < threshold
             and extended_hours > actual_hours
         ):
@@ -11309,6 +11557,9 @@ async def get_futures_history(
             # handed (`charted_outcomes`, unchanged here), never off the rows beside
             # it — the identity #4992 already relies on where `_supported_field` is
             # taken over the whole field and subsetted afterwards.
+            extended_field, extended_thin_windows = _project_thin_history_reads(
+                market, extended_field
+            )
             extended_supported = _drop_unsupported_snapshot_points(
                 extended_field,
                 charted_outcomes,
@@ -11345,6 +11596,9 @@ async def get_futures_history(
             extended_field_venue_rows = venue.in_window(
                 extended_cutoff, extended_supported, _field_outcome_ids
             )
+            extended_field_venue_rows = _without_unproved_thin_venue_quotes(
+                extended_field_venue_rows, extended_thin_windows
+            )
             # THE SAME RULE ON BOTH SIDES OF THE COMPARISON, or the widening is
             # scored against a density the narrow window does not have either.
             # The wider window re-selects, so its refusal verdict is its own.
@@ -11359,6 +11613,7 @@ async def get_futures_history(
             ):
                 snapshots = extended_snapshots
                 field_venue_rows = extended_field_venue_rows
+                thin_windows = extended_thin_windows
                 venue_density = extended_venue_density
                 field_rows = extended_field
                 actual_hours = extended_hours
@@ -11656,7 +11911,7 @@ async def get_futures_history(
     field_archive_by_outcome = archive.served(
         ARCHIVE_LIFETIME_FLOOR if full_range else _archive_window,
         claims=_field_claims,
-        outcome_ids=_field_outcome_ids,
+        outcome_ids=[oid for oid in _field_outcome_ids if oid not in thin_windows],
         unresolved=_field_unknown,
     )
     archive_by_outcome: dict[int, list] = {
@@ -11860,7 +12115,13 @@ async def get_futures_history(
             return None
         return _steps_now
 
-    await add_history_steps(db, outcome_history, now=_steps_now, until_for=_step_until)
+    await add_history_steps(
+        db,
+        {oid: entry for oid, entry in outcome_history.items() if oid not in thin_windows}
+        if thin_windows else outcome_history,
+        now=_steps_now,
+        until_for=_step_until,
+    )
     _enforce_chart_budget()
 
     response: dict = {
@@ -11921,20 +12182,23 @@ async def get_futures_history(
     return response
 
 
-def _format_market_summary(market: FuturesMarket, source_count_map: dict = None) -> dict:
-    """Format a market for list view with top outcomes."""
+def _format_market_summary(
+    market: FuturesMarket,
+    source_count_map: dict | None = None,
+    *,
+    withheld: set[int] | None = None,
+) -> dict:
+    """Format the list's top outcomes using their screened prices."""
+    if withheld is None:
+        withheld = set()
+    dated_trades = futures_price_screen.dated_trade_points(withheld)
+    market = futures_price_screen.project_dated_trade_market(market, withheld)
+
     # Filter out placeholder outcomes before sorting/display
     real_outcomes = [
         o for o in market.outcomes
         if not _GARBAGE_OUTCOME_RE.match(o.name or "")
     ]
-
-    # Sort outcomes by probability
-    sorted_outcomes = sorted(
-        real_outcomes,
-        key=lambda o: o.current_probability or 0,
-        reverse=True
-    )
 
     outcome_dicts = [
         {
@@ -11960,8 +12224,23 @@ def _format_market_summary(market: FuturesMarket, source_count_map: dict = None)
                 else None
             ),
         }
-        for o in sorted_outcomes
+        for o in real_outcomes
     ]
+    lone_quote = _lone_market_page_quote(market, real_outcomes, withheld)
+    if lone_quote is not None:
+        withheld = withheld | {lone_quote}
+    for row in outcome_dicts:
+        if row["id"] in withheld:
+            for field in WITHHELD_PRICE_FIELDS:
+                if field in row:
+                    row[field] = None
+        elif row["id"] in dated_trades:
+            row["american_odds"] = None
+            row["movement"] = None
+    outcome_dicts.sort(
+        key=lambda row: (row["probability"] is not None, row["probability"] or 0),
+        reverse=True,
+    )
     if getattr(market, "status", None) == "open":
         from app.utils.outcome_display import drop_incoherent_ladder_outcomes
 
@@ -12336,9 +12615,13 @@ def _lone_market_page_quote(
     usable = [
         outcome.id
         for outcome in outcomes
-        if outcome.id not in withheld and outcome.current_probability is not None
+        if served_outcome_probability(outcome.id, outcome.current_probability, withheld) is not None
     ]
-    if len(usable) == 1 and not _board_has_a_verdict(outcomes):
+    if (
+        len(usable) == 1
+        and usable[0] not in dated_trade_points(withheld)
+        and not _board_has_a_verdict(outcomes)
+    ):
         return usable[0]
     return None
 
@@ -12947,7 +13230,9 @@ def _format_market_detail(
     # `formatProbability(null)` already prints "-" (`lib/api.ts`), and both the
     # hero pick and the default sort read `probability ?? 0`, so a withheld row
     # can never be crowned leader and sinks to the bottom of the board on its own.
-    withheld = unsupported_price_outcome_ids or set()
+    price_screen = unsupported_price_outcome_ids
+    withheld = set(price_screen) if price_screen is not None else set()
+    thin_midpoint_trades = dated_trade_points(price_screen)
 
     # 🔴 #7537 — AND ONE MORE CLASS OF ROW JOINS THAT SET, FOR A REASON THE
     # RULES ABOVE STRUCTURALLY CANNOT REACH.
@@ -13008,6 +13293,7 @@ def _format_market_detail(
         stale_outcome_ids = stale_observation_keys(
             (o.id, o.last_updated) for o in sorted_outcomes
         )
+        stale_outcome_ids.difference_update(thin_midpoint_trades)
         withheld = withheld | stale_outcome_ids
 
         # 🔴 #8011 — AND THE RULE ABOVE HAS A BLIND SPOT THAT IS EXACTLY ITS OWN
@@ -13136,6 +13422,7 @@ def _format_market_detail(
             fleet_newest_observation=fleet_newest_observation,
             board_has_a_verdict=_board_verdict,
         )
+        unobserved_outcome_ids.difference_update(thin_midpoint_trades)
         withheld = withheld | unobserved_outcome_ids
         if getattr(market, "mutually_exclusive", None) is False:
             stale_outcome_ids.update(unobserved_outcome_ids)
@@ -13148,7 +13435,11 @@ def _format_market_detail(
     if _board_status == WITHDRAWN_STATUS:
         withheld = withheld | {o.id for o in sorted_outcomes}
 
-    lone_market_page_quote = _lone_market_page_quote(market, sorted_outcomes, withheld)
+    lone_market_page_quote = _lone_market_page_quote(
+        market, sorted_outcomes, futures_price_screen.MarketPriceScreen(
+            withheld, trades=thin_midpoint_trades
+        )
+    )
     if lone_market_page_quote is not None:
         withheld = withheld | {lone_market_page_quote}
 
@@ -13188,19 +13479,30 @@ def _format_market_detail(
             )
         ]
 
-    prices_withheld = 0
+    for o in outcomes:
+        oid = o["id"]
+        trade = thin_midpoint_trades.get(oid)
+        if oid in thin_midpoint_trades:
+            o["opening_probability"] = None
+            o["opening_american_odds"] = None
+            o["price_changed_at"] = None
+            o["last_updated"] = (
+                trade.observed_at.isoformat() if trade is not None and oid not in withheld else None
+            )
+        if oid in withheld or trade is not None:
+            for field in WITHHELD_PRICE_FIELDS:
+                o[field] = None
+            if oid not in withheld and not o.get("is_out"):
+                probability = served_outcome_probability(oid, None, unsupported_price_outcome_ids)
+                o["probability"] = float(probability) if probability is not None else None
     if withheld:
-        for o in outcomes:
-            if o["id"] in withheld:
-                for field in WITHHELD_PRICE_FIELDS:
-                    o[field] = None
         outcomes, post_withhold_stale_dropped = _drop_stale_unpriced_threshold_rungs(
             outcomes,
             is_threshold_board=is_threshold_board,
             market_status=_board_status,
         )
         stale_unpriced_rungs_dropped += post_withhold_stale_dropped
-        prices_withheld = sum(1 for o in outcomes if o["id"] in withheld)
+    prices_withheld = sum(1 for o in outcomes if o["id"] in withheld)
 
     # #5539: a one-winner field whose openings cannot be a distribution never
     # had an opening, and this page is where the reader meets it. `/futures/
@@ -13322,7 +13624,7 @@ def _format_market_detail(
     mark_kalshi_ask_ceilings(
         market, outcomes, source_outcomes, stale_outcome_ids=stale_outcome_ids
     )
-    field_complete = display_field_is_complete(
+    field_complete = not thin_midpoint_trades and display_field_is_complete(
         market,
         [source_outcomes[o["id"]] for o in outcomes if o["id"] in source_outcomes],
         withheld_ids=withheld,
@@ -13507,14 +13809,24 @@ def _format_market_detail(
     from app.utils.futures_source_mark import (
         describe_field_normalization, futures_outcome_source_mark,
     )
+    from app.utils.source_mark import quote_source_mark
 
     for row in outcomes:
-        row["source_mark"] = futures_outcome_source_mark(
-            market, source_outcomes[row["id"]], row,
-        )
+        oid = row["id"]
+        trade = thin_midpoint_trades.get(oid)
+        if trade is not None and row["probability"] is not None:
+            row["source_mark"] = quote_source_mark([{
+                "key": market.source,
+                "probability": trade.probability,
+                "observed_at": trade.observed_at.isoformat(),
+            }])
+            source_probability = trade.probability
+        else:
+            row["source_mark"] = futures_outcome_source_mark(market, source_outcomes[oid], row)
+            source_probability = source_outcomes[oid].current_probability
         describe_field_normalization(
             row["source_mark"],
-            input_probability=source_outcomes[row["id"]].current_probability,
+            input_probability=source_probability,
             displayed_probability=row["probability"],
         )
     if normalize_numbers:
@@ -13907,10 +14219,11 @@ async def get_group(
         # for the reason `WITHHELD_PRICE_FIELDS` states: it is the refused number
         # in another notation, and leaving it lets any consumer reconstruct
         # exactly the price this rule just refused.
-        withheld = await _withheld_price_outcome_ids(db, m)
+        withheld = await _trade_supported_market_prices(db, m)
+        trades = dated_trade_points(withheld)
         lone_market_page_quote = _lone_market_page_quote(m, m.outcomes, withheld)
         if lone_market_page_quote is not None:
-            withheld = withheld | {lone_market_page_quote}
+            withheld.add(lone_market_page_quote)
         outcomes = []
         # Sort on the SERVED value, not the stored one. Ordering by the raw column
         # would seat a withheld leg — `1597367` is a stored 1.0 — at the top of
@@ -13919,8 +14232,15 @@ async def get_group(
         # `probability ?? 0` on the clients.
         for o in sorted(
             m.outcomes,
-            key=lambda x: -(0 if x.id in withheld else (x.current_probability or 0)),
+            key=lambda o: -(served_outcome_probability(o.id, o.current_probability, withheld) or 0),
         ):
+            trade = trades.get(o.id)
+            observed_at = (
+                trade.observed_at if trade is not None
+                else None if o.id in trades else getattr(o, "last_updated", None)
+            )
+            selected = served_outcome_probability(o.id, o.current_probability, withheld)
+            probability = float(selected) if selected is not None else None
             od = {
                 "id": o.id,
                 "name": (
@@ -13932,14 +14252,18 @@ async def get_group(
                     )
                     or o.name
                 ),
-                "probability": o.current_probability,
-                "american_odds": probability_to_american(o.current_probability) if o.current_probability and 0 < o.current_probability < 1 else None,
+                "probability": probability,
+                "american_odds": (
+                    probability_to_american(probability)
+                    if probability is not None and 0 < probability < 1 and trade is None
+                    else None
+                ),
                 "is_winner": getattr(o, "is_winner", None),
                 "resolution_source": o.resolution_source,
                 "market_id": m.id,
                 "source": m.source,
-                "last_updated": o.last_updated.isoformat() if getattr(o, "last_updated", None) else None,
-                "observed_at": o.last_updated.isoformat() if getattr(o, "last_updated", None) else None,
+                "last_updated": observed_at.isoformat() if observed_at else None,
+                "observed_at": observed_at.isoformat() if observed_at else None,
             }
             outcomes.append(od)
 
