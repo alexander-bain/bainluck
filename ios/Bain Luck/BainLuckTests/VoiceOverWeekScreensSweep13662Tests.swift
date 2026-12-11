@@ -447,6 +447,14 @@ final class VoiceOverWeekScreensSweep13662Tests: XCTestCase {
 
             let heading = try XCTUnwrap(leaves.first(where: { $0.label.contains("Help us find what") }))
             XCTAssertTrue(heading.traits.contains(.header), "Consent heading must carry .header trait at \(dt)")
+            XCTAssertTrue(
+                labels.contains("We can collect usage stats: which screens are slow, what crashes. No names, no emails, and never what you search for."),
+                "Missing Call 293 usage stats sentence at \(dt): \(labels)"
+            )
+            XCTAssertFalse(
+                labels.joined(separator: " ").localizedCaseInsensitiveContains("anonymous usage stats"),
+                "Usage stats question must not say 'anonymous usage stats' at \(dt): \(labels)"
+            )
             XCTAssertTrue(labels.contains("Allow"))
             XCTAssertTrue(labels.contains("No thanks"))
             let allowIdx = try XCTUnwrap(labels.firstIndex(of: "Allow"))
