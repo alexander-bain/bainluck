@@ -494,7 +494,7 @@ async def test_showdown_sweep_failure_does_not_block_daily_freeze_15350(monkeypa
     monkeypatch.setattr(hb_mod, "ping_heartbeat_async", _fake_ping)
 
     res = await gd_task.run_guess_daily_maintenance(
-        now_utc=datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        now_utc=datetime.now(timezone.utc)
     )
     assert res["edition_frozen"] is True
     assert res["terminal"] == "complete"
