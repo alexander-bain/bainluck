@@ -113,10 +113,21 @@ async def capture(
         )
     except AppleGrantNotConfiguredError:
         raise
-    data = response.json()
-    claims = await asyncio.to_thread(
-        firebase_auth.verify_apple_id_token, data.get("id_token", ""), client_id
-    )
+    try:
+        data = response.json()
+    except Exception:
+        raise HTTPException(503, "Apple is unavailable. Try again.") from None
+    if not isinstance(data, dict):
+        raise HTTPException(503, "Apple is unavailable. Try again.")
+    try:
+        claims = await asyncio.to_thread(
+            firebase_auth.verify_apple_id_token,
+            data.get("id_token", ""),
+            client_id,
+            raise_on_jwks_error=True,
+        )
+    except firebase_auth.AppleSigningKeysUnavailableError:
+        raise HTTPException(503, "Apple is unavailable. Try again.") from None
     if not claims or not claims.get("sub"):
         raise HTTPException(403, "Apple could not confirm this account.")
     if subject:

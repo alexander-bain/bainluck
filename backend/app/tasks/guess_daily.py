@@ -320,6 +320,8 @@ async def run_guess_daily_maintenance(
     today = today_pt(now)
 
     async with get_task_session() as db:
+        from app.routes.guess_showdown import sweep_expired_showdown_rounds
+
         swept = await sweep_expired_guess_data(db, today=today)
         edition_frozen = False
         edition_error: Optional[str] = None
@@ -334,6 +336,19 @@ async def run_guess_daily_maintenance(
         except GuessEditionUnavailableError as exc:
             edition_error = str(exc)
             logger.warning("guess_daily_maintenance could not freeze %s: %s", today, exc)
+
+        showdown_swept = {"deleted_showdown_rounds": 0}
+        try:
+            showdown_swept = await sweep_expired_showdown_rounds(db, now_utc=now)
+        except Exception as exc:
+            rollback_fn = getattr(db, "rollback", None)
+            if callable(rollback_fn):
+                await rollback_fn()
+            logger.warning(
+                "guess_daily_maintenance showdown sweep failed: %s",
+                type(exc).__name__,
+            )
+        swept = {**swept, **showdown_swept}
 
     if edition_frozen:
         if fallback_used:

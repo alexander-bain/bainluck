@@ -959,3 +959,206 @@ class TestCheckerRegressionGuards:
                 assert {501, 502, 503, 504}.issubset({r["market_id"] for r in res.rows})
                 assert db.queries <= 6
         engine.dispose()
+
+    def test_nonfinite_linked_event_id_isolated_from_healthy_rows(self) -> None:
+        """Checker re-read 1: inf/nan linked event ID never raises OverflowError or aborts healthy rows."""
+        baseline = _diverse_baseline_markets()[:3]
+        baseline[1]["event_id"] = 9001
+        linked_events = [
+            {"id": float("inf"), "status": "completed", "updated_at": NOW - timedelta(hours=1)},
+            {"id": float("nan"), "status": "final", "updated_at": NOW - timedelta(hours=1)},
+            {
+                "id": 9001,
+                "status": "final",
+                "home_team_name": "Port City 88ers",
+                "away_team_name": "Harbor Blues",
+                "home_score": 3,
+                "away_score": 2,
+                "completed_at": NOW - timedelta(hours=2),
+            },
+        ]
+        res = bm.select_biggest_movers(
+            baseline,
+            window_key="today",
+            now=NOW,
+            linked_events=linked_events,
+        )
+        assert isinstance(res, RoundupMembers)
+        assert {r["market_id"] for r in res.rows} == {101, 102, 103}
+        pbl_row = next(r for r in res.rows if r["market_id"] == 102)
+        assert pbl_row["reason"] == "Port City 88ers beat Harbor Blues 3-2."
+
+    @pytest.mark.parametrize(
+        ("window_key", "win_start", "stale_hours", "fresh_hours"),
+        [
+            ("today", START_24H, 11, 2),
+            ("this_week", START_7D, 11, 4),
+            ("this_month", START_30D, 18, 10),
+        ],
+    )
+    def test_window_freshness_rejects_stale_latest_reading_and_accepts_fresh(
+        self, window_key: str, win_start: datetime, stale_hours: int, fresh_hours: int
+    ) -> None:
+        """Checker re-read 2: newest reading must be fresh for its window (3h/6h/12h); 19h->11h daily excluded."""
+        diag: dict[str, Any] = {}
+        markets = _diverse_baseline_markets(start_at=win_start)
+        markets.append(
+            {
+                "id": 9501,
+                "name": "Stale Reading Harbor",
+                "category": "politics",
+                "league": "Civic",
+                "status": "open",
+                "settled_at": None,
+                "created_at": LONG_LISTED,
+                "resolution_date": FUTURE_CLOSE,
+                "outcome_name": "Yes",
+                "observations": [
+                    _obs(win_start + timedelta(hours=5) if window_key == "today" else win_start, 0.32),
+                    _obs(NOW - timedelta(hours=stale_hours), 0.57),
+                ],
+            }
+        )
+        markets.append(
+            {
+                "id": 9502,
+                "name": "Fresh Reading Bay",
+                "category": "science",
+                "league": "Marine",
+                "status": "open",
+                "settled_at": None,
+                "created_at": LONG_LISTED,
+                "resolution_date": FUTURE_CLOSE,
+                "outcome_name": "Yes",
+                "observations": [
+                    _obs(win_start, 0.30),
+                    _obs(NOW - timedelta(hours=fresh_hours), 0.62),
+                ],
+            }
+        )
+
+        res = bm.select_biggest_movers(markets, window_key=window_key, now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        kept = {r["market_id"] for r in res.rows}
+        assert 9501 not in kept
+        assert 9502 in kept
+        assert diag["trap_counts"]["missing_recent_observation"] == 1
+
+    def test_start_jump_that_holds_through_now_is_kept_not_stripped_as_spike(self) -> None:
+        """Checker re-read 3: 35% -> 59% 15m after start holding through now is kept cleanly."""
+        diag: dict[str, Any] = {}
+        markets = _diverse_baseline_markets(start_at=START_24H)[:3]
+        markets.append(
+            {
+                "id": 9601,
+                "name": "Sustained Early Jump Harbor",
+                "category": "economics",
+                "league": "Macro",
+                "status": "open",
+                "settled_at": None,
+                "created_at": LONG_LISTED,
+                "resolution_date": FUTURE_CLOSE,
+                "outcome_name": "Yes",
+                "observations": [
+                    _obs(START_24H, 0.35),
+                    _obs(START_24H + timedelta(minutes=15), 0.59),
+                    _obs(NOW - timedelta(minutes=10), 0.59),
+                ],
+            }
+        )
+
+        res = bm.select_biggest_movers(markets, window_key="today", now=NOW, diagnostics=diag)
+        assert isinstance(res, RoundupMembers)
+        row = next(r for r in res.rows if r["market_id"] == 9601)
+        assert row["start_percent"] == 35
+        assert row["rendered_percent"] == 59
+        assert row["delta_points"] == 24
+        assert diag["trap_counts"]["transient_venue_correction"] == 0
+
+    def test_rejected_event_id_excluded_from_team_matching_list_and_map(self) -> None:
+        """Checker re-read 9878: malformed event IDs leave team-matching list as well as events_by_id."""
+        markets = _diverse_baseline_markets(start_at=START_24H)[:3]
+        markets[0]["team_id"] = 777
+
+        bad_events_seq = [
+            {
+                "id": float("inf"),
+                "home_team_id": 777,
+                "home_team_name": "Alpha Beetles",
+                "away_team_name": "Beta Owls",
+                "home_score": 4,
+                "away_score": 1,
+                "status": "final",
+                "completed_at": NOW - timedelta(hours=2),
+            },
+            {
+                "id": float("nan"),
+                "away_team_id": 777,
+                "home_team_name": "Gamma Lynx",
+                "away_team_name": "Delta Jays",
+                "home_score": 0,
+                "away_score": 2,
+                "status": "final",
+                "completed_at": NOW - timedelta(hours=2),
+            },
+            {
+                "id": "not-an-id",
+                "home_team_id": 777,
+                "home_team_name": "Epsilon Foxes",
+                "away_team_name": "Zeta Bears",
+                "home_score": 5,
+                "away_score": 3,
+                "status": "completed",
+                "completed_at": NOW - timedelta(hours=2),
+            },
+        ]
+        bad_events_map = {
+            float("inf"): dict(bad_events_seq[0]),
+            "bad-key": {"home_team_id": 777, **{k: v for k, v in bad_events_seq[0].items() if k != "id"}},
+            9002: dict(bad_events_seq[1]),
+        }
+
+        for linked_events in (bad_events_seq, bad_events_map):
+            res = bm.select_biggest_movers(
+                markets,
+                window_key="today",
+                now=NOW,
+                linked_events=linked_events,
+            )
+            assert isinstance(res, RoundupMembers)
+            target_row = next(r for r in res.rows if r["market_id"] == 101)
+            assert "reason" not in target_row
+
+        # Direct call to derive_mover_reason also ignores explicit rejected event IDs.
+        assert (
+            bm.derive_mover_reason(
+                markets[0],
+                window_start=START_24H,
+                now=NOW,
+                linked_events_by_id={},
+                linked_events_list=bad_events_seq,
+                related_markets_list=[],
+            )
+            is None
+        )
+
+        # Adding one valid event alongside malformed ones supplies only the valid event's reason.
+        valid_ev = {
+            "id": 9003,
+            "home_team_id": 777,
+            "home_team_name": "Harbor Seals",
+            "away_team_name": "Meadow Hawks",
+            "home_score": 6,
+            "away_score": 2,
+            "status": "final",
+            "completed_at": NOW - timedelta(hours=2),
+        }
+        res_mixed = bm.select_biggest_movers(
+            markets,
+            window_key="today",
+            now=NOW,
+            linked_events=[*bad_events_seq, valid_ev],
+        )
+        assert isinstance(res_mixed, RoundupMembers)
+        mixed_row = next(r for r in res_mixed.rows if r["market_id"] == 101)
+        assert mixed_row["reason"] == "Harbor Seals beat Meadow Hawks 6-2."

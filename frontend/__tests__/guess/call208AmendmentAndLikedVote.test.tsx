@@ -359,15 +359,55 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
       vote: "up",
     });
 
-    // Toggling off and back on does not duplicate the server vote
+    // Second tap cannot clear the saved "up" vote so the highlight stays on and no duplicate vote is sent
     await act(async () => {
       goodBtn.click();
     });
+    expect(goodBtn.getAttribute("aria-pressed")).toBe("true");
     await act(async () => {
       goodBtn.click();
     });
     await flushUi();
+    expect(goodBtn.getAttribute("aria-pressed")).toBe("true");
     expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("/api/guess/rate"))).toHaveLength(1);
+  });
+
+  test("Recap liked-card highlight reflects saved up/down card votes on load (#14822 finding 9)", async () => {
+    const { saveCardVote } = await import("@/lib/guess/api");
+    const pack: GamePack = { ...GUESS_PACK, id: "2025-11-15", code: "p145" };
+    const entry = emptyEntry(pack, "You", "here");
+    entry.guesses = pack.cards.map((c) => fullGuess(c));
+    saveCardVote(pack.id, pack.cards[1].id, "card", "up");
+    saveCardVote(pack.id, pack.cards[2].id, "card", "down");
+    saveGame({
+      packId: pack.id,
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [entry],
+      link: [],
+    });
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(
+        <ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />,
+      );
+    });
+    await flushUi(6);
+
+    const upBtn = host.querySelector(`[data-testid="good-card-${pack.cards[1].id}"]`) as HTMLButtonElement;
+    const downBtn = host.querySelector(`[data-testid="good-card-${pack.cards[2].id}"]`) as HTMLButtonElement;
+    expect(upBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(downBtn.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => {
+      upBtn.click();
+      downBtn.click();
+    });
+    await flushUi();
+    expect(upBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(downBtn.getAttribute("aria-pressed")).toBe("false");
   });
 
   test("Call 212: coinGuess reads pack.coinSliders (with 50 fallback) and PublicBoardPanel renders Pure Luck row with no rank and Random pill above and below players", async () => {
@@ -600,5 +640,89 @@ describe("Call 208 amendment, single 5 of 15 count, and liked-card up rating", (
     }
     const verdict = host.querySelector('[data-testid="step-running-totals"]')?.textContent ?? "";
     expect(verdict).toMatch(/^(?:You lead Pure Luck, \d+ to \d+\.|Pure Luck leads you, \d+ to \d+\.|You and Pure Luck are level at \d+\.)$/);
+  });
+
+  test("#14822 finding 4: Card 1 omits Pure Luck intro when 2+ friends already played (coinOn is false) and keeps it when 1 friend played", async () => {
+    const pack: GamePack = { ...GUESS_PACK, id: "2025-11-15", code: "p145" };
+    const friendGuesses = pack.cards.map((c) => fullGuess(c));
+    window.history.replaceState(null, "", "/guess?group=grp40001&n=Maya");
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/groups/grp40001")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            group_code: "grp40001",
+            day: pack.id,
+            edition_code: pack.code,
+            entries: [
+              { entry_id: 901, nickname: "Maya", answers: friendGuesses, step_times: [10, 10, 10] },
+              { entry_id: 902, nickname: "Devon", answers: friendGuesses, step_times: [11, 11, 11] },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ entries: [] }) } as unknown as Response;
+    }) as typeof fetch;
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(
+        <ChanceGame pack={pack} initialGroupCode="grp40001" isLegacyPack={false} isToday={true} />,
+      );
+    });
+    await flushUi();
+
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+    await act(async () => {
+      (host.querySelector('[data-testid="bet-check-no"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="bet-check-reply"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="pure-luck-intro"]')).toBeNull();
+    expect(host.textContent).not.toContain("You're up against Pure Luck");
+
+    // With only 1 friend on the board (coinOn is true), Card 1 keeps Pure Luck intro.
+    localStorage.clear();
+    window.history.replaceState(null, "", "/guess?group=grp40002&n=Maya");
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/groups/grp40002")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            group_code: "grp40002",
+            day: pack.id,
+            edition_code: pack.code,
+            entries: [
+              { entry_id: 901, nickname: "Maya", answers: friendGuesses, step_times: [10, 10, 10] },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ entries: [] }) } as unknown as Response;
+    }) as typeof fetch;
+
+    await act(async () => {
+      root!.render(
+        <ChanceGame key="one-friend" pack={pack} initialGroupCode="grp40002" isLegacyPack={false} isToday={true} />,
+      );
+    });
+    await flushUi();
+    await act(async () => {
+      (host.querySelector('[data-testid="start-button"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+    await act(async () => {
+      (host.querySelector('[data-testid="bet-check-no"]') as HTMLButtonElement).click();
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="pure-luck-intro"]')).not.toBeNull();
   });
 });

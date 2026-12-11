@@ -16,7 +16,7 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -426,6 +426,77 @@ def _compute_daily_streak(days_played: set[date], *, anchor_day: date) -> int:
     return streak
 
 
+async def _board_entry_matches_raw_answers(
+    db: AsyncSession,
+    *,
+    board_entry_id: Optional[int],
+    day_pt: date,
+    raw_answers: list[int],
+) -> Optional[int]:
+    """Return ``board_entry_id`` iff it exists on ``day_pt`` and its answers equal ``raw_answers``."""
+    if board_entry_id is None or not raw_answers:
+        return None
+    entry_answers = await db.scalar(
+        select(GuessGroupEntry.answers).where(
+            GuessGroupEntry.id == board_entry_id,
+            GuessGroupEntry.day_pt == day_pt,
+        )
+    )
+    if not isinstance(entry_answers, list) or len(entry_answers) != len(raw_answers):
+        return None
+    for entry_val, saved_val in zip(entry_answers, raw_answers, strict=True):
+        if isinstance(entry_val, bool) or not isinstance(entry_val, int):
+            return None
+        if entry_val != saved_val:
+            return None
+    return int(board_entry_id)
+
+
+def _raw_answers_from_pairs(
+    pairs: list[tuple[int, int]],
+    meta_json: Optional[dict[str, Any]],
+) -> list[int]:
+    meta = meta_json if isinstance(meta_json, dict) else {}
+    raw_overrides = meta.get("raw_guess_overrides")
+    overrides = raw_overrides if isinstance(raw_overrides, dict) else {}
+    out: list[int] = []
+    for card_index, guess_value in pairs:
+        override_val = overrides.get(str(int(card_index)))
+        if isinstance(override_val, int) and not isinstance(override_val, bool):
+            out.append(int(override_val))
+        else:
+            out.append(int(guess_value))
+    return out
+
+
+async def _board_entry_matches_saved_answers(
+    db: AsyncSession,
+    *,
+    board_entry_id: Optional[int],
+    day_pt: date,
+    game: GuessUserGame,
+) -> Optional[int]:
+    """Return ``board_entry_id`` iff it exists on ``day_pt`` and its raw answers match ``game``."""
+    if board_entry_id is None:
+        return None
+    saved_rows = (
+        await db.execute(
+            select(GuessUserAnswer.card_index, GuessUserAnswer.guess_value)
+            .where(GuessUserAnswer.game_id == int(game.id))
+            .order_by(GuessUserAnswer.card_index.asc())
+        )
+    ).all()
+    if not saved_rows:
+        return None
+    raw_answers = _raw_answers_from_pairs(
+        [(int(ci), int(gv)) for ci, gv in saved_rows],
+        game.meta_json if isinstance(game.meta_json, dict) else None,
+    )
+    return await _board_entry_matches_raw_answers(
+        db, board_entry_id=board_entry_id, day_pt=day_pt, raw_answers=raw_answers
+    )
+
+
 async def _maybe_fill_empty_board_entry_id(
     db: AsyncSession,
     *,
@@ -433,19 +504,39 @@ async def _maybe_fill_empty_board_entry_id(
     existing_game: GuessUserGame,
     payload: GuessUserGameSaveIn,
 ) -> None:
-    """Fill ``board_entry_id`` on a re-save of the same game iff currently empty (#15493)."""
+    """Fill ``board_entry_id`` on a re-save/carry-in iff empty and answers match (#15493)."""
     if (
-        status_label != "already_saved"
+        status_label not in ("already_saved", "kept_existing_daily")
         or existing_game.board_entry_id is not None
         or payload.board_entry_id is None
+        or payload.day_pt != existing_game.day_pt
     ):
         return
-    safe_board_entry_id = await _resolve_safe_board_entry_id(
-        db, board_entry_id=payload.board_entry_id, day_pt=payload.day_pt
+    safe_board_entry_id = await _board_entry_matches_saved_answers(
+        db,
+        board_entry_id=payload.board_entry_id,
+        day_pt=existing_game.day_pt,
+        game=existing_game,
     )
-    if safe_board_entry_id is not None:
+    if safe_board_entry_id is None:
+        return
+    res = await db.execute(
+        sa_update(GuessUserGame)
+        .where(
+            GuessUserGame.id == existing_game.id,
+            GuessUserGame.board_entry_id.is_(None),
+        )
+        .values(board_entry_id=safe_board_entry_id)
+    )
+    if (res.rowcount or 0) > 0:
         existing_game.board_entry_id = safe_board_entry_id
-        await db.flush()
+    else:
+        existing_game.board_entry_id = await db.scalar(
+            select(GuessUserGame.board_entry_id).where(
+                GuessUserGame.id == existing_game.id
+            )
+        )
+    await db.flush()
 
 
 async def _save_user_game(
@@ -487,8 +578,18 @@ async def _save_user_game(
                 detail=f"Daily run limit of {_MAX_RUNS_PER_DAY} reached",
             )
 
-    safe_board_entry_id = await _resolve_safe_board_entry_id(
-        db, board_entry_id=payload.board_entry_id, day_pt=payload.day_pt
+    first_save_raw_answers = _raw_answers_from_pairs(
+        [
+            (int(ans.card_index), int(ans.guess_value))
+            for ans in sorted(payload.answers, key=lambda a: int(a.card_index))
+        ],
+        dict(payload.meta_json or {}),
+    )
+    safe_board_entry_id = await _board_entry_matches_raw_answers(
+        db,
+        board_entry_id=payload.board_entry_id,
+        day_pt=payload.day_pt,
+        raw_answers=first_save_raw_answers,
     )
     snapshots = await _build_server_categories_snapshots(db, payload.answers)
     now_utc = datetime.now(timezone.utc)

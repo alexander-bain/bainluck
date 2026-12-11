@@ -71,6 +71,13 @@ export function dailyCheckInForPack(packId: string): DailyCheckInSpec {
   return DAILY_CHECK_INS[dayRotationIndex(packId)];
 }
 
+export function dailyCheckInPrompt(spec: DailyCheckInSpec, isToday = true): string {
+  if (isToday) return spec.prompt;
+  if (spec.topic === "length") return "How long did this game feel?";
+  if (spec.topic === "difficulty") return "How hard was this game?";
+  return spec.prompt;
+}
+
 export function loadDailyCheckInState(
   packId: string,
   spec: DailyCheckInSpec = dailyCheckInForPack(packId),

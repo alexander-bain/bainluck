@@ -171,7 +171,9 @@ async def test_code_is_bound_to_account_and_encrypted_before_revoke(
         assert error.value.status_code == 403
         assert not user.deletion_retry_at
         firebase.assert_not_called()
-        verifier.assert_called_with("signed-fixture", "unit.test")
+        verifier.assert_called_with(
+            "signed-fixture", "unit.test", raise_on_jwks_error=True
+        )
         verifier.return_value = {"sub": "player-one"}
         assert await routes.delete_account(user=user, db=db, body=request) == {
             "status": "deleted"

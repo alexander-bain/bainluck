@@ -44,7 +44,7 @@ struct EarnedSignInCard212A: View {
 
             Text(
                 isPadDevice
-                    ? "What you follow and your alerts already work on this iPad and paired Watch without an account. Sign in only to:"
+                    ? "What you follow and your alerts already work on this iPad without an account. Sign in only to:"
                     : "What you follow and your alerts already work on this iPhone and paired Watch without an account. Sign in only to:"
             )
                 .font(.footnote)

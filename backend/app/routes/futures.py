@@ -8112,6 +8112,7 @@ def _venue_scale_refusal(
     devigged: dict,
     *,
     field_complete: bool = True,
+    incomplete_board_divisor: Optional[float] = None,
 ) -> Optional[str]:
     """Refuse a missing denominator, never a complete field's display conversion.
 
@@ -8167,12 +8168,21 @@ def _venue_scale_refusal(
                 return "printed_scale_is_not_the_venue_raw_scale"
     # Unsqueezed fields retain the prior raw-scale guard for unrelated book
     # transformations; normalizing a non-exclusive or unknown field is refused.
+    expected_divisor = (
+        incomplete_board_divisor
+        if (
+            not field_complete
+            and incomplete_board_divisor is not None
+            and incomplete_board_divisor > 1.0
+        )
+        else 1.0
+    )
     for oid in venue_by_outcome:
         for captured_at, raw_values in (outcome_time_groups.get(oid) or {}).items():
             point = devigged.get(captured_at)
             if point is None or oid not in point or not raw_values:
                 continue
-            if abs(float(point[oid]) - mean(raw_values)) > 5e-5:
+            if abs(float(point[oid]) - mean(raw_values) / expected_divisor) > 5e-5:
                 return "printed_scale_is_not_the_venue_raw_scale"
     return None
 
@@ -8180,6 +8190,7 @@ def _venue_scale_refusal(
 def _venue_display_probabilities(
     market, outcomes: list, by_outcome: dict, *, field_complete: bool,
     pair: Optional[_PairAdmission] = None,
+    incomplete_board_divisor: Optional[float] = None,
 ) -> dict:
     """Normalized full-field values keyed by (leg, its ORIGINAL observation time)."""
     from app.utils.outcome_display import normalize_display_probs
@@ -8190,15 +8201,28 @@ def _venue_display_probabilities(
     if hole or not columns:
         return {}
     names = {o.id: getattr(o, "name", "") for o in outcomes}
+    scale_incomplete = (
+        not field_complete
+        and incomplete_board_divisor is not None
+        and incomplete_board_divisor > 1.0
+    )
     printed = {}
     for at, column in columns.items():
         rows = [{"id": oid, "name": names.get(oid, ""), "probability": p}
                 for oid, p in column.items()]
-        normalize_display_probs(
-            rows, mutually_exclusive=getattr(market, "mutually_exclusive", True),
-            field_complete=field_complete, question=getattr(market, "name", None),
-        )
-        printed[at] = {r["id"]: r["probability"] for r in rows}
+        if scale_incomplete:
+            printed[at] = {
+                r["id"]: round(r["probability"] / incomplete_board_divisor, 8)
+                for r in rows
+                if r["probability"] is not None
+            }
+        else:
+            normalize_display_probs(
+                rows, mutually_exclusive=getattr(market, "mutually_exclusive", True),
+                field_complete=field_complete, question=getattr(market, "name", None),
+                cap_over_100=False,
+            )
+            printed[at] = {r["id"]: r["probability"] for r in rows}
     values = {}
     for oid, rows in by_outcome.items():
         for row in rows:
@@ -11074,7 +11098,7 @@ async def get_futures_history(
     # disagree with the page about which rows are refused.
     from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
     from app.utils.outcome_display import (
-        board_uses_scaled_display,
+        board_display_divisor,
         display_field_is_complete,
         fresh_kalshi_no_bid_outcome_ids,
     )
@@ -11101,12 +11125,27 @@ async def get_futures_history(
         withheld_ids=_withheld_ids,
         stale_outcome_ids=_stale_outcome_ids,
     )
-    _board_uses_scaled = not trades and board_uses_scaled_display(
-        market,
-        charted_outcomes,
-        withheld_ids=_withheld_ids,
-        stale_outcome_ids=_stale_outcome_ids,
-        no_bid_ids=_no_bid_ids,
+    _board_divisor = (
+        None
+        if trades
+        else board_display_divisor(
+            market,
+            charted_outcomes,
+            withheld_ids=_withheld_ids,
+            stale_outcome_ids=_stale_outcome_ids,
+            no_bid_ids=_no_bid_ids,
+        )
+    )
+    _board_uses_scaled = _board_divisor is not None
+    _board_is_incomplete = (not _field_complete) or any(
+        getattr(o, "current_probability", None) is None
+        and getattr(o, "id", None) not in _no_bid_ids
+        and getattr(o, "is_winner", None) is None
+        and getattr(o, "resolution_source", None) is None
+        for o in charted_outcomes
+    )
+    _incomplete_board_divisor = (
+        _board_divisor if (_board_is_incomplete and _board_divisor is not None) else None
     )
 
     # #7546 — THE SELECTION IS MADE BELOW, AFTER THE FIELD READ, AND NOT HERE.
@@ -11833,6 +11872,7 @@ async def get_futures_history(
         ),
         no_bid_outcome_ids=_no_bid_ids,
         omit_over_sum_cap=_board_uses_scaled,
+        incomplete_board_divisor=_incomplete_board_divisor,
         deadline=_chart_deadline,
     )
     _enforce_chart_budget()
@@ -11876,6 +11916,7 @@ async def get_futures_history(
             # differently from the arithmetic this has to agree with, which is
             # the defect #7747 closed one rule up.
             field_complete=_field_complete,
+            incomplete_board_divisor=_incomplete_board_divisor,
         )
         if venue_scale_refusal:
             venue_by_outcome = defaultdict(list)
@@ -11897,6 +11938,7 @@ async def get_futures_history(
     venue_display_values = _venue_display_probabilities(
         market, charted_outcomes, field_venue_by_outcome,
         field_complete=_field_complete, pair=venue.pair_admission,
+        incomplete_board_divisor=_incomplete_board_divisor,
     ) if not venue_scale_refusal else {}
 
     # Archive intervals follow the same full-field rule; live evidence still
@@ -11922,6 +11964,7 @@ async def get_futures_history(
         archive_scale_refusal = _venue_scale_refusal(
             market, charted_outcomes, field_archive_by_outcome, outcome_time_groups,
             devigged, field_complete=_field_complete,
+            incomplete_board_divisor=_incomplete_board_divisor,
         )
         if archive_scale_refusal:
             archive_by_outcome = {}
@@ -11929,6 +11972,7 @@ async def get_futures_history(
     archive_display_values = _venue_display_probabilities(
         market, charted_outcomes, field_archive_by_outcome,
         field_complete=_field_complete,
+        incomplete_board_divisor=_incomplete_board_divisor,
     ) if not archive_scale_refusal else {}
 
     # Build aggregated history: one data point per timestamp per outcome
