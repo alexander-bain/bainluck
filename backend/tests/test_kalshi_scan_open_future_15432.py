@@ -322,7 +322,7 @@ def test_resolved_recently_closed_events_after_settled_last_do_not_trigger_starv
     assert alerts == []
 
 
-def test_record_scan_coverage_stats_carries_three_summary_keys_15432():
+def test_poll_kalshi_summary_carries_three_open_future_keys_15432():
     """Guard for #15432: poll_kalshi returned stats carry the three open-future keys."""
     import inspect
     import app.tasks as tasks_pkg
