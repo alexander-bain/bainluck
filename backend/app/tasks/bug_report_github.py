@@ -11,6 +11,7 @@ tasks/__init__.py following the same pattern as send_bug_fixed_email_task.
 import logging
 import os
 import re
+from typing import Any
 
 import httpx
 
@@ -254,23 +255,37 @@ _KNOWN_FIXED_SCREENS = frozenset({
     "/guess",
     "/preferences",
     "/futures",
+    "/events",
+    "/hub",
+    "/tournaments",
+    "/collections",
+    "/teams",
     "/unknown",
+    "Event Detail",
+    "Futures Detail",
+    "Event Models",
+    "League Grid",
+    "Sport Category",
+    "Team Detail",
+    "Tournament Hub",
+    "Collection",
+    "Fight Card",
 })
 _TAB_SCREEN_RE = re.compile(r"^Tab \d{1,2}$")
+_SLUG_BODY = r"(?=[a-z0-9-]*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*"
 _BRACKET_ID_SCREEN_RE = re.compile(
-    r"^(?:Event Detail \(id: \d{1,12}\)|Futures Detail \(id: \d{1,12}\)|Event Models \(\d{1,12}\))$"
+    r"^(?:Event Detail \(id: (?P<event_id>\d{1,12})\)|Futures Detail \(id: (?P<futures_id>\d{1,12})\)|Event Models \((?P<models_id>\d{1,12})\))$"
 )
 _BRACKET_SLUG_SCREEN_RE = re.compile(
-    r"^(?:League Grid|Sport Category|Team Detail|Tournament Hub|Collection|Fight Card)"
-    r" \((?=[a-z0-9-]*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*\)$"
+    rf"^(?P<kind>League Grid|Sport Category|Team Detail|Tournament Hub|Collection|Fight Card) \((?P<slug>{_SLUG_BODY})\)$"
 )
-_PATH_ID_SCREEN_RE = re.compile(r"^/(?:events|futures)/\d{1,12}$")
+_PATH_ID_SCREEN_RE = re.compile(r"^/(?P<kind>events|futures)/(?P<id>\d{1,12})$")
 _PATH_SLUG_SCREEN_RE = re.compile(
-    r"^/(?:hub|leagues|tournaments|collections|teams)/(?=[a-z0-9-]*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*$"
+    rf"^/(?P<kind>hub|leagues|tournaments|collections|teams)/(?P<slug>{_SLUG_BODY})$"
 )
-_VERSION_DOTS_RE = re.compile(r"^\d+(?:\.\d+)+$")
-_DIGITS_AND_DOTS_RE = re.compile(r"^\d+(?:\.\d+)*$")
-_COMBINED_BUILD_RE = re.compile(r"^(\d+(?:\.\d+)*) \((\d+(?:\.\d+)*)\)$")
+_VERSION_TOKEN_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){0,2}$")
+_BUILD_NUMBER_RE = re.compile(r"^\d{1,6}$")
+_COMBINED_BUILD_RE = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){0,2}) \((\d{1,6})\)$")
 _OS_VERSION_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){1,2}$")
 _DEVICE_MODEL_RE = re.compile(
     r"^(?:Mac|(?:iPhone|iPad|iPod|Watch|Mac)\d{1,2},\d{1,2}|arm64|x86_64"
@@ -327,41 +342,289 @@ def _report_kind_label(
     return f"rage shake ({cat})" if cat else "rage shake"
 
 
-def _sanitize_public_screen(raw: object, *, is_admin: bool = False) -> str:
+_COLLECTION_SLUG_CACHE: frozenset[str] | None = None
+
+
+def _known_collection_slugs() -> frozenset[str]:
+    global _COLLECTION_SLUG_CACHE
+    if _COLLECTION_SLUG_CACHE is not None:
+        return _COLLECTION_SLUG_CACHE
+    import importlib.util
+    import json
+    from pathlib import Path
+    from app.utils.roundup_containers import ROUNDUP_PRODUCERS, _register_builtin_producers
+
+    _register_builtin_producers()
+    slugs: set[str] = set(ROUNDUP_PRODUCERS.keys())
+    if importlib.util.find_spec("app.utils.biggest_movers") is not None:
+        from app.utils.biggest_movers import BIGGEST_MOVERS_BY_SLUG
+
+        slugs.update(BIGGEST_MOVERS_BY_SLUG.keys())
+    candidates_dir = Path(__file__).resolve().parents[2] / "data" / "groupings" / "candidates"
+    if candidates_dir.is_dir():
+        for path in candidates_dir.glob("*.json"):
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                slug = str((doc or {}).get("slug") or path.stem).strip()
+                if slug:
+                    slugs.add(slug)
+            except Exception:
+                continue
+    _COLLECTION_SLUG_CACHE = frozenset(slugs)
+    return _COLLECTION_SLUG_CACHE
+
+
+def _extract_screen_record_ref(val: str) -> tuple[str, str, str] | None:
+    """Return ``(record_kind, id_or_slug, kind_fallback)`` for id/slug-bearing screens."""
+    m_bid = _BRACKET_ID_SCREEN_RE.fullmatch(val)
+    if m_bid:
+        if m_bid.group("event_id") is not None:
+            return ("event", m_bid.group("event_id"), "Event Detail")
+        if m_bid.group("futures_id") is not None:
+            return ("futures", m_bid.group("futures_id"), "Futures Detail")
+        if m_bid.group("models_id") is not None:
+            return ("event", m_bid.group("models_id"), "Event Models")
+
+    m_pid = _PATH_ID_SCREEN_RE.fullmatch(val)
+    if m_pid:
+        kind = m_pid.group("kind")
+        return ("event" if kind == "events" else "futures", m_pid.group("id"), f"/{kind}")
+
+    if len(val) <= 80:
+        m_bs = _BRACKET_SLUG_SCREEN_RE.fullmatch(val)
+        if m_bs:
+            kind_label = m_bs.group("kind")
+            slug = m_bs.group("slug")
+            kind_map = {
+                "League Grid": "league",
+                "Sport Category": "sport_category",
+                "Team Detail": "team",
+                "Tournament Hub": "tournament",
+                "Collection": "collection",
+                "Fight Card": "fight_card",
+            }
+            return (kind_map[kind_label], slug, kind_label)
+
+        m_ps = _PATH_SLUG_SCREEN_RE.fullmatch(val)
+        if m_ps:
+            kind_path = m_ps.group("kind")
+            slug = m_ps.group("slug")
+            path_map = {
+                "hub": "hub",
+                "leagues": "league",
+                "tournaments": "tournament",
+                "collections": "collection",
+                "teams": "team",
+            }
+            return (path_map[kind_path], slug, f"/{kind_path}")
+
+    return None
+
+
+def _is_known_static_record(kind: str, ref: str) -> bool:
+    if kind == "league":
+        from app.config.league_configs import LEAGUE_CONFIGS, resolve_league_slug
+
+        return resolve_league_slug(ref) in LEAGUE_CONFIGS
+    if kind == "sport_category":
+        from app.utils.roundup_containers import _CLIENT_SPORT_CATEGORIES
+
+        return ref in _CLIENT_SPORT_CATEGORIES
+    if kind == "hub":
+        from app.routes.hub import HUB_CONFIGS
+
+        return ref.lower() in HUB_CONFIGS
+    if kind == "tournament":
+        from app.routes.golf import MAJOR_TOURNAMENTS
+        from app.routes.tournaments import REGISTERED_TOURNAMENTS
+        from app.utils.event_soccer import SOCCER_TOURNAMENTS
+
+        return (
+            ref in REGISTERED_TOURNAMENTS
+            or ref in SOCCER_TOURNAMENTS
+            or ref.replace("-", "_") in MAJOR_TOURNAMENTS
+        )
+    if kind == "collection":
+        return ref in _known_collection_slugs()
+    if kind == "fight_card":
+        return ref == "ufc-this-weekend"
+    return False
+
+
+async def _db_scalar_exists(db: Any, stmt: Any) -> bool:
+    if db is None or not hasattr(db, "execute"):
+        return False
+    try:
+        res = await db.execute(stmt)
+        if res is None:
+            return False
+        if hasattr(res, "scalar_one_or_none"):
+            val = res.scalar_one_or_none()
+            if val is not None:
+                return True
+        if hasattr(res, "scalars"):
+            sc = res.scalars()
+            if hasattr(sc, "first"):
+                return sc.first() is not None
+            if hasattr(sc, "all"):
+                return bool(sc.all())
+        return False
+    except Exception:
+        return False
+
+
+async def _screen_record_exists(kind: str, ref: str, db: Any) -> bool:
+    if _is_known_static_record(kind, ref):
+        return True
+    if db is None:
+        return False
+
+    from sqlalchemy import select
+
+    if kind == "event":
+        from app.models.models import Event
+
+        try:
+            row_id = int(ref)
+        except ValueError:
+            return False
+        return await _db_scalar_exists(db, select(Event.id).where(Event.id == row_id).limit(1))
+
+    if kind == "futures":
+        from app.models.models import FuturesMarket
+
+        try:
+            row_id = int(ref)
+        except ValueError:
+            return False
+        return await _db_scalar_exists(
+            db, select(FuturesMarket.id).where(FuturesMarket.id == row_id).limit(1)
+        )
+
+    if kind == "team":
+        from app.models.models import Team
+
+        return await _db_scalar_exists(db, select(Team.id).where(Team.slug == ref).limit(1))
+
+    if kind == "sport_category":
+        from app.models.models import Sport
+
+        return await _db_scalar_exists(db, select(Sport.id).where(Sport.key == ref).limit(1))
+
+    if kind == "fight_card":
+        try:
+            from app.utils import event_combat as _ec  # noqa: F401
+            from app.utils.event_concept import get_adapter
+
+            adapter = get_adapter("ufc")
+            if adapter is not None:
+                return (await adapter.build_event(ref, db)) is not None
+        except Exception:
+            return False
+
+    return False
+
+
+def _extract_raw_report_screen(app_state: dict | None, raw_screen: str | None = None) -> str:
+    if raw_screen is not None and str(raw_screen).strip():
+        return str(raw_screen).strip()
+    state = app_state or {}
+    for key in ("current_page", "current_tab", "screen", "screen_name", "page"):
+        val = str(state.get(key) or "").strip()
+        if val:
+            return val
+    return "?"
+
+
+def _sanitize_public_screen(
+    raw: object,
+    *,
+    is_admin: bool = False,
+    allow_verified_ref: bool = False,
+) -> str:
     val = str(raw or "").strip()
-    if not val:
+    if not val or val == "?":
         return "?"
     if _CHALLENGE_SCREEN_RE.match(val):
         return "Challenge"
     if is_admin:
         return val
-    if (
-        val in _KNOWN_FIXED_SCREENS
-        or _TAB_SCREEN_RE.match(val)
-        or _BRACKET_ID_SCREEN_RE.match(val)
-        or (len(val) <= 80 and _BRACKET_SLUG_SCREEN_RE.match(val))
-        or _PATH_ID_SCREEN_RE.match(val)
-        or (len(val) <= 80 and _PATH_SLUG_SCREEN_RE.match(val))
-    ):
+    if val in _KNOWN_FIXED_SCREENS or _TAB_SCREEN_RE.match(val):
         return val
+    ref_info = _extract_screen_record_ref(val)
+    if ref_info is not None:
+        kind, ref, kind_fallback = ref_info
+        if allow_verified_ref or _is_known_static_record(kind, ref):
+            return val
+        return kind_fallback
     return "other screen"
 
 
-def _report_screen(app_state: dict | None, *, is_admin: bool = False) -> str:
-    state = app_state or {}
-    for key in ("current_page", "current_tab", "screen", "screen_name", "page"):
-        val = str(state.get(key) or "").strip()
-        if val:
-            return _sanitize_public_screen(val, is_admin=is_admin)
-    return "?"
+async def resolve_public_report_screen(
+    app_state: dict | None,
+    db: Any = None,
+    *,
+    raw_screen: str | None = None,
+    is_admin: bool = False,
+) -> str:
+    """Resolve and verify id/slug-bearing screen labels against server records for non-admin reports."""
+    val = _extract_raw_report_screen(app_state, raw_screen=raw_screen)
+    if not val or val == "?":
+        return "?"
+    if _CHALLENGE_SCREEN_RE.match(val):
+        return "Challenge"
+    if is_admin:
+        return val
+    if val in _KNOWN_FIXED_SCREENS or _TAB_SCREEN_RE.match(val):
+        return val
+    ref_info = _extract_screen_record_ref(val)
+    if ref_info is None:
+        return "other screen"
+    kind, ref, kind_fallback = ref_info
+    if await _screen_record_exists(kind, ref, db):
+        return val
+    return kind_fallback
 
 
-def _sanitize_build_token(raw: object, *, require_dot: bool = False) -> str:
+def _report_screen(
+    app_state: dict | None,
+    *,
+    is_admin: bool = False,
+    allow_verified_ref: bool = False,
+) -> str:
+    val = _extract_raw_report_screen(app_state)
+    return _sanitize_public_screen(
+        val,
+        is_admin=is_admin,
+        allow_verified_ref=allow_verified_ref,
+    )
+
+
+def _sanitize_version_token(raw: object) -> str:
     val = str(raw or "").strip()
-    if not val or len(val) > 20:
+    if not val:
         return ""
-    pattern = _VERSION_DOTS_RE if require_dot else _DIGITS_AND_DOTS_RE
-    return val if pattern.fullmatch(val) else ""
+    return val if _VERSION_TOKEN_RE.fullmatch(val) else ""
+
+
+def _sanitize_build_number(raw: object) -> str:
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    return val if _BUILD_NUMBER_RE.fullmatch(val) else ""
+
+
+def _sanitize_public_build_display(raw: object) -> str:
+    val = str(raw or "").strip()
+    if not val:
+        return "unknown"
+    if (
+        _COMBINED_BUILD_RE.fullmatch(val)
+        or _BUILD_NUMBER_RE.fullmatch(val)
+        or _VERSION_TOKEN_RE.fullmatch(val)
+    ):
+        return val
+    return "unknown"
 
 
 def _report_build(app_state: dict | None, *, is_admin: bool = False) -> str:
@@ -372,8 +635,8 @@ def _report_build(app_state: dict | None, *, is_admin: bool = False) -> str:
         if raw_version and raw_build and raw_build != raw_version:
             return f"{raw_version} ({raw_build})"
         return raw_build or raw_version or "unknown"
-    version = _sanitize_build_token(raw_version, require_dot=True)
-    build = _sanitize_build_token(raw_build, require_dot=False)
+    version = _sanitize_version_token(raw_version)
+    build = _sanitize_build_number(raw_build)
     if version and build and build != version:
         return f"{version} ({build})"
     return build or version or "unknown"
@@ -443,10 +706,16 @@ def format_issue_title(
     report_id: int | None = None,
     is_admin: bool = False,
     is_testflight: bool = False,
+    verified_screen: str | None = None,
 ) -> str:
     if not is_admin:
         kind = _report_kind_label(app_state, category, is_admin=False, is_testflight=is_testflight)
-        screen = _report_screen(app_state, is_admin=False).replace("\n", " ")
+        if verified_screen is not None:
+            screen = _sanitize_public_screen(
+                verified_screen, is_admin=False, allow_verified_ref=True
+            ).replace("\n", " ")
+        else:
+            screen = _report_screen(app_state, is_admin=False).replace("\n", " ")
         if len(screen) > 48:
             screen = screen[:45] + "..."
         suffix = f" (report #{report_id})" if report_id is not None else ""
@@ -470,6 +739,7 @@ def format_issue_body(
     is_admin: bool = False,
     is_signed_in: bool | None = None,
     is_testflight: bool = False,
+    verified_screen: str | None = None,
 ) -> str:
     desc = (description or "(no description)") if is_admin else TYPED_DESCRIPTION_WITHHELD_NOTICE
     severity = compute_severity(description)
@@ -492,7 +762,10 @@ def format_issue_body(
     )
     device = _sanitize_device_model(state.get("device_model"), is_admin=is_admin)
     os_version = _sanitize_os_version(state.get("os_version"), is_admin=is_admin)
-    page = _report_screen(state, is_admin=is_admin)
+    if verified_screen is not None and not is_admin:
+        page = _sanitize_public_screen(verified_screen, is_admin=False, allow_verified_ref=True)
+    else:
+        page = _report_screen(state, is_admin=is_admin)
     build = _report_build(state, is_admin=is_admin)
     network = _sanitize_network(state.get("network"), is_admin=is_admin)
     user_display = "signed in" if _resolve_signed_in(state, is_signed_in=is_signed_in) else "not signed in"
@@ -749,19 +1022,20 @@ def format_digest_body(reports: list[dict], week_label: str) -> str:
             else:
                 kind = _report_kind_label(state, r.get("category"), is_admin=False, is_testflight=row_tf)
             kind = kind.replace("|", "/")
-            screen = _sanitize_public_screen(
-                r.get("screen") or r.get("page") or _report_screen(state, is_admin=False),
-                is_admin=False,
-            ).replace("|", "/")
+            if r.get("verified_screen") is not None:
+                screen = _sanitize_public_screen(
+                    r.get("verified_screen"),
+                    is_admin=False,
+                    allow_verified_ref=True,
+                ).replace("|", "/")
+            else:
+                screen = _sanitize_public_screen(
+                    r.get("screen") or r.get("page") or _report_screen(state, is_admin=False),
+                    is_admin=False,
+                ).replace("|", "/")
             raw_build = str(r.get("build") or "").strip()
             if raw_build:
-                m_comb = _COMBINED_BUILD_RE.fullmatch(raw_build)
-                if len(raw_build) <= 20 and _DIGITS_AND_DOTS_RE.fullmatch(raw_build):
-                    build = raw_build
-                elif m_comb and len(m_comb.group(1)) <= 20 and len(m_comb.group(2)) <= 20:
-                    build = raw_build
-                else:
-                    build = "unknown"
+                build = _sanitize_public_build_display(raw_build)
             else:
                 build = _report_build(state, is_admin=False)
             build = build.replace("|", "/")
