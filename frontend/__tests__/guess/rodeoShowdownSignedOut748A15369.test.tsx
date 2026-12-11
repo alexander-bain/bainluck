@@ -257,5 +257,15 @@ describe("#15369 Rows 2 & 3 (Decision 748: A): Rodeo and Showdown open signed ou
     );
     expect(host.textContent).not.toContain("Sign in to play");
     expect(host.textContent).toContain("Free.");
+
+    // Earlier day edition uses the non-today possessive instead of "today's" (#14822 finding 7).
+    await act(async () => {
+      root!.render(<ResultsMoreWaysPanel dayPossessive="this game's" />);
+    });
+    await flushUi();
+    const datedProfileLine =
+      host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent ?? "";
+    expect(datedProfileLine).toBe("Add this game's answers to your profile. Free.");
+    expect(datedProfileLine).not.toMatch(/today's/i);
   });
 });
