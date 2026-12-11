@@ -903,7 +903,7 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
 
     #if canImport(UIKit)
     func testKillSwitchOffLeavesShowdownAndPlayDoorUnchanged() throws {
-        XCTAssertFalse(ShowdownSharePlayFeature15250.isEnabled)
+        XCTAssertTrue(ShowdownSharePlayFeature15250.isEnabled)
 
         let vm = ShowdownViewModel14973(
             randomSource: { 0.25 },

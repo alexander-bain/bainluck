@@ -1,9 +1,9 @@
 import Foundation
 
 /// Single compile-time kill switch for Showdown on SharePlay (#15250, Call 253).
-/// Kept off until two-device testing on an internal build; does not hold 1.1.
+/// Enabled per 762: A after 1.1 went to Apple.
 nonisolated enum ShowdownSharePlayFeature15250 {
-    static let isEnabled = false
+    static let isEnabled = true
 }
 
 /// Reader-facing copy for Showdown on SharePlay (#15250, Call 253).
