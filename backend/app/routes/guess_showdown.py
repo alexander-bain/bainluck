@@ -1,9 +1,12 @@
 """Link-shared Showdown round routes (#15350, Calls 272 & 273, Decision 745: A).
 
 Server deals 10 Rodeo cards (`5..95`) and 10 Pure Luck draws (`0..100`) at round
-creation. Answers, Pure Luck draws, and submitted guesses are strictly withheld
-until the caller holds a submitted seat token for that round. All responses set
-``Cache-Control: no-store``, and no raw token or game payload is logged.
+creation. Per Call 273, `POST /rounds` returns the deal (including `answer` and
+`luck_guesses`) to the creator's phone so it can play on the spot, while
+`GET /rounds/{round_code}` strictly withholds answers, Pure Luck draws, and
+submitted guesses from link holders until the caller holds a submitted seat
+token for that round. All responses set ``Cache-Control: no-store``, and no raw
+token or game payload is logged.
 """
 
 from __future__ import annotations
