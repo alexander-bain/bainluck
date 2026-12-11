@@ -349,11 +349,22 @@ final class Showdown14973Tests: XCTestCase {
             let shown = vm.seats.indices.compactMap(vm.displayedChance(forSeat:))
             let shownSecond = vm.seats.indices.compactMap(vm.displayedSecondChance(forSeat:))
             XCTAssertEqual(shown.count, count + 1)
-            XCTAssertEqual(shown.reduce(0, +), 100)
+            // Under Call 292, equal human seats at a table never split to force 100.
+            XCTAssertEqual(Set(shown.dropLast()).count, 1, "Equal humans must tie on 1st at \(count)-player table: \(shown)")
             XCTAssertTrue(shown.allSatisfy { (1...99).contains($0) })
             XCTAssertEqual(shownSecond.count, count + 1)
-            XCTAssertEqual(shownSecond.reduce(0, +), 100)
+            XCTAssertEqual(Set(shownSecond.dropLast()).count, 1, "Equal humans must tie on 2nd at \(count)-player table: \(shownSecond)")
             XCTAssertTrue(shownSecond.allSatisfy { (1...99).contains($0) })
+
+            // Distinct-chance tables at the same sizes (count + 1 seats) total 100.
+            let step = 100.0 / Double(count + 1)
+            let distinct = (0..<(count + 1)).map { idx in
+                step + (Double(idx) - Double(count) / 2.0) * 1.13
+            }
+            let adjusted = ShowdownRules14919.displayedChances(distinct, cardsRemain: true)
+            XCTAssertEqual(adjusted.count, count + 1)
+            XCTAssertEqual(adjusted.reduce(0, +), 100, "Distinct \(count + 1)-seat table must total 100: \(adjusted)")
+            XCTAssertTrue(adjusted.allSatisfy { (1...99).contains($0) })
         }
     }
 

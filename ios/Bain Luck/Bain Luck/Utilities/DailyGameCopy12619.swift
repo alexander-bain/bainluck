@@ -407,7 +407,7 @@ enum DailyGameCopy12619 {
     static let boardReportConfirmAction = "Report name"
     static let boardReportCancel = "Cancel"
     static let boardReportSending = "Sending…"
-    static let boardReportConfirmed = "Reported. Hidden on this phone."
+    static let boardReportConfirmed = "Reported. Hidden on this device."
     static let boardReportError = "Could not send that report right now."
     static let boardReportRetry = "Try again"
 

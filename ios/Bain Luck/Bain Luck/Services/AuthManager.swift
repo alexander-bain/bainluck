@@ -570,24 +570,36 @@ final class AuthManager: ObservableObject {
 
     // MARK: - Credential State Check
 
-    /// Checks whether the stored Apple credential was revoked and signs out if
-    /// Apple no longer considers it valid.
+    /// Checks whether the stored Apple credential was revoked and signs out only if
+    /// the stored Apple user id still matches the account that was queried.
     func checkCredentialState() {
-        guard let appleUserIdData = KeychainHelper.load(key: keychainAppleUserIdKey),
-              let appleUserId = String(data: appleUserIdData, encoding: .utf8) else {
+        checkCredentialState(
+            readAppleUserId: {
+                KeychainHelper.load(key: keychainAppleUserIdKey)
+                    .flatMap { String(data: $0, encoding: .utf8) }
+            },
+            fetchCredentialState: { userId, completion in
+                ASAuthorizationAppleIDProvider().getCredentialState(forUserID: userId) { state, _ in
+                    completion(state)
+                }
+            }
+        )
+    }
+
+    func checkCredentialState(
+        readAppleUserId: @escaping @MainActor () -> String?,
+        fetchCredentialState: (String, @escaping @Sendable (ASAuthorizationAppleIDProvider.CredentialState) -> Void) -> Void
+    ) {
+        guard let appleUserId = readAppleUserId(), !appleUserId.isEmpty else {
             return
         }
 
-        let signOut = { @MainActor [weak self] in
-            self?.signOut()
-            logger.info("Apple credential revoked — signed out")
-        }
-
-        ASAuthorizationAppleIDProvider().getCredentialState(forUserID: appleUserId) { state, _ in
-            if state == .revoked {
-                Task { @MainActor in
-                    signOut()
-                }
+        fetchCredentialState(appleUserId) { state in
+            guard state == .revoked else { return }
+            Task { @MainActor [weak self] in
+                guard let self, readAppleUserId() == appleUserId else { return }
+                self.signOut()
+                logger.info("Apple credential revoked — signed out")
             }
         }
     }
