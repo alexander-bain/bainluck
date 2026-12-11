@@ -1217,7 +1217,7 @@ def test_ruling_760a_testflight_admin_account_email_keeps_words_and_never_leaks_
     monkeypatch.delenv("ADMIN_USER_IDS", raising=False)
     monkeypatch.setattr(
         "app.services.testflight_feedback.summarize_testflight_screenshot",
-        lambda *a, **k: "- Event header reads Patriots 17.9% vs Vikings 82.1%.",
+        lambda *a, **k: "- Event header reads Bayfront Hawks 17.9% vs Northshore Falcons 82.1%.",
     )
     monkeypatch.setattr(
         gh,
@@ -1235,13 +1235,13 @@ def test_ruling_760a_testflight_admin_account_email_keeps_words_and_never_leaks_
     admin_title, admin_body, admin_labels = filed[0]
     assert admin_phrase in admin_title
     assert admin_phrase in admin_body
-    assert "Patriots 17.9% vs Vikings 82.1%." in admin_body
+    assert "Bayfront Hawks 17.9% vs Northshore Falcons 82.1%." in admin_body
     assert "reporter:owner" in admin_labels
 
     reader_title, reader_body, reader_labels = filed[1]
     assert non_admin_phrase not in reader_title
     assert non_admin_phrase not in reader_body
-    assert "Patriots 17.9% vs Vikings 82.1%." not in reader_body
+    assert "Bayfront Hawks 17.9% vs Northshore Falcons 82.1%." not in reader_body
     assert "Typed report words withheld (Ruling 760: A)" in reader_body
     assert "Screenshot description withheld. Its description is in Admin." in reader_body
     assert "reporter:external" in reader_labels
@@ -1326,66 +1326,79 @@ def test_ruling_760a_digest_excludes_admin_testflight_email_and_hides_non_admin_
     assert "Reader TestFlight secret idea" not in digest_body
 
 
-def test_triage_context_endpoint_enforces_admin_token_and_omits_pii(
+def test_ruling_760a_no_admin_token_or_triage_context_in_workflow_or_routes() -> None:
+    """#15534: public triage workflow and admin engagement routes stay free of triage-context/ADMIN_TOKEN."""
+    from pathlib import Path
+    from app.routes import admin_engagement
+
+    root = Path(__file__).resolve().parents[2]
+    wf = (root / ".github" / "workflows" / "bug-report-triage.yml").read_text()
+    assert "ADMIN_TOKEN" not in wf
+    assert "triage-context" not in wf
+    assert "fetch_bug_report_triage_context" not in wf
+    assert not (root / "scripts" / "fetch_bug_report_triage_context.py").exists()
+    assert not hasattr(admin_engagement, "get_bug_report_triage_context")
+
+
+def test_held_and_preview_container_slugs_fail_closed_to_kind_only_15399(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """GET /api/admin/bug-reports/{id}/triage-context requires ADMIN_TOKEN and returns zero PII."""
-    from fastapi import HTTPException
-    from starlette.requests import Request
-    from app.routes.admin_engagement import get_bug_report_triage_context
+    """Checker re-read 15399: held, disabled, preview, and suspended container slugs render kind alone."""
+    held_cases = (
+        ("Collection (biggest-movers-today)", "Collection", "biggest-movers-today"),
+        ("/collections/biggest-movers-this-week", "/collections", "biggest-movers-this-week"),
+        ("Collection (roundup-awards-84th-golden-globe-awards)", "Collection", "roundup-awards-84th-golden-globe-awards"),
+        ("Collection (roundup-cfp-selected-field-2026)", "Collection", "roundup-cfp-selected-field-2026"),
+        ("Collection (machinery-splits)", "Collection", "machinery-splits"),
+        ("/collections/machinery-college-basketball-slate", "/collections", "machinery-college-basketball-slate"),
+    )
+    for raw_screen, expected_fallback, held_slug in held_cases:
+        st = {"current_page": raw_screen, "app_version": "1.1.0", "build_number": "6014"}
+        resolved = asyncio.run(resolve_public_report_screen(st, db=None, is_admin=False))
+        assert resolved == expected_fallback
+        title = format_issue_title("broken", category="ui", app_state=st, report_id=961, is_admin=False)
+        body = format_issue_body(
+            961,
+            "broken",
+            "ui",
+            st,
+            has_screenshot=False,
+            is_admin=False,
+            verified_screen=resolved,
+        )
+        digest = format_digest_body(
+            [{"id": 961, "category": "feature_request", "app_state": st, "verified_screen": resolved}],
+            week_label="2026-07-01",
+        )
+        assert held_slug not in title
+        assert held_slug not in body
+        assert held_slug not in digest
+        assert f"on {expected_fallback} (report #961)" in title
+        assert f"| Page | {expected_fallback} |" in body
+        assert f"| #961 | rage shake (feature_request) | {expected_fallback} |" in digest
 
-    monkeypatch.setenv("ADMIN_TOKEN", "admin-secret-token-value-1234567890")
-    monkeypatch.setenv("ADMIN_READONLY_TOKEN", "readonly-token-value-should-fail-403-123456")
+    # Unheld, public, enabled collection continues to resolve when not suspended.
+    ok_state = {"current_page": "Collection (golf-this-week)"}
+    assert asyncio.run(resolve_public_report_screen(ok_state, db=None, is_admin=False)) == "Collection (golf-this-week)"
 
-    row = SimpleNamespace(
-        id=330,
-        user_id=999,
-        session_id="tf-shot:sub-330",
-        user_email="tester-private@example.com",
-        description=f"Blend stuck at 17.9% for {MARA_EMAIL}",
-        screenshot_base64="c2VjcmV0",
-        category="ios",
-        app_state={
-            "source": "testflight",
-            "testflight_kind": "screenshot",
-            "current_page": "TestFlight feedback",
-            "platform": "iOS (TestFlight)",
-            "app_version": "1.1.0",
-            "build_number": "6014",
-            "screenshot_summary": "- Patriots 17.9% vs Vikings 82.1% at 0:50 Q4",
-            "user_name": "Tester Name",
+    # Runtime suspension hides a previously served kind immediately (no stale cache).
+    from app.utils import grouping_licence_registry as glr
+
+    orig_load = glr.load_grouping_licences
+    monkeypatch.setattr(
+        glr,
+        "load_grouping_licences",
+        lambda *a, **k: {
+            **(orig_load(*a, **k)),
+            "kinds": {
+                **((orig_load(*a, **k)).get("kinds") or {}),
+                "week_events": {"kind": "week_events", "status": "SUSPENDED"},
+            },
         },
     )
-
-    class _DB:
-        async def execute(self, _stmt):
-            return SimpleNamespace(scalar_one_or_none=lambda: row)
-
-    def _req(bearer: str | None) -> Request:
-        headers = [(b"authorization", f"Bearer {bearer}".encode())] if bearer else []
-        return Request({"type": "http", "method": "GET", "path": "/", "headers": headers})
-
-    with pytest.raises(HTTPException) as unauth_exc:
-        asyncio.run(get_bug_report_triage_context(330, _req(None), db=_DB()))
-    assert unauth_exc.value.status_code == 403
-
-    with pytest.raises(HTTPException) as ro_exc:
-        asyncio.run(
-            get_bug_report_triage_context(
-                330, _req("readonly-token-value-should-fail-403-123456"), db=_DB()
-            )
-        )
-    assert ro_exc.value.status_code == 403
-
-    payload = asyncio.run(
-        get_bug_report_triage_context(330, _req("admin-secret-token-value-1234567890"), db=_DB())
-    )
-    assert payload["report_id"] == 330
-    assert "Blend stuck at 17.9%" in payload["description"]
-    assert "Patriots 17.9% vs Vikings 82.1%" in payload["screenshot_summary"]
-    assert MARA_EMAIL not in payload["description"]
-    for forbidden_key in ("user_email", "user_id", "session_id", "screenshot_base64", "user_name"):
-        assert forbidden_key not in payload
+    suspended_screen = asyncio.run(resolve_public_report_screen(ok_state, db=None, is_admin=False))
+    assert suspended_screen == "Collection"
+    assert "golf-this-week" not in format_issue_title("broken", category="ui", app_state=ok_state, report_id=962)
 
 
 async def _noop_async():

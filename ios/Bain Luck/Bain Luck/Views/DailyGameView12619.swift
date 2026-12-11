@@ -3775,7 +3775,7 @@ struct DailyGameTabHost12619: View {
             } else {
                 PlayDoorView14973(
                     isPlayedToday: vm.hasCompletedTodayOnDevice(),
-                    hasFinishedAnyGame: vm.hasFinishedAnyGameOnDevice(),
+                    hasFinishedAnyGame: vm.hasFinishedAnyGame(),
                     isSignedIn: authManager.isAuthenticated,
                     returningSummary: authManager.isAuthenticated
                         ? vm.returningPlayDoorSummary(
@@ -3832,6 +3832,11 @@ struct DailyGameTabHost12619: View {
         }
         .onChange(of: authManager.user?.id) { _, _ in
             Task { await reloadIfPacificDayChanged() }
+        }
+        .onChange(of: accountSyncController.state) { _, newState in
+            if newState == .saved {
+                Task { await reloadIfPacificDayChanged() }
+            }
         }
         .onChange(of: vm.isPlayedToday) { _, played in
             Task { await syncBadgeState(playedToday: played) }

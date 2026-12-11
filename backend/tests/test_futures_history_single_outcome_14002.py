@@ -258,12 +258,13 @@ async def test_single_outcome_parity_kalshi_field_over_100_complete_and_withheld
     k_series = _assert_same_outcome_series(full_k, single_k, outcomes[0].id)
     assert all(pt["probability"] == pytest.approx(0.279, abs=1e-4) for pt in k_series)
 
-    # Case 4: One sibling price withheld -> both stay on raw 0.38502.
+    # Case 4: One sibling price withheld -> Call 299 amended caps the >100% surviving
+    # field (0.38502 + 0.34498 + 0.34 = 1.07) to 100% on both full and single-outcome views.
     full_w, single_w, _, _, _ = await _run_both_views(
         market, complete_rows, outcomes[0].id, withheld={outcomes[3].id}
     )
     w_series = _assert_same_outcome_series(full_w, single_w, outcomes[0].id)
-    assert all(pt["probability"] == pytest.approx(0.38502, abs=1e-5) for pt in w_series)
+    assert all(pt["probability"] == pytest.approx(0.38502 / 1.07, abs=1e-5) for pt in w_series)
 
     # Case 5: Initial instant missing sibling (cannot carry back), later instants complete.
     mixed_rows = []

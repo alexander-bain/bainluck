@@ -523,4 +523,39 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     }
     expect(violations).toEqual([]);
   });
+
+  it("#14822 finding 5: checklist Sign in opens the same Apple or Google choice as the lower Sign in button", async () => {
+    mockPublicBoard(2);
+    await finishGameToResults();
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="return-self-yes"]')!.click();
+    });
+    await flushUi();
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="checklist-btn-sign-in"]')!.click();
+    });
+    await flushUi();
+
+    expect(mockSignInGoogle).not.toHaveBeenCalled();
+    const choices = container!.querySelector('[data-testid="checklist-sign-in-choices"]');
+    expect(choices).not.toBeNull();
+    const appleBtn = choices!.querySelector<HTMLButtonElement>('[data-testid="checklist-sign-in-apple"]');
+    const googleBtn = choices!.querySelector<HTMLButtonElement>('[data-testid="checklist-sign-in-google"]');
+    expect(appleBtn?.textContent).toBe("Continue with Apple");
+    expect(googleBtn?.textContent).toBe("Continue with Google");
+
+    await act(async () => {
+      appleBtn!.click();
+    });
+    await flushUi();
+    expect(mockAuth.signInWithApple).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      googleBtn!.click();
+    });
+    await flushUi();
+    expect(mockSignInGoogle).toHaveBeenCalledTimes(1);
+  });
 });

@@ -73,13 +73,25 @@ def test_full_detail_and_feed_preview_receive_the_same_bound_allocations():
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"mutually_exclusive": False}, {"field_complete": False},
+    {"mutually_exclusive": False},
 ])
 def test_bounds_do_not_override_distribution_refusals(kwargs):
     actual = rows()
     before = deepcopy(actual)
     normalize_display_probs(actual, **kwargs)
     assert actual == before
+
+
+def test_incomplete_field_under_100_stays_raw_while_over_100_caps():
+    under = [{"id": 1, "name": "Alpha", "probability": 0.50}, {"id": 2, "name": "Beta", "probability": 0.40}]
+    before = deepcopy(under)
+    assert normalize_display_probs(under, field_complete=False) is False
+    assert under == before
+
+    over = rows()
+    assert normalize_display_probs(over, field_complete=False) is True
+    assert sum(r["probability"] for r in over) == pytest.approx(1.0, abs=1e-6)
+    assert sum(r["rendered_percent"] for r in over) <= 100
 
 
 def test_a_real_subcent_tail_still_counts_toward_the_field():

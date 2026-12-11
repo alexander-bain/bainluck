@@ -383,6 +383,13 @@ describe("#15245 Child B — Remind me tomorrow in Decision 728 checklist", () =
     });
     await flushUi();
 
+    const googleChoice = container!.querySelector<HTMLButtonElement>('[data-testid="checklist-sign-in-google"]')!;
+    expect(googleChoice).not.toBeNull();
+    await act(async () => {
+      googleChoice.click();
+    });
+    await flushUi();
+
     expect(patchCalls).toHaveLength(0);
     expect(serverOddlyFun).toBe(false);
     expect(container!.querySelector('[data-testid="checklist-remind-on"]')).not.toBeNull();

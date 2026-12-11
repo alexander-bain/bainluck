@@ -573,8 +573,7 @@ def test_bug_report_triage_roster_target_guard_and_line_format(tmp_path):
 
     assert NOW_LINES_ISSUE_FILE.read_text(encoding="utf-8").strip() == "15141"
     triage_wf = yaml.safe_load(TRIAGE_WORKFLOW.read_text(encoding="utf-8"))
-    triage_step = next(s for s in triage_wf["jobs"]["triage"]["steps"] if s.get("id") == "triage")
-    prompt = triage_step["with"]["prompt"]
+    prompt = triage_wf["jobs"]["triage"]["steps"][1]["with"]["prompt"]
     script = triage_wf["jobs"]["triage"]["steps"][-1]["with"]["script"]
 
     expected_lanes = ("builder-c", "builder-f", "speed", "atlas", "builder-e")

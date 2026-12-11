@@ -1036,7 +1036,7 @@ def test_the_carrier_is_reached_by_the_search_touching_probes():
 #: Repo-root scripts whose own docstrings say they run on a bare GitHub Actions
 #: runner — `actions/checkout@v4` then `python3 scripts/<name>.py`, with no
 #: `pip install` and no `setup-python` step (see `.github/workflows/`).
-BARE_RUNNER_SCRIPTS = ("alert_intake.py", "daily_health_check.py", "fetch_bug_report_triage_context.py")
+BARE_RUNNER_SCRIPTS = ("alert_intake.py", "daily_health_check.py")
 
 
 @pytest.mark.parametrize("name", BARE_RUNNER_SCRIPTS)

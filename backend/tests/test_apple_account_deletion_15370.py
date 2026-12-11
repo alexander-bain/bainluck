@@ -721,6 +721,41 @@ async def test_pending_deletion_rejected_by_admin_utils_resolvers_15370(monkeypa
     finally:
         sess.close()
         engine.dispose()
+@pytest.mark.asyncio
+async def test_apple_token_response_unreadable_json_returns_503(monkeypatch):
+    """#15370: unreadable / non-object Apple auth token reply answers 503."""
+    import json
+    from cryptography.fernet import Fernet
+    from fastapi import HTTPException
 
+    monkeypatch.setenv("APPLE_GRANT_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
+    class _NonJsonResp:
+        def json(self):
+            raise json.JSONDecodeError("Expecting value", "<html>bad gateway</html>", 0)
 
+    monkeypatch.setattr(grants, "_post", AsyncMock(return_value=_NonJsonResp()))
+    with pytest.raises(HTTPException) as exc_non_json:
+        await grants.capture(
+            "auth-code",
+            "com.bainluck.Bain-Luck",
+            subject="apple-sub-1",
+            email="u@x.invalid",
+        )
+    assert exc_non_json.value.status_code == 503
+    assert "Apple is unavailable" in str(exc_non_json.value.detail)
+
+    class _ListJsonResp:
+        def json(self):
+            return ["unexpected"]
+
+    monkeypatch.setattr(grants, "_post", AsyncMock(return_value=_ListJsonResp()))
+    with pytest.raises(HTTPException) as exc_non_dict:
+        await grants.capture(
+            "auth-code",
+            "com.bainluck.Bain-Luck",
+            subject="apple-sub-1",
+            email="u@x.invalid",
+        )
+    assert exc_non_dict.value.status_code == 503
+    assert "Apple is unavailable" in str(exc_non_dict.value.detail)
