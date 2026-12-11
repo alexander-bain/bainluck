@@ -2274,8 +2274,3 @@ async def get_guess_reminder_edition(
 
     response.headers["Cache-Control"] = "public, max-age=300"
     return edition
-
-
-from app.routes.guess_showdown import router as _showdown_router  # noqa: E402
-
-router.include_router(_showdown_router)

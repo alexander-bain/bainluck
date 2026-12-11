@@ -500,3 +500,13 @@ async def test_showdown_sweep_failure_does_not_block_daily_freeze_15350(monkeypa
     assert res["terminal"] == "complete"
     assert rolled_back["count"] == 1
     assert pinged == ["HEARTBEAT_URL_GUESS_DAILY"]
+
+
+def test_showdown_routes_mounted_at_api_guess_showdown_15350():
+    paths = {getattr(r, "path", None) for r in app.routes}
+    assert {
+        "/api/guess/showdown/rounds",
+        "/api/guess/showdown/rounds/{round_code}",
+        "/api/guess/showdown/rounds/{round_code}/entries",
+        "/api/guess/showdown/rounds/{round_code}/rematch",
+    } <= paths

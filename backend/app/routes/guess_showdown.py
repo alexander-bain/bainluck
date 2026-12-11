@@ -34,7 +34,7 @@ from app.utils.guess_rodeo_bank import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/showdown", tags=["guess-showdown"])
+router = APIRouter(prefix="/api/guess/showdown", tags=["guess-showdown"])
 
 SHOWDOWN_CARDS_PER_ROUND = 10
 SHOWDOWN_MAX_SEATS = 6
