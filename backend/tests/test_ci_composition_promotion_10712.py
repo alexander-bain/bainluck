@@ -210,9 +210,9 @@ for _receipt_job in (
         "REUSE_BASE",
     }
 
-# #13283 + Ruling 394c: live post-deploy smoke step passes workflow inputs as env data.
+# #13283 + Ruling 394c + #668: live post-deploy smoke step runs on deploy-after-full and passes workflow inputs as env data.
 STEP_ENV_KEYS[
-    ("post-deploy-smoke", "Post-deploy smoke rollback check (#13283, Ruling 394c)")
+    ("deploy-after-full", "Post-deploy smoke rollback check (#13283, Ruling 394c)")
 ] = {
     "AUTO_ROLLBACK_ENABLED",
     "HEROKU_API_KEY",
@@ -434,8 +434,8 @@ def _validate_current_composed_promotion(
     )
     assert jobs["e2e-contract"].get("if") is None
     for release_job in (deploy_full,):
-        # Ruling 394 Change 1 adds the 3-step boot check right before Heroku deploy.
-        assert len(release_job["steps"]) == 7, "no artifact substitution step"
+        # Ruling 394 Change 1 adds the 3-step boot check; #668 Item 2 appends the post-deploy smoke step on the same runner.
+        assert len(release_job["steps"]) == 8, "no artifact substitution step"
         assert not any(
             "artifact" in str(s.get("uses", "")).lower() for s in release_job["steps"]
         ), "no artifact substitution step"
@@ -445,8 +445,11 @@ def _validate_current_composed_promotion(
             "Install dependencies",
             "Boot check for release (compile backend and run startup test, Ruling 394 Change 1)",
         ]
-        assert release_job["steps"][-1] is _step(release_job, "Deploy to Heroku")
+        assert release_job["steps"][-2] is _step(release_job, "Deploy to Heroku")
         assert _step(release_job, "Deploy to Heroku")["run"].strip() == "bash .github/scripts/heroku-deploy.sh"
+        smoke_step = release_job["steps"][-1]
+        assert smoke_step is _step(release_job, "Post-deploy smoke rollback check")
+        assert smoke_step.get("if") == "steps.heroku_deploy.outputs.deployed == 'true'"
     program = deploy_script_text if deploy_script_text is not None else HEROKU_DEPLOY_SH.read_text(encoding="utf-8")
     lines = [
         s.strip()
