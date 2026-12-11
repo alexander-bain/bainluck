@@ -228,7 +228,7 @@ export function generateGroupCode(): string {
   return out.join("");
 }
 
-async function readErrorInfo(res: Response, fallback: string): Promise<{ detail: string; reason: string | null }> {
+export async function readErrorInfo(res: Response, fallback: string): Promise<{ detail: string; reason: string | null }> {
   try {
     const body = (await res.json()) as { detail?: unknown; reason?: unknown };
     const detail = typeof body?.detail === "string" && body.detail.trim() ? body.detail : fallback;
