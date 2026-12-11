@@ -160,7 +160,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     }
   });
 
-  it("keeps direct solo player headline unchanged and moves Back tomorrow? after the public board", async () => {
+  it("keeps solo Pure Luck heading unchanged when a higher public board score loads (Call 297)", async () => {
     const me = makePlayerScore("You", "here", 14);
     const myTotal = totalPoints(GUESS_PACK, me);
     const coinTotal = totalPoints(GUESS_PACK, coinEntry(GUESS_PACK));
@@ -179,7 +179,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You beat Pure Luck.");
     expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toBe(
       `You ${myTotal} of ${packMax(GUESS_PACK)}, Pure Luck ${coinTotal}. You beat Pure Luck by ${myTotal - coinTotal}.`,
     );
@@ -188,6 +188,49 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
       host.querySelector('[data-testid="return-forecast-card"]') ??
       host.querySelector('[data-testid="return-self-forecast"]')!;
     expect(Boolean(boardEl.compareDocumentPosition(returnCard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+
+  it("keeps 'You win.' when a multi-player game ends with You as the sole winner", async () => {
+    const me = makePlayerScore("You", "here", 14);
+    const friend = makePlayerScore("Maya", "here", 2);
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const s = String(url);
+      if (s.includes("/api/guess/board")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: GUESS_PACK.id,
+            edition_code: GUESS_PACK.code,
+            steps: GUESS_PACK.steps.map((st) => ({ name: st.name })),
+            total_count: 0,
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            entries: [],
+            me: null,
+          }),
+        } as unknown as Response;
+      }
+      return baseFetch(url, init);
+    }) as typeof fetch;
+    saveGame({
+      packId: GUESS_PACK.id,
+      phase: "results",
+      index: GUESS_PACK.cards.length - 1,
+      turn: 0,
+      here: [me, friend],
+      link: [],
+    });
+
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(<ChanceGame pack={GUESS_PACK} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You win.");
   });
 
   it("picks the actual invite sender when stored group entries exist and ignores non-invite stored entries", async () => {

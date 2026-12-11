@@ -354,10 +354,11 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     expect(rows.filter((r) => (r.textContent ?? "").includes(assignedNick))).toHaveLength(1);
     expect(rows.filter((r) => (r.textContent ?? "").trim().startsWith("You"))).toHaveLength(0);
 
-    // Rename card appears directly under StepTable (NOT hidden inside Share), reading "You are on today's board as Player NNNN".
+    // Rename card appears directly under StepTable (NOT hidden inside Share), reading "You are on this group's board as Player NNNN".
     const renameBox = host.querySelector('[data-testid="unnamed-board-rename"]') as HTMLElement;
     expect(renameBox).not.toBeNull();
-    expect(renameBox.textContent).toContain(`You are on today's board as ${assignedNick}`);
+    expect(renameBox.textContent).toContain(`You are on this group's board as ${assignedNick}`);
+    expect(renameBox.textContent).toContain("Today's public board assigns a separate name.");
     expect(Boolean(stepTable.compareDocumentPosition(renameBox) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
     // 3. B renames to "Devon" -> calls PATCH with entry_key, remembers name, and board shows "Devon" once, not twice.
@@ -416,7 +417,7 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     );
     expect(dayTwoPosts).toHaveLength(1);
     expect(dayTwoPosts[0].body?.nickname).toBe(assignedNick);
-    expect(host.querySelector('[data-testid="winner"]')?.textContent ?? "").toBe("You win.");
+    expect(host.querySelector('[data-testid="winner"]')?.textContent ?? "").toBe("You beat Pure Luck.");
     expect(host.querySelector('[data-testid="results"]')?.textContent ?? "").toContain("You beat Pure Luck");
   });
 

@@ -229,7 +229,7 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
     return { pack, postUrls };
   }
 
-  async function mountGame(pack: GamePack, groupCode = "grp1234567"): Promise<void> {
+  async function mountGame(pack: GamePack, groupCode = "grp1234567", isToday = true): Promise<void> {
     if (root) {
       await act(async () => {
         root?.unmount();
@@ -240,7 +240,7 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
     await act(async () => {
       root?.render(
         <StrictMode>
-          <ChanceGame pack={pack} initialGroupCode={groupCode} />
+          <ChanceGame pack={pack} initialGroupCode={groupCode} isToday={isToday} />
         </StrictMode>,
       );
     });
@@ -417,5 +417,28 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
     expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toContain(
       "One quick tap, optional.",
     );
+  });
+
+  it("uses 'this game' and drops 'for today' on an earlier day's length and difficulty check-ins (#14822 finding 7)", async () => {
+    const candidates = ["2026-11-28", "2026-11-29", "2026-11-30"];
+    const lengthDay = candidates.find((d) => dailyCheckInForPack(d).topic === "length")!;
+    const difficultyDay = candidates.find((d) => dailyCheckInForPack(d).topic === "difficulty")!;
+
+    const { pack: lenPack } = setupResultsPack(lengthDay);
+    await mountGame(lenPack, "grp1234567", false);
+    const lenText = host.querySelector('[data-testid="daily-check-in"]')?.textContent ?? "";
+    expect(lenText).toContain("How long did this game feel?");
+    expect(lenText).not.toMatch(/today's/i);
+    await act(async () => {
+      optionButtons()[0].click();
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toBe("Thanks — noted.");
+
+    const { pack: diffPack } = setupResultsPack(difficultyDay);
+    await mountGame(diffPack, "grp1234567", false);
+    const diffText = host.querySelector('[data-testid="daily-check-in"]')?.textContent ?? "";
+    expect(diffText).toContain("How hard was this game?");
+    expect(diffText).not.toMatch(/today's/i);
   });
 });
