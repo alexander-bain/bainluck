@@ -108,12 +108,17 @@ from app.utils.futures_market_snapshot import (
     outcome_prints_a_price as _outcome_prints_a_price,
 )
 from app.utils.opening_quote_validity import load_unsupported_opening_ids
+from app.utils.aggregation import sportsbooks_sitting_out_live_blend
 from app.utils.card_projected_pair import (
     LIVE_PROJECTION_KEY,
     attach_card_projected_pair,
     card_projection_read_timeout_ms,
     event_live_projection,
     own_event_rows,
+    withhold_live_projected_score,
+)
+from app.utils.recent_line_readings import (
+    withhold_pinned_handicap_projection as _withhold_pinned_handicap_projection,
 )
 from app.utils.pregame_projection import (
     attach_pregame_projection,
@@ -14142,6 +14147,11 @@ async def search_events(
         # already read, so a search row and the page it opens agree.
         _odds_entry = aggregated_odds_map.get(event.id)
         if _odds_entry and isinstance(formatted.get("current_odds"), dict):
+            _search_blend_view = (
+                FoldedBlendView(event, _read.folded_sources)
+                if _read is not None and _read.folded_sources is not None
+                else event
+            )
             try:
                 attach_card_projected_pair(
                     formatted["current_odds"],
@@ -14151,6 +14161,7 @@ async def search_events(
                             event,
                             served_status=formatted.get("status"),
                             sport_key=loaded_sport_key(event),
+                            blend_view=_search_blend_view,
                         )
                     },
                 )
@@ -16160,6 +16171,11 @@ async def _run_live_search_refresh(
         )
         odds_entry = unified_live.odds_map.get(ev.id)
         if odds_entry and isinstance(card.get("current_odds"), dict):
+            _live_blend_view = (
+                FoldedBlendView(ev, read.folded_sources)
+                if read is not None and read.folded_sources is not None
+                else ev
+            )
             try:
                 attach_card_projected_pair(
                     card["current_odds"],
@@ -16169,6 +16185,7 @@ async def _run_live_search_refresh(
                             ev,
                             served_status=card.get("status"),
                             sport_key=loaded_sport_key(ev),
+                            blend_view=_live_blend_view,
                         )
                     },
                 )
@@ -23223,11 +23240,14 @@ async def get_event(
                         event,
                         served_status=response.get("status"),
                         sport_key=event_sport_key,
+                        blend_view=blend_view,
                     )
                 },
             )
         except Exception:  # noqa: BLE001 — gotcha #42
             logger.exception("live projection failed for event %s", event.id)
+        if sportsbooks_sitting_out_live_blend(blend_view, response.get("status")):
+            withhold_live_projected_score(response["current_odds"])
 
         # Show ALL bookmakers in the table (not just filtered ones)
         # so users see every book we ever had odds from.
@@ -38893,6 +38913,8 @@ async def get_event_odds_history(
     # ── Prediction market spread/total binary contracts ──
     # Query FuturesMarkets linked to this event for spread/total data,
     # then derive implied spread, total, and projected final score.
+    folded_blend_view = None
+    folded_blend_revision = None
     pm_spread_data = {}
     try:
         from app.utils.binary_spread import (
@@ -39352,6 +39374,61 @@ async def get_event_odds_history(
                     "total_source": best_total_source,
                 }
 
+        if _is_live_event and projected is not None and (
+            projected.get("spread_source") == "sportsbook"
+            or projected.get("total_source") == "sportsbook"
+            or "sportsbook" in (projected.get("spread_sources") or ())
+            or "sportsbook" in (projected.get("total_sources") or ())
+        ):
+            if len(series_event_ids) > 1:
+                if folded_blend_view is None:
+                    folded_sources, folded_blend_revision = (
+                        await folded_probability_sources_with_revision(db, event, absorbed)
+                    )
+                    folded_blend_view = FoldedBlendView(event, folded_sources)
+                _pm_sit_out = sportsbooks_sitting_out_live_blend(
+                    folded_blend_view, event.status
+                )
+            else:
+                _pm_sit_out = sportsbooks_sitting_out_live_blend(
+                    event, event.status
+                )
+            if _pm_sit_out:
+                projected = None
+                _no_sb_sp = {k: v for k, v in implied_spreads.items() if k != "sportsbook"}
+                _no_sb_to = {k: v for k, v in implied_totals.items() if k != "sportsbook"}
+                if projected_final_blend_enabled():
+                    _no_sb_blended = blend_projected_final(
+                        {k: v for k, v in blend_spread_inputs.items() if k != "sportsbook"},
+                        {k: v for k, v in blend_total_inputs.items() if k != "sportsbook"},
+                        is_live=True,
+                        now=_blend_now,
+                        state_changed_at=_live_clock,
+                        sport_key=(
+                            getattr(getattr(event, "sport", None), "key", None)
+                            or getattr(event, "sport_key", None)
+                        ),
+                    )
+                    if _no_sb_blended is not None:
+                        projected = {
+                            "home_score": _no_sb_blended.projection.home_score,
+                            "away_score": _no_sb_blended.projection.away_score,
+                            "spread_source": _no_sb_blended.spread_source,
+                            "total_source": _no_sb_blended.total_source,
+                            "spread_sources": list(_no_sb_blended.spread_sources),
+                            "total_sources": list(_no_sb_blended.total_sources),
+                        }
+                else:
+                    _no_sb_pair = select_projected_final(_no_sb_sp, _no_sb_to)
+                    if _no_sb_pair is not None:
+                        _bs, _bt, _p = _no_sb_pair
+                        projected = {
+                            "home_score": _p.home_score,
+                            "away_score": _p.away_score,
+                            "spread_source": _bs,
+                            "total_source": _bt,
+                        }
+
         pm_spread_data = {
             "implied_spreads": implied_spreads,
             "implied_totals": implied_totals,
@@ -39383,8 +39460,6 @@ async def get_event_odds_history(
             event, getattr(event, "status", None)
         )
     speaking_sources = _hero_sources
-    folded_blend_view = None
-    folded_blend_revision = None
     withhold_opening_only_pin = False
     kickoff = event.commence_time
     if (
@@ -39562,15 +39637,28 @@ async def get_event_odds_history(
 
         # Add each win_prob source
         for source_key, points in win_prob_history.items():
-            source_points = [
-                TimestampedProb(
-                    timestamp=datetime.fromisoformat(p["timestamp"]),
-                    home_probability=p["home_probability"],
+            last_obs_ts: Optional[datetime] = None
+            source_points = []
+            for p in points:
+                if (
+                    p.get("home_probability") is None
+                    and p.get("_explicit_source_withdrawal") is not True
+                ):
+                    continue
+                point_ts = datetime.fromisoformat(p["timestamp"])
+                if not p.get("live_edge"):
+                    if last_obs_ts is None or point_ts > last_obs_ts:
+                        last_obs_ts = point_ts
+                    obs_ts = None
+                else:
+                    obs_ts = last_obs_ts if last_obs_ts is not None else point_ts
+                source_points.append(
+                    TimestampedProb(
+                        timestamp=point_ts,
+                        home_probability=p["home_probability"],
+                        observed_timestamp=obs_ts,
+                    )
                 )
-                for p in points
-                if p.get("home_probability") is not None
-                or p.get("_explicit_source_withdrawal") is True
-            ]
             if source_points:
                 agg_sources[source_key] = source_points
 
@@ -42937,6 +43025,9 @@ def _format_event_with_odds(event: Event) -> dict:
             ),
         }
 
+    if sportsbooks_sitting_out_live_blend(event, response.get("status")):
+        withhold_live_projected_score(response.get("current_odds"))
+
     if is_finished_status(response.get("status")) and isinstance(
         response.get("current_odds"), dict
     ):
@@ -42988,6 +43079,9 @@ def _format_event_with_latest_odds(event: Event, latest_odds: Optional[OddsSnaps
                 else {}
             ),
         }
+
+    if sportsbooks_sitting_out_live_blend(event, response.get("status")):
+        withhold_live_projected_score(response.get("current_odds"))
 
     if is_finished_status(response.get("status")) and isinstance(
         response.get("current_odds"), dict
@@ -43159,6 +43253,8 @@ def _format_event_with_aggregated_odds(event: Event, odds_data: Optional[dict], 
             _list_current_odds["home_rendered_percent"] = _list_home_pct
             _list_current_odds["away_rendered_percent"] = _list_away_pct
             _list_current_odds["draw_rendered_percent"] = _list_draw_pct
+        if sportsbooks_sitting_out_live_blend(_hero_view, response.get("status")):
+            withhold_live_projected_score(_list_current_odds)
         response["current_odds"] = _list_current_odds
 
         # Include ALL bookmakers in the table (not just filtered ones)
