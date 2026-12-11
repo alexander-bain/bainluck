@@ -163,16 +163,8 @@ def test_a_non_exclusive_family_is_still_refused_first():
 # ── the surfaces: the hub, and its agreement with the detail route ──────────
 
 
-def test_the_hub_prints_the_survivors_raw():
-    """`/hub/boxing` is where #7103's reader stood.
-
-    THE SURVIVORS MUST LAND IN THE BAND OR THIS GUARD PROVES NOTHING. The first
-    draft used the specimen's own tail (0.225 + 0.04), which sums to 0.265 —
-    under the band, where the squeeze never fires anyway — so it passed with the
-    gate severed. Here the refused 0.9 leaves 0.7 + 0.45 = **1.15**, inside the
-    band, so an ungated hub squeezes these two to sum 1.0 and a gated one prints
-    the prices the books bound.
-    """
+def test_the_hub_caps_over_100_survivors():
+    """Call 299 (#15539): `/hub/boxing` caps > 100% survivors (0.7 + 0.45 = 1.15) even with a refused leg."""
     rows = lf._serialize_outcomes(
         _field(("Refused", 0.9), ("Kabayel", 0.7), ("Vacant", 0.45)),
         _Market(),

@@ -240,6 +240,7 @@ def devigged_consensus_by_time(
     kalshi_no_bid_by_time: Mapping[datetime, Mapping[str, Mapping[int, bool]]] | None = None,
     no_bid_outcome_ids: Collection[int] = (),
     omit_over_sum_cap: bool = False,
+    incomplete_board_divisor: float | None = None,
     deadline: float | None = None,
 ) -> dict[datetime, dict[int, float]]:
     """Return ``{captured_at: {outcome_id: probability}}`` on the PRINTED scale.
@@ -446,8 +447,17 @@ def devigged_consensus_by_time(
             prev_point = None
             continue
 
+        scale_incomplete = (
+            not instant_field_complete
+            and incomplete_board_divisor is not None
+            and incomplete_board_divisor > 1.0
+        )
         point = {
-            entry["_key"]: entry["probability"]
+            entry["_key"]: (
+                round(entry["probability"] / incomplete_board_divisor, 8)
+                if scale_incomplete
+                else entry["probability"]
+            )
             for entry in entries
             if entry["probability"] is not None and not entry.get("kalshi_no_bid")
         }

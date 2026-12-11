@@ -512,15 +512,15 @@ def is_over_field_sum_cap(
     return raw_mass > _FIELD_SUM_MAX
 
 
-def board_uses_scaled_display(
+def board_display_divisor(
     market: Any,
     outcomes: Sequence[Any],
     *,
     withheld_ids: Collection[int],
     stale_outcome_ids: Collection[int] = (),
     no_bid_ids: Collection[int] = (),
-) -> bool:
-    """Return True when the market's current displayed board is scaled via ``normalize_display_probs``."""
+) -> float | None:
+    """Return the current board's ``display_probability_divisor``, or ``None`` if raw."""
     del no_bid_ids  # derived uniformly through mark_kalshi_ask_ceilings
     field_complete = display_field_is_complete(
         market,
@@ -552,12 +552,30 @@ def board_uses_scaled_display(
         source_by_id,
         stale_outcome_ids=stale_outcome_ids,
     )
+    return display_probability_divisor(
+        rows,
+        mutually_exclusive=getattr(market, "mutually_exclusive", True),
+        field_complete=field_complete,
+        question=getattr(market, "name", None),
+    )
+
+
+def board_uses_scaled_display(
+    market: Any,
+    outcomes: Sequence[Any],
+    *,
+    withheld_ids: Collection[int],
+    stale_outcome_ids: Collection[int] = (),
+    no_bid_ids: Collection[int] = (),
+) -> bool:
+    """Return True when the market's current displayed board is scaled via ``normalize_display_probs``."""
     return (
-        display_probability_divisor(
-            rows,
-            mutually_exclusive=getattr(market, "mutually_exclusive", True),
-            field_complete=field_complete,
-            question=getattr(market, "name", None),
+        board_display_divisor(
+            market,
+            outcomes,
+            withheld_ids=withheld_ids,
+            stale_outcome_ids=stale_outcome_ids,
+            no_bid_ids=no_bid_ids,
         )
         is not None
     )

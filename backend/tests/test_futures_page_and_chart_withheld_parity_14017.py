@@ -433,11 +433,38 @@ class TestOtherWithheldAndScaleParityCases:
             assert chart_probs["Alpha"] == pytest.approx(0.72, abs=1e-7)
             assert chart_probs["Beta"] == pytest.approx(0.48, abs=1e-7)
         else:
-            # Call 299 (#15539): display caps > 100% (0.72 + 0.48 = 1.20) to 100% (0.60),
-            # while history stays unchanged (cap_over_100=False -> 0.72 / 0.48).
+            # Call 299 amended (#12538 / #15539): when the board is capped (> 100%, <= 160%),
+            # both the page and the chart draw on the board's scale (0.60 and 0.40).
             assert detail_probs["Alpha"] == pytest.approx(0.60, abs=1e-7)
-            assert chart_probs["Alpha"] == pytest.approx(0.72, abs=1e-7)
-            assert chart_probs["Beta"] == pytest.approx(0.48, abs=1e-7)
+            assert chart_probs["Alpha"] == pytest.approx(0.60, abs=1e-7)
+            assert chart_probs["Beta"] == pytest.approx(0.40, abs=1e-7)
+
+    async def test_flat_line_draws_no_step_when_peer_crosses_100(self, monkeypatch):
+        """Deciding scale per board means a flat line draws no step when a peer crosses 100%."""
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        snaps = [
+            # t1: Alpha=0.50, Beta=0.45 (sum=0.95 <= 1.0)
+            _snap(1, now - timedelta(hours=2), 0.50, yes_bid=0.48, yes_ask=0.52, last_price=0.50),
+            _snap(2, now - timedelta(hours=2), 0.45, yes_bid=0.43, yes_ask=0.47, last_price=0.45),
+            # t2: Alpha=0.50 (flat!), Beta=0.55 (sum=1.05 > 1.0)
+            _snap(1, now - timedelta(minutes=2), 0.50, yes_bid=0.48, yes_ask=0.52, last_price=0.50),
+            _snap(2, now - timedelta(minutes=2), 0.55, yes_bid=0.53, yes_ask=0.57, last_price=0.55),
+        ]
+        outcomes = [
+            _outcome(1, "Alpha", 0.50, yes_bid=0.48, yes_ask=0.52, last_updated=now),
+            _outcome(2, "Beta", 0.55, yes_bid=0.53, yes_ask=0.57, last_updated=now),
+            _outcome(3, "MissingQuote", None, yes_bid=None, yes_ask=None, last_updated=now, price_changed_at=now - timedelta(minutes=30)),
+        ]
+        market = _market(outcomes)
+        detail, history = await _detail_and_chart(monkeypatch, market, snaps, top_n=10)
+        detail_probs = _detail_by_name(detail)
+        alpha_entry = next(e for e in history["outcomes"] if e["name"] == "Alpha")
+        alpha_points = [pt["probability"] for pt in alpha_entry["history"]]
+        assert len(alpha_points) == 2
+        expected = 0.50 / 1.05
+        assert alpha_points[0] == pytest.approx(expected, abs=1e-6)
+        assert alpha_points[1] == pytest.approx(expected, abs=1e-6)
+        assert alpha_points[1] == pytest.approx(detail_probs["Alpha"], abs=1e-6)
 
     async def test_venue_history_without_book_is_refused_if_it_would_leave_line_unscaled(self, monkeypatch):
         """Raw candlesticks lacking yes_bid cannot splice a 0.385 sawtooth onto a 0.279 chart."""
