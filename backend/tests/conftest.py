@@ -1,12 +1,13 @@
 """Shared test fixtures for the Bain Luck backend test suite."""
 
+import asyncio
 import datetime as dt
 import gc
 import json
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 import pytest
 
@@ -19,6 +20,7 @@ def pytest_collection_finish(session):
     # #11681: keep the import-time heap out of every later full collection. On hosted CI a
     # gen2 pass over it paused ~150 ms, inside 150 ms authority windows. Collection stays on.
     gc.freeze()
+    session.stash[_FILE_ASYNC_STATE] = _file_async_state()
 
 
 _RETRIED_NODEIDS: set[str] = set()
@@ -174,7 +176,7 @@ def quarantine_forgives(report, quarantined=None, mode=None) -> bool:
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
-    if quarantine_forgives(report):
+    if quarantine_forgives(report) and not item.stash.get(_FILE_ASYNC_LEAK, False):
         print(
             f"\n::warning title=Quarantined flaky test (#12252)::{report.nodeid} failed in "
             f"{report.when}; not blocking while its 'Flaky:' issue is open — flaky-canary reports it",
@@ -437,6 +439,73 @@ def _loaded_cache_modules(name, retained=()):
         if module is not None and all(module is not old for old in modules):
             modules.append(module)
     return tuple(modules)
+
+
+class _FileAsyncState(NamedTuple):
+    loop: asyncio.AbstractEventLoop | None
+    engines: dict[str, object]
+    factory_cache: tuple[object, int, int] | None
+
+
+_FILE_ASYNC_STATE = pytest.StashKey[_FileAsyncState]()
+_FILE_ASYNC_LEAK = pytest.StashKey[bool]()
+
+
+def _file_async_state() -> _FileAsyncState:
+    # get_event_loop() can create a loop on Python 3.11/3.12. Inspect the
+    # installed policy's thread-local slot so the check never supplies a loop.
+    policy = asyncio.get_event_loop_policy()
+    loop = getattr(getattr(policy, "_local", None), "_loop", None)
+    if loop is not None and loop.is_closed():
+        loop = None
+
+    # Do not import the Celery task package in a worker that has not used it.
+    engine_type = getattr(sys.modules.get("sqlalchemy.ext.asyncio"), "AsyncEngine", ())
+    task_base = sys.modules.get("app.tasks.base")
+    bindings = vars(task_base) if task_base is not None else {}
+    engines = {
+        name: value for name, value in bindings.items() if isinstance(value, engine_type)
+    }
+    factory = bindings.get("_get_task_engine")
+    cache_info = getattr(factory, "cache_info", None)
+    factory_cache = None
+    if callable(cache_info):
+        info = cache_info()
+        if type(info.currsize) is int and info.currsize:
+            factory_cache = (factory, info.currsize, info.misses)
+    return _FileAsyncState(loop, engines, factory_cache)
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None):
+    # Inspect after pytest and pytest-asyncio have unwound the file's fixtures.
+    outcome = yield
+    if nextitem is not None and nextitem.path == item.path:
+        return
+
+    previous = item.session.stash[_FILE_ASYNC_STATE]
+    current = _file_async_state()
+    item.session.stash[_FILE_ASYNC_STATE] = current
+    # Compare identities at adjacent file boundaries. A leftover from one file
+    # should never be reported again for an unrelated file that inherited it.
+    leaked = []
+    if current.loop is not None and current.loop is not previous.loop:
+        leaked.append("an installed event loop still open")
+    for name, engine in current.engines.items():
+        if engine is not previous.engines.get(name):
+            leaked.append(f"app.tasks.base.{name} still holds a task engine")
+    if (
+        current.factory_cache is not None
+        and current.factory_cache != previous.factory_cache
+    ):
+        leaked.append("app.tasks.base._get_task_engine still has cached engines")
+    if leaked:
+        message = f"Shared async state leaked by {item.path.name}: " + "; ".join(leaked)
+        item.stash[_FILE_ASYNC_LEAK] = True
+        if outcome.excinfo is not None:
+            outcome.excinfo[1].add_note(message)
+        else:
+            outcome.force_exception(pytest.fail.Exception(message, pytrace=False))
 
 
 def _reset_loaded_live_blend_handoff(retained=()):
