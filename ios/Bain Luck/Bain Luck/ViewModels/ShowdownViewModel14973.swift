@@ -97,11 +97,18 @@ final class ShowdownViewModel14973: ObservableObject {
     @Published private(set) var secondHistory: [[Double]]
     @Published private(set) var seenIds: [String]
     @Published private(set) var readAt: String?
+    @Published private(set) var activeLinkRoundVM: ShowdownLinkRoundViewModel15350?
+    @Published private(set) var savedLinkRounds: [ShowdownLinkSavedRound15350]
+    @Published private(set) var isStartingLinkRound = false
+    @Published private(set) var linkFallbackNotice: String?
 
     private let cardsFetcher: CardsFetcher
     private let randomSource: RandomSource
     private let winChanceRounds: Int
     private let seenStore: ShowdownSeenStore14973
+    private let linkService: any ShowdownLinkRoundServiceProtocol15350
+    private let linkStore: ShowdownLinkStore15350
+    private var pendingLinkCreateKey = UUID().uuidString
     private var isLoading = false
     private var roundID: UUID?
 
@@ -110,6 +117,8 @@ final class ShowdownViewModel14973: ObservableObject {
         randomSource: @escaping RandomSource = { Double.random(in: 0..<1) },
         winChanceRounds: Int = ShowdownViewModel14973.defaultMonteCarloRounds,
         seenStore: ShowdownSeenStore14973 = ShowdownSeenStore14973(),
+        linkService: any ShowdownLinkRoundServiceProtocol15350 = APIClient.shared,
+        linkStore: ShowdownLinkStore15350 = ShowdownLinkStore15350(),
         initialBank: [RodeoCard14919]? = nil,
         initialPhase: Phase? = nil,
         initialReadAt: String? = nil
@@ -118,6 +127,8 @@ final class ShowdownViewModel14973: ObservableObject {
         self.randomSource = randomSource
         self.winChanceRounds = winChanceRounds
         self.seenStore = seenStore
+        self.linkService = linkService
+        self.linkStore = linkStore
         self.bank = initialBank ?? []
         self.readAt = initialReadAt
         self.typedNames = ["", ""]
@@ -129,6 +140,7 @@ final class ShowdownViewModel14973: ObservableObject {
         self.history = []
         self.secondHistory = []
         self.seenIds = seenStore.loadSeenIds()
+        self.savedLinkRounds = linkStore.allRounds()
         if let initialPhase {
             self.phase = initialPhase
         } else if let initialBank, initialBank.count >= ShowdownRules14919.cardsPerRound {
@@ -510,6 +522,67 @@ final class ShowdownViewModel14973: ObservableObject {
 
     func returnToSetup() {
         clearRound()
+        linkFallbackNotice = nil
+        refreshSavedLinkRounds()
         phase = .setup
+    }
+
+    @MainActor
+    func refreshSavedLinkRounds() {
+        savedLinkRounds = linkStore.allRounds()
+    }
+
+    /// Asks the server for a stored link round (`POST /api/guess/showdown/rounds`).
+    /// Under Call 273, if the server refuses (`429`, `503`) or is unreachable,
+    /// deals locally on this phone with no share button.
+    @MainActor
+    func startLinkRound() async {
+        guard !isStartingLinkRound else { return }
+        isStartingLinkRound = true
+        linkFallbackNotice = nil
+        defer { isStartingLinkRound = false }
+
+        do {
+            let created = try await linkService.createShowdownLinkRound15350(createKey: pendingLinkCreateKey)
+            let usedCreateKey = pendingLinkCreateKey
+            pendingLinkCreateKey = UUID().uuidString
+            let linkVM = ShowdownLinkRoundViewModel15350(
+                preloadedCreation: created,
+                initialNickname: typedNames.first ?? "",
+                initialCreateKey: usedCreateKey,
+                service: linkService,
+                store: linkStore
+            )
+            activeLinkRoundVM = linkVM
+            refreshSavedLinkRounds()
+        } catch {
+            pendingLinkCreateKey = UUID().uuidString
+            if bank.count >= ShowdownRules14919.cardsPerRound {
+                linkFallbackNotice = ShowdownLinkCopy15350.linkFallbackToLocalNote
+                startRound()
+            } else {
+                await loadBank()
+                if bank.count >= ShowdownRules14919.cardsPerRound {
+                    linkFallbackNotice = ShowdownLinkCopy15350.linkFallbackToLocalNote
+                    startRound()
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func openSavedLinkRound(roundCode: String) {
+        activeLinkRoundVM = ShowdownLinkRoundViewModel15350(
+            roundCode: roundCode,
+            initialNickname: typedNames.first ?? "",
+            service: linkService,
+            store: linkStore
+        )
+    }
+
+    @MainActor
+    func closeLinkRound() {
+        activeLinkRoundVM = nil
+        refreshSavedLinkRounds()
     }
 }
