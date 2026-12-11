@@ -27,6 +27,12 @@ TYPED_DESCRIPTION_WITHHELD_NOTICE = "Typed report words withheld (Ruling 760: A)
 CRASH_LOG_WITHHELD_NOTICE = "Crash log withheld (Call 289). Full crash log is in Admin."
 
 _EMAIL_IN_SUMMARY_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_EMAIL_ADDRESS_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def redact_email_addresses(text: str) -> str:
+    """Replace anything shaped like an email address before shortening or formatting."""
+    return _EMAIL_ADDRESS_RE.sub("[redacted]", text)
 _YOU_MARKER_RE = re.compile(r"\(\s*you\s*\)", re.IGNORECASE)
 _NAME_SCORE_LINE_RE = re.compile(
     r"^\s*(?:[#•\-*]\s*|\d+[.)]\s+)?[A-Za-z@][A-Za-z0-9_.']*(?:\s+[A-Za-z0-9_.']+){0,2}"
@@ -745,7 +751,7 @@ def format_issue_title(
         return f"[Bug Report] {kind} on {screen}{suffix}"
     if not description or not description.strip():
         return "[Bug Report] No description (screenshot only)"
-    clean = description.strip().replace("\n", " ")
+    clean = redact_email_addresses(description).strip().replace("\n", " ")
     if len(clean) > 80:
         clean = clean[:77] + "..."
     return f"[Bug Report] {clean}"
@@ -764,7 +770,11 @@ def format_issue_body(
     is_testflight: bool = False,
     verified_screen: str | None = None,
 ) -> str:
-    desc = (description or "(no description)") if is_admin else TYPED_DESCRIPTION_WITHHELD_NOTICE
+    desc = (
+        redact_email_addresses(description)
+        if (is_admin and description)
+        else ("(no description)" if is_admin else TYPED_DESCRIPTION_WITHHELD_NOTICE)
+    )
     severity = compute_severity(description)
     raw_cat = (category or "").strip()
     cat = (raw_cat or "other") if (is_admin or raw_cat in _ALLOWED_CATEGORIES) else "other"
@@ -821,7 +831,7 @@ def format_issue_body(
     crash_log = state.get("crash_log") if effective_testflight else None
     if crash_log:
         if is_admin:
-            head = "\n".join(str(crash_log).splitlines()[:60]).replace("`", "'")
+            head = "\n".join(redact_email_addresses(str(crash_log)).splitlines()[:60]).replace("`", "'")
             lines += ["<details><summary>Crash log (first 60 lines)</summary>", "", "```", head, "```", "</details>", ""]
         else:
             lines += ["### Crash log", "", CRASH_LOG_WITHHELD_NOTICE, ""]
@@ -1067,7 +1077,7 @@ def format_digest_body(reports: list[dict], week_label: str) -> str:
             signed_in = bool(r.get("user_id") or r.get("user_email"))
         user_display = "signed in" if signed_in else "not signed in"
         if row_admin:
-            desc = (r.get("description") or "(no description)").replace("\n", " ").strip()
+            desc = redact_email_addresses(str(r.get("description") or "(no description)")).replace("\n", " ").strip()
             if len(desc) > 100:
                 desc = desc[:97] + "..."
         else:

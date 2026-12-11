@@ -148,11 +148,13 @@ def test_every_other_engine_is_asked_what_it_was_asked_before(monkeypatch):
     monkeypatch.delenv(ws_json.FAST_JSON_ENV, raising=False)
     kwargs = _engine_kwargs(monkeypatch)
     assert "json_deserializer" not in kwargs
+    assert kwargs["hide_parameters"] is True
     assert set(kwargs) == {
         "pool_pre_ping",
         "pool_size",
         "max_overflow",
         "pool_recycle",
+        "hide_parameters",
         "connect_args",
     }
 

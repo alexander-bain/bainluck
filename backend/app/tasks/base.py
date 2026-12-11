@@ -66,6 +66,7 @@ def _get_task_engine(
         pool_size=_consumer_pool_size() if retain_full_pool else 3,
         max_overflow=0 if retain_full_pool else 2,
         pool_recycle=1800,
+        hide_parameters=True,
         connect_args=connect_args,
         **fast_json,
     )
