@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -30,6 +31,24 @@ MARA_NAME = "Mara Quill"
 MARA_ACCOUNT = "482917"
 MARA_EMAIL = "mara.quill@example.invalid"
 MARA_SENTENCE = f"My name is Mara Quill (acct 482917) and you can reach me at {MARA_EMAIL} when live odds freeze."
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _leave_event_loop_as_found():
+    """Clear any thread-local event loop or GC residue after this file's async tests."""
+    prior_policy = asyncio.get_event_loop_policy()
+    try:
+        yield
+    finally:
+        try:
+            loop = prior_policy.get_event_loop()
+            if loop is not None and not loop.is_closed():
+                loop.close()
+        except RuntimeError:
+            pass
+        asyncio.set_event_loop(None)
+        asyncio.set_event_loop_policy(prior_policy)
+        gc.collect()
 
 
 def _assert_no_mara_pii_or_words(text: str) -> None:
@@ -1494,28 +1513,43 @@ def test_failed_sender_lookup_hides_params_and_redacts_logs_and_digest(monkeypat
     from datetime import datetime, timezone
     from types import SimpleNamespace
 
-    from sqlalchemy.exc import OperationalError
+    from sqlalchemy import create_engine as create_sync_engine, func, select
+    from sqlalchemy.exc import SQLAlchemyError
 
     import app.tasks as tasks_mod
     import app.tasks.base as tasks_base
     import app.tasks.bug_report_github as gh
     import app.tasks.redis_state as redis_state
+    from app.models.models import User
 
     secret_email = "mara.quill.lookup@example.test"
 
-    # 1. Production worker engine sets hide_parameters=True so SQLAlchemy suppresses bind params.
-    engine = tasks_base._get_task_engine()
+    # 1. Production worker engine asks SQLAlchemy for hide_parameters=True; verify
+    #    on a separately built disposable sync engine so no shared async engine leaks.
+    captured_kwargs = {}
+
+    def _capture_engine(_url, **kwargs):
+        captured_kwargs.update(kwargs)
+        return object()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(tasks_base, "create_async_engine", _capture_engine)
+        tasks_base._get_task_engine()
+    assert captured_kwargs.get("hide_parameters") is True
+
+    probe_engine = create_sync_engine(
+        "sqlite:///:memory:",
+        hide_parameters=captured_kwargs["hide_parameters"],
+    )
     try:
-        assert engine.sync_engine.hide_parameters is True
-        db_err = OperationalError(
-            "SELECT users.id FROM users WHERE lower(trim(users.email)) = :email_1",
-            {"email_1": secret_email},
-            Exception("connection refused"),
-            hide_parameters=engine.sync_engine.hide_parameters,
-        )
-        assert secret_email not in str(db_err)
+        with pytest.raises(SQLAlchemyError) as db_exc_info:
+            with probe_engine.connect() as conn:
+                conn.execute(
+                    select(User).where(func.lower(func.trim(User.email)) == secret_email)
+                )
+        assert secret_email not in str(db_exc_info.value)
     finally:
-        asyncio.run(engine.dispose())
+        probe_engine.dispose()
 
     # 2. Digest run whose sender lookup fails keeps email out of every log line and digest entry.
     row = SimpleNamespace(
