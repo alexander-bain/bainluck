@@ -1,11 +1,12 @@
 """Decision 763: A & Call 298 (#15527) guards: live market consensus outlier exclusion.
 
-In live play only, when Kalshi and Polymarket both pass the blend's checks and
-agree within ``LIVE_MARKET_CONSENSUS_AGREE`` (5 pp), any non-market source
-more than ``LIVE_MARKET_CONSENSUS_FAR`` (15 pp) from both sits out of the live
-number until it moves back into range. While sportsbooks sit out under this
-rule, ``current_odds`` (and `/history` ``pm_spread_data.projected_final``) carry
-no sportsbook projected score (Call 298).
+In live play only, when Kalshi and Polymarket both pass the blend's checks,
+were updated within ``LIVE_MARKET_CONSENSUS_MAX_LAG_SECONDS`` (120 s) of the
+freshest stamped source, and agree within ``LIVE_MARKET_CONSENSUS_AGREE`` (5 pp),
+any non-market source more than ``LIVE_MARKET_CONSENSUS_FAR`` (20 pp) from both
+sits out of the live number until it moves back into range. While sportsbooks sit
+out under this rule, ``current_odds`` (and `/history`
+``pm_spread_data.projected_final``) carry no sportsbook projected score (Call 298).
 """
 
 from __future__ import annotations
@@ -153,7 +154,7 @@ class TestLiveMarketConsensusRule763A:
         assert 0.001 <= prob <= 0.010
         assert agg.sportsbooks_sitting_out_live_blend(ev_espn_back, "live") is True
 
-        # Then books move within 15pp of Polymarket/Kalshi (e.g. 14.0%) and rejoin.
+        # Then books move within 20pp of Polymarket/Kalshi (e.g. 14.0%) and rejoin.
         ev_books_back = _fake_event(_specimen_bag(betting=0.140, espn=0.001))
         inputs_back: list[tuple[str, float]] = []
         prob_back, _ = agg.compute_aggregate_probability_tiered(
@@ -162,6 +163,67 @@ class TestLiveMarketConsensusRule763A:
         assert "betting" in dict(inputs_back)
         assert prob_back > 0.04
         assert agg.sportsbooks_sitting_out_live_blend(ev_books_back, "live") is False
+
+    def test_source_18_points_away_stays_in(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_now(monkeypatch, T0)
+        # 18.0 pp from Kalshi (0.010) and 18.5 pp from Polymarket (0.005): <= 20 pp FAR.
+        ev = _fake_event(_specimen_bag(betting=0.185, espn=0.190, model=0.188))
+        inputs: list[tuple[str, float]] = []
+        agg.compute_aggregate_probability_tiered(ev, "live", source_inputs=inputs)
+        assert set(dict(inputs)) == {
+            "kalshi",
+            "polymarket",
+            "betting",
+            "espn",
+            "stat_model",
+        }
+        assert agg.sportsbooks_sitting_out_live_blend(ev, "live") is False
+
+    def test_markets_five_minutes_older_than_books_do_not_trigger(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_now(monkeypatch, T0)
+        # Halted/stale markets (5 min = 300 s behind fresh books) keep weight under the
+        # 10-min recency grace, yet must NOT push out fresh moving sources (> 120 s lag).
+        halted = {
+            "kalshi": _stamped(0.010, -300),
+            "polymarket": _stamped(0.005, -300),
+            "betting": _stamped(0.435, 0),
+            "espn": _stamped(0.309, -20),
+            "stat_model": _stamped(0.244, -20),
+        }
+        ev = _fake_event(halted)
+        inputs: list[tuple[str, float]] = []
+        agg.compute_aggregate_probability_tiered(ev, "live", source_inputs=inputs)
+        assert set(dict(inputs)) == {
+            "kalshi",
+            "polymarket",
+            "betting",
+            "espn",
+            "stat_model",
+        }
+        assert agg.sportsbooks_sitting_out_live_blend(ev, "live") is False
+
+        # One halted market (kalshi 5 min behind, polymarket fresh) also does not fire.
+        one_halted = {**halted, "polymarket": _stamped(0.005, -10)}
+        assert agg.sportsbooks_sitting_out_live_blend(_fake_event(one_halted), "live") is False
+
+        # Live chart series with markets 5 min older than books keeps books in too.
+        t_live_m = KICKOFF + timedelta(minutes=5)
+        t_live_b = KICKOFF + timedelta(minutes=10)
+        series = agg.compute_aggregated_probability(
+            {
+                "kalshi": [agg.TimestampedProb(t_live_m, 0.010)],
+                "polymarket": [agg.TimestampedProb(t_live_m, 0.005)],
+                "betting": [agg.TimestampedProb(t_live_b, 0.435)],
+            },
+            bucket_seconds=60,
+            pregame_until=KICKOFF,
+            live_blend=True,
+        )
+        assert series[-1].home_probability > 0.10
 
     def test_disagreeing_markets_keep_normal_live_blend(
         self, monkeypatch: pytest.MonkeyPatch

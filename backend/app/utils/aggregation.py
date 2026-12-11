@@ -70,12 +70,14 @@ SOURCE_WEIGHTS: dict[str, float] = {
 LIVE_MARKET_SOURCES = frozenset({"kalshi", "polymarket"})
 
 #: Decision 763: A (#15527): live market consensus gate. In live play only,
-#: when both ``kalshi`` and ``polymarket`` have readings that already pass the
-#: blend's checks and sit within ``AGREE`` probability points (5 pp) of each
-#: other, any non-market source more than ``FAR`` probability points (15 pp)
+#: when both ``kalshi`` and ``polymarket`` pass the blend's checks, were updated
+#: within ``LIVE_MARKET_CONSENSUS_MAX_LAG_SECONDS`` (120 s) of the freshest
+#: stamped source, and sit within ``AGREE`` probability points (5 pp) of each
+#: other, any non-market source more than ``FAR`` probability points (20 pp)
 #: from both sits out of the live number until it moves back in range.
 LIVE_MARKET_CONSENSUS_AGREE = 0.05
-LIVE_MARKET_CONSENSUS_FAR = 0.15
+LIVE_MARKET_CONSENSUS_FAR = 0.20
+LIVE_MARKET_CONSENSUS_MAX_LAG_SECONDS = 120.0
 
 
 def live_market_consensus_outliers(
@@ -83,15 +85,27 @@ def live_market_consensus_outliers(
     values: list[float],
     weights: list[float],
     *,
+    lags_s: Optional[dict[str, float]] = None,
     agree: float = LIVE_MARKET_CONSENSUS_AGREE,
     far: float = LIVE_MARKET_CONSENSUS_FAR,
+    max_lag_seconds: float = LIVE_MARKET_CONSENSUS_MAX_LAG_SECONDS,
 ) -> set[str]:
-    """Sources sitting > ``far`` from both active agreeing live markets."""
+    """Sources sitting > ``far`` from both active, recently updated live markets."""
     by_key = {k: (v, w) for k, v, w in zip(keys, values, weights)}
     kalshi = by_key.get("kalshi")
     polymarket = by_key.get("polymarket")
     if kalshi is None or polymarket is None:
         return set()
+    if lags_s is not None:
+        k_lag = lags_s.get("kalshi")
+        p_lag = lags_s.get("polymarket")
+        if (
+            k_lag is None
+            or p_lag is None
+            or k_lag > max_lag_seconds + 1e-9
+            or p_lag > max_lag_seconds + 1e-9
+        ):
+            return set()
     k_val, k_wt = kalshi
     p_val, p_wt = polymarket
     if k_wt <= 0 or p_wt <= 0 or abs(k_val - p_val) > agree + 1e-9:
@@ -1487,7 +1501,18 @@ def compute_aggregated_probability(
             live_blend and not bucket_is_pregame and "final_result" not in keys
         )
         if live_bucket_active:
-            outliers = live_market_consensus_outliers(keys, values, raw_weights)
+            bucket_lags = (
+                {
+                    r.source: r.stale_seconds
+                    for r in readings
+                    if r.source not in _UNCAPPED_SOURCES
+                }
+                if reference_epoch is not None
+                else {}
+            )
+            outliers = live_market_consensus_outliers(
+                keys, values, raw_weights, lags_s=bucket_lags
+            )
             if outliers:
                 kept = [i for i, key in enumerate(keys) if key not in outliers]
                 keys = [keys[i] for i in kept]
@@ -1907,7 +1932,17 @@ def _decayed_live_readings(
         return [], [], [], set(), set()
     refused = _undated_refusals(keys, stamps)
     weights = [0.0 if key in refused else w for key, w in zip(keys, weights)]
-    outliers = live_market_consensus_outliers(keys, values, weights)
+    decay_stamps = {k: t for k, t in stamps.items() if k not in _UNCAPPED_SOURCES}
+    if decay_stamps:
+        freshest = max(decay_stamps.values())
+        lags_s = {
+            k: (freshest - t).total_seconds() for k, t in decay_stamps.items()
+        }
+    else:
+        lags_s = {}
+    outliers = live_market_consensus_outliers(
+        keys, values, weights, lags_s=lags_s
+    )
     if outliers:
         weights = [0.0 if key in outliers else w for key, w in zip(keys, weights)]
     return keys, values, weights, refused, outliers
