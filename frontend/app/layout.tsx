@@ -3,6 +3,7 @@ import Link from "next/link";
 import { JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { AnalyticsProvider, ConsentBanner, TelemetryGate } from "@/components/Analytics";
+import ReminderArrivalTracker from "@/components/Analytics/ReminderArrivalTracker";
 import { SpeedInsights } from "@vercel/speed-insights/next";
 import { Analytics } from "@vercel/analytics/next";
 import { AuthProvider } from "@/components/AuthProvider";
@@ -203,6 +204,9 @@ export default function RootLayout({
         <Analytics />
         {/* #1469: an event card's hero + chart requests leave at the tap, not after the route loads. */}
         <EventOpenIntent />
+        <Suspense fallback={null}>
+          <ReminderArrivalTracker />
+        </Suspense>
         <SWRProvider>
         <AnalyticsProvider>
           <AuthProvider>

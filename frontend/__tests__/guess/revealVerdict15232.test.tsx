@@ -60,6 +60,7 @@ jest.mock("@/lib/funnelCount", () => ({
   __esModule: true,
   recordFunnelStep: () => undefined,
   checkAndRecordFunnelReturn: () => undefined,
+  recordReminderPlayed: () => false,
 }));
 
 jest.mock("@/components/AuthProvider", () => ({

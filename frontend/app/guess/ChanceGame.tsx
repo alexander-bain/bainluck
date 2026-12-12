@@ -200,8 +200,9 @@ import {
   type ReturnSelfForecast,
 } from "@/lib/guess/returnForecast";
 import type { GamePack, PackCard, PlayerEntry, RoastLine } from "@/lib/guess/types";
+import { recordSignedInDailyPlaySignal } from "@/lib/guess/reminderPlaySignal";
 import { winChanceHistory, winChances } from "@/lib/guess/winChance";
-import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
+import { checkAndRecordFunnelReturn, recordFunnelStep, recordReminderPlayed } from "@/lib/funnelCount";
 
 import CardFace, { tintFor } from "./CardFace";
 import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
@@ -2700,6 +2701,15 @@ export default function ChanceGame({
     if (game.turn === game.here.length - 1) {
       if (game.index === 0) {
         recordFunnelStep("G", "first_card_answered");
+        if (!isLegacyPack) {
+          recordReminderPlayed(pack.id, { flushImmediately: true });
+          if (auth?.isAuthenticated && authUserKey) {
+            void recordSignedInDailyPlaySignal(pack.id, {
+              userKey: authUserKey,
+              getToken: auth.getToken,
+            });
+          }
+        }
       }
       trackGuessStepCardAnswer({
         guess_day: pack.id,
