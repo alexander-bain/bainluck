@@ -785,6 +785,8 @@ export interface EventHistoryResponse {
       away_score: number;
       spread_source: string;
       total_source: string;
+      spread_sources?: string[];
+      total_sources?: string[];
     };
   };
 }
