@@ -332,6 +332,7 @@ from app.utils.search_fixture_dedup import (
     collapse_duplicate_fixtures,
     is_individual_sport,
 )
+from app.utils.search_market_scope import interpreted, order_markets, scoped_markets
 from app.utils.search_match_class import (
     ENTITY_EVENT_KIND,
     ENTITY_TEAM_KIND,
@@ -12619,7 +12620,26 @@ async def search_events(
     # reach the market the corpus names differently ("…College Basketball Champion").
     # Extra UNION arms, so recall can only increase and the no-alias path is
     # unchanged. See `_QUERY_PHRASE_ALIASES`.
+    # The submitted query can include a topic stored on the row rather
+    # than printed in its title. Keep a selective name anchor in this arm.
+    _scope_query = " ".join(terms)
+    _scope_terms = interpreted(_scope_query).lower().split()
+    _scope_facets = {"weather", "football", "hockey", "election"}
+    _scope_category = next((t for t in _scope_terms if t in _scope_facets), None)
+    _scope_name = [t for t in _scope_terms if t != _scope_category]
     _futures_alias_arms = _alias_futures_arms(terms)
+    if (
+        (_scope_category or _scope_terms != _scope_query.lower().split())
+        and any(_has_extractable_trigram(t) for t in _scope_name)
+    ):
+        _scope_arm = and_(*[
+            _futures_name_match_term(t, e)
+            for t, e in _apply_search_synonyms(expand_search_terms(_scope_name))
+        ])
+        if _scope_category:
+            _facet = "politics" if _scope_category == "election" else _scope_category
+            _scope_arm = and_(_scope_arm, FuturesMarket.llm_sport_category == _facet)
+        _futures_alias_arms.append(_scope_arm)
     _futures_where_or.extend(_futures_alias_arms)
 
     # #4728: the one-word sibling — colloquial team nicknames ("pats", "revs",
@@ -15029,6 +15049,25 @@ async def search_events(
         and not _answers_a_served_game_card(m, _served_event_ids)  # #8734
     ]
     # #8851: one question, one row — filter-then-slice; families reuse the ids.
+    # Apply before the page cut, and again after late contender/nominee
+    # substitutions. Preserve the proven alias and nickname paths.
+    _scope_aliases = _phrase_alias_alternatives(terms)
+    _scope_nicknames = []
+    for _i, _word in enumerate(terms):
+        _nick = _TEAM_NICKNAME_EXPANSIONS.get(_word.lower())
+        if _nick:
+            _scope_nicknames.append((_nick[1], terms[:_i] + [_nick[0]] + terms[_i + 1:]))
+
+    def _scoped(rows):
+        return scoped_markets(
+            rows, _scope_query, expanded, _scope_aliases,
+            raw_query=q, nicknames=_scope_nicknames,
+        )
+
+    futures_markets = order_markets(
+        _scoped(futures_markets), q,
+        lambda m: _search_open_market_has_no_recent_probability(m, _withheld_by_market.get(m.id)),
+    )
     _same_question_folded_ids = _search_same_question_folded_ids(
         futures_markets, _withheld_by_market
     )
@@ -15449,6 +15488,20 @@ async def search_events(
             _card["related_game_listing"] = _related_game_listing(
                 _listing_game, _card["outcome_count"]
             )
+    # Only the final served outcomes can settle whether a card has a number.
+    # Reuse the existing no-recent-probability copy.
+    for _card in _formatted_by_id.values():
+        if not any(
+            row.get("probability") is not None
+            for row in _card.get("top_outcomes") or ()
+        ):
+            _card["no_recent_probability"] = True
+
+    def _unpriced(m):
+        return bool(_formatted_by_id[m.id].get("no_recent_probability"))
+
+    futures_markets = order_markets(_scoped(futures_markets), q, _unpriced)
+    deduped_futures = order_markets(_scoped(deduped_futures), q, _unpriced)
     formatted_futures = [_formatted_by_id[m.id] for m in futures_markets]
 
     # #6447 RESIDUAL — THE RESULTS STOP NAMING A CLUB THAT DOES NOT EXIST.
