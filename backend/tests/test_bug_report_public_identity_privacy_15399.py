@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -30,6 +31,24 @@ MARA_NAME = "Mara Quill"
 MARA_ACCOUNT = "482917"
 MARA_EMAIL = "mara.quill@example.invalid"
 MARA_SENTENCE = f"My name is Mara Quill (acct 482917) and you can reach me at {MARA_EMAIL} when live odds freeze."
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _leave_event_loop_as_found():
+    """Clear any thread-local event loop or GC residue after this file's async tests."""
+    prior_policy = asyncio.get_event_loop_policy()
+    try:
+        yield
+    finally:
+        try:
+            loop = prior_policy.get_event_loop()
+            if loop is not None and not loop.is_closed():
+                loop.close()
+        except RuntimeError:
+            pass
+        asyncio.set_event_loop(None)
+        asyncio.set_event_loop_policy(prior_policy)
+        gc.collect()
 
 
 def _assert_no_mara_pii_or_words(text: str) -> None:
@@ -1115,6 +1134,231 @@ def test_call_289_followup_verifies_screen_records_and_tightens_version_and_buil
     assert f"| #954 | rage shake (feature_request) | Event Detail (id: {real_event_id}) | 1.1.0 (6014) |" in d_body
 
 
+def test_ruling_760a_testflight_admin_account_email_keeps_words_and_never_leaks_address(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """TestFlight tester matching an admin DB account keeps words & summary with zero address leaks."""
+    import logging
+
+    admin_tf_email = "Tess.Admin@Example.com"
+    non_admin_tf_email = "Reader.Tester@Example.com"
+    admin_phrase = "Live blend hero read 17.9% in the final minute"
+    non_admin_phrase = "Private stranger phrase beta-9921"
+
+    admin_event = tf.FeedbackEvent(tf.SCREENSHOT, "tf-admin-shot-1")
+    admin_fields = tf.bug_report_fields(
+        admin_event,
+        {
+            "attributes": {
+                "comment": admin_phrase,
+                "email": f"  {admin_tf_email} ",
+                "devicePlatform": "iOS",
+                "deviceModel": "iPhone17,1",
+                "osVersion": "27.2",
+                "appVersion": "1.1.0",
+                "buildNumber": "6014",
+                "connectionType": "WIFI",
+            },
+            "screenshot_base64": "ZmFrZQ==",
+        },
+    )
+    reader_event = tf.FeedbackEvent(tf.SCREENSHOT, "tf-reader-shot-2")
+    reader_fields = tf.bug_report_fields(
+        reader_event,
+        {
+            "attributes": {
+                "comment": non_admin_phrase,
+                "email": non_admin_tf_email,
+                "devicePlatform": "iOS",
+                "deviceModel": "iPhone17,1",
+                "osVersion": "27.2",
+                "appVersion": "1.1.0",
+                "buildNumber": "6014",
+                "connectionType": "WIFI",
+            },
+            "screenshot_base64": "ZmFrZQ==",
+        },
+    )
+
+    admin_row = SimpleNamespace(
+        id=910,
+        session_id=admin_fields["session_id"],
+        user_id=None,
+        user_email=admin_fields["user_email"],
+        description=admin_fields["description"],
+        screenshot_base64=admin_fields["screenshot_base64"],
+        app_state=admin_fields["app_state"],
+        category=admin_fields["category"],
+        backlog_ref=None,
+    )
+    reader_row = SimpleNamespace(
+        id=911,
+        session_id=reader_fields["session_id"],
+        user_id=None,
+        user_email=reader_fields["user_email"],
+        description=reader_fields["description"],
+        screenshot_base64=reader_fields["screenshot_base64"],
+        app_state=reader_fields["app_state"],
+        category=reader_fields["category"],
+        backlog_ref=None,
+    )
+    admin_user = SimpleNamespace(id=777, email=admin_tf_email.lower(), access_level="admin")
+    reader_user = SimpleNamespace(id=778, email=non_admin_tf_email.lower(), access_level="reader")
+    rows_by_id = {910: admin_row, 911: reader_row}
+
+    class _TaskDB:
+        def __init__(self):
+            self.active_report_id = 910
+
+        async def get(self, model, row_id):
+            if model.__name__ == "BugReport":
+                self.active_report_id = row_id
+                return rows_by_id.get(row_id)
+            return None
+
+        async def execute(self, stmt):
+            sql_text = str(stmt)
+            if "FROM users" in sql_text:
+                user_list = [admin_user] if self.active_report_id == 910 else [reader_user]
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: user_list))
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    db = _TaskDB()
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield db
+
+    filed: list[tuple[str, str, list[str]]] = []
+    monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+    monkeypatch.delenv("ADMIN_USER_EMAILS", raising=False)
+    monkeypatch.delenv("ADMIN_USER_IDS", raising=False)
+    monkeypatch.setattr(
+        "app.services.testflight_feedback.summarize_testflight_screenshot",
+        lambda *a, **k: "- Event header reads Bayfront Hawks 17.9% vs Northshore Falcons 82.1%.",
+    )
+    monkeypatch.setattr(
+        gh,
+        "create_github_issue",
+        lambda title, body, labels: filed.append((title, body, labels)) or (8000 + len(filed), f"I_{len(filed)}"),
+    )
+    monkeypatch.setattr(gh, "add_to_project_board", lambda _nid: None)
+    monkeypatch.setattr("app.tasks.bug_report_owner_email.send_owner_bug_report_email", lambda *a, **k: _noop_async())
+    monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+    with caplog.at_level(logging.DEBUG):
+        assert create_github_issue_for_bug_report_task.run(910) == {"issue_number": 8001, "report_id": 910}
+        assert create_github_issue_for_bug_report_task.run(911) == {"issue_number": 8002, "report_id": 911}
+
+    admin_title, admin_body, admin_labels = filed[0]
+    assert admin_phrase in admin_title
+    assert admin_phrase in admin_body
+    assert "Bayfront Hawks 17.9% vs Northshore Falcons 82.1%." in admin_body
+    assert "reporter:owner" in admin_labels
+
+    reader_title, reader_body, reader_labels = filed[1]
+    assert non_admin_phrase not in reader_title
+    assert non_admin_phrase not in reader_body
+    assert "Bayfront Hawks 17.9% vs Northshore Falcons 82.1%." not in reader_body
+    assert "Typed report words withheld (Ruling 760: A)" in reader_body
+    assert "Screenshot description withheld. Its description is in Admin." in reader_body
+    assert "reporter:external" in reader_labels
+
+    all_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    for addr in (admin_tf_email, admin_tf_email.lower(), non_admin_tf_email, non_admin_tf_email.lower()):
+        for text in (admin_title, admin_body, " ".join(admin_labels), reader_title, reader_body, " ".join(reader_labels), all_logs):
+            assert addr not in text
+
+
+def test_ruling_760a_digest_excludes_admin_testflight_email_and_hides_non_admin_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Weekly digest excludes TestFlight feature requests from admin DB accounts and never emits addresses."""
+    from datetime import datetime as _dt, timezone as _tz
+    import app.tasks as tasks_mod
+
+    admin_tf_email = "digest-admin@example.com"
+    reader_tf_email = "digest-reader@example.com"
+    tf_admin_fr = SimpleNamespace(
+        id=920,
+        session_id="tf-shot:fr-1",
+        user_id=None,
+        user_email=admin_tf_email,
+        description="Admin TestFlight idea",
+        category="feature_request",
+        app_state={"source": "testflight", "current_page": "TestFlight feedback"},
+        backlog_ref=None,
+        created_at=_dt.now(_tz.utc),
+    )
+    tf_reader_fr = SimpleNamespace(
+        id=921,
+        session_id="tf-shot:fr-2",
+        user_id=None,
+        user_email=reader_tf_email,
+        description="Reader TestFlight secret idea",
+        category="feature_request",
+        app_state={"source": "testflight", "current_page": "TestFlight feedback"},
+        backlog_ref=None,
+        created_at=_dt.now(_tz.utc),
+    )
+    admin_user = SimpleNamespace(id=881, email=admin_tf_email, access_level="owner")
+
+    class _DigestDB:
+        def __init__(self):
+            self.calls = 0
+
+        async def execute(self, stmt):
+            sql_text = str(stmt)
+            if "FROM bug_reports" in sql_text:
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [tf_admin_fr, tf_reader_fr]))
+            if "FROM users" in sql_text:
+                self.calls += 1
+                rows = [admin_user] if self.calls == 1 else []
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    db = _DigestDB()
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield db
+
+    digests: list[tuple[str, str]] = []
+    monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+    monkeypatch.delenv("ADMIN_USER_EMAILS", raising=False)
+    monkeypatch.delenv("ADMIN_USER_IDS", raising=False)
+    monkeypatch.setattr(
+        gh,
+        "create_github_issue",
+        lambda title, body, labels: digests.append((title, body)) or (8010, "I_digest"),
+    )
+    monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+
+    out = tasks_mod.digest_external_feature_requests_task.run()
+    assert out == {"digested": 1, "issue_number": 8010}
+    digest_body = digests[0][1]
+    assert "#921" in digest_body
+    assert "#920" not in digest_body
+    assert admin_tf_email not in digest_body
+    assert reader_tf_email not in digest_body
+    assert "Reader TestFlight secret idea" not in digest_body
+
+
+def test_ruling_760a_no_admin_token_or_triage_context_in_workflow_or_routes() -> None:
+    """#15534: public triage workflow and admin engagement routes stay free of triage-context/ADMIN_TOKEN."""
+    from pathlib import Path
+    from app.routes import admin_engagement
+
+    root = Path(__file__).resolve().parents[2]
+    wf = (root / ".github" / "workflows" / "bug-report-triage.yml").read_text()
+    assert "ADMIN_TOKEN" not in wf
+    assert "triage-context" not in wf
+    assert "fetch_bug_report_triage_context" not in wf
+    assert not (root / "scripts" / "fetch_bug_report_triage_context.py").exists()
+    assert not hasattr(admin_engagement, "get_bug_report_triage_context")
+
+
 def test_held_and_preview_container_slugs_fail_closed_to_kind_only_15399(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1178,3 +1422,191 @@ def test_held_and_preview_container_slugs_fail_closed_to_kind_only_15399(
 
 async def _noop_async():
     return None
+
+
+def test_admin_report_and_crash_log_strip_email_before_truncation_or_digest():
+    """Admin typed text, crash logs, and digest rows strip email-shaped tokens before shortening."""
+    from app.tasks.bug_report_github import (
+        format_digest_body,
+        format_issue_body,
+        format_issue_title,
+    )
+
+    leaked = "admin.guard.sample@example.test"
+    # Place address across the 77-char title truncation boundary and inside 100-char digest cut.
+    prefix = "Button overlap on team page when scrolling quickly " + ("x" * 20)
+    description = f"{prefix} {leaked} after login"
+    crash_log = "\n".join(
+        [
+            "Exception Type: SIGSEGV",
+            f"Diagnostic user={leaked} context",
+            *[f"frame {i}: AppModule 0x100{i}" for i in range(65)],
+        ]
+    )
+    app_state = {
+        "source": "testflight",
+        "kind": "TestFlight screenshot",
+        "platform": "iOS",
+        "os_version": "18.2",
+        "device_model": "iPhone16,1",
+        "screen": "Events List",
+        "crash_log": crash_log,
+    }
+
+    title = format_issue_title(
+        description,
+        category="ui",
+        app_state=app_state,
+        report_id=971,
+        is_admin=True,
+        is_testflight=True,
+    )
+    body = format_issue_body(
+        report_id=971,
+        description=description,
+        category="ui",
+        app_state=app_state,
+        has_screenshot=True,
+        is_admin=True,
+        is_signed_in=True,
+        is_testflight=True,
+    )
+    digest = format_digest_body(
+        [
+            {
+                "id": 971,
+                "category": "feature_request",
+                "app_state": app_state,
+                "description": description,
+                "is_admin": True,
+                "is_signed_in": True,
+                "is_testflight": True,
+            }
+        ],
+        "2025-01-15",
+    )
+
+    for text in (title, body, digest):
+        assert leaked not in text
+        assert "admin.guard.sample" not in text
+        assert "@example.test" not in text
+    assert "[redacted]" in title or "[reda" in title
+    assert "[redacted]" in body
+    assert "[redacted]" in digest
+    short_title = format_issue_title(
+        f"Crash after {leaked}",
+        category="ui",
+        app_state=app_state,
+        report_id=971,
+        is_admin=True,
+        is_testflight=True,
+    )
+    assert leaked not in short_title and "[redacted]" in short_title
+    assert "Button overlap on team page" in title
+    assert "Exception Type: SIGSEGV" in body
+
+
+def test_failed_sender_lookup_hides_params_and_redacts_logs_and_digest(monkeypatch, caplog):
+    """Worker engine hides SQL bind parameters and digest failures keep only safe type+message."""
+    import logging
+    from contextlib import asynccontextmanager
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine as create_sync_engine, func, select
+    from sqlalchemy.exc import SQLAlchemyError
+
+    import app.tasks as tasks_mod
+    import app.tasks.base as tasks_base
+    import app.tasks.bug_report_github as gh
+    import app.tasks.redis_state as redis_state
+    from app.models.models import User
+
+    secret_email = "mara.quill.lookup@example.test"
+
+    # 1. Production worker engine asks SQLAlchemy for hide_parameters=True; verify
+    #    on a separately built disposable sync engine so no shared async engine leaks.
+    captured_kwargs = {}
+
+    def _capture_engine(_url, **kwargs):
+        captured_kwargs.update(kwargs)
+        return object()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(tasks_base, "create_async_engine", _capture_engine)
+        tasks_base._get_task_engine()
+    assert captured_kwargs.get("hide_parameters") is True
+
+    probe_engine = create_sync_engine(
+        "sqlite:///:memory:",
+        hide_parameters=captured_kwargs["hide_parameters"],
+    )
+    try:
+        with pytest.raises(SQLAlchemyError) as db_exc_info:
+            with probe_engine.connect() as conn:
+                conn.execute(
+                    select(User).where(func.lower(func.trim(User.email)) == secret_email)
+                )
+        assert secret_email not in str(db_exc_info.value)
+    finally:
+        probe_engine.dispose()
+
+    # 2. Digest run whose sender lookup fails keeps email out of every log line and digest entry.
+    row = SimpleNamespace(
+        id=972,
+        category="feature_request",
+        app_state={"screen": "Settings"},
+        description="Feature idea",
+        user_id=None,
+        user_email=secret_email,
+        session_id="tf-feedback-972",
+        created_at=datetime.now(timezone.utc),
+    )
+
+    class _Scalars:
+        def all(self):
+            return [row]
+
+    class _ListResult:
+        def scalars(self):
+            return _Scalars()
+
+    calls = {"n": 0}
+
+    class _FailingLookupDB:
+        async def execute(self, _stmt):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _ListResult()
+            raise RuntimeError(f"lookup query failed for parameter {secret_email}")
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield _FailingLookupDB()
+
+    recorded = []
+    monkeypatch.setattr(gh, "GITHUB_TOKEN", "test-token")
+    monkeypatch.setattr(gh, "is_owner_email", lambda _e: False)
+    monkeypatch.setattr(tasks_base, "get_task_session", _fake_session)
+    monkeypatch.setattr(redis_state, "record_task_started", lambda *_a, **_k: None)
+    monkeypatch.setattr(redis_state, "record_task_label", lambda *_a, **_k: None)
+    monkeypatch.setattr(redis_state, "touch_worker_liveness", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        redis_state,
+        "record_task_failure",
+        lambda task_name, duration_ms, error, **kw: recorded.append((task_name, error, kw)),
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(RuntimeError) as task_exc_info:
+            tasks_mod.digest_external_feature_requests_task.run()
+
+    assert secret_email not in str(task_exc_info.value)
+    assert "RuntimeError" in str(task_exc_info.value)
+    assert secret_email not in caplog.text
+    assert len(recorded) == 1
+    task_name, recorded_err, recorded_kw = recorded[0]
+    assert task_name == "feature_request_digest"
+    assert "RuntimeError" in recorded_err
+    assert secret_email not in recorded_err
+    assert secret_email not in str(recorded_kw)

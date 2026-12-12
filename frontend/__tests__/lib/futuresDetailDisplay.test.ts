@@ -321,6 +321,31 @@ describe("pickHeroOutcome on settled nested ladders (#15366 Row 1)", () => {
     expect(pickHeroOutcome(outcomes, outcomes[0], true)?.name).toBe("Category 5 or above");
   });
 
+  test("all-won 'Over N' and 'Under N' ladders pick the tightest winner in each direction (#15366 Row 1)", () => {
+    const allWonUnder = [
+      { name: "Under 105", probability: 1.0, is_winner: true },
+      { name: "Under 100", probability: 1.0, is_winner: true },
+      { name: "Under 95", probability: 1.0, is_winner: true },
+    ];
+    expect(pickHeroOutcome(allWonUnder, allWonUnder[0], true, false)?.name).toBe("Under 95");
+    expect(gradedWinner(allWonUnder, allWonUnder[0], "resolved", "quantity", false)?.name).toBe("Under 95");
+
+    const allWonBelow = [
+      { name: "Below $120", probability: null, is_winner: true },
+      { name: "Below $100", probability: null, is_winner: true },
+      { name: "Below $110", probability: null, is_winner: true },
+    ];
+    expect(pickHeroOutcome(allWonBelow, allWonBelow[0], true, false)?.name).toBe("Below $100");
+
+    const allWonOver = [
+      { name: "Over 95", probability: 1.0, is_winner: true },
+      { name: "Over 105", probability: 1.0, is_winner: true },
+      { name: "Over 100", probability: 1.0, is_winner: true },
+    ];
+    expect(pickHeroOutcome(allWonOver, allWonOver[0], true, false)?.name).toBe("Over 105");
+    expect(gradedWinner(allWonOver, allWonOver[0], "resolved", "quantity", false)?.name).toBe("Over 105");
+  });
+
   test("non-ladder multi-winner outcomes with distinct stems keep payload order", () => {
     const outcomes = [
       { name: "Alex 20+ pts", probability: 1.0, is_winner: true },

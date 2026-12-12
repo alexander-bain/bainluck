@@ -15334,6 +15334,29 @@ async def _score_events(
             remaining_s=projection_budget_s() if projection_budget_s else None,
             preloaded_snapshots_by_event=_preloaded_card_snaps,
         )
+        if isinstance(_unified_feed, UnifiedGameReadBatch):
+            from app.utils.aggregation import sportsbooks_sitting_out_live_blend
+            from app.utils.card_projected_pair import withhold_live_projected_score
+            from app.utils.proven_duplicates import FoldedBlendView
+
+            _ev_by_id = {e.id: e for e in events}
+            for _item in scored_items:
+                _data = _item.get("data") if _item.get("type") == "event" else None
+                if not isinstance(_data, dict) or not isinstance(_data.get("current_odds"), dict):
+                    continue
+                _eid = _data.get("id")
+                _ev = _ev_by_id.get(_eid)
+                _read = _unified_feed.by_id.get(_eid)
+                if (
+                    _ev is not None
+                    and _read is not None
+                    and _read.folded_sources is not None
+                    and sportsbooks_sitting_out_live_blend(
+                        FoldedBlendView(_ev, _read.folded_sources),
+                        _data.get("status"),
+                    )
+                ):
+                    withhold_live_projected_score(_data["current_odds"])
         # #11296 — a finished card's pregame projection, by the same served status,
         # so no card carries both pairs, under its own bound inside what is left
         # AFTER the pair read (see `_attach_pregame_projections`).

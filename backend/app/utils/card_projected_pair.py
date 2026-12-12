@@ -95,10 +95,13 @@ import threading
 import time
 from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, Iterable, Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.utils.aggregation import sportsbooks_sitting_out_live_blend
 
 from app.utils.live_line_clock import stored_state_clock
 from app.utils.odds_filtering import _effective_time, filter_stale_bookmaker_snapshots
@@ -200,7 +203,11 @@ def soccer_regulation_in_play(period: Optional[str]) -> bool:
 
 
 def card_projection_card(
-    event: Any, *, served_status: Optional[str], sport_key: Optional[str]
+    event: Any,
+    *,
+    served_status: Optional[str],
+    sport_key: Optional[str],
+    blend_view: Any = None,
 ) -> dict:
     """The inputs one card's pair is decided on, read from its row before any read.
 
@@ -209,6 +216,17 @@ def card_projection_card(
     stored phase. Both read already-loaded state only (gotcha #42).
     """
     boundary_at, _reason = pregame_boundary(event)
+    sources_snapshot = (
+        blend_view
+        if blend_view is not None
+        else SimpleNamespace(
+            status=_loaded(event, "status"),
+            win_probability_sources=_loaded(event, "win_probability_sources"),
+            commence_time=_loaded(event, "commence_time"),
+            commence_time_source=_loaded(event, "commence_time_source"),
+            event_tags=_loaded(event, "event_tags"),
+        )
+    )
     return {
         "id": event.id,
         "stored_status": event.status,
@@ -221,6 +239,9 @@ def card_projection_card(
         "state_changed_at": (
             stored_state_clock(_loaded(event, "win_probability_sources"))
             if event.status == "live" else None
+        ),
+        "books_sit_out": sportsbooks_sitting_out_live_blend(
+            sources_snapshot, served_status
         ),
     }
 
@@ -260,6 +281,7 @@ def card_projected_pair(
     live_boundary_at: Optional[datetime] = None,
     period: Optional[str] = None,
     state_changed_at: Optional[datetime] = None,
+    books_sit_out: bool = False,
 ) -> Optional[dict]:
     """The card's projected pair from one event's latest row per sportsbook, or None.
 
@@ -270,9 +292,10 @@ def card_projected_pair(
     marked in-play object on a live card; without them it is not served.
     ``state_changed_at`` (#12938, the clock the odds job stored; `live_line_clock`) is a live
     game's clock: given, only current lines project, and none current means no
-    pair. Absent, the pair is built as before.
+    pair. Absent, the pair is built as before. ``books_sit_out`` (Call 298)
+    withholds the live projection while Decision 763: A drops sportsbooks.
     """
-    if not snapshots or not card_projection_wanted(served_status, sport_key):
+    if books_sit_out or not snapshots or not card_projection_wanted(served_status, sport_key):
         return None
 
     filtered = filter_stale_bookmaker_snapshots(
@@ -380,7 +403,12 @@ def _live_projection(
 
 
 def event_live_projection(
-    snapshots: list, event: Any, *, served_status: Optional[str], sport_key: Optional[str]
+    snapshots: list,
+    event: Any,
+    *,
+    served_status: Optional[str],
+    sport_key: Optional[str],
+    blend_view: Any = None,
 ) -> Optional[dict]:
     """The marked in-play object for one event from the rows a route already holds.
 
@@ -396,7 +424,12 @@ def event_live_projection(
     # on every other status rather than compute it and throw it away.
     if served_status != "live":
         return None
-    card = card_projection_card(event, served_status=served_status, sport_key=sport_key)
+    card = card_projection_card(
+        event,
+        served_status=served_status,
+        sport_key=sport_key,
+        blend_view=blend_view,
+    )
     pair = card_projected_pair(
         list(snapshots or ()),
         stored_status=card["stored_status"],
@@ -406,8 +439,18 @@ def event_live_projection(
         live_boundary_at=card["live_boundary_at"],
         period=card["period"],
         state_changed_at=card["state_changed_at"],
+        books_sit_out=card["books_sit_out"],
     )
     return pair.get(LIVE_PROJECTION_KEY) if pair else None
+
+
+def withhold_live_projected_score(current_odds: Optional[dict]) -> None:
+    """Clear sportsbook projected score fields when 763: A drops books (Call 298)."""
+    if not isinstance(current_odds, dict):
+        return
+    current_odds["projected_home_score"] = None
+    current_odds["projected_away_score"] = None
+    current_odds.pop(LIVE_PROJECTION_KEY, None)
 
 
 def own_event_rows(snapshots: Iterable, event_id: int) -> list:
@@ -759,6 +802,7 @@ async def _read_card_projected_pairs_uncached(
                 period=card.get("period"),
                 # #12938: live cards project from current lines only.
                 state_changed_at=card.get("state_changed_at"),
+                books_sit_out=bool(card.get("books_sit_out")),
             )
         except Exception:  # noqa: BLE001 — gotcha #42: one event, not the page
             logger.exception("card projected pair failed for event %s", event_id)
@@ -784,7 +828,9 @@ async def read_card_projected_pairs(
     """
     wanted: dict[int, dict] = {}
     for card in cards:
-        if card_projection_wanted(card.get("served_status"), card.get("sport_key")):
+        if not card.get("books_sit_out") and card_projection_wanted(
+            card.get("served_status"), card.get("sport_key")
+        ):
             wanted[int(card["id"])] = card
     if not wanted:
         return {}
@@ -865,7 +911,9 @@ async def read_card_projected_pairs_bounded(
         return {}
     wanted: dict[int, dict] = {}
     for card in cards:
-        if card_projection_wanted(card.get("served_status"), card.get("sport_key")):
+        if not card.get("books_sit_out") and card_projection_wanted(
+            card.get("served_status"), card.get("sport_key")
+        ):
             wanted[int(card["id"])] = card
     if not wanted:
         return {}
