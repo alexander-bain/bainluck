@@ -5,16 +5,22 @@ import SwiftUI
 struct ShowdownView14973: View {
     @StateObject private var vm: ShowdownViewModel14973
     @StateObject private var cardRatingController: DailyGameCardRatingController15018
+    @StateObject private var sharePlayVM: ShowdownSharePlayViewModel15250
+    @ObservedObject private var sharePlayCoordinator: ShowdownSharePlayCoordinator15250
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let ratingDay: String
     private let onBack: (() -> Void)?
+    private let sharePlayEnabled: Bool
 
     init(
         viewModel: ShowdownViewModel14973? = nil,
         cardRatingController: DailyGameCardRatingController15018? = nil,
         ratingDay: String? = nil,
+        sharePlayViewModel: ShowdownSharePlayViewModel15250? = nil,
+        sharePlayCoordinator: ShowdownSharePlayCoordinator15250 = .shared,
+        sharePlayEnabled: Bool = ShowdownSharePlayFeature15250.isEnabled,
         onBack: (() -> Void)? = nil
     ) {
         _vm = StateObject(wrappedValue: viewModel ?? ShowdownViewModel14973())
@@ -22,11 +28,18 @@ struct ShowdownView14973: View {
             wrappedValue: cardRatingController ?? DailyGameCardRatingController15018()
         )
         self.ratingDay = ratingDay ?? DailyGameBadge625A.pacificDayString()
+        _sharePlayVM = StateObject(wrappedValue: sharePlayViewModel ?? ShowdownSharePlayViewModel15250())
+        self.sharePlayCoordinator = sharePlayCoordinator
+        self.sharePlayEnabled = sharePlayEnabled
         self.onBack = onBack
     }
 
+    private var isSharePlaySessionViewActive: Bool {
+        sharePlayEnabled && (sharePlayCoordinator.hasActiveSession || sharePlayVM.phase != .lobby)
+    }
+
     var body: some View {
-        if let linkVM = vm.activeLinkRoundVM {
+        if let linkVM = vm.activeLinkRoundVM, !isSharePlaySessionViewActive {
             ShowdownLinkRoundView15350(
                 viewModel: linkVM,
                 ratingDay: ratingDay,
@@ -42,19 +55,25 @@ struct ShowdownView14973: View {
 
                     headerSection
 
-                    switch vm.phase {
-                    case .loading:
-                        loadingPanel
-                    case .failed(let message):
-                        errorPanel(message: message)
-                    case .setup:
-                        setupPanel
-                    case .guess, .reveal:
-                        if let card = vm.currentCard {
-                            inPlaySection(card: card)
+                    if isSharePlaySessionViewActive {
+                        ShowdownSharePlayGameView15250(vm: sharePlayVM) {
+                            sharePlayCoordinator.leaveSession()
                         }
-                    case .final:
-                        finalSection
+                    } else {
+                        switch vm.phase {
+                        case .loading:
+                            loadingPanel
+                        case .failed(let message):
+                            errorPanel(message: message)
+                        case .setup:
+                            setupPanel
+                        case .guess, .reveal:
+                            if let card = vm.currentCard {
+                                inPlaySection(card: card)
+                            }
+                        case .final:
+                            finalSection
+                        }
                     }
 
                     if vm.numbersReadLine != nil {
@@ -85,7 +104,47 @@ struct ShowdownView14973: View {
         }
         .task {
             await vm.loadIfNeeded()
+            if sharePlayEnabled {
+                if sharePlayVM.bank.isEmpty && !vm.bank.isEmpty {
+                    sharePlayVM.updateBank(vm.bank)
+                }
+                if !sharePlayVM.hasTransport {
+                    sharePlayVM.attachTransport(sharePlayCoordinator)
+                }
+                sharePlayCoordinator.onSessionJoined = { [weak sharePlayVM] participantID in
+                    guard let sharePlayVM else { return }
+                    sharePlayVM.adoptSessionParticipantID(participantID)
+                    if sharePlayVM.phase == .lobby {
+                        sharePlayVM.joinLobby()
+                    }
+                }
+                sharePlayCoordinator.onParticipantLeft = { [weak sharePlayVM] leftID in
+                    sharePlayVM?.receive(.playerLeft(playerID: leftID))
+                }
+                sharePlayCoordinator.onSessionEnded = { [weak sharePlayVM] in
+                    sharePlayVM?.resetToLobby()
+                }
+                if let activeParticipantID = sharePlayCoordinator.localParticipantID {
+                    sharePlayVM.adoptSessionParticipantID(activeParticipantID)
+                    if sharePlayVM.phase == .lobby {
+                        sharePlayVM.joinLobby()
+                    }
+                }
+            }
         }
+        .onChange(of: vm.bank) { _, bank in
+            if sharePlayEnabled, !bank.isEmpty {
+                sharePlayVM.updateBank(bank)
+            }
+        }
+        #if os(iOS)
+        .sheet(isPresented: Binding(
+            get: { sharePlayEnabled && sharePlayCoordinator.showingSharingSheet },
+            set: { sharePlayCoordinator.showingSharingSheet = $0 }
+        )) {
+            GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
+        }
+        #endif
         }
     }
 
@@ -93,7 +152,7 @@ struct ShowdownView14973: View {
 
     private var headerSection: some View {
         VStack(spacing: 4) {
-            Text(ShowdownCopy14973.tagline)
+            Text(isSharePlaySessionViewActive ? ShowdownSharePlayCopy15250.sharePlayTagline : ShowdownCopy14973.tagline)
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .multilineTextAlignment(.center)
@@ -235,6 +294,12 @@ struct ShowdownView14973: View {
                             .accessibilityIdentifier("showdown14973.removePlayer")
                         }
                     }
+                }
+            }
+
+            if sharePlayEnabled {
+                ShowdownSharePlayEntryCard15250 {
+                    Task { await sharePlayCoordinator.startSharePlay() }
                 }
             }
 
@@ -599,18 +664,33 @@ struct ShowdownView14973: View {
 
     @ViewBuilder
     private var privacyFooter: some View {
-        if let numbersReadLine = vm.numbersReadLine {
-            Text(numbersReadLine)
-                .font(.footnote)
-                .foregroundStyle(DS.textSecondaryReadable)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("showdown14973.numbersRead")
+        VStack(alignment: .leading, spacing: 6) {
+            if let numbersReadLine = vm.numbersReadLine {
+                Text(numbersReadLine)
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.numbersRead")
+            }
+
+            if isSharePlaySessionViewActive {
+                Text(ShowdownSharePlayCopy15250.lobbyPrivacyNote)
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown14973.sharePlayPrivacyNote")
+            }
         }
     }
 
     private var backLinkButton: some View {
         Button {
+            if isSharePlaySessionViewActive {
+                sharePlayVM.leaveGame()
+                sharePlayCoordinator.leaveSession()
+            }
             if let onBack {
                 onBack()
             } else {
