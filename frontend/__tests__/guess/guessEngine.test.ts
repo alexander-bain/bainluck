@@ -321,6 +321,10 @@ describe("/guess — the Coin and the group", () => {
     expect(spokenNames(["Sam Lee", "Jo"]).get("Sam Lee")).toBe("Sam");
     expect(spokenNames(["Sam Lee", "Sam Roe"]).get("Sam Lee")).toBe("Sam Lee");
     expect(spokenNames(["Sam Lee", "sam"]).get("sam")).toBe("sam");
+    expect(spokenNames(["Player 3724", "Sam Lee"]).get("Player 3724")).toBe("Player 3724");
+    expect(spokenNames(["Player 3724", "Sam Lee"]).get("Sam Lee")).toBe("Sam");
+    expect(spokenNames(["Player 3724", "Player 9001"]).get("Player 3724")).toBe("Player 3724");
+    expect(spokenNames(["Player 3724", "Player 3724"]).get("Player 3724")).toBe("Player 3724");
   });
 });
 
