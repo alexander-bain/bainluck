@@ -2813,14 +2813,13 @@ async def build_public_board_snapshot(
     ).all()
     pack = edition.pack_json
     entries_out: list[dict[str, Any]] = []
-    seen_games: dict[tuple[str, tuple[int, ...]], int] = {}
+    seen_games: dict[tuple[tuple[int, ...], tuple[int, ...]], int] = {}
     aliases: dict[str, int] = {}
     used_names: set[str] = set()
     day_iso = edition.day_pt.isoformat()
     for row in rows:
         scored = score_answers(pack, row.answers, row.step_times)
-        nick_norm = (getattr(row, "nickname_lower", None) or (row.nickname or "").strip()).lower()
-        dedup_key = (nick_norm, tuple(scored["answers"]))
+        dedup_key = (tuple(scored["answers"]), tuple(scored["step_times"]))
         row_id = int(row.id)
         if dedup_key in seen_games:
             aliases[str(row_id)] = seen_games[dedup_key]

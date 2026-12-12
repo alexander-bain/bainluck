@@ -649,11 +649,12 @@ async def test_public_board_dedups_same_name_and_answers_while_preserving_distin
     id2 = res2.json()["entry_id"]
     assert id2 != id1
 
-    # Different player with the exact same answers/score stays a separate row.
+    # Same answers/step_times under a different name ("Sam") now dedups to one game (#15561);
+    # a distinct step_times vector with the same answers/score stays a separate row.
     res3 = await client.post(
         "/api/guess/groups/dedup3333/entries",
         headers={"x-forwarded-for": "10.2.0.3"},
-        json={"day": "2026-11-28", "nickname": "Sam", "answers": best, "step_times": [10, 12, 14]},
+        json={"day": "2026-11-28", "nickname": "Sam", "answers": best, "step_times": [10, 12, 15]},
     )
     assert res3.status_code == 201, res3.text
 
@@ -792,7 +793,7 @@ async def test_public_board_score_curve_704a_random_below_30_and_players_at_30(p
         res_n = await client.post(
             f"/api/guess/groups/curv{i:04d}/entries",
             headers={"x-forwarded-for": f"10.5.0.{i}"},
-            json={"day": "2026-11-28", "nickname": f"Player{i}", "answers": sample_answers, "step_times": [5, 5, 5]},
+            json={"day": "2026-11-28", "nickname": f"Player{i}", "answers": sample_answers, "step_times": [5, 5, 5 + i]},
         )
         assert res_n.status_code == 201, res_n.text
 
@@ -849,4 +850,119 @@ async def test_board_keeps_a_confirmed_finish_when_an_older_read_fills_the_cache
     assert board.status_code == 200
     assert board.json()["me"] is not None
     assert board.json()["me"]["entry_id"] == entry_id
+
+
+@pytest.mark.asyncio
+async def test_public_board_dedups_same_game_across_names_keeping_earliest_15561(
+    public_board_env,
+):
+    client, db_sess, _, _, _, _ = public_board_env
+    today = await client.get("/api/guess/today")
+    day = today.json()["day"]
+    answers = [full_guess(card) for card in today.json()["pack"]["cards"]]
+    r1 = await client.post(
+        "/api/guess/groups/crew111111/entries",
+        headers={"x-forwarded-for": "10.6.0.1"},
+        json={"day": day, "nickname": "FirstName", "answers": answers, "step_times": [4, 5, 6]},
+    )
+    assert r1.status_code == 201
+    r2 = await client.post(
+        "/api/guess/groups/crew222222/entries",
+        headers={"x-forwarded-for": "10.6.0.2"},
+        json={"day": day, "nickname": "SecondName", "answers": answers, "step_times": [4, 5, 6]},
+    )
+    assert r2.status_code == 201
+
+    id1 = r1.json()["entry_id"]
+    id2 = r2.json()["entry_id"]
+    assert id2 > id1
+
+    board = await client.get(f"/api/guess/board?day={day}&entry_id={id2}")
+    assert board.status_code == 200
+    body = board.json()
+    assert len(body["entries"]) == 1
+    assert body["entries"][0]["entry_id"] == id1
+    assert body["me"] is not None
+    assert body["me"]["entry_id"] == id1
+    assert db_sess.query(GuessGroupEntry).filter(GuessGroupEntry.day_pt == date.fromisoformat(day)).count() == 2
+
+
+@pytest.mark.asyncio
+async def test_public_board_keeps_two_different_games_with_same_points_15561(
+    public_board_env,
+):
+    client, _, _, _, _, _ = public_board_env
+    today = await client.get("/api/guess/today")
+    day = today.json()["day"]
+    base = [full_guess(card) for card in today.json()["pack"]["cards"]]
+    r1 = await client.post(
+        "/api/guess/groups/crew111111/entries",
+        headers={"x-forwarded-for": "10.7.0.1"},
+        json={"day": day, "nickname": "GameOne", "answers": base, "step_times": [4, 5, 6]},
+    )
+    assert r1.status_code == 201
+    # Same points via swapped guesses on two cards (or shifted +/-1):
+    alt = list(base)
+    alt[0] = max(0, min(100, base[0] - 1 if base[0] >= 1 else base[0] + 1))
+    alt[1] = max(0, min(100, base[1] + 1 if base[1] <= 99 else base[1] - 1))
+    r2 = await client.post(
+        "/api/guess/groups/crew222222/entries",
+        headers={"x-forwarded-for": "10.7.0.2"},
+        json={"day": day, "nickname": "GameTwo", "answers": alt, "step_times": [4, 5, 6]},
+    )
+    assert r2.status_code == 201
+    # Same answers with different step_times is also a distinct game:
+    r3 = await client.post(
+        "/api/guess/groups/crew333333/entries",
+        headers={"x-forwarded-for": "10.7.0.3"},
+        json={"day": day, "nickname": "GameThree", "answers": base, "step_times": [4, 5, 7]},
+    )
+    assert r3.status_code == 201
+
+    board = await client.get(f"/api/guess/board?day={day}")
+    assert board.status_code == 200
+    assert len(board.json()["entries"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_save_same_game_under_second_name_in_same_group_returns_existing_with_key_15561(
+    public_board_env, monkeypatch
+):
+    client, db_sess, _, _, _, _ = public_board_env
+    monkeypatch.setenv("GUESS_ENTRY_RENAME_SECRET", "test-rename-secret-15561")
+    today = await client.get("/api/guess/today")
+    day = today.json()["day"]
+    answers = [full_guess(card) for card in today.json()["pack"]["cards"]]
+
+    r1 = await client.post(
+        "/api/guess/groups/crew123456/entries",
+        headers={"x-forwarded-for": "10.8.0.1"},
+        json={"day": day, "nickname": "Alpha", "answers": answers, "step_times": [2, 3, 4]},
+    )
+    assert r1.status_code == 201
+    d1 = r1.json()
+    assert d1.get("entry_key")
+
+    # Same game under a new name in the same group returns 200 with existing entry_id + entry_key, no new row.
+    r2 = await client.post(
+        "/api/guess/groups/crew123456/entries",
+        headers={"x-forwarded-for": "10.8.0.1"},
+        json={"day": day, "nickname": "Beta", "answers": answers, "step_times": [2, 3, 4]},
+    )
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["entry_id"] == d1["entry_id"]
+    assert d2["entry_key"] == d1["entry_key"]
+    assert len(d2["entries"]) == 1
+    assert db_sess.query(GuessGroupEntry).filter(GuessGroupEntry.day_pt == date.fromisoformat(day)).count() == 1
+
+    # Same-nickname replay also returns entry_key.
+    r3 = await client.post(
+        "/api/guess/groups/crew123456/entries",
+        headers={"x-forwarded-for": "10.8.0.1"},
+        json={"day": day, "nickname": "Alpha", "answers": answers, "step_times": [2, 3, 4]},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["entry_id"] == d1["entry_id"]
+    assert r3.json()["entry_key"] == d1["entry_key"]
 

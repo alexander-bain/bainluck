@@ -1067,6 +1067,18 @@ async def submit_guess_group_entry(
         db, GROUP_LOCK_NS, group_lock_key(edition.day_pt, clean_code)
     )
 
+    async def _existing_entry_response(entry_id: int) -> dict[str, Any]:
+        response.status_code = 200
+        board_payload = await build_group_board_payload(db, edition, clean_code)
+        out: dict[str, Any] = {
+            **board_payload,
+            "entry_id": int(entry_id),
+        }
+        entry_key = make_entry_rename_key(int(entry_id))
+        if entry_key:
+            out["entry_key"] = entry_key
+        return out
+
     existing = await db.scalar(
         select(GuessGroupEntry).where(
             GuessGroupEntry.day_pt == edition.day_pt,
@@ -1080,16 +1092,29 @@ async def submit_guess_group_entry(
             and list(existing.answers) == scored["answers"]
             and list(existing.step_times) == scored["step_times"]
         ):
-            response.status_code = 200
-            board_payload = await build_group_board_payload(db, edition, clean_code)
-            return {
-                **board_payload,
-                "entry_id": int(existing.id),
-            }
+            return await _existing_entry_response(int(existing.id))
         raise HTTPException(
             status_code=409,
             detail="That nickname already finished in this group today.",
         )
+
+    same_game_rows = (
+        await db.scalars(
+            select(GuessGroupEntry)
+            .where(
+                GuessGroupEntry.day_pt == edition.day_pt,
+                GuessGroupEntry.group_code == clean_code,
+                GuessGroupEntry.hidden_at.is_(None),
+            )
+            .order_by(GuessGroupEntry.id.asc())
+        )
+    ).all()
+    for prior in same_game_rows:
+        if (
+            list(prior.answers) == scored["answers"]
+            and list(prior.step_times) == scored["step_times"]
+        ):
+            return await _existing_entry_response(int(prior.id))
 
     entry_count = await db.scalar(
         select(func.count(GuessGroupEntry.id)).where(
