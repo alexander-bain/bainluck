@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PinFeedbackToast: View {
     @EnvironmentObject private var pinManager: PinManager
+    @ObservedObject var firstTapNoteStore: FirstTapActionNoteStore13774 = .shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
@@ -22,9 +23,15 @@ struct PinFeedbackToast: View {
     }
 
     var body: some View {
-        VStack {
+        VStack(spacing: 8) {
             Spacer()
-            if let feedback = pinManager.feedback {
+            if let banner = firstTapNoteStore.activeBanner {
+                FirstTapActionNoteBannerView13774(banner: banner)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, (showsGenericPinFeedback13774 ? 0 : Self.bottomClearance(horizontalSizeClass: horizontalSizeClass)))
+                    .id(banner.id)
+            }
+            if showsGenericPinFeedback13774, let feedback = pinManager.feedback {
                 HStack(spacing: 8) {
                     if feedback.isPending {
                         ProgressView()
@@ -111,5 +118,14 @@ struct PinFeedbackToast: View {
             .presentationDragIndicator(.visible)
         }
         .motionAnimation(.spring(response: 0.24, dampingFraction: 0.88), value: pinManager.feedback?.id, reduceMotion: accessibilityReduceMotion)
+    }
+
+    private var showsGenericPinFeedback13774: Bool {
+        guard let feedback = pinManager.feedback else { return false }
+        if firstTapNoteStore.activeBanner?.kind == .pin,
+           !feedback.isWarning, !feedback.isPending, feedback.managementType == nil {
+            return false
+        }
+        return true
     }
 }
