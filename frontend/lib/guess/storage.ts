@@ -9,10 +9,18 @@ import type { GamePack, PlayerEntry } from "./types";
 
 export type Phase = "home" | "play" | "reveal" | "round" | "results";
 
+export interface SavedGroupBoardEntry {
+  entryId: number | null;
+  entryKey: string | null;
+  nickname: string | null;
+  answers?: number[];
+}
+
 export interface SavedGame {
   packId: string;
   groupCode?: string | null;
   joinedGroups?: string[];
+  groupEntries?: Record<string, SavedGroupBoardEntry>;
   boardNickname?: string | null;
   boardEntryId?: number | null;
   boardEntryKey?: string | null;
@@ -379,6 +387,44 @@ export function loadGame(pack: GamePack): SavedGame | null {
       typeof raw.boardEntryKey === "string" && raw.boardEntryKey.trim()
         ? raw.boardEntryKey.trim()
         : null;
+    const rawGroupEntries =
+      raw.groupEntries && typeof raw.groupEntries === "object"
+        ? (raw.groupEntries as Record<string, Record<string, unknown>>)
+        : null;
+    const groupEntries: Record<string, SavedGroupBoardEntry> = {};
+    if (rawGroupEntries) {
+      for (const [gCode, entry] of Object.entries(rawGroupEntries)) {
+        if (!gCode || !entry || typeof entry !== "object") continue;
+        const entryId =
+          typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0
+            ? entry.entryId
+            : null;
+        const entryKey =
+          typeof entry.entryKey === "string" && entry.entryKey.trim()
+            ? entry.entryKey.trim()
+            : null;
+        const nickname =
+          typeof entry.nickname === "string" && entry.nickname.trim()
+            ? entry.nickname.trim().slice(0, 12)
+            : null;
+        const answers = Array.isArray(entry.answers)
+          ? entry.answers.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+          : undefined;
+        groupEntries[gCode] = {
+          entryId,
+          entryKey,
+          nickname,
+          ...(answers && answers.length > 0 ? { answers } : {}),
+        };
+      }
+    }
+    if (groupCode && !groupEntries[groupCode] && (boardEntryId || boardNickname || boardEntryKey)) {
+      groupEntries[groupCode] = {
+        entryId: boardEntryId,
+        entryKey: boardEntryKey,
+        nickname: boardNickname,
+      };
+    }
     const linkSenderName =
       typeof raw.linkSenderName === "string" && raw.linkSenderName.trim()
         ? raw.linkSenderName.trim().slice(0, 12)
@@ -393,6 +439,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
       packId: pack.id,
       groupCode,
       joinedGroups,
+      ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),
       boardNickname,
       boardEntryId,
       boardEntryKey,
