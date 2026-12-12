@@ -176,6 +176,7 @@ import {
   saveLastPlayerName,
   saveOwnBoardEntryId,
   saveReportedBoardEntryId,
+  withSavedGroupBoardEntry,
   type Phase,
   type SavedGame,
   type SavedGroupBoardEntry,
@@ -2983,7 +2984,7 @@ export default function ChanceGame({
                   nickname: finalNick,
                   answers,
                 };
-                const nextGroupEntries = { ...groupEntriesRef.current, [code]: nextGroupMeta };
+                const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, nextGroupMeta);
                 groupEntriesRef.current = nextGroupEntries;
                 setGroupEntries(nextGroupEntries);
                 setBoardNickname(finalNick);
@@ -3594,14 +3595,13 @@ export default function ChanceGame({
       autoSubmittedRef.current = `${groupCode}:${updatedNick}`;
       setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
       recordSavedEntryIds(resp.entries);
-      if (groupCode) {
-        const nextGroupEntries = {
-          ...groupEntriesRef.current,
-          [groupCode]: { entryId: boardEntryId, entryKey: null, nickname: updatedNick },
-        };
-        groupEntriesRef.current = nextGroupEntries;
-        setGroupEntries(nextGroupEntries);
-      }
+      const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, groupCode, {
+        entryId: boardEntryId,
+        entryKey: null,
+        nickname: updatedNick,
+      });
+      groupEntriesRef.current = nextGroupEntries;
+      setGroupEntries(nextGroupEntries);
       setBoardNickname(null);
       boardNicknameRef.current = null;
       setBoardEntryId(null);
