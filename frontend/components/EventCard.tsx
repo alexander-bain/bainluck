@@ -940,6 +940,7 @@ export default function EventCard({
                 <TeamNameLink
                   name={event.home_team}
                   sportKey={event.sport}
+                  teamSlug={event.home_team_data?.slug}
                   className={cn(
                     sharedTeamSizeClass,
                     "font-medium truncate hover:underline",
@@ -1050,6 +1051,7 @@ export default function EventCard({
                 <TeamNameLink
                   name={event.away_team}
                   sportKey={event.sport}
+                  teamSlug={event.away_team_data?.slug}
                   className={cn(
                     sharedTeamSizeClass,
                     "font-medium truncate hover:underline",

@@ -1070,6 +1070,7 @@ function EventFeedCard({
               <TeamNameLink
                 name={data.away_team}
                 sportKey={data.sport}
+                teamSlug={data.away_team_data?.slug}
                 className={`text-sm truncate hover:underline ${
                   isFinished
                     ? (awayWon ? "font-semibold text-text-primary" : "text-text-muted")
@@ -1114,6 +1115,7 @@ function EventFeedCard({
               <TeamNameLink
                 name={data.home_team}
                 sportKey={data.sport}
+                teamSlug={data.home_team_data?.slug}
                 className={`text-sm truncate hover:underline ${
                   isFinished
                     ? (homeWon ? "font-semibold text-text-primary" : "text-text-muted")
