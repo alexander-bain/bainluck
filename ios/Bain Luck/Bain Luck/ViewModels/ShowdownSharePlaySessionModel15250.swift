@@ -201,6 +201,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     private var stateVersion: Int = 0
     private var seenRoundIDs: Set<String> = []
     private var autoJoinedRoundIDs: Set<String> = []
+    private var pendingAdvanceCardIndex: Int?
     private var pendingSendTask: Task<Void, Never>?
 
     init(
@@ -282,7 +283,12 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         lockedPlayerIDs = []
         revealedGuessesByPlayerID = [:]
         history = []
+        lobbyParticipants = []
+        repliedLobbyPeerIDs = []
+        seenRoundIDs = []
+        autoJoinedRoundIDs = []
         revealTriggeredForIndex = nil
+        pendingAdvanceCardIndex = nil
         stateVersion = 0
         localGuess = ShowdownRules14919.pureLuckGuess
         if !explicitStarterOverride {
@@ -545,7 +551,8 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
             seats: freshSeats,
             playedCards: 0,
             remaining: ShowdownRules14919.cardsPerRound,
-            answers: dealtCards.map(\.answer)
+            answers: dealtCards.map(\.answer),
+            roundKey: ShowdownRules14919.roundKey(cardIds: dealtCards.map(\.id), fallbackId: newRoundID)
         )
 
         let msg = ShowdownSharePlayMessage15250.roundDealt(
@@ -630,6 +637,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
             self.lockedPlayerIDs = []
             self.revealedGuessesByPlayerID = [:]
             self.revealTriggeredForIndex = nil
+            self.pendingAdvanceCardIndex = nil
             self.stateVersion = 0
             self.localGuess = ShowdownRules14919.pureLuckGuess
             self.phase = .guess
@@ -662,18 +670,17 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
             tryFinalizeRevealIfReady()
 
         case .advanceCard(let msgRoundID, let nextCardIndex):
-            guard msgRoundID == roundID, phase == .reveal, nextCardIndex == currentIndex + 1 else { return }
-            if nextCardIndex < cards.count {
-                currentIndex = nextCardIndex
-                lockedPlayerIDs = []
-                revealedGuessesByPlayerID = [:]
-                revealTriggeredForIndex = nil
-                stateVersion += 1
-                localGuess = ShowdownRules14919.pureLuckGuess
-                phase = .guess
-            } else {
-                stateVersion += 1
-                phase = .final
+            guard msgRoundID == roundID, nextCardIndex == currentIndex + 1 else { return }
+            if phase == .guess {
+                // Hold early advance until local reveal runs so we never skip the reveal screen,
+                // while still automatically advancing once reveal completes (#15250, Finding 6).
+                pendingAdvanceCardIndex = max(pendingAdvanceCardIndex ?? -1, nextCardIndex)
+                return
+            }
+            guard phase == .reveal else { return }
+            applyAdvance(to: nextCardIndex)
+            if isStarter {
+                sendSnapshotFromStarter()
             }
 
         case .stateSnapshot(let snapshot):
@@ -726,7 +733,8 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
                 seats: seats,
                 playedCards: playedCardCount,
                 remaining: remaining,
-                answers: roundAnswers
+                answers: roundAnswers,
+                roundKey: ShowdownRules14919.roundKey(cardIds: cards.map(\.id), fallbackId: roundID)
             )
             if history.isEmpty {
                 history = [updatedChances]
@@ -814,13 +822,33 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
             seats: updatedSeats,
             playedCards: currentIndex + 1,
             remaining: remaining,
-            answers: roundAnswers
+            answers: roundAnswers,
+            roundKey: ShowdownRules14919.roundKey(cardIds: cards.map(\.id), fallbackId: roundID)
         )
         history.append(nextChances)
         phase = .reveal
         stateVersion += 1
         if isStarter {
             sendSnapshotFromStarter()
+        }
+        if let pending = pendingAdvanceCardIndex, pending == currentIndex + 1 {
+            applyAdvance(to: pending)
+        }
+    }
+
+    private func applyAdvance(to nextCardIndex: Int) {
+        pendingAdvanceCardIndex = nil
+        if nextCardIndex < cards.count {
+            currentIndex = nextCardIndex
+            lockedPlayerIDs = []
+            revealedGuessesByPlayerID = [:]
+            revealTriggeredForIndex = nil
+            stateVersion += 1
+            localGuess = ShowdownRules14919.pureLuckGuess
+            phase = .guess
+        } else {
+            stateVersion += 1
+            phase = .final
         }
     }
 
@@ -877,6 +905,9 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         if indexChanged {
             self.localGuess = ShowdownRules14919.pureLuckGuess
             self.revealTriggeredForIndex = nil
+            self.pendingAdvanceCardIndex = nil
+        } else if self.phase != .guess {
+            self.pendingAdvanceCardIndex = nil
         }
         if hasTransport, !isLocalSeated, !autoJoinedRoundIDs.contains(snapshot.roundID) {
             autoJoinedRoundIDs.insert(snapshot.roundID)
@@ -935,17 +966,19 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         seats: [ShowdownSharePlaySeatState15250],
         playedCards: Int,
         remaining: Int,
-        answers: [Int]
+        answers: [Int],
+        roundKey: String
     ) -> [Double] {
         guard !seats.isEmpty else { return [] }
         let baseCards = Self.cardsWonBySeat(seats, cardCount: playedCards)
         let baseTotals = seats.map { ShowdownRules14919.totalMiss($0.misses) }
         let plays = remaining == 0 ? 1 : winChanceRounds
         var first = Array(repeating: 0.0, count: seats.count)
+        let rng = ShowdownRules14919.seededChanceRandom(roundKey: roundKey, card: playedCards)
 
         @inline(__always)
         func pick(from list: [Int]) -> Int {
-            let idx = min(list.count - 1, Int(floor(randomSource() * Double(list.count))))
+            let idx = min(list.count - 1, Int(floor(rng() * Double(list.count))))
             return list[idx]
         }
 
@@ -964,9 +997,9 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
                     let own = seat.misses
                     let miss: Int
                     if seat.isLuck {
-                        miss = abs(ShowdownRules14919.drawPureLuckGuess(random: randomSource) - answer)
+                        miss = abs(ShowdownRules14919.drawPureLuckGuess(random: rng) - answer)
                     } else if own.isEmpty
-                        || randomSource() < ShowdownRules14919.startingWeight / (ShowdownRules14919.startingWeight + Double(own.count)) {
+                        || rng() < ShowdownRules14919.startingWeight / (ShowdownRules14919.startingWeight + Double(own.count)) {
                         miss = pick(from: ShowdownRules14919.startingMisses)
                     } else {
                         miss = pick(from: own)

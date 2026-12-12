@@ -38,15 +38,22 @@ struct ShowdownView14973: View {
         sharePlayEnabled && (sharePlayCoordinator.hasActiveSession || sharePlayVM.phase != .lobby)
     }
 
+    private func leaveSharePlayIfActive() {
+        guard isSharePlaySessionViewActive else { return }
+        sharePlayVM.leaveGame()
+        sharePlayCoordinator.leaveSession()
+    }
+
     var body: some View {
-        if let linkVM = vm.activeLinkRoundVM, !isSharePlaySessionViewActive {
-            ShowdownLinkRoundView15350(
-                viewModel: linkVM,
-                ratingDay: ratingDay,
-                onStartNewRound: { vm.closeLinkRound() }
-            )
-        } else {
-        ScrollViewReader { proxy in
+        Group {
+            if let linkVM = vm.activeLinkRoundVM, !isSharePlaySessionViewActive {
+                ShowdownLinkRoundView15350(
+                    viewModel: linkVM,
+                    ratingDay: ratingDay,
+                    onStartNewRound: { vm.closeLinkRound() }
+                )
+            } else {
+                ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Color.clear
@@ -138,13 +145,17 @@ struct ShowdownView14973: View {
             }
         }
         #if os(iOS)
-        .sheet(isPresented: Binding(
-            get: { sharePlayEnabled && sharePlayCoordinator.showingSharingSheet },
-            set: { sharePlayCoordinator.showingSharingSheet = $0 }
-        )) {
-            GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
+                .sheet(isPresented: Binding(
+                    get: { sharePlayEnabled && sharePlayCoordinator.showingSharingSheet },
+                    set: { sharePlayCoordinator.showingSharingSheet = $0 }
+                )) {
+                    GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
+                }
+                #endif
+            }
         }
-        #endif
+        .onDisappear {
+            leaveSharePlayIfActive()
         }
     }
 
@@ -687,10 +698,7 @@ struct ShowdownView14973: View {
 
     private var backLinkButton: some View {
         Button {
-            if isSharePlaySessionViewActive {
-                sharePlayVM.leaveGame()
-                sharePlayCoordinator.leaveSession()
-            }
+            leaveSharePlayIfActive()
             if let onBack {
                 onBack()
             } else {

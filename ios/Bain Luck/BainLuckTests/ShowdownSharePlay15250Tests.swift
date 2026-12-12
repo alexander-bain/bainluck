@@ -24,6 +24,7 @@ private final class InMemorySharePlayBus15250 {
     }
 
     private(set) var sentWireLog: [(from: String, message: ShowdownSharePlayMessage15250)] = []
+    var dropIncomingForPeerIDs: Set<String> = []
     private var endpoints: [Endpoint] = []
 
     func makeEndpoint(peerID: String) -> Endpoint {
@@ -34,7 +35,7 @@ private final class InMemorySharePlayBus15250 {
 
     func relay(_ message: ShowdownSharePlayMessage15250, from senderID: String) {
         sentWireLog.append((from: senderID, message: message))
-        for endpoint in endpoints where endpoint.peerID != senderID {
+        for endpoint in endpoints where endpoint.peerID != senderID && !dropIncomingForPeerIDs.contains(endpoint.peerID) {
             endpoint.onReceive?(message)
         }
     }
@@ -596,10 +597,44 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
         await drainAsyncQueue()
         XCTAssertEqual(follower.currentIndex, 1)
 
-        // Ending the Apple session returns VM cleanly to .lobby
+        // Ending the Apple session returns VM cleanly to .lobby and clears lobby participants
         follower.resetToLobby()
         XCTAssertEqual(follower.phase, .lobby)
         XCTAssertTrue(follower.cards.isEmpty)
+        XCTAssertTrue(follower.lobbyMemberNames.isEmpty)
+    }
+
+    func testResetToLobbyClearsPriorLobbyParticipantsBeforeNewCallElection() async {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        let local = ShowdownSharePlayViewModel15250(
+            localPlayerID: "zulu-local",
+            localNickname: "Devon",
+            bank: bank,
+            transport: bus.makeEndpoint(peerID: "zulu-local"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        local.receive(.seatJoin(playerID: "alpha-old", nickname: "Alpha"))
+        local.joinLobby()
+        await drainAsyncQueue()
+        XCTAssertEqual(local.starterID, "alpha-old")
+        XCTAssertEqual(local.lobbyMemberNames, ["Alpha", "Devon"])
+
+        local.dealRound(roundID: "round-old-call")
+        await drainAsyncQueue()
+
+        // Old call ends: reset must forget "alpha-old" before a second call joins
+        local.resetToLobby()
+        XCTAssertTrue(local.lobbyMemberNames.isEmpty)
+        XCTAssertEqual(local.starterID, "zulu-local")
+
+        local.receive(.seatJoin(playerID: "mike-new", nickname: "Mike"))
+        local.joinLobby()
+        await drainAsyncQueue()
+        XCTAssertEqual(local.starterID, "mike-new")
+        XCTAssertEqual(local.lobbyMemberNames, ["Mike", "Devon"])
     }
 
     func testCheckerFinding5SimultaneousDealsConvergeDeterministically() async {
@@ -708,6 +743,111 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
             initialHistory: host.history
         ))
         XCTAssertEqual(guest.currentIndex, 1)
+    }
+
+    func testEarlyAdvanceHeldUntilRevealAndAdvanceSnapshotCatchesUpLaggingFollower() async {
+        let bank = makeBank(count: 14)
+
+        // (a) Early advanceCard arriving during .guess waits until reveal completes locally
+        let busA = InMemorySharePlayBus15250()
+        let hostA = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: busA.makeEndpoint(peerID: "host"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let guestA = ShowdownSharePlayViewModel15250(
+            localPlayerID: "guest",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "host",
+            transport: busA.makeEndpoint(peerID: "guest"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        hostA.joinLobby()
+        guestA.joinLobby()
+        await drainAsyncQueue()
+        hostA.dealRound(roundID: "round-f6-hold")
+        await drainAsyncQueue()
+
+        guestA.receive(.advanceCard(roundID: "round-f6-hold", nextCardIndex: 1))
+        XCTAssertEqual(guestA.phase, .guess)
+        XCTAssertEqual(guestA.currentIndex, 0)
+
+        hostA.lockIn()
+        guestA.lockIn()
+        await drainAsyncQueue()
+        XCTAssertEqual(hostA.phase, .reveal)
+        XCTAssertEqual(hostA.currentIndex, 0)
+        // Held advance automatically brings guest to card 1 .guess once guest finishes card 0 reveal
+        XCTAssertEqual(guestA.phase, .guess)
+        XCTAssertEqual(guestA.currentIndex, 1)
+
+        // (b) Starter advance sends a snapshot that catches up a lagging follower who missed reveal
+        let busB = InMemorySharePlayBus15250()
+        let hostB = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: busB.makeEndpoint(peerID: "host"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let followerB = ShowdownSharePlayViewModel15250(
+            localPlayerID: "follower",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "host",
+            transport: busB.makeEndpoint(peerID: "follower"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        hostB.joinLobby()
+        followerB.joinLobby()
+        await drainAsyncQueue()
+        hostB.dealRound(roundID: "round-f6-snap")
+        await drainAsyncQueue()
+
+        // Complete card 0 together
+        hostB.lockIn()
+        followerB.lockIn()
+        await drainAsyncQueue()
+        hostB.advanceAfterReveal()
+        await drainAsyncQueue()
+        XCTAssertEqual(followerB.currentIndex, 1)
+        XCTAssertEqual(followerB.phase, .guess)
+
+        // Simulate follower missing card 1 reveal messages while host reaches reveal and then advances
+        busB.dropIncomingForPeerIDs.insert("follower")
+        hostB.receive(.lockedIn(roundID: "round-f6-snap", cardIndex: 1, playerID: "host"))
+        hostB.receive(.lockedIn(roundID: "round-f6-snap", cardIndex: 1, playerID: "follower"))
+        hostB.receive(.guessReveal(roundID: "round-f6-snap", cardIndex: 1, playerID: "follower", guess: 62))
+        await drainAsyncQueue()
+        XCTAssertEqual(hostB.phase, .reveal)
+        XCTAssertEqual(hostB.currentIndex, 1)
+        XCTAssertEqual(followerB.phase, .guess)
+        XCTAssertEqual(followerB.currentIndex, 1)
+
+        busB.dropIncomingForPeerIDs.remove("follower")
+        let priorLogCount = busB.sentWireLog.count
+        hostB.advanceAfterReveal()
+        await drainAsyncQueue()
+
+        let sentSnapshots = busB.sentWireLog.dropFirst(priorLogCount).compactMap { entry -> ShowdownSharePlaySnapshot15250? in
+            if case .stateSnapshot(let snap) = entry.message { return snap }
+            return nil
+        }
+        XCTAssertEqual(sentSnapshots.last?.currentIndex, 2)
+        XCTAssertEqual(sentSnapshots.last?.phase, .guess)
+        XCTAssertEqual(followerB.currentIndex, 2)
+        XCTAssertEqual(followerB.phase, .guess)
+        XCTAssertEqual(followerB.seats, hostB.seats)
+        XCTAssertEqual(followerB.history, hostB.history)
     }
 
     func testCheckerFinding7RevealRequestedSentBeforeGuessRevealAndPreRevealGuessRejected() async {
@@ -901,7 +1041,144 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
         #endif
     }
 
+    func testWinChancesMatchAcrossPhonesWithDifferentRandomStreams() async {
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        var hostStep = 0.05
+        var guestStep = 0.72
+        let host = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "host"),
+            randomSource: {
+                hostStep += 0.07
+                return hostStep.truncatingRemainder(dividingBy: 1.0)
+            },
+            winChanceRounds: 200
+        )
+        let guest = ShowdownSharePlayViewModel15250(
+            localPlayerID: "guest",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "guest"),
+            randomSource: {
+                guestStep += 0.13
+                return guestStep.truncatingRemainder(dividingBy: 1.0)
+            },
+            winChanceRounds: 200
+        )
+
+        host.joinLobby()
+        guest.joinLobby()
+        await drainAsyncQueue()
+        host.dealRound(roundID: "round-seeded-chances")
+        await drainAsyncQueue()
+
+        for roundIdx in 0..<2 {
+            host.setLocalGuess(roundIdx == 0 ? 48 : 63)
+            guest.setLocalGuess(roundIdx == 0 ? 55 : 41)
+            host.lockIn()
+            guest.lockIn()
+            await drainAsyncQueue()
+
+            XCTAssertEqual(host.phase, .reveal)
+            XCTAssertEqual(guest.phase, .reveal)
+            XCTAssertEqual(host.history, guest.history, "Win chances must match without relying on snapshots at card \(roundIdx)")
+            for seatIdx in 0..<host.seats.count {
+                XCTAssertEqual(host.displayedChance(forSeat: seatIdx), guest.displayedChance(forSeat: seatIdx))
+            }
+            host.advanceAfterReveal()
+            await drainAsyncQueue()
+        }
+    }
+
     #if canImport(UIKit)
+    func testSystemBackDismissalLeavesSharePlaySession() async {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
+        let bank = makeBank(count: 14)
+        let bus = InMemorySharePlayBus15250()
+        let host = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "host"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        let guest = ShowdownSharePlayViewModel15250(
+            localPlayerID: "guest",
+            localNickname: "Jordan",
+            bank: bank,
+            starterID: "host",
+            transport: bus.makeEndpoint(peerID: "guest"),
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+        host.joinLobby()
+        guest.joinLobby()
+        await drainAsyncQueue()
+        host.dealRound(roundID: "round-system-back")
+        await drainAsyncQueue()
+
+        let sdVM = ShowdownViewModel14973(
+            randomSource: { 0.25 },
+            winChanceRounds: 100,
+            initialBank: bank,
+            initialPhase: .setup
+        )
+        let coordinator = ShowdownSharePlayCoordinator15250()
+        let rootVC = UIViewController()
+        let nav = UINavigationController(rootViewController: rootVC)
+        let showdownHC = UIHostingController(
+            rootView: ShowdownView14973(
+                viewModel: sdVM,
+                sharePlayViewModel: host,
+                sharePlayCoordinator: coordinator,
+                sharePlayEnabled: true
+            )
+            .environment(\.colorScheme, .light)
+        )
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let previous = scene?.windows.first { $0.isKeyWindow }
+        let window: UIWindow = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+        window.frame = bounds
+        window.rootViewController = nav
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+
+        nav.pushViewController(showdownHC, animated: false)
+        for _ in 0..<4 {
+            nav.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        nav.popViewController(animated: false)
+        for _ in 0..<6 {
+            nav.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        await drainAsyncQueue()
+
+        let sentLeaves = bus.sentWireLog.contains { entry in
+            if case .playerLeft(let playerID) = entry.message {
+                return playerID == "host"
+            }
+            return false
+        }
+        XCTAssertTrue(sentLeaves, "System back dismissal must leave the SharePlay session")
+        XCTAssertEqual(guest.seats.first(where: { $0.id == "host" })?.hasLeft, true)
+    }
+
     func testKillSwitchOffLeavesShowdownAndPlayDoorUnchanged() throws {
         XCTAssertTrue(ShowdownSharePlayFeature15250.isEnabled)
 
@@ -1041,15 +1318,60 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
             await drainAsyncQueue()
         }
 
-        // Card 4 in .guess with 2 of 3 locked in
-        host.setLocalGuess(64)
-        p2.setLocalGuess(57)
-        p2.lockIn()
-        p3.setLocalGuess(71)
-        p3.lockIn()
-        await drainAsyncQueue()
-
+        // Card 4 in .guess rendered via an isolated bus so .onDisappear cleanup on Picture 2 does not leave Picture 3's host
         do {
+            let bus2 = InMemorySharePlayBus15250()
+            let host2 = ShowdownSharePlayViewModel15250(
+                localPlayerID: "host",
+                localNickname: "Maya",
+                bank: bank,
+                starterID: "host",
+                transport: bus2.makeEndpoint(peerID: "host"),
+                randomSource: { 0.25 },
+                winChanceRounds: 200
+            )
+            let p2_2 = ShowdownSharePlayViewModel15250(
+                localPlayerID: "p2",
+                localNickname: "Jordan",
+                bank: bank,
+                starterID: "host",
+                transport: bus2.makeEndpoint(peerID: "p2"),
+                randomSource: { 0.25 },
+                winChanceRounds: 200
+            )
+            let p3_2 = ShowdownSharePlayViewModel15250(
+                localPlayerID: "p3",
+                localNickname: "Devon",
+                bank: bank,
+                starterID: "host",
+                transport: bus2.makeEndpoint(peerID: "p3"),
+                randomSource: { 0.25 },
+                winChanceRounds: 200
+            )
+            host2.joinLobby()
+            p2_2.joinLobby()
+            p3_2.joinLobby()
+            await drainAsyncQueue()
+            host2.dealRound(roundID: "round-pic-guess")
+            await drainAsyncQueue()
+            for g in [(28, 42, 60), (54, 65, 58), (44, 49, 55)] {
+                host2.setLocalGuess(g.0)
+                p2_2.setLocalGuess(g.1)
+                p3_2.setLocalGuess(g.2)
+                host2.lockIn()
+                p2_2.lockIn()
+                p3_2.lockIn()
+                await drainAsyncQueue()
+                host2.advanceAfterReveal()
+                await drainAsyncQueue()
+            }
+            host2.setLocalGuess(64)
+            p2_2.setLocalGuess(57)
+            p2_2.lockIn()
+            p3_2.setLocalGuess(71)
+            p3_2.lockIn()
+            await drainAsyncQueue()
+
             let sdVM = ShowdownViewModel14973(
                 randomSource: { 0.25 },
                 winChanceRounds: 100,
@@ -1059,7 +1381,8 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
             let view = NavigationStack {
                 ShowdownView14973(
                     viewModel: sdVM,
-                    sharePlayViewModel: host,
+                    sharePlayViewModel: host2,
+                    sharePlayCoordinator: ShowdownSharePlayCoordinator15250(),
                     sharePlayEnabled: true
                 )
             }
@@ -1070,7 +1393,13 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
             XCTAssertTrue(ellipses.isEmpty, "Unexpected ellipsis in card screen: \(ellipses)")
         }
 
-        // Reveal card 4
+        // Card 4 locked-in and reveal for Picture 3
+        host.setLocalGuess(64)
+        p2.setLocalGuess(57)
+        p2.lockIn()
+        p3.setLocalGuess(71)
+        p3.lockIn()
+        await drainAsyncQueue()
         host.lockIn()
         await drainAsyncQueue()
         XCTAssertEqual(host.phase, .reveal)
