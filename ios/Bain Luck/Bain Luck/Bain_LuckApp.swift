@@ -95,6 +95,7 @@ struct Bain_LuckApp: App {
         // previous grant. Everything after this line is gated; nothing before
         // it may touch Firebase.
         TelemetryConsent.shared.initialize()
+        AnalyticsService.flushMessagesShowdownEventsIfConsented()
         AnonymousFunnelCounts608A.shared.handleAppLaunch()
         AnonymousLifecycleCounts424A.shared.handleAppLaunch()
         #if os(iOS)

@@ -66,11 +66,16 @@ final class ShowdownLinkRoundViewModel15350: ObservableObject {
         preloadedCreation: ShowdownLinkRoundCreateResponse15350? = nil,
         initialNickname: String = "",
         initialCreateKey: String = UUID().uuidString,
-        service: any ShowdownLinkRoundServiceProtocol15350 = APIClient.shared,
-        store: ShowdownLinkStore15350 = ShowdownLinkStore15350()
+        service: (any ShowdownLinkRoundServiceProtocol15350)? = nil,
+        store: ShowdownLinkStore15350? = nil
     ) {
-        self.service = service
-        self.store = store
+        #if BAINLUCK_MESSAGES_EXTENSION
+        self.service = service ?? ShowdownMessagesAPIClient15351.shared
+        self.store = store ?? ShowdownLinkStore15350.messagesShared()
+        #else
+        self.service = service ?? APIClient.shared
+        self.store = store ?? ShowdownLinkStore15350()
+        #endif
         self.typedNickname = String(initialNickname.prefix(ShowdownRules14919.maxNameLength))
         self.createKey = initialCreateKey
 
