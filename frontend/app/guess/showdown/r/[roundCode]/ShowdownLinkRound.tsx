@@ -67,9 +67,23 @@ export default function ShowdownLinkRound({
   const [refreshing, setRefreshing] = useState(false);
   const seatTokenRef = useRef<string | null>(null);
   const prevAuthKeyRef = useRef<string | null | undefined>(undefined);
+  const currentAuthKeyRef = useRef<string | null>(authUserKey);
+  currentAuthKeyRef.current = authUserKey;
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   const loadRound = useCallback(async (code: string, quiet = false, ownerKey: string | null = authUserKey) => {
+    const seq = ++loadSeqRef.current;
+    if (!quiet) {
+      loadAbortRef.current?.abort();
+    }
+    const controller = new AbortController();
+    if (!quiet) {
+      loadAbortRef.current = controller;
+    }
+
     if (!isValidShowdownRoundCode(code)) {
+      if (seq !== loadSeqRef.current || ownerKey !== currentAuthKeyRef.current) return;
       setErrorStatus(404);
       setErrorDetail("Showdown round not found.");
       setPhase("error");
@@ -85,7 +99,8 @@ export default function ShowdownLinkRound({
     const storedToken = loadShowdownSeatToken(code, ownerKey);
     seatTokenRef.current = storedToken;
     try {
-      const view = await fetchShowdownRound(code, storedToken);
+      const view = await fetchShowdownRound(code, storedToken, controller.signal);
+      if (seq !== loadSeqRef.current || ownerKey !== currentAuthKeyRef.current) return;
       if ("viewer_seat" in view && typeof view.viewer_seat === "number") {
         setSubmittedRound(view);
         setOpenRound(null);
@@ -96,6 +111,8 @@ export default function ShowdownLinkRound({
         setPhase("setup");
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current || ownerKey !== currentAuthKeyRef.current) return;
+      if (err instanceof Error && err.name === "AbortError") return;
       if (!quiet) {
         const status = err instanceof GuessApiError ? err.status : null;
         setErrorStatus(status);
@@ -109,7 +126,9 @@ export default function ShowdownLinkRound({
         throw err;
       }
     } finally {
-      setRefreshing(false);
+      if (seq === loadSeqRef.current && ownerKey === currentAuthKeyRef.current) {
+        setRefreshing(false);
+      }
     }
   }, [authUserKey]);
 
@@ -124,11 +143,15 @@ export default function ShowdownLinkRound({
       setCardIndex(0);
       setGuesses([]);
       setCurrentGuess(PURE_LUCK_GUESS);
+      setSubmitting(false);
       setSubmitError(null);
       setNameNeedsChange(false);
     }
     seatTokenRef.current = loadShowdownSeatToken(initialRoundCode, authUserKey);
     void loadRound(initialRoundCode, false, authUserKey);
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [authLoading, authUserKey, initialRoundCode, loadRound]);
 
   const handleOpenNextRound = useCallback(
@@ -214,9 +237,10 @@ export default function ShowdownLinkRound({
       return;
     }
 
+    const requestAuthKey = authUserKey;
     const token = seatTokenRef.current ?? newShowdownToken("st");
     seatTokenRef.current = token;
-    saveShowdownSeatToken(openRound.round_code, token, authUserKey);
+    saveShowdownSeatToken(openRound.round_code, token, requestAuthKey);
     setSubmitting(true);
     setNameNeedsChange(false);
     try {
@@ -225,6 +249,7 @@ export default function ShowdownLinkRound({
         guesses: nextGuesses,
         seatToken: token,
       });
+      if (requestAuthKey !== currentAuthKeyRef.current) return;
       setSubmittedRound(completed);
       setOpenRound(null);
       setPhase("final");
@@ -236,6 +261,7 @@ export default function ShowdownLinkRound({
       });
       if (typeof window !== "undefined") window.scrollTo(0, 0);
     } catch (err) {
+      if (requestAuthKey !== currentAuthKeyRef.current) return;
       const msg =
         err instanceof Error && err.message
           ? err.message
@@ -245,7 +271,9 @@ export default function ShowdownLinkRound({
       if (isNameRefusal) setNameNeedsChange(true);
       setSubmitError(msg);
     } finally {
-      setSubmitting(false);
+      if (requestAuthKey === currentAuthKeyRef.current) {
+        setSubmitting(false);
+      }
     }
   }, [authUserKey, cardIndex, currentGuess, friendDisplayName, guesses, openRound, submitting]);
 

@@ -855,4 +855,139 @@ describe("#15350 Step 4 website Showdown by link", () => {
       root.unmount();
     });
   });
+
+  test("ignores a late reply from a prior account or guest after the active account switches", async () => {
+    let activeUser: string | null = "user-a";
+    jest.spyOn(AuthProviderModule, "useOptionalAuthContext").mockImplementation(() => ({
+      user: activeUser ? ({ uid: activeUser } as NonNullable<ReturnType<typeof AuthProviderModule.useOptionalAuthContext>>["user"]) : null,
+      isLoading: false,
+      isAuthenticated: Boolean(activeUser),
+      isAuthAvailable: true,
+      authError: null,
+      signInWithGoogle: async () => {},
+      signInWithApple: async () => {},
+      signOut: async () => {},
+      getToken: async () => null,
+    }));
+
+    saveShowdownSeatToken("lateround123", "token-user-a-1234567890", "user-a");
+
+    let resolveUserAFetch!: (res: Response) => void;
+    let resolveGuestSubmit!: (res: Response) => void;
+
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const hdrs = (init?.headers ?? {}) as Record<string, string>;
+      const tok = hdrs["X-Showdown-Seat-Token"] ?? null;
+
+      if (url.endsWith("/api/guess/showdown/rounds/lateround123") && method === "GET") {
+        if (tok === "token-user-a-1234567890") {
+          return new Promise<Response>((resolve) => {
+            resolveUserAFetch = resolve;
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            round_code: "lateround123",
+            share_path: "/guess/showdown/r/lateround123",
+            created_at: "2024-11-15T10:00:00Z",
+            expires_at: "2024-11-22T10:00:00Z",
+            seat_count: 1,
+            seats_remaining: 5,
+            cards: PUBLIC_CARDS,
+            seats: [{ seat_number: 1, nickname: "Maya", submitted_at: "2024-11-15T10:02:00Z" }],
+          }),
+        } as Response);
+      }
+
+      if (url.endsWith("/api/guess/showdown/rounds/lateround123/entries") && method === "POST") {
+        return new Promise<Response>((resolve) => {
+          resolveGuestSubmit = resolve;
+        });
+      }
+
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    }) as jest.Mock;
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="lateround123" />);
+    });
+    await flushMicrotasks();
+
+    // Switch account while user-a's GET response is still in flight -> user-b receives setup.
+    activeUser = "user-b";
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="lateround123" />);
+    });
+    await flushMicrotasks();
+
+    expect(host.querySelector('[data-testid="showdown-link-setup"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="showdown-final"]')).toBeNull();
+
+    // Now resolve user-a's late GET with user-a's finished result -> must be ignored under user-b.
+    await act(async () => {
+      resolveUserAFetch({
+        ok: true,
+        status: 200,
+        json: async () =>
+          makeSubmittedView({
+            roundCode: "lateround123",
+            viewerSeat: 1,
+            seats: [{ seat_number: 1, nickname: "Maya", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:02:00Z" }],
+          }),
+      } as Response);
+    });
+    await flushMicrotasks();
+
+    expect(host.querySelector('[data-testid="showdown-link-setup"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="showdown-final"]')).toBeNull();
+
+    // Now user-b starts and starts submitting guesses -> switch to guest before POST finishes -> late submit reply must be ignored.
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-link-start"]') as HTMLButtonElement).click();
+    });
+    for (let card = 0; card < 9; card += 1) {
+      await act(async () => {
+        (host.querySelector('[data-testid="showdown-next-card"]') as HTMLButtonElement).click();
+      });
+    }
+    await act(async () => {
+      (host.querySelector('[data-testid="showdown-submit"]') as HTMLButtonElement).click();
+    });
+
+    // Account switches to guest before user-b's POST reply returns.
+    activeUser = null;
+    await act(async () => {
+      root.render(<ShowdownLinkRound initialRoundCode="lateround123" />);
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      resolveGuestSubmit({
+        ok: true,
+        status: 200,
+        json: async () =>
+          makeSubmittedView({
+            roundCode: "lateround123",
+            viewerSeat: 2,
+            seats: [
+              { seat_number: 1, nickname: "Maya", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:02:00Z" },
+              { seat_number: 2, nickname: "Devon", guesses: Array(10).fill(50), submitted_at: "2024-11-15T10:05:00Z" },
+            ],
+          }),
+      } as Response);
+    });
+    await flushMicrotasks();
+
+    expect(host.querySelector('[data-testid="showdown-link-setup"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="showdown-final"]')).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });

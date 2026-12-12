@@ -121,6 +121,9 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   const [refreshingResult, setRefreshingResult] = useState(false);
   const [accountSyncPending, setAccountSyncPending] = useState(false);
   const prevAuthKeyRef = useRef<string | null | undefined>(undefined);
+  const currentAuthKeyRef = useRef<string | null>(authUserKey);
+  currentAuthKeyRef.current = authUserKey;
+  const refreshSeqRef = useRef(0);
   const roundIdRef = useRef<string>(saved?.roundId ?? newShowdownToken("s"));
   const primaryGuessesRef = useRef<number[]>(saved?.primaryGuesses ?? []);
 
@@ -128,19 +131,32 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
     const changed = prevAuthKeyRef.current !== undefined && prevAuthKeyRef.current !== authUserKey;
     prevAuthKeyRef.current = authUserKey;
     if (changed && finalServerRound) {
-      const nextToken = loadShowdownSeatToken(finalServerRound.round_code, authUserKey);
+      const targetAuthKey = authUserKey;
+      const targetRoundCode = finalServerRound.round_code;
+      const nextToken = loadShowdownSeatToken(targetRoundCode, targetAuthKey);
       if (!nextToken) {
-        setActiveLinkRoundCode(finalServerRound.round_code);
+        setActiveLinkRoundCode(targetRoundCode);
         setFinalServerRound(null);
       } else {
-        void fetchShowdownRound(finalServerRound.round_code, nextToken).then((view) => {
-          if ("viewer_seat" in view && typeof view.viewer_seat === "number") {
-            setFinalServerRound(view);
-          } else {
-            setActiveLinkRoundCode(finalServerRound.round_code);
+        const controller = new AbortController();
+        void fetchShowdownRound(targetRoundCode, nextToken, controller.signal).then(
+          (view) => {
+            if (targetAuthKey !== currentAuthKeyRef.current) return;
+            if ("viewer_seat" in view && typeof view.viewer_seat === "number") {
+              setFinalServerRound(view);
+            } else {
+              setActiveLinkRoundCode(targetRoundCode);
+              setFinalServerRound(null);
+            }
+          },
+          (err) => {
+            if (targetAuthKey !== currentAuthKeyRef.current) return;
+            if (err instanceof Error && err.name === "AbortError") return;
+            setActiveLinkRoundCode(targetRoundCode);
             setFinalServerRound(null);
-          }
-        });
+          },
+        );
+        return () => controller.abort();
       }
     }
   }, [authUserKey, finalServerRound]);
@@ -351,13 +367,14 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
 
   const submitServerRound = useCallback(async () => {
     if (!serverRound || submitting) return;
+    const requestAuthKey = authUserKey;
     const allCardGuesses = [...serverRound.guessesByCard.slice(0, index), [...guesses]];
     let confirmed = serverRound.confirmedSeats ?? 0;
     let workingServerRound = { ...serverRound, guessesByCard: allCardGuesses, confirmedSeats: confirmed };
     setServerRound(workingServerRound);
     setSubmitting(true);
     setSubmitError(null);
-    saveShowdownSeatToken(serverRound.roundCode, serverRound.seatTokens[0], authUserKey);
+    saveShowdownSeatToken(serverRound.roundCode, serverRound.seatTokens[0], requestAuthKey);
     try {
       let latestView: ShowdownSubmittedRoundView | null = null;
       for (let sIdx = confirmed; sIdx < names.length; sIdx += 1) {
@@ -367,44 +384,50 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
           guesses: seatGuesses,
           seatToken: serverRound.seatTokens[sIdx],
         });
+        if (requestAuthKey !== currentAuthKeyRef.current) return;
         confirmed = sIdx + 1;
         workingServerRound = { ...workingServerRound, confirmedSeats: confirmed };
         setServerRound(workingServerRound);
       }
-      if (!latestView) return;
-      saveShowdownSeatToken(serverRound.roundCode, serverRound.seatTokens[0], authUserKey);
+      if (!latestView || requestAuthKey !== currentAuthKeyRef.current) return;
+      saveShowdownSeatToken(serverRound.roundCode, serverRound.seatTokens[0], requestAuthKey);
       setFinalServerRound(latestView);
       const { seats: computedSeats } = buildServerRoundState(latestView);
       const pureLuckWon = winnersByCards(computedSeats).some((w) => w.isLuck);
       trackGuessShowdownFinish({ player_count: latestView.seats.length, pure_luck_won: pureLuckWon });
 
-      if (auth?.isAuthenticated && !auth.isLoading && authUserKey) {
+      if (auth?.isAuthenticated && !auth.isLoading && requestAuthKey) {
         const realCards: RodeoCard[] = latestView.cards.map((c) => ({
           ...toPublicRodeoCard(c),
           answer: c.answer,
         }));
         const firstPlayerGuesses = allCardGuesses.map((row) => row[0] ?? PURE_LUCK_GUESS);
         void saveOrQueueGuessGame(
-          authUserKey,
+          requestAuthKey,
           buildShowdownSyncPayload(realCards, firstPlayerGuesses, computedSeats, latestView.round_code, {
             dayPt: pacificTodayPackId(),
             source: "live",
           }),
           { getToken: auth.getToken },
         ).then((res) => {
-          setAccountSyncPending(!res.saved);
+          if (requestAuthKey === currentAuthKeyRef.current) {
+            setAccountSyncPending(!res.saved);
+          }
         });
       }
       setPhase("final");
       if (typeof window !== "undefined") window.scrollTo(0, 0);
     } catch (err) {
+      if (requestAuthKey !== currentAuthKeyRef.current) return;
       setSubmitError(
         err instanceof Error && err.message
           ? err.message
           : "Could not save your guesses right now. Try again.",
       );
     } finally {
-      setSubmitting(false);
+      if (requestAuthKey === currentAuthKeyRef.current) {
+        setSubmitting(false);
+      }
     }
   }, [auth, authUserKey, guesses, index, names, serverRound, submitting]);
 
@@ -454,16 +477,21 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
 
   const refreshFinalServerRound = useCallback(async () => {
     if (!finalServerRound) return;
-    const tok = loadShowdownSeatToken(finalServerRound.round_code, authUserKey) ?? serverRound?.seatTokens[0];
+    const targetAuthKey = authUserKey;
+    const seq = ++refreshSeqRef.current;
+    const tok = loadShowdownSeatToken(finalServerRound.round_code, targetAuthKey) ?? serverRound?.seatTokens[0];
     if (!tok) return;
     setRefreshingResult(true);
     try {
       const view = await fetchShowdownRound(finalServerRound.round_code, tok);
+      if (targetAuthKey !== currentAuthKeyRef.current || seq !== refreshSeqRef.current) return;
       if ("viewer_seat" in view && typeof view.viewer_seat === "number") {
         setFinalServerRound(view);
       }
     } finally {
-      setRefreshingResult(false);
+      if (targetAuthKey === currentAuthKeyRef.current && seq === refreshSeqRef.current) {
+        setRefreshingResult(false);
+      }
     }
   }, [authUserKey, finalServerRound, serverRound]);
 
