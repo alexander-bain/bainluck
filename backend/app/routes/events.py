@@ -12628,6 +12628,7 @@ async def search_events(
     _scope_category = next((t for t in _scope_terms if t in _scope_facets), None)
     _scope_name = [t for t in _scope_terms if t != _scope_category]
     _futures_alias_arms = _alias_futures_arms(terms)
+    _futures_where_or.extend(_futures_alias_arms)
     if (
         (_scope_category or _scope_terms != _scope_query.lower().split())
         and any(_has_extractable_trigram(t) for t in _scope_name)
@@ -12640,7 +12641,7 @@ async def search_events(
             _facet = "politics" if _scope_category == "election" else _scope_category
             _scope_arm = and_(_scope_arm, FuturesMarket.llm_sport_category == _facet)
         _futures_alias_arms.append(_scope_arm)
-    _futures_where_or.extend(_futures_alias_arms)
+        _futures_where_or.append(_scope_arm)
 
     # #4728: the one-word sibling — colloquial team nicknames ("pats", "revs",
     # "niners", "bucs"), sport-scoped. Same UNION shape, same both-surfaces rule as
