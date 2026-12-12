@@ -233,6 +233,8 @@ async def test_showdown_create_redacted_read_entries_and_rematch_15350(monkeypat
                 },
             )
             assert r_s1_dup.status_code == 409
+            # #15522 pin: a refused entry carries its reason only, never cards, answers or draws.
+            assert set(r_s1_dup.json()) == {"detail"}
 
             # Seat 2 submits guesses off by 10 on each card.
             off_guesses = [max(0, min(100, a - 10)) for a in exact_answers]
@@ -261,6 +263,8 @@ async def test_showdown_create_redacted_read_entries_and_rematch_15350(monkeypat
                 headers={"X-Showdown-Seat-Token": "seat-2-secret-token-5678"},
             )
             assert r_rematch.status_code == 201
+            # #15522 pin: the rematch answers with codes only, never cards, answers, draws or seats.
+            assert set(r_rematch.json()) <= {"round_code", "share_path", "parent_round_code", "created_at", "expires_at"}
             rematch_code = r_rematch.json()["round_code"]
             assert rematch_code != code
 
@@ -269,6 +273,7 @@ async def test_showdown_create_redacted_read_entries_and_rematch_15350(monkeypat
                 headers={"X-Showdown-Seat-Token": "seat-1-secret-token-1234"},
             )
             assert r_rematch_2.status_code == 200
+            assert set(r_rematch_2.json()) <= {"round_code", "share_path", "parent_round_code", "created_at", "expires_at"}
             assert r_rematch_2.json()["round_code"] == rematch_code
 
             # Submitted seat GET includes rematch_round_code; unsubmitted GET does not.
@@ -335,6 +340,8 @@ async def test_showdown_seat_cap_expiry_retention_and_daily_cap_15350(monkeypatc
                 },
             )
             assert r_7th.status_code == 409
+            # #15522 pin: the full-round refusal carries its reason only.
+            assert set(r_7th.json()) == {"detail"}
 
             # Expire play window -> unsubmitted GET & new entry return 410,
             # while submitted seat GET & replay still return 200 during retention.
@@ -355,6 +362,17 @@ async def test_showdown_seat_cap_expiry_retention_and_daily_cap_15350(monkeypatc
                     },
                 )
             ).status_code == 410
+            # #15522 pin: the expired-round refusal carries its reason only.
+            r_late = await client.post(
+                f"/api/guess/showdown/rounds/{code}/entries",
+                json={
+                    "nickname": "Later",
+                    "guesses": guesses,
+                    "seat_token": "token-later-padding-12345",
+                },
+            )
+            assert r_late.status_code == 410
+            assert set(r_late.json()) == {"detail"}
             assert (
                 await client.get(
                     f"/api/guess/showdown/rounds/{code}",
