@@ -96,12 +96,21 @@ export interface MovementLeader {
 const SINGLE_NUMBER_RE = /\d[\d,]*(?:\.\d+)?/g;
 const THRESHOLD_STEM_RE =
   /(?:#\+|>=|<=|[<>≥≤]|\b(?:above|below|over|under|or\s+(?:more|higher|less|lower|fewer)|at\s+(?:least|most)|before|by|within)\b)/i;
+const UPPER_CAP_LADDER_STEM_RE =
+  /(?:<=|<|\b(?:under|below|at\s+most|less|fewer|or\s+(?:less|lower|fewer))\b)/i;
 
 function numericLadderStem(name: string | null | undefined): string | null {
   const trimmed = (name ?? "").trim().toLowerCase();
   const matches = trimmed.match(SINGLE_NUMBER_RE);
   if (!matches || matches.length !== 1) return null;
   return trimmed.replace(SINGLE_NUMBER_RE, "#");
+}
+
+function numericLadderValue(name: string | null | undefined): number | null {
+  const matches = (name ?? "").match(SINGLE_NUMBER_RE);
+  if (!matches || matches.length !== 1) return null;
+  const parsed = Number(matches[0].replace(/,/g, ""));
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function isConsistentLadder<T extends { name?: string | null }>(
@@ -126,13 +135,27 @@ function pickTightestLadderWinner<
       row.probability ??
       (row.is_winner === true ? 1 : row.is_winner === false ? 0 : null),
   }));
-  const ranks = ladderInclusionRanks(projected);
-  if (!ranks) return pool[0];
 
   const rowRank = new Map<T, number>();
-  for (const item of projected) {
-    const rank = ranks.get(item);
-    if (rank !== undefined) rowRank.set(item.row, rank);
+  const isDateLadder = outcomes.every((o) => parseLadderDate(o.name) !== null);
+  const stem = !isDateLadder ? numericLadderStem(outcomes[0].name) : null;
+  const hasPriceSignal = projected.some((a, i) =>
+    projected.slice(i + 1).some((b) => a.probability != null && b.probability != null && a.probability !== b.probability),
+  );
+  if (stem !== null && (!hasPriceSignal || outcomes.every((o) => o.is_winner === true))) {
+    const tightestIsSmaller = UPPER_CAP_LADDER_STEM_RE.test(stem);
+    for (const row of outcomes) {
+      const value = numericLadderValue(row.name);
+      if (value === null) return pool[0];
+      rowRank.set(row, tightestIsSmaller ? value : -value);
+    }
+  } else {
+    const ranks = ladderInclusionRanks(projected);
+    if (!ranks) return pool[0];
+    for (const item of projected) {
+      const rank = ranks.get(item);
+      if (rank !== undefined) rowRank.set(item.row, rank);
+    }
   }
 
   let best = pool[0];
