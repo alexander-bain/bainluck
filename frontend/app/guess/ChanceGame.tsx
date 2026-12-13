@@ -74,6 +74,7 @@ import {
   evaluateGroupVisitOnResults,
   fetchAdminHiddenEntries,
   fetchGroupBoard,
+  fetchMyGuessStats,
   fetchPublicBoard,
   formatDayLabel,
   formatOrdinal,
@@ -92,6 +93,7 @@ import {
   type AdminHiddenEntry,
   type CardRatingTarget,
   type CardRatingVote,
+  type GuessUserStatsResponse,
   type PublicBoardResponse,
   type RoastFaceVote,
 } from "@/lib/guess/api";
@@ -133,6 +135,7 @@ import CardRatingBar from "./CardRatingBar";
 import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
+import SignedInStatsPanel from "./SignedInStatsPanel";
 import {
   trackGuessBoardOpen,
   trackGuessDailyPrompt,
@@ -1455,6 +1458,14 @@ function PublicBoardPanel({
                             {multiHere || !isPrimary ? "Here" : "You"}
                           </span>
                         )}
+                        {entry.is_signed_in && (
+                          <span
+                            className="shrink-0 rounded-full border border-surface-border bg-surface-elevated px-2 py-0.5 text-xs font-bold text-text-secondary"
+                            data-testid={`public-board-signed-in-${entry.entry_id}`}
+                          >
+                            Signed in
+                          </span>
+                        )}
                       </span>
                       {boardReport && row.kind === "human" && !isMine && (
                         boardReport.reportedEntryIds.has(entry.entry_id) ? (
@@ -1858,6 +1869,10 @@ export default function ChanceGame({
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
   const [accountStreak, setAccountStreak] = useState<number>(0);
+  const [myStats, setMyStats] = useState<GuessUserStatsResponse | null>(null);
+  const [myStatsLoading, setMyStatsLoading] = useState(false);
+  const [myStatsError, setMyStatsError] = useState<string | null>(null);
+  const myStatsReqRef = useRef(0);
   const refreshAccountStreak = useCallback(async () => {
     if (!auth?.isAuthenticated || !authUserKey) return;
     try {
@@ -1870,6 +1885,36 @@ export default function ChanceGame({
       // The game is already saved. Keep the last confirmed streak if this read fails.
     }
   }, [auth, authUserKey, pack.id]);
+  const refreshMyStats = useCallback(async () => {
+    if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) return;
+    const reqId = ++myStatsReqRef.current;
+    const targetUser = authUserKey;
+    setMyStatsLoading(true);
+    setMyStatsError(null);
+    try {
+      const token = await auth.getToken();
+      const latest = latestAuthRef.current;
+      if (!token || reqId !== myStatsReqRef.current || !latest?.isAuthenticated || (latest.user?.uid || "signed-in") !== targetUser) {
+        return;
+      }
+      const res = await fetchMyGuessStats(token);
+      const after = latestAuthRef.current;
+      if (reqId !== myStatsReqRef.current || !after?.isAuthenticated || (after.user?.uid || "signed-in") !== targetUser) {
+        return;
+      }
+      setMyStats(res);
+      setMyStatsError(res.available ? null : "Could not load your saved stats right now.");
+    } catch {
+      const after = latestAuthRef.current;
+      if (reqId === myStatsReqRef.current && after?.isAuthenticated && (after.user?.uid || "signed-in") === targetUser) {
+        setMyStatsError("Could not load your saved stats right now.");
+      }
+    } finally {
+      if (reqId === myStatsReqRef.current) {
+        setMyStatsLoading(false);
+      }
+    }
+  }, [auth, authUserKey, isLegacyPack]);
   const [dailyAccountSyncPending, setDailyAccountSyncPending] = useState(false);
   const [returnForecastSyncPending, setReturnForecastSyncPending] = useState(false);
   const syncedDailyKeyRef = useRef<string | null>(null);
@@ -3369,6 +3414,7 @@ export default function ChanceGame({
             }
           } else if (item?.status === "saved") {
             void refreshAccountStreak();
+            void refreshMyStats();
           }
         }
       } catch {
@@ -3381,7 +3427,19 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [hydrated, isLegacyPack, auth, authUserKey, pack, loadBoard, refreshAccountStreak, rememberOwnEntryIds]);
+  }, [hydrated, isLegacyPack, auth, authUserKey, pack, loadBoard, refreshAccountStreak, refreshMyStats, rememberOwnEntryIds]);
+
+  useEffect(() => {
+    if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) {
+      myStatsReqRef.current += 1;
+      setMyStats(null);
+      setMyStatsLoading(false);
+      setMyStatsError(null);
+      return;
+    }
+    if (game.phase !== "results") return;
+    void refreshMyStats();
+  }, [isLegacyPack, auth?.isAuthenticated, authUserKey, game.phase, refreshMyStats]);
 
   const flushDailyAndForecastPending = useCallback(async () => {
     if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) return;
@@ -3395,6 +3453,7 @@ export default function ChanceGame({
       markCarriedInDay(authUserKey, pack.id);
       syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${boardEntryIdRef.current ?? 0}`;
       void refreshAccountStreak();
+      void refreshMyStats();
     }
     if (!isToday) return;
     const rfRes = await flushPendingReturnForecastSelection(pack.id, {
@@ -3402,7 +3461,7 @@ export default function ChanceGame({
       getToken: auth.getToken,
     });
     setReturnForecastSyncPending(rfRes.pending);
-  }, [isLegacyPack, isToday, auth, authUserKey, pack.id, refreshAccountStreak]);
+  }, [isLegacyPack, isToday, auth, authUserKey, pack.id, refreshAccountStreak, refreshMyStats]);
 
   useEffect(() => {
     if (isLegacyPack || !auth?.isAuthenticated || !authUserKey || typeof window === "undefined") return;
@@ -3443,6 +3502,7 @@ export default function ChanceGame({
         markCarriedInDay(authUserKey, pack.id);
         setDailyAccountSyncPending(false);
         void refreshAccountStreak();
+        void refreshMyStats();
       } else {
         setDailyAccountSyncPending(true);
       }
@@ -3454,6 +3514,7 @@ export default function ChanceGame({
     authUserKey,
     accountHydrateDone,
     refreshAccountStreak,
+    refreshMyStats,
     hydratedFromAccount,
     game.phase,
     game.here,
@@ -5096,6 +5157,16 @@ export default function ChanceGame({
             returnSelfForecast === "yes"
           }
         />
+
+        {!isLegacyPack && (
+          <SignedInStatsPanel
+            isAuthenticated={Boolean(auth?.isAuthenticated)}
+            stats={myStats}
+            loading={myStatsLoading}
+            error={myStatsError}
+            onRetry={() => void refreshMyStats()}
+          />
+        )}
 
         <section className={PANEL} data-testid="fun-vote">
           <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>
