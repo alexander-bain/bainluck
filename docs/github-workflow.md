@@ -1,3 +1,5 @@
+> **Partly historical (marked Sat Dec 12, 2026).** Still current: the labels, the automated issue intake and alert lifecycle, and the pull request CI triggers. Replaced on Nov 2, 2026: the project board's columns and the handoff lanes, queues and cranks. Priority is NOW (issue #11852); how a change lands is in `CLAUDE.md` and `docs/START-HERE.md`.
+
 # GitHub Workflow
 
 GitHub Issues are the single source of truth for priority, scope, rationale and execution state. Project 1 shows ownership and delivery state. Documents preserve decisions and reference material; they are not another ordered backlog.
