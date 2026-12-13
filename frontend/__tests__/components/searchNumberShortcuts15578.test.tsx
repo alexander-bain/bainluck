@@ -242,4 +242,31 @@ describe("#15578 — Search number shortcuts, rules, card reasons, and refresh",
       formatNumberSearchCardBadge({ number_search: { kind: "long_shots", gap_pct: null, chance_pct: 7 } }),
     ).toBe("Chance: 7%");
   });
+
+  it("renders number-search empty copy under the rule instead of the general no-results screen", async () => {
+    mockParams = new URLSearchParams("q=close+races");
+    mockSearchEvents.mockResolvedValueOnce({
+      query: "close races",
+      results: [],
+      teams: [],
+      futures: [],
+      futures_families: [],
+      number_search: { kind: "close_races", target_pct: null, category: null, pool_limit: 400 },
+      pagination: { page: 1, per_page: 25, total_results: 0, total_pages: 0, has_next: false, has_prev: false },
+      sports: [],
+    });
+
+    await act(async () => {
+      root?.render(<SearchPage />);
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="number-search-banner"]')?.textContent).toContain("Close races");
+    expect(host.querySelector('[data-testid="number-search-empty"]')?.textContent).toContain(
+      "Nothing fits right now. The numbers move, so try again later.",
+    );
+    expect(host.textContent).not.toContain('No results for "close races"');
+    expect(host.textContent).not.toContain("Try searching for");
+    expect(host.querySelector('[data-testid="number-search-shortcuts"]')).not.toBeNull();
+  });
 });

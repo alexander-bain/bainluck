@@ -561,14 +561,24 @@ function SearchContent() {
   };
 
   if (!results || answerState === "empty") {
-    return (
-      <>
-        {numberSearchSummary && (
+    if (numberSearchSummary) {
+      return (
+        <div>
+          <div className="mb-6">
+            <Link
+              href="/search"
+              className="text-sm text-text-secondary hover:text-text-primary mb-2 inline-block"
+            >
+              ← Back to search
+            </Link>
+            <h1 className="text-title-1 text-text-primary">{numberSearchSummary.title}</h1>
+          </div>
+
           <div
-            className="mb-6 rounded-card border border-surface-border bg-surface-card p-4 flex flex-wrap items-center justify-between gap-3"
+            className="mb-4 rounded-card border border-surface-border bg-surface-card p-4 flex flex-wrap items-center justify-between gap-3"
             data-testid="number-search-banner"
           >
-            <div>
+            <div className="min-w-0">
               <div className="text-sm font-semibold text-text-primary">{numberSearchSummary.title}</div>
               <p className="text-xs text-text-secondary mt-0.5">{numberSearchSummary.rule}</p>
             </div>
@@ -577,19 +587,42 @@ function SearchContent() {
               onClick={triggerNumberSearchRefresh}
               disabled={isRefreshingNumbers}
               data-testid="number-search-refresh"
-              className="min-h-[44px] px-3.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-text-primary hover:border-text-primary transition-colors disabled:opacity-60"
+              className="min-h-[44px] px-3.5 rounded-lg border border-surface-border bg-surface-elevated text-xs font-semibold text-text-primary hover:border-text-primary transition-colors shrink-0 disabled:opacity-60"
             >
               {isRefreshingNumbers ? "Refreshing..." : "Refresh numbers"}
             </button>
           </div>
-        )}
-        <SearchZeroState
-          query={query}
-          sportFilter={sportFilter}
-          didYouMean={results?.did_you_mean}
-          onClearFilter={() => setFilter(undefined)}
-        />
-      </>
+
+          <div
+            className="rounded-card border border-surface-border bg-surface-card p-5 text-sm text-text-secondary"
+            data-testid="number-search-empty"
+          >
+            <p className="text-text-primary font-medium">
+              Nothing fits right now. The numbers move, so try again later.
+            </p>
+            {sportFilter && (
+              <button
+                type="button"
+                onClick={() => setFilter(undefined)}
+                className="mt-3 text-xs font-medium text-text-primary underline hover:no-underline"
+              >
+                Clear sport filter
+              </button>
+            )}
+          </div>
+
+          <NumberSearchShortcuts activeKind={numberSearchMeta?.kind ?? null} />
+        </div>
+      );
+    }
+
+    return (
+      <SearchZeroState
+        query={query}
+        sportFilter={sportFilter}
+        didYouMean={results?.did_you_mean}
+        onClearFilter={() => setFilter(undefined)}
+      />
     );
   }
 
