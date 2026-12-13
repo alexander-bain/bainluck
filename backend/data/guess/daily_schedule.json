@@ -6674,36 +6674,36 @@
             "id": "m5",
             "kind": "leader",
             "topic": "Stars",
-            "emoji": "🎤",
-            "prompt": "Which of these albums is most likely to win best rap album outright at the 2027 Grammys?",
-            "short": "Four albums, one rap Grammy",
-            "context": "Six albums made the list. Recording Academy members vote for the winner.",
-            "market_id": 71652301,
-            "independent": false,
+            "emoji": "🎸",
+            "prompt": "Which band is most likely to headline the 2027 Minnesota Yacht Club music festival?",
+            "short": "Four bands in Minnesota",
+            "context": "The bands can share the top spot. They have to play the festival, even if the set gets cut short.",
+            "market_id": 59693478,
+            "independent": true,
             "options": [
               {
-                "outcome_name": "OCTANE",
-                "label": "Octane by Don Toliver",
-                "short": "Don Toliver",
-                "emoji": "⛽"
+                "outcome_name": "The Killers",
+                "label": "The Killers",
+                "short": "The Killers",
+                "emoji": "🎸"
               },
               {
-                "outcome_name": "AM I THE DRAMA?",
-                "label": "Am I the Drama? by Cardi B",
-                "short": "Cardi B",
-                "emoji": "🎭"
+                "outcome_name": "Weezer",
+                "label": "Weezer",
+                "short": "Weezer",
+                "emoji": "🎸"
               },
               {
-                "outcome_name": "God Gotta Afro & Gold Hoops",
-                "label": "God Gotta Afro & Gold Hoops by Rapsody",
-                "short": "Rapsody",
-                "emoji": "🟡"
+                "outcome_name": "Foo Fighters",
+                "label": "Foo Fighters",
+                "short": "Foo Fighters",
+                "emoji": "🎸"
               },
               {
-                "outcome_name": "DILLAGENCE II",
-                "label": "Dillagence II by Busta Rhymes and J Dilla",
-                "short": "Busta Rhymes and J Dilla",
-                "emoji": "🎧"
+                "outcome_name": "Paramore",
+                "label": "Paramore",
+                "short": "Paramore",
+                "emoji": "🎸"
               }
             ]
           }
@@ -6866,6 +6866,23 @@
                 "emoji": "🐓"
               }
             ]
+          },
+          {
+            "id": "se3",
+            "kind": "side",
+            "topic": "Odd stuff",
+            "emoji": "🤖",
+            "extras": [
+              "💻",
+              "🏁"
+            ],
+            "prompt": "Google has the top-ranked AI model at the end of 2026",
+            "short": "Google’s AI ends the year on top",
+            "context": "Google makes Gemini. OpenAI makes ChatGPT, and Anthropic makes Claude.",
+            "source": {
+              "market_id": 32127334,
+              "outcome_name": "Google"
+            }
           }
         ],
         "medium": [
@@ -6888,38 +6905,55 @@
           },
           {
             "id": "sm2",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🍟",
+            "extras": [
+              "🏪",
+              "🌍"
+            ],
+            "prompt": "McDonald’s has more than 47,400 restaurants at the end of 2026",
+            "short": "47,400 McDonald’s restaurants",
+            "context": "McDonald’s reports its restaurant count four times a year.",
+            "source": {
+              "market_id": 57774285,
+              "outcome_name": "Above 47400"
+            }
+          },
+          {
+            "id": "sm3",
             "kind": "leader",
-            "topic": "Stars",
-            "emoji": "🎸",
-            "prompt": "Which band is most likely to headline the 2027 Minnesota Yacht Club music festival?",
-            "short": "Four bands in Minnesota",
-            "context": "The bands can share the top spot. They have to play the festival, even if the set gets cut short.",
-            "market_id": 59693478,
-            "independent": true,
+            "topic": "Sports",
+            "emoji": "🌍",
+            "independent": false,
+            "market_id": 52755533,
+            "prompt": "Which country is most likely to host the 2038 World Cup?",
+            "short": "The 2038 World Cup host",
+            "context": "The 2030 World Cup is in Spain, Portugal and Morocco. The 2034 one is in Saudi Arabia.",
             "options": [
               {
-                "outcome_name": "The Killers",
-                "label": "The Killers",
-                "short": "The Killers",
-                "emoji": "🎸"
+                "outcome_name": "USA",
+                "label": "The United States",
+                "short": "United States",
+                "emoji": "🇺🇸"
               },
               {
-                "outcome_name": "Weezer",
-                "label": "Weezer",
-                "short": "Weezer",
-                "emoji": "🎸"
+                "outcome_name": "China",
+                "label": "China",
+                "short": "China",
+                "emoji": "🇨🇳"
               },
               {
-                "outcome_name": "Foo Fighters",
-                "label": "Foo Fighters",
-                "short": "Foo Fighters",
-                "emoji": "🎸"
+                "outcome_name": "Argentina, Uruguay, Chile or Paraguay",
+                "label": "Argentina, Uruguay, Chile or Paraguay",
+                "short": "South America’s four",
+                "emoji": "🌎"
               },
               {
-                "outcome_name": "Paramore",
-                "label": "Paramore",
-                "short": "Paramore",
-                "emoji": "🎸"
+                "outcome_name": "Australia or New Zealand",
+                "label": "Australia or New Zealand",
+                "short": "Australia or New Zealand",
+                "emoji": "🦘"
               }
             ]
           }
@@ -6962,6 +6996,25 @@
             },
             "roastHigh": "{n} said {g}%. Someone has framed that sand dune for a trophy.",
             "roastLow": "{n} said {g}%. Even a space epic needs someone behind the camera."
+          },
+          {
+            "id": "sh3",
+            "kind": "chance",
+            "topic": "Odd stuff",
+            "emoji": "🧱",
+            "extras": [
+              "🎮",
+              "📱"
+            ],
+            "prompt": "Roblox reports more than 135 million daily players for its 2026 financial year",
+            "short": "135 million daily Roblox players",
+            "context": "The figure covers the fourth quarter of the 2026 financial year.",
+            "roastHigh": "{n} said {g}%. {n} {is} counting avatars in every lobby.",
+            "roastLow": "{n} said {g}%. {n} think{s} the blocky boom cools off.",
+            "source": {
+              "market_id": 57774266,
+              "outcome_name": "Above 135 million"
+            }
           }
         ]
       }
@@ -7424,6 +7477,60 @@
                 "label": "Gavin McKenna",
                 "short": "Gavin McKenna",
                 "emoji": "🏒"
+              }
+            ]
+          },
+          {
+            "id": "sm3",
+            "kind": "four",
+            "topic": "Odd stuff",
+            "emoji": "🤖",
+            "extras": [
+              "🧠",
+              "💻"
+            ],
+            "prompt": "Anthropic releases its next Claude Opus model by January 8, 2027",
+            "short": "A new Claude Opus by January 8",
+            "context": "Public release by January 8 decides whether the next Claude Opus model arrives on time.",
+            "source": {
+              "market_id": 62134324,
+              "outcome_name": "January 8"
+            }
+          },
+          {
+            "id": "sm4",
+            "kind": "leader",
+            "topic": "Odd stuff",
+            "emoji": "🏦",
+            "prompt": "Which count of Fed rate hikes in 2027 is most likely?",
+            "short": "How many Fed rate hikes in 2027",
+            "context": "Only interest rate increases in 2027 count toward the total.",
+            "market_id": 75882399,
+            "independent": false,
+            "options": [
+              {
+                "outcome_name": "2",
+                "label": "2 rate hikes",
+                "short": "2",
+                "emoji": "2️⃣"
+              },
+              {
+                "outcome_name": "1",
+                "label": "1 rate hike",
+                "short": "1",
+                "emoji": "1️⃣"
+              },
+              {
+                "outcome_name": "3",
+                "label": "3 rate hikes",
+                "short": "3",
+                "emoji": "3️⃣"
+              },
+              {
+                "outcome_name": "0",
+                "label": "0 rate hikes",
+                "short": "0",
+                "emoji": "0️⃣"
               }
             ]
           }
