@@ -91,6 +91,7 @@ PREWARM_RESPONSE_SPECS: tuple[tuple[str, int | None, bool, int], ...] = (
     ("hist", None, True, 50),    # Explicit range=full&top_n=50
     ("hist", 4320, False, 50),   # iOS EvolutionChartView & Web EvolutionView 6M/Season
     ("hist", 720, False, 10),    # Web /futures/[id] 1M chip
+    ("hist", 168, False, 10),    # Default /api/futures/{id}/history?hours=168&top_n=10
     ("tl", 4320, False, 50),     # iOS EvolutionChartView 6M/Season timeline
     ("tl", None, True, 10),      # /probability-timeline?range=full default
     ("tl", None, True, 50),      # /probability-timeline?range=full&top=50
@@ -98,6 +99,7 @@ PREWARM_RESPONSE_SPECS: tuple[tuple[str, int | None, bool, int], ...] = (
 PREWARM_EXTRA_RESPONSE_SPECS: tuple[tuple[str, int | None, bool, int], ...] = (
     ("hist", None, True, 10),
     ("hist", 4320, False, 50),
+    ("hist", 168, False, 10),
     ("tl", 4320, False, 50),
     ("tl", None, True, 10),
 )
@@ -2189,9 +2191,11 @@ async def read_cached_market_rows(
     cutoff_utc = ensure_utc(cutoff) if cutoff is not None else None
 
     candidate_keys = [scope_key]
-    if not full_range and hours is not None and int(hours) > 168:
-        candidate_keys.append("market:full")
-        if int(hours) <= 4320:
+    if not full_range:
+        # Exact window scope wins first; otherwise reuse any wider cached market prefix (#14074).
+        if "market:full" not in candidate_keys:
+            candidate_keys.append("market:full")
+        if (hours is None or int(hours) <= 4320) and "market:h4320" not in candidate_keys:
             candidate_keys.append("market:h4320")
 
     async def _load_market_cache_rows() -> list[FuturesChartCache]:
@@ -2868,7 +2872,12 @@ async def _fill_response_cache_scope_async(
     worker_timeout_ms: int = RESPONSE_WORKER_TIMEOUT_MS,
 ) -> dict[str, Any]:
     """Build and persist a pre-computed ``resp:*`` HTTP JSON body on ``worker-background``."""
-    from app.routes.futures import get_futures_history, get_probability_timeline
+    from app.routes.futures import (
+        _registered_history_response,
+        get_futures_history,
+        get_probability_timeline,
+        get_registered_futures_pair,
+    )
     from app.utils.futures_chart_budget import (
         BYPASS_OFF_PATH_CHART_GATE,
         CURRENT_CHART_DEADLINE,
@@ -2891,15 +2900,26 @@ async def _fill_response_cache_scope_async(
     dl_tok = CURRENT_CHART_DEADLINE.set(new_chart_deadline(int(worker_timeout_ms)))
     try:
         if parsed.route_kind == "hist":
-            payload = await get_futures_history(
-                market_id=target_market_id,
-                outcome_id=None,
-                hours=hours_val,
-                top_n=top_val,
-                champion=None,
-                db=db,
-                history_range=history_range,
-            )
+            pair = get_registered_futures_pair(target_market_id)
+            if pair is not None:
+                payload = await _registered_history_response(
+                    db,
+                    pair,
+                    None,
+                    hours_val,
+                    top_val,
+                    history_range,
+                )
+            else:
+                payload = await get_futures_history(
+                    market_id=target_market_id,
+                    outcome_id=None,
+                    hours=hours_val,
+                    top_n=top_val,
+                    champion=None,
+                    db=db,
+                    history_range=history_range,
+                )
         elif parsed.route_kind == "tl":
             payload = await get_probability_timeline(
                 market_id=target_market_id,
@@ -3102,6 +3122,7 @@ async def fill_futures_chart_cache_scope_async(
     statement_timeout_ms: int = SLICE_STATEMENT_TIMEOUT_MS,
     force_full_rebuild: bool = False,
     omit_over_sum_cap: bool | None = None,
+    max_elapsed_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Build or incrementally resume ``(market_id, scope_key)`` in <=14d committed slices.
 
@@ -3128,6 +3149,11 @@ async def fill_futures_chart_cache_scope_async(
     parsed = parse_scope_key(scope_key)
     now_utc = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     t_run0 = time.monotonic()
+    job_deadline_mono = (
+        t_run0 + float(max_elapsed_seconds)
+        if max_elapsed_seconds is not None
+        else None
+    )
     db_statement_seconds = 0.0
     slices_completed = 0
     timed_out_count = 0
@@ -3178,6 +3204,10 @@ async def fill_futures_chart_cache_scope_async(
     ).scalar_one_or_none()
 
     if parsed.scope_type == "response":
+        resp_timeout_ms = RESPONSE_WORKER_TIMEOUT_MS
+        if job_deadline_mono is not None:
+            rem_ms = int((job_deadline_mono - time.monotonic()) * 1000)
+            resp_timeout_ms = min(RESPONSE_WORKER_TIMEOUT_MS, max(5_000, rem_ms))
         return await _fill_response_cache_scope_async(
             db,
             market=market,
@@ -3186,6 +3216,7 @@ async def fill_futures_chart_cache_scope_async(
             fingerprint=fingerprint,
             existing=existing,
             now_utc=now_utc,
+            worker_timeout_ms=resp_timeout_ms,
         )
 
     if not all_oids:
@@ -3516,6 +3547,18 @@ async def fill_futures_chart_cache_scope_async(
 
     while True:
         while cursor < tail_from:
+            if job_deadline_mono is not None and time.monotonic() >= job_deadline_mono:
+                return {
+                    "terminal": "partial",
+                    "status": "partial",
+                    "reason": "beat_budget_exhausted",
+                    "market_id": target_market_id,
+                    "scope_key": scope_key,
+                    "slices_completed": slices_completed,
+                    "fills_timed_out": timed_out_count,
+                    "scopes_failed_after_3_tries": 0,
+                    "db_statement_seconds": round(db_statement_seconds, 3),
+                }
             slice_days = SLICE_DAYS_SEQUENCE[slice_day_idx]
             delta = _slice_delta_for_days(
                 slice_days,
@@ -4541,12 +4584,18 @@ async def maintain_futures_chart_cache_async(
     had_partial_or_budget_stop = False
 
     for mid, skey, force_rebuild in ordered_jobs:
-        if (time.monotonic() - t0) >= soft_deadline_seconds or db_statement_seconds >= max_db_seconds:
+        remaining_wall_s = soft_deadline_seconds - (time.monotonic() - t0)
+        if remaining_wall_s < 10.0 or db_statement_seconds >= max_db_seconds:
             had_partial_or_budget_stop = True
             break
         fills_started += 1
         res = await fill_futures_chart_cache_scope_async(
-            db, mid, skey, now=now_utc, force_full_rebuild=force_rebuild
+            db,
+            mid,
+            skey,
+            now=now_utc,
+            force_full_rebuild=force_rebuild,
+            max_elapsed_seconds=max(5.0, remaining_wall_s - 2.0),
         )
         slices_completed += int(res.get("slices_completed") or 0)
         fills_timed_out += int(res.get("fills_timed_out") or 0)
