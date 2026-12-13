@@ -17,6 +17,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
+import { GAME_STICKY_CTA_CLASS } from "../stickyCta";
 import {
   trackGuessRodeoCardLock,
   trackGuessRodeoRunEnd,
@@ -63,7 +64,7 @@ import CardRatingBar from "../CardRatingBar";
 import SignInGate from "../SignInGate";
 
 const PRIMARY =
-  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95";
+  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 py-2.5 text-base font-black text-white transition-transform active:scale-95";
 const QUIET =
   "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95";
 const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
@@ -354,7 +355,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
             {card.topic}
           </span>
           <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
-          <p className="text-base text-text-secondary">{card.sub}</p>
+          <p className="text-sm leading-snug text-text-secondary" data-testid="rodeo-context">{card.sub}</p>
 
           {!revealing ? (
             <>
@@ -401,9 +402,11 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
                 <span>50% even chance</span>
                 <span>99%</span>
               </div>
-              <button type="button" className={PRIMARY} onClick={lock} data-testid="rodeo-lock">
-                Lock it in
-              </button>
+              <div className={GAME_STICKY_CTA_CLASS} data-testid="rodeo-action-sticky">
+                <button type="button" className={`${PRIMARY} shadow-lg`} onClick={lock} data-testid="rodeo-lock">
+                  Lock it in
+                </button>
+              </div>
             </>
           ) : (
             <>
@@ -419,9 +422,11 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
                   ? `Safe. Off by ${points(lastMiss)}. The run is ${run}.`
                   : `Off by ${points(lastMiss)}. That is outside ${RODEO_WINDOW}, so the run ends at ${run}.`}
               </p>
-              <button type="button" className={PRIMARY} onClick={next} data-testid="rodeo-next">
-                {safe ? "Next card" : "Ride again"}
-              </button>
+              <div className={GAME_STICKY_CTA_CLASS} data-testid="rodeo-action-sticky">
+                <button type="button" className={`${PRIMARY} shadow-lg`} onClick={next} data-testid="rodeo-next">
+                  {safe ? "Next card" : "Ride again"}
+                </button>
+              </div>
               {auth?.isAuthenticated && accountSyncPending && (
                 <button
                   type="button"
