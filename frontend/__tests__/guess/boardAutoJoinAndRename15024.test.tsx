@@ -339,7 +339,8 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     const resultsEl = host.querySelector('[data-testid="results"]') as HTMLElement;
     expect(resultsEl.textContent ?? "").not.toContain(`${assignedNick} wins`);
     expect(resultsEl.textContent ?? "").not.toContain(`${assignedNick} beat Pure Luck`);
-    expect(host.querySelector('[data-testid="public-board-place"]')?.textContent ?? "").toBe("You finished 2nd of 2.");
+    expect(host.querySelector('[data-testid="group-day-rank-line"]')?.textContent ?? "").toBe("You are 2nd of 2 today.");
+    expect(host.querySelector('[data-testid="public-board"]')).toBeNull();
 
     // One read of the board returns both entries, with Maya marked as the sender.
     const stepTable = host.querySelector('[data-testid="step-table"]') as HTMLElement;

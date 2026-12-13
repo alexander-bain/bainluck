@@ -464,9 +464,9 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     expect(mockTrackDoorTap).toHaveBeenCalledWith({ door: "showdown", played_today: true });
     expect(panel!.textContent).not.toMatch(/Discover|teams/i);
 
-    // Order: board precedes "Two more ways to play".
+    // Order: "Two more ways to play" sits above folded details ("Everyone today").
     const publicBoard = container!.querySelector('[data-testid="public-board"]')!;
-    expect((publicBoard.compareDocumentPosition(panel!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    expect((panel!.compareDocumentPosition(publicBoard) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
 
     // Signed out ask at the end of the panel (#15369 748: A): no "Sign in to play", profile save ask + Sign in button + Free.
     const ask = container!.querySelector('[data-testid="results-sign-in-ask"]')!;

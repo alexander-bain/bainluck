@@ -129,7 +129,7 @@ describe("#14822 Row 09 — Report by kind of row, never by name", () => {
           page: 1,
           page_size: 20,
           total_pages: 1,
-          total_count: 2,
+          total_count: 3,
           me: {
             entry_id: 201,
             nickname: "Maya",
@@ -158,6 +158,15 @@ describe("#14822 Row 09 — Report by kind of row, never by name", () => {
               step_labels: ["25", "25", "25"],
               total_time_seconds: 31.5,
             },
+            {
+              entry_id: 203,
+              nickname: "Sam",
+              points: 70,
+              rank: 3,
+              step_points: [20, 25, 25],
+              step_labels: ["20", "25", "25"],
+              total_time_seconds: 35,
+            },
           ],
           pure_luck: {
             nickname: COIN_NAME,
@@ -179,20 +188,28 @@ describe("#14822 Row 09 — Report by kind of row, never by name", () => {
 
     const stepTable = host.querySelector('[data-testid="step-table"]');
     expect(stepTable).not.toBeNull();
+    expect(stepTable!.querySelectorAll(`button[aria-label="Report ${COIN_NAME}"]`)).toHaveLength(0);
+    await act(async () => {
+      stepTable!.querySelector<HTMLButtonElement>(`button[aria-label="More options for ${COIN_NAME}"]`)?.click();
+    });
     const reportBtnsInGroup = stepTable!.querySelectorAll(`button[aria-label="Report ${COIN_NAME}"]`);
-    // Human "Pure Luck" row gets Report; the house's own row does not -> exactly 1 Report button.
+    // Human "Pure Luck" row gets Report behind its menu; the house's own row does not -> exactly 1 menu + Report button.
     expect(reportBtnsInGroup).toHaveLength(1);
-    expect(stepTable!.querySelector('button[aria-label="Report Maya"]')).toBeNull();
+    expect(stepTable!.querySelector('button[aria-label="More options for Maya"]')).toBeNull();
     // Human "Pure Luck" renders a colored dot, while only the house row renders PureLuckFace inside StepTable.
     expect(stepTable!.querySelectorAll("span.rounded-full")).toHaveLength(2);
     expect(stepTable!.querySelectorAll("img")).toHaveLength(1);
 
     const publicBoard = host.querySelector('[data-testid="public-board"]');
     expect(publicBoard).not.toBeNull();
+    expect(publicBoard!.querySelectorAll(`button[aria-label="Report ${COIN_NAME}"]`)).toHaveLength(0);
+    await act(async () => {
+      publicBoard!.querySelector<HTMLButtonElement>(`button[aria-label="More options for ${COIN_NAME}"]`)?.click();
+    });
     const reportBtnsInPublic = publicBoard!.querySelectorAll(`button[aria-label="Report ${COIN_NAME}"]`);
-    // Human "Pure Luck" row gets Report; public Pure Luck house row does not -> exactly 1.
+    // Human "Pure Luck" row gets Report behind its menu; public Pure Luck house row does not -> exactly 1.
     expect(reportBtnsInPublic).toHaveLength(1);
-    expect(publicBoard!.querySelector('button[aria-label="Report Maya"]')).toBeNull();
+    expect(publicBoard!.querySelector('button[aria-label="More options for Maya"]')).toBeNull();
   });
 
   it("still shows the player's own row in a group with one player", async () => {

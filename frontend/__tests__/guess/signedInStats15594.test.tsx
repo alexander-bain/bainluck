@@ -97,7 +97,7 @@ describe("#15594 — SignedInStatsPanel", () => {
     expect(host.querySelector('[data-testid="stats-current-streak"]')?.textContent).toBe("4 days");
     expect(host.querySelector('[data-testid="stats-best-streak"]')?.textContent).toBe("5 days");
     expect(host.querySelector('[data-testid="stats-best-score"]')?.textContent).toBe("215");
-    expect(host.querySelector('[data-testid="stats-average-score"]')?.textContent).toBe("184.5");
+    expect(host.querySelector('[data-testid="stats-average-score"]')?.textContent).toBe("185");
     expect(host.querySelector('[data-testid="stats-days-played"]')?.textContent).toBe("6 days played");
     expect(host.querySelector('[data-testid="stats-sparse-note"]')).toBeNull();
 
@@ -214,7 +214,7 @@ describe("#15594 — SignedInStatsPanel", () => {
     expect(formatStatDayLabel("2025-11-01")).toBe("Nov 1");
     expect(formatAverageScore(null)).toBe("--");
     expect(formatAverageScore(180)).toBe("180");
-    expect(formatAverageScore(184.56)).toBe("184.6");
+    expect(formatAverageScore(184.56)).toBe("185");
     expect(
       sortTopicAccuracy({
         B: { hits: 1, cards: 2, earned_points: 20, max_points: 40, accuracy: 0.5 },

@@ -68,7 +68,7 @@ describe("DRAFT D4 — New cards at midnight Pacific on finished Daily", () => {
     globalThis.fetch = origFetch;
   });
 
-  it('shows "New cards at midnight Pacific." on finished Daily results and passes copy bans', async () => {
+  it('shows hour countdown without timezone on finished Daily results and passes copy bans', async () => {
     await act(async () => root?.render(<ChanceGame pack={INVENTED_DAILY} autoStartFromDoor />));
     await flushUi();
 
@@ -79,9 +79,10 @@ describe("DRAFT D4 — New cards at midnight Pacific on finished Daily", () => {
 
     const note = host.querySelector<HTMLElement>('[data-testid="daily-next-cards-note"]');
     expect(note).not.toBeNull();
-    expect(note?.textContent).toBe("New cards at midnight Pacific.");
+    expect(note?.textContent).toMatch(/^New cards in \d+ hours?\.$/);
+    expect(note?.textContent?.toLowerCase()).not.toContain("pacific");
     expect(note?.className).toContain("text-text-primary");
     expect(note?.className).not.toContain("text-text-muted");
-    expect(findBannedCopy("New cards at midnight Pacific.")).toEqual([]);
+    expect(findBannedCopy(note?.textContent ?? "")).toEqual([]);
   });
 });

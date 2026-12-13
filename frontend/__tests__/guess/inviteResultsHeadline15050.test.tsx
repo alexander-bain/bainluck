@@ -132,7 +132,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
       const totalsEl = host.querySelector('[data-testid="results-totals-line"]');
       expect(winnerEl).not.toBeNull();
       expect(totalsEl).not.toBeNull();
-      expect(totalsEl?.textContent).toContain(`Pure Luck (${coinTotal})`);
+      expect(totalsEl?.textContent).toMatch(/^Pure Luck beats \d+ (about \d+ times? in 100|less than once in 100)\.$/);
 
       if (c.relation === "ahead") {
         expect(winnerEl?.textContent).toBe(`Maya beat you, ${mayaTotal} to ${myTotal}.`);
@@ -143,7 +143,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
         expect(winnerEl?.textContent).toBe(`You beat Maya, ${myTotal} to ${mayaTotal}.`);
       }
 
-      // ReturnForecastCard ("Back tomorrow?") sits AFTER StepTable and PublicBoardPanel
+      // #15642 Slice 1 order: Your group precedes ReturnForecastCard, which precedes folded Everyone today.
       const resultsEl = host.querySelector('[data-testid="results"]')!;
       const boardEl = host.querySelector('[data-testid="public-board"]')!;
       const returnCard =
@@ -154,8 +154,8 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
       expect(stepTableEl).not.toBeNull();
       expect(Boolean(winnerEl!.compareDocumentPosition(totalsEl!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
       expect(Boolean(totalsEl!.compareDocumentPosition(stepTableEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-      expect(Boolean(stepTableEl.compareDocumentPosition(boardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-      expect(Boolean(boardEl.compareDocumentPosition(returnCard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+      expect(Boolean(stepTableEl.compareDocumentPosition(returnCard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+      expect(Boolean(returnCard.compareDocumentPosition(boardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
       expect(Boolean(resultsEl)).toBe(true);
     }
   });
@@ -187,7 +187,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     const returnCard =
       host.querySelector('[data-testid="return-forecast-card"]') ??
       host.querySelector('[data-testid="return-self-forecast"]')!;
-    expect(Boolean(boardEl.compareDocumentPosition(returnCard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(returnCard.compareDocumentPosition(boardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
   it("keeps 'You win.' when a multi-player game ends with You as the sole winner", async () => {

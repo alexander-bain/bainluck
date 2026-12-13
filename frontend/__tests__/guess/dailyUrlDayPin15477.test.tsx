@@ -183,8 +183,8 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
         root?.render(<ChanceGame pack={TODAY_PACK} isToday={true} />);
       });
       await waitForCondition(() => host.querySelector('[data-testid="results"]') !== null);
-      expect(host.querySelector('[data-testid="daily-next-cards-note"]')?.textContent).toBe(
-        "New cards at midnight Pacific.",
+      expect(host.querySelector('[data-testid="daily-next-cards-note"]')?.textContent).toMatch(
+        /^New cards in \d+ hours?\.$/,
       );
       expect(new URL(window.location.href).searchParams.get("group")).toBe("grpruleone1");
       expect(new URL(window.location.href).searchParams.has("day")).toBe(false);
@@ -303,7 +303,7 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
     expect(playTodayBtn.className).toContain("w-full");
 
     expect(host.querySelector('[data-testid="step-table"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("Saved scores for Nov 15");
+    expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("Everyone on Nov 15");
     expect(host.querySelector('[data-testid="again-button"]')).toBeNull();
     expect(host.querySelector('[data-testid="daily-next-cards-note"]')).toBeNull();
   }, 15_000);
@@ -446,7 +446,7 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
           day: TODAY_ID,
           edition_code: TODAY_PACK.code,
           steps: TODAY_PACK.steps.map((s) => ({ name: s.name })),
-          total_count: 3,
+          total_count: 4,
           page: 1,
           page_size: 20,
           total_pages: 1,
@@ -454,6 +454,7 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
             { entry_id: 101, rank: 1, nickname: "Player 4821", points: 100, step_points: [30, 35, 35], step_labels: ["30", "35", "35"], total_time_seconds: 15 },
             { entry_id: 102, rank: 2, nickname: "Maya", points: 95, step_points: [30, 30, 35], step_labels: ["30", "30", "35"], total_time_seconds: 18 },
             { entry_id: 202, rank: 3, nickname: "Devon", points: 90, step_points: [30, 30, 30], step_labels: ["30", "30", "30"], total_time_seconds: 24 },
+            { entry_id: 203, rank: 4, nickname: "Cedar Wren", points: 85, step_points: [25, 30, 30], step_labels: ["25", "30", "30"], total_time_seconds: 29 },
           ],
           me: { entry_id: 102, rank: 2, nickname: "Maya", points: 95, step_points: [30, 30, 35], step_labels: ["30", "30", "35"], total_time_seconds: 18 },
         });
@@ -466,15 +467,19 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
     });
     await waitForCondition(
       () =>
-        host.querySelector('[data-testid="group-hide-202"]') !== null &&
-        host.querySelector('[data-testid="public-hide-202"]') !== null,
+        host.querySelector('[data-testid="group-row-menu-202"]') !== null &&
+        host.querySelector('[data-testid="public-row-menu-202"]') !== null,
     );
 
     const stepTableText = host.querySelector('[data-testid="step-table"]')?.textContent ?? "";
     expect(stepTableText.match(/Player 4821/g)?.length).toBe(1);
     expect(stepTableText).not.toMatch(/\bYou\b/);
 
-    // Own current (102) and own earlier (101) rows NEVER get Report or Hide on either board.
+    // Own current (102) and own earlier (101) rows NEVER get row menu / Report or Hide on either board.
+    expect(host.querySelector('[data-testid="group-row-menu-101"]')).toBeNull();
+    expect(host.querySelector('[data-testid="group-row-menu-102"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-row-menu-101"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-row-menu-102"]')).toBeNull();
     expect(host.querySelector('[data-testid="group-report-101"]')).toBeNull();
     expect(host.querySelector('[data-testid="group-hide-101"]')).toBeNull();
     expect(host.querySelector('[data-testid="group-report-102"]')).toBeNull();
@@ -484,7 +489,15 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
     expect(host.querySelector('[data-testid="public-report-102"]')).toBeNull();
     expect(host.querySelector('[data-testid="public-hide-102"]')).toBeNull();
 
-    // Other person's row (202 Devon) still gets Report and Hide on both boards.
+    // Other person's row (202 Devon) keeps Report and Hide behind one compact row menu on both boards.
+    expect(host.querySelector('[data-testid="group-report-202"]')).toBeNull();
+    expect(host.querySelector('[data-testid="group-hide-202"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-report-202"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-hide-202"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="group-row-menu-202"]')?.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="public-row-menu-202"]')?.click();
+    });
     expect(host.querySelector('[data-testid="group-report-202"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="group-hide-202"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="public-report-202"]')).not.toBeNull();
