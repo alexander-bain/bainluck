@@ -6,28 +6,33 @@ import { ageInDays, ageLabel } from "@/lib/evals/truth";
 
 describe("speed 24-hour dated record (#14083, #14074)", () => {
   beforeEach(() => {
-    jest.useFakeTimers({ now: new Date("2026-12-13T12:00:00Z") });
+    jest.useFakeTimers({ now: new Date("2026-12-13T16:00:00Z") });
   });
 
   afterEach(() => {
     jest.useRealTimers();
   });
 
-  it("holds the Nov 30 twenty-four-hour HTTP log shares from #14074", () => {
-    expect(SPEED_LOG_SAMPLE.discover).toEqual({ key: "discover", overTwoSec: 475, reads: 3288, sharePct: 14.4 });
-    expect(SPEED_LOG_SAMPLE.search).toEqual({ key: "search", overTwoSec: 53, reads: 731, sharePct: 7.3 });
-    expect(SPEED_LOG_SAMPLE.sports).toEqual({ key: "sports", overTwoSec: 7, reads: 309, sharePct: 2.3 });
-    expect(SPEED_LOG_SAMPLE.myTeams).toEqual({ key: "myTeams", overTwoSec: 10, reads: 18, sharePct: null });
+  it("holds the Dec 13 twenty-four-hour HTTP log shares from #14074", () => {
+    expect(SPEED_LOG_SAMPLE.discover).toEqual({ key: "discover", overTwoSec: 222, reads: 2526, sharePct: 8.8 });
+    expect(SPEED_LOG_SAMPLE.search).toEqual({ key: "search", overTwoSec: 1, reads: 325, sharePct: 0.3 });
+    expect(SPEED_LOG_SAMPLE.sports).toEqual({ key: "sports", overTwoSec: 14, reads: 174, sharePct: 8.0 });
+    expect(SPEED_LOG_SAMPLE.relatedMarkets).toEqual({
+      key: "relatedMarkets",
+      overTwoSec: 226,
+      reads: 452,
+      sharePct: 50.0,
+    });
     expect(SPEED_LOG_SAMPLE.truth).toEqual({
       kind: "last_run",
-      asOf: "2026-12-01T01:54:00Z",
+      asOf: "2026-12-13T15:19:00Z",
       source: {
         label: "Production log · twenty-four hours",
-        href: "https://github.com/alexander-bain/bainluck/issues/14074#issuecomment-7298036405",
+        href: "https://github.com/alexander-bain/bainluck/issues/14074#issuecomment-7674889493",
       },
     });
-    expect(ageInDays(SPEED_LOG_SAMPLE.truth.asOf, new Date("2026-12-13T12:00:00Z"))).toBe(13);
-    expect(ageLabel(13)).toBe("13 days ago");
+    expect(ageInDays(SPEED_LOG_SAMPLE.truth.asOf, new Date("2026-12-13T16:00:00Z"))).toBe(0);
+    expect(ageLabel(0)).toBe("today");
   });
 
   it("keeps speed copy free of digits and copy bans", () => {
@@ -36,7 +41,7 @@ describe("speed 24-hour dated record (#14083, #14074)", () => {
       NEEDS_LIST_COPY.speedDiscoverLabel,
       NEEDS_LIST_COPY.speedSearchLabel,
       NEEDS_LIST_COPY.speedSportsLabel,
-      NEEDS_LIST_COPY.speedMyTeamsLabel,
+      NEEDS_LIST_COPY.speedRelatedMarketsLabel,
       NEEDS_LIST_COPY.speedOf,
       SPEED_LOG_SAMPLE.truth.source.label,
     ];
