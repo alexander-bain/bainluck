@@ -649,7 +649,7 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
               {card.topic}
             </span>
             <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
-            <p className="text-base text-text-secondary">{card.sub}</p>
+            <p className="text-sm leading-snug text-text-secondary" data-testid="showdown-context">{card.sub}</p>
 
             {phase === "guess" ? (
               <>

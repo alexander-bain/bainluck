@@ -3169,9 +3169,27 @@ struct DiscoverView: View {
             likedStore.syncAccount(userId: authManager.user.map { String($0.id) })
             priceViewVisible = true
             vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+            if priceScenePhase == .active {
+                let model = vm
+                Task { @MainActor in
+                    _ = await model.didBecomeActive()
+                }
+            }
         }
-        .onChange(of: priceScenePhase) { _, _ in
-            vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+        .onChange(of: priceScenePhase) { _, newPhase in
+            switch newPhase {
+            case .background, .inactive:
+                vm.didEnterBackground()
+                vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+            case .active:
+                vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+                let model = vm
+                Task { @MainActor in
+                    _ = await model.didBecomeActive()
+                }
+            @unknown default:
+                vm.setPriceDeliveryActive(shouldDeliverLivePrices)
+            }
         }
         .onChange(of: navigationPath.isEmpty) { _, _ in
             vm.setPriceDeliveryActive(shouldDeliverLivePrices)

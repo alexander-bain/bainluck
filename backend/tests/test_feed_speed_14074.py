@@ -103,7 +103,7 @@ def test_prepared_display_context_matches_unprepared_and_runs_divisor_once(monke
     ctx = feed_route._prepare_feed_display_context(
         outcomes, market.name, mutually_exclusive=True, field_complete=True, market=market
     )
-    assert calls == 2
+    assert calls == 1
     assert ctx["scale"] == baseline_scale
 
     prepared_top = feed_route._normalize_feed_probabilities(
@@ -135,7 +135,7 @@ def test_prepared_display_context_matches_unprepared_and_runs_divisor_once(monke
         _card_names={id(o): feed_route._card_outcome_name(o) for o in outcomes},
     )
 
-    assert calls == 2
+    assert calls == 1
     assert prepared_top == baseline_top
     assert prepared_card == baseline_card
 

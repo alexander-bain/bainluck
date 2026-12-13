@@ -618,6 +618,57 @@ export function guessLabel(card: PackCard, guess: number | null): string {
   }
 }
 
+/** The real world number/answer on a finished card, concise for the results card list. */
+export function cardAnswerLabel(card: PackCard): string {
+  switch (card.kind) {
+    case "side":
+    case "four":
+    case "chance":
+      return `${card.answer}%`;
+    case "versus":
+    case "leader": {
+      const best = card.options[fullGuess(card)];
+      return best ? `${best.short} ${best.percent}%` : "";
+    }
+    case "count":
+      return `${card.answer} of ${card.max}`;
+    case "duo":
+      return `${card.parts[0].answer}% and ${card.parts[1].answer}%`;
+  }
+}
+
+/** Resolve the primary `/futures/<id>` target for a card from explicit `follow_targets`. */
+export function resolveCardMarketId(card: PackCard): number | null {
+  if (!Array.isArray(card.follow_targets) || card.follow_targets.length === 0) {
+    return null;
+  }
+  const validTargets = card.follow_targets.filter(
+    (t) => t && Number.isInteger(t.market_id) && t.market_id > 0,
+  );
+  if (validTargets.length === 0) return null;
+
+  if (card.kind === "versus" || card.kind === "leader") {
+    const bestIdx = fullGuess(card);
+    const best = card.options[bestIdx];
+    const positional = card.follow_targets[bestIdx];
+    if (
+      positional &&
+      Number.isInteger(positional.market_id) &&
+      positional.market_id > 0 &&
+      (!best || !positional.short || positional.short === best.short)
+    ) {
+      return positional.market_id;
+    }
+    if (best) {
+      const matched = validTargets.find((t) => t.short === best.short);
+      if (matched) return matched.market_id;
+    }
+    return validTargets.length === 1 ? validTargets[0].market_id : null;
+  }
+
+  return validTargets.length === 1 ? validTargets[0].market_id : null;
+}
+
 /** A short name for what the card asks the player to do. Kept short: it shares one line of a phone with the topic. */
 export function kindLabel(card: PackCard): string {
   switch (card.flavor) {
