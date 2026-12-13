@@ -74,6 +74,22 @@ export const FUNNEL_STEPS = [
   "back_after_invite_sent",
   "back_after_first_follow",
   "back_after_account_yes",
+  "start_door_today",
+  "start_door_rodeo",
+  "start_door_showdown",
+  "more_ways_door_rodeo",
+  "more_ways_door_showdown",
+  "sign_in_gate_apple",
+  "sign_in_gate_google",
+  "board_open",
+  "showdown_start",
+  "showdown_finish",
+  "check_in_length_shorter",
+  "check_in_length_right",
+  "check_in_length_longer",
+  "check_in_difficulty_easier",
+  "check_in_difficulty_right",
+  "check_in_difficulty_harder",
 ] as const;
 
 export type FunnelStep = (typeof FUNNEL_STEPS)[number];
