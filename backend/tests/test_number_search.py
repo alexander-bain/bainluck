@@ -426,11 +426,20 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                 transport = ASGITransport(app=app)
                 async with AsyncClient(transport=transport, base_url="http://test") as client:
                     # 1. Matching number search returns Search card + number_search metadata.
-                    res = await client.get("/api/events/search", params={"q": "long shots"})
+                    res = await client.get("/api/events/search", params={"q": "long shots", "debug_timing": "true"})
                     assert res.status_code == 200
                     body = res.json()
                     assert "degraded" not in body
                     assert body["number_search"]["pool_limit"] == NUMBER_SEARCH_POOL_LIMIT
+                    assert body["debug_timing"]["selector_counts"] == {
+                        "0_pool": 1,
+                        "1_category_match": 1,
+                        "2_not_excluded": 1,
+                        "3_fresh_legs": 1,
+                        "4_shape_relation": 1,
+                        "5_field_or_yesno_valid": 1,
+                        "6_threshold_match": 1,
+                    }
                     assert len(body["futures"]) == 1
                     assert body["futures"][0]["id"] == 501
                     assert body["futures"][0]["number_search"]["chance_pct"] == 7
@@ -487,3 +496,49 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                     assert "number_search" not in res_unicorn.json()
         finally:
             app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_number_search_pool_stmt_prefilters_fresh_and_shape(monkeypatch):
+    from app.routes import events as _events_mod
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = _now()
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(_events_mod, "datetime", _FrozenDatetime)
+
+    seen_sql: list[str] = []
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.unique.return_value.all.return_value = []
+
+    async def _capture_execute(stmt, *_a, **_kw):
+        seen_sql.append(str(stmt))
+        return mock_result
+
+    db = AsyncMock()
+    db.execute = AsyncMock(side_effect=_capture_execute)
+
+    async def _override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        with (
+            patch("app.routes.events.attach_search_collections", new=AsyncMock(side_effect=lambda _db, p: p)),
+            patch("app.routes.events._record_search_query"),
+            patch("app.routes.events._apply_search_statement_timeout", new=AsyncMock()),
+        ):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                await client.get("/api/events/search", params={"q": "around 40%"})
+                await client.get("/api/events/search", params={"q": "close races"})
+                assert len(seen_sql) == 2
+                around_sql, close_sql = seen_sql[0].lower(), seen_sql[1].lower()
+                assert "last_updated >=" in around_sql and "nullif" in around_sql
+                assert "exists" in around_sql and "not (exists" not in around_sql
+                assert "not (exists" in close_sql
+    finally:
+        app.dependency_overrides.clear()

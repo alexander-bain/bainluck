@@ -166,7 +166,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     const roundBtn1 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     expect(roundBtn1.textContent).toBe("On to Medium");
     expect(step1?.querySelectorAll("button")).toHaveLength(1);
-    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
+    expect(host.querySelector('[data-testid="your-cards-panel"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
 
@@ -191,7 +191,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     const roundBtn2 = host.querySelector('[data-testid="round-button"]') as HTMLButtonElement;
     expect(roundBtn2.textContent).toBe("On to Hard");
     expect(step2?.querySelectorAll("button")).toHaveLength(1);
-    expect(host.querySelector('[data-testid="good-cards"]')).toBeNull();
+    expect(host.querySelector('[data-testid="your-cards-panel"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-table"]')).toBeNull();
     expect(host.querySelector('[data-testid="step-share"]')).toBeNull();
 

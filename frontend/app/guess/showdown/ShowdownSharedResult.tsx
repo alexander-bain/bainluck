@@ -37,7 +37,7 @@ export const SHOWDOWN_LINES = [
 export const SHOWDOWN_HOUSE_LINE = "text-text-muted";
 
 export const SHOWDOWN_PRIMARY =
-  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95 disabled:opacity-50";
+  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 py-2.5 text-base font-black text-white transition-transform active:scale-95 disabled:opacity-50";
 export const SHOWDOWN_QUIET =
   "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95 disabled:opacity-50";
 export const SHOWDOWN_PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";

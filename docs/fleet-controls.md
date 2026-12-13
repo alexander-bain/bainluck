@@ -1,3 +1,5 @@
+> **Historical (marked Sat Dec 12, 2026).** This describes how work ran before Nov 2, 2026. Do not follow it. Today's rules are in `CLAUDE.md` ("Development Workflow") and `docs/START-HERE.md`. Kept as the record.
+
 # Fleet controls
 
 PILLARS: TRUTH / FORMATTING.

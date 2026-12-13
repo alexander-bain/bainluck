@@ -569,6 +569,15 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
                   total_time_seconds: 39,
                 },
               ]),
+          {
+            entry_id: 303,
+            rank: 3,
+            nickname: "Pine Heron",
+            points: 185,
+            step_points: [40, 75, 70],
+            step_labels: ["4 of 5", "5 of 5", "70"],
+            total_time_seconds: 44,
+          },
         ];
         return mockJsonResponse(200, {
           day: pastPack.id,
@@ -591,11 +600,11 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
     });
     await waitForCondition(
       () =>
-        (host.querySelector('[data-testid="public-board"]')?.textContent?.includes("Saved scores for Nov 26") ?? false) &&
+        (host.querySelector('[data-testid="public-board"]')?.textContent?.includes("Everyone on Nov 26") ?? false) &&
         host.querySelector('[data-testid="public-board-row-me"]') !== null,
     );
 
-    expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("Saved scores for Nov 26");
+    expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("Everyone on Nov 26");
     expect(host.textContent?.toLowerCase()).not.toContain("leaderboard");
     expect(host.querySelector('[data-testid="group-hide-202"]')).toBeNull();
     expect(host.querySelector('[data-testid="public-hide-202"]')).toBeNull();
@@ -624,13 +633,17 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
     });
     await waitForCondition(
       () =>
-        host.querySelector('[data-testid="group-hide-202"]') !== null &&
-        host.querySelector('[data-testid="public-hide-202"]') !== null,
+        host.querySelector('[data-testid="group-row-menu-202"]') !== null &&
+        host.querySelector('[data-testid="public-row-menu-202"]') !== null,
     );
 
+    expect(host.querySelector('[data-testid="group-hide-202"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-hide-202"]')).toBeNull();
+    await act(async () => {
+      (host.querySelector('[data-testid="group-row-menu-202"]') as HTMLButtonElement).click();
+    });
     const groupHideBtn = host.querySelector('[data-testid="group-hide-202"]') as HTMLButtonElement;
     expect(groupHideBtn).not.toBeNull();
-    expect(host.querySelector('[data-testid="public-hide-202"]')).not.toBeNull();
 
     await act(async () => {
       groupHideBtn.click();
@@ -656,9 +669,9 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
     await act(async () => {
       unhideBtn.click();
     });
-    await waitForCondition(() => host.querySelector('[data-testid="public-hide-202"]') !== null);
+    await waitForCondition(() => host.querySelector('[data-testid="public-row-menu-202"]') !== null);
 
-    expect(host.querySelector('[data-testid="public-hide-202"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="public-row-menu-202"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="step-table"]')?.textContent).toContain(rowdyName);
     expect(host.querySelector('[data-testid="admin-hidden-panel"]')).toBeNull();
   }, 15_000);
@@ -730,7 +743,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
 
     const publicBoard = host.querySelector('[data-testid="public-board"]');
     expect(publicBoard).not.toBeNull();
-    expect(publicBoard?.textContent).toContain("Today's saved scores");
+    expect(publicBoard?.textContent).toContain("Everyone today");
     expect(publicBoard?.textContent).toContain("21 games");
     expect(publicBoard?.textContent).toContain("José");
     expect(host.querySelector('[data-testid="public-board-place"]')).toBeNull();

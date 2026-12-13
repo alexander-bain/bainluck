@@ -215,7 +215,7 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
           day: DAY_TEST.id,
           edition_code: DAY_TEST.code,
           steps: DAY_TEST.steps.map((s) => ({ name: s.name })),
-          total_count: 2,
+          total_count: 3,
           page: 1,
           page_size: 20,
           total_pages: 1,
@@ -237,6 +237,15 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
               step_points: [40, 50, 60],
               step_labels: ["4 of 5", "3 of 5", "60"],
               total_time_seconds: 27,
+            },
+            {
+              entry_id: 9403,
+              rank: 3,
+              nickname: "Meadow Wren",
+              points: 120,
+              step_points: [30, 40, 50],
+              step_labels: ["3 of 5", "2 of 5", "50"],
+              total_time_seconds: 31,
             },
           ],
           me: meRow,
@@ -266,7 +275,11 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
     expect(host.querySelector('[data-testid="public-board-row-me"]')?.textContent).toContain("Quiet Harbor");
     expect(host.querySelector('[data-testid="public-board-you-badge"]')?.textContent).toBe("You");
     expect(host.querySelector('[data-testid="public-board-row-me"] button')).toBeNull();
+    expect(host.querySelector('[data-testid="group-row-menu-9401"]')).toBeNull();
     expect(host.querySelector('[data-testid="group-report-9401"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="group-row-menu-9402"]')?.click();
+    });
     expect(host.querySelector('[data-testid="group-report-9402"]')).not.toBeNull();
   }, 15_000);
 
@@ -352,7 +365,7 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
           day: DAY_TEST.id,
           edition_code: DAY_TEST.code,
           steps: DAY_TEST.steps.map((s) => ({ name: s.name })),
-          total_count: 2,
+          total_count: 3,
           page: 1,
           page_size: 20,
           total_pages: 1,
@@ -374,6 +387,15 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
               step_points: [40, 50, 60],
               step_labels: ["4 of 5", "3 of 5", "60"],
               total_time_seconds: 27,
+            },
+            {
+              entry_id: 9403,
+              rank: 3,
+              nickname: "Meadow Wren",
+              points: 120,
+              step_points: [30, 40, 50],
+              step_labels: ["3 of 5", "2 of 5", "50"],
+              total_time_seconds: 31,
             },
           ],
           me: {
@@ -397,8 +419,8 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
     await waitForCondition(
       () =>
         host.querySelector('[data-testid="public-board-row-me"]') !== null &&
-        host.querySelector('[data-testid="public-hide-9402"]') !== null &&
-        host.querySelector('[data-testid="group-hide-9506"]') !== null,
+        host.querySelector('[data-testid="public-row-menu-9402"]') !== null &&
+        host.querySelector('[data-testid="group-row-menu-9506"]') !== null,
     );
 
     const stepText = host.querySelector('[data-testid="step-table"]')?.textContent ?? "";
@@ -409,11 +431,17 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
     expect(host.querySelector('[data-testid="results-board-context"]')?.textContent).not.toContain("Mara");
     expect(host.querySelector('[data-testid="public-board-you-badge"]')?.textContent).toBe("You");
     expect(host.querySelector('[data-testid="public-board-row-me"] button')).toBeNull();
+    expect(host.querySelector('[data-testid="group-row-menu-9505"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-row-menu-9401"]')).toBeNull();
     expect(host.querySelector('[data-testid="group-report-9505"]')).toBeNull();
     expect(host.querySelector('[data-testid="group-hide-9505"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-hide-9401"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="group-row-menu-9506"]')?.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="public-row-menu-9402"]')?.click();
+    });
     expect(host.querySelector('[data-testid="group-report-9506"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="group-hide-9506"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="public-hide-9401"]')).toBeNull();
     expect(host.querySelector('[data-testid="public-hide-9402"]')).not.toBeNull();
   }, 15_000);
 
@@ -546,22 +574,29 @@ describe("#15493 — signed-in Daily restored from account treats own board row 
     await waitForCondition(
       () =>
         host.querySelector('[data-testid="public-board-you-badge"]') !== null &&
-        host.querySelector('[data-testid="group-hide-9512"]') !== null,
+        host.querySelector('[data-testid="group-row-menu-9512"]') !== null &&
+        host.querySelector('[data-testid="public-row-menu-9512"]') !== null,
     );
 
     const stepText = host.querySelector('[data-testid="step-table"]')?.textContent ?? "";
     expect(stepText).toContain("You");
     expect(stepText).toContain("Devon");
     expect(stepText).not.toContain("Mara");
+    expect(host.querySelector('[data-testid="group-row-menu-9511"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-row-menu-9500"]')).toBeNull();
     expect(host.querySelector('[data-testid="group-report-9511"]')).toBeNull();
-    expect(host.querySelector('[data-testid="group-report-9512"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="group-hide-9512"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="public-hide-9500"]')).toBeNull();
     expect(host.querySelector('[data-testid="results-board-context"]')?.textContent).toBe(
       "See how you and Devon did.",
     );
     expect(host.querySelector('[data-testid="public-board-you-badge"]')?.textContent).toBe("You");
     expect(host.querySelector('[data-testid="public-board-here-badge"]')).toBeNull();
-    expect(host.querySelector('[data-testid="public-hide-9500"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="group-row-menu-9512"]')?.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="public-row-menu-9512"]')?.click();
+    });
+    expect(host.querySelector('[data-testid="group-report-9512"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="group-hide-9512"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="public-hide-9512"]')).not.toBeNull();
   }, 15_000);
 
