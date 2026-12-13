@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -63,6 +63,7 @@ async def test_series_discovery_bounds_event_id_null_and_finished_recency(monkey
     monkeypatch.setattr(
         "app.utils.season_market_discovery.read", lambda *a, **kw: [101]
     )
+    now_utc = datetime.now(timezone.utc)
     finished_event = SimpleNamespace(
         id=901,
         sport_id=1,
@@ -70,8 +71,8 @@ async def test_series_discovery_bounds_event_id_null_and_finished_recency(monkey
         status="completed",
         home_team_name="Alpha Club",
         away_team_name="Beta Club",
-        commence_time=datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc),
-        completed_at=datetime(2026, 12, 10, 2, 0, tzinfo=timezone.utc),
+        commence_time=now_utc - timedelta(days=3),
+        completed_at=now_utc - timedelta(days=3) + timedelta(hours=2),
     )
     sess = _FakeSeriesSession(object(), finished_event)
     with patch("app.utils.league_scope.exclusion_condition", return_value=None):
@@ -90,7 +91,7 @@ async def test_series_discovery_bounds_event_id_null_and_finished_recency(monkey
         status="scheduled",
         home_team_name="Alpha Club",
         away_team_name="Beta Club",
-        commence_time=datetime(2026, 12, 20, 0, 0, tzinfo=timezone.utc),
+        commence_time=now_utc + timedelta(days=7),
         completed_at=None,
     )
     probe_sqls.clear()
