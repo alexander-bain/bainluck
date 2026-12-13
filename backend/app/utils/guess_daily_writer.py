@@ -57,10 +57,7 @@ from app.utils.guess_daily import (
     today_pt,
     versus_prompt_is_valid,
 )
-from app.utils.guess_rodeo_rules import (  # noqa: F401
-    _CONTEXT_LEAN_RE as _CONTEXT_LEAN_RE,
-    has_context_lean_language,
-)
+from app.utils.guess_rodeo_rules import has_context_lean_language
 
 logger = logging.getLogger(__name__)
 
