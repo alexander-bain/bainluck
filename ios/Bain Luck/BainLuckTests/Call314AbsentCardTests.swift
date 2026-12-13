@@ -601,6 +601,127 @@ final class Call314AbsentCardTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(priceClient.calls.count, 2, "Timed-out ask must retry on price tick")
     }
 
+    func testServerCoverageWithheldCardRemainsInPriceTickAskAndRecoversWhenUpdatedCall320() async throws {
+        let serverWithheldJSON = """
+        {
+          "type": "futures",
+          "score": 90,
+          "data": {
+            "id": 7099,
+            "name": "North Bay Cup Winner?",
+            "llm_sport_category": "economics",
+            "source": "kalshi",
+            "group_id": "kalshi:g-7099",
+            "group_type": "winner",
+            "canonical_market_key": "key_7099",
+            "status": "open",
+            "field_price_coverage_incomplete": true,
+            "resolution_date": "2027-06-01T00:00:00Z",
+            "top_outcomes": [
+              {"id": 70991, "name": "Yes", "probability": null, "rank": 1}
+            ],
+            "outcome_count": 3
+          }
+        }
+        """
+        let recoveredJSON = """
+        {
+          "type": "futures",
+          "score": 90,
+          "data": {
+            "id": 7099,
+            "name": "North Bay Cup Winner?",
+            "llm_sport_category": "economics",
+            "source": "kalshi",
+            "group_id": "kalshi:g-7099",
+            "group_type": "winner",
+            "canonical_market_key": "key_7099",
+            "status": "open",
+            "field_price_coverage_incomplete": false,
+            "resolution_date": "2027-06-01T00:00:00Z",
+            "top_outcomes": [
+              {"id": 70991, "name": "Yes", "probability": 0.72, "rank": 1, "price_observed_at": "2026-12-13T18:30:00Z"}
+            ],
+            "outcome_count": 3
+          }
+        }
+        """
+        let freshFeed = try makeFeedResponse(
+            itemsJSON: [rawOpenFuturesJSON(id: 7001, name: "Harbor Rate Cut?", prob: 0.42), serverWithheldJSON],
+            edition: "ed-coverage"
+        )
+        let recovered7001 = try decodeItem(rawOpenFuturesJSON(id: 7001, name: "Harbor Rate Cut?", prob: 0.43))
+        let recoveredItem = try decodeItem(recoveredJSON)
+
+        final class SpyStreamHandleCall320: LiveStreamHandle {
+            var isClosed = false
+            var isConnecting = false
+            func on(_ event: String, _ handler: @escaping @MainActor (String) -> Void) {}
+            func close() { isClosed = true }
+        }
+        var subscribedMarketIDs = Set<Int>()
+
+        let priceClient = ScriptedPriceClient([
+            { _, _ in
+                DiscoverPriceCards(
+                    items: [recovered7001],
+                    dispositions: ["futures-7001": "updated", "futures-7099": "withheld"],
+                    builtAt: 1_800_000_100
+                )
+            },
+            { _, _ in
+                DiscoverPriceCards(
+                    items: [recovered7001, recoveredItem],
+                    dispositions: ["futures-7001": "updated", "futures-7099": "updated"],
+                    builtAt: 1_800_000_105
+                )
+            },
+        ])
+
+        let vm = DiscoverViewModel(
+            client: ScriptedFeedClient([freshFeed]),
+            priceClient: priceClient,
+            makePriceMarketHandle: { ids in
+                subscribedMarketIDs.formUnion(ids)
+                return SpyStreamHandleCall320()
+            },
+            lastGood: nil,
+            telemetry: nil,
+            priceTickInterval: 0.05,
+            liveRefreshInterval: 0.05,
+            marketStreamDebounce: 0
+        )
+        vm.openingEditionEnabled = false
+        _ = await DiscoverView.loadForInitialAppearance(vm)
+
+        let seeded7001 = try XCTUnwrap(vm.items.first { $0.futures?.id == 7001 })
+        let seeded7099 = try XCTUnwrap(vm.items.first { $0.futures?.id == 7099 })
+        XCTAssertEqual(seeded7099.futures?.isProbabilityWithheld, true)
+        XCTAssertNil(seeded7099.futures?.probabilityWithheld)
+
+        vm.setPriceCardsVisible(owner: "cell-0", cards: [seeded7001, seeded7099], visible: true)
+        vm.setPriceDeliveryActive(true)
+        for _ in 0..<20 where subscribedMarketIDs.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(
+            subscribedMarketIDs.contains(7099),
+            "Server field_price_coverage_incomplete card must stay in open-market polling/stream filter, subscribed: \(subscribedMarketIDs)"
+        )
+        for _ in 0..<140 where abs((vm.items.first { $0.futures?.id == 7099 }?.futures?.topOutcomes?.first?.probability ?? 0) - 0.72) > 0.001 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        vm.setPriceDeliveryActive(false)
+
+        XCTAssertTrue(
+            priceClient.calls.contains(where: { $0.marketIds.contains(7099) }),
+            "Server field_price_coverage_incomplete card must stay in tick's price-cards ask"
+        )
+        let recovered = try XCTUnwrap(vm.items.first { $0.futures?.id == 7099 }?.futures)
+        XCTAssertFalse(recovered.isProbabilityWithheld)
+        XCTAssertEqual(recovered.topOutcomes?.first?.probability ?? 0, 0.72, accuracy: 0.001)
+    }
+
     #if DEBUG && canImport(UIKit)
     func testRenderSettledAndWithheldCardsAt390WideCall314() async throws {
         let env = ProcessInfo.processInfo.environment

@@ -696,7 +696,7 @@ final class DiscoverViewModel: ObservableObject {
         return Array(Set(source.compactMap { item -> Int? in
             guard let market = item.futures,
                   !DiscoverPriceRefresh.marketIsResolved(market),
-                  !market.isProbabilityWithheld,
+                  market.probabilityWithheld != true,
                   !absentWithheldMarketIDs.contains(market.id) else { return nil }
             return market.id
         })).sorted()
@@ -713,7 +713,7 @@ final class DiscoverViewModel: ObservableObject {
             for item in DiscoverPriceRefresh.leaves(items) {
                 guard let market = item.futures,
                       !DiscoverPriceRefresh.marketIsResolved(market),
-                      !market.isProbabilityWithheld,
+                      market.probabilityWithheld != true,
                       !absentWithheldMarketIDs.contains(market.id) else { continue }
                 combined.insert(market.id)
                 if combined.count >= 50 { break }
