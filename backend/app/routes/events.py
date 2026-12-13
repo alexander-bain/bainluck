@@ -305,6 +305,7 @@ from app.utils.explicit_search import NumberSearchIntent, explicit_search, numbe
 from app.utils.number_search import (
     NUMBER_SEARCH_POOL_LIMIT,
     NUMBER_SEARCH_RESULT_LIMIT,
+    _market_category_matches,
     select_number_search_markets,
 )
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
@@ -11848,7 +11849,7 @@ async def _run_number_search(
     request: Request,
     current_user: Optional[User],
     debug_timing: bool,
-) -> dict:
+) -> dict | None:
     """Serve the four chance-based Search intents (#15578, 775: A) using Search's shape."""
     import asyncio as _num_asyncio
 
@@ -11888,6 +11889,13 @@ async def _run_number_search(
             db.execute(pool_stmt), timeout=remaining
         )
         pool_markets = list(pool_result.scalars().unique().all())
+
+        # #15612: if a category was requested and no market in the pool matches it,
+        # fall back to ordinary Search rather than returning an empty number-search page.
+        if intent.category and not any(
+            _market_category_matches(m, intent.category) for m in pool_markets
+        ):
+            return None
 
         pre_matches = select_number_search_markets(
             pool_markets,
@@ -12116,7 +12124,7 @@ async def search_events(
     await _apply_search_statement_timeout(db, _deadline)
 
     if _number_intent is not None:
-        return await _run_number_search(
+        _number_resp = await _run_number_search(
             db=db,
             q=q,
             intent=_number_intent,
@@ -12131,6 +12139,8 @@ async def search_events(
             current_user=current_user,
             debug_timing=debug_timing,
         )
+        if _number_resp is not None:
+            return _number_resp
 
     # T2-3 (#5060) reached `/typeahead` and stopped there; #5688 is the same
     # defect on the page a reader actually lands on. The rule is the one that
