@@ -229,3 +229,140 @@ def final_groups(engine, by_day):
                 + " once",
                 detail=details,
             )
+
+
+def score_story(a, b, first, second):
+    """Find a shared constraint or reversal before choosing what to measure.
+
+    Inputs are two non-overlapping, verified finals for one registry ID.
+    Never describe these as the team's consecutive games or a season record.
+    """
+    x, u = a["scores"][first], a["scores"][1 - first]
+    y, v = b["scores"][second], b["scores"][1 - second]
+    m, n = x - u, y - v
+    unit = score_unit(a)
+    if score_unit(b) != unit or (x, u) == (y, v):
+        return None
+
+    def story(kind, question, left, right, reason, add=False):
+        result = left + right if add else left - right
+        if result <= 0:
+            return None
+        return (
+            kind,
+            question,
+            amount(result, unit),
+            f"{left} {'+' if add else 'minus'} {right} = {result}.",
+            reason,
+        )
+
+    if m > 0 > n:
+        if x == v and y == u:
+            return story(
+                "mirror",
+                f"won and then lost by the exact reverse score. What was the margin in each game, in {unit}?",
+                x,
+                u,
+                "winning score minus losing score, confirmed by the reversed final",
+            )
+        if x == y:
+            return story(
+                "same_attack",
+                f"scored the same amount in a win and a loss. How many more {unit} did it allow in the loss?",
+                v,
+                u,
+                "opposing score in the loss minus opposing score in the win",
+            )
+        if u == v:
+            return story(
+                "same_defense",
+                f"allowed the same score in a win and a loss. How many fewer {unit} did it score in the loss?",
+                x,
+                y,
+                "team score in the win minus team score in the loss",
+            )
+        if y > x:
+            return story(
+                "more_in_defeat",
+                f"scored more in a loss than in a win. How many more {unit}?",
+                y,
+                x,
+                "team score in the loss minus team score in the win",
+            )
+        if v < u:
+            return story(
+                "less_allowed",
+                f"gave up fewer {unit} in a loss than in a win. How many fewer?",
+                u,
+                v,
+                "opponent score in the win minus opponent score in the loss",
+            )
+    if m > 0 and n > 0:
+        if u == v == 0:
+            return story(
+                "two_shutouts",
+                f"held the opposition scoreless twice. How many {unit} did it score in those wins combined?",
+                x,
+                y,
+                "sum of team scores with zero conceded in both wins",
+                True,
+            )
+        if m == n:
+            return story(
+                "same_margin",
+                f"won twice by the same margin. How many {unit} separated the two game totals?",
+                max(x + u, y + v),
+                min(x + u, y + v),
+                "absolute difference of final totals on equal margins",
+            )
+        if x + u == y + v:
+            return story(
+                "same_total",
+                f"won two games with identical totals. How many {unit} separated its winning margins?",
+                max(m, n),
+                min(m, n),
+                "absolute difference of winning margins on equal totals",
+            )
+        if (x - y) * (m - n) < 0:
+            return story(
+                "narrower",
+                f"scored more in the closer of two wins. How many more {unit} did it score?",
+                max(x, y),
+                min(x, y),
+                "score in the narrower win minus score in the wider win",
+            )
+        if (u == 0) != (v == 0):
+            return story(
+                "one_shutout",
+                f"won twice, once without conceding. How many {unit} did its opponents score in those two games combined?",
+                u,
+                v,
+                "sum the opposing scores in two wins with exactly one shutout",
+                True,
+            )
+    if m == 0 and n > 0:
+        if x == y:
+            return story(
+                "draw_to_win",
+                f"drew and then won with the same score of its own. How many fewer {unit} did it allow?",
+                u,
+                v,
+                "opponent score in the draw minus opponent score in the win",
+            )
+        if u == v:
+            return story(
+                "level_defense",
+                f"drew and then won while conceding the same amount. How many more {unit} did it score?",
+                y,
+                x,
+                "team score in the win minus team score in the draw",
+            )
+    if m > 0 and n == 0 and x == y:
+        return story(
+            "win_to_draw",
+            f"scored the same amount in a win and a draw. How many more {unit} did it allow in the draw?",
+            v,
+            u,
+            "opponent score in the draw minus opponent score in the win",
+        )
+    return None

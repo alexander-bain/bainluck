@@ -376,3 +376,154 @@ def test_distinct_subjects_with_the_same_unambiguous_school_can_still_be_compare
         x["kind"] == "connection.educated_at.birth_year" and x["number"] == "6 years"
         for x in output
     )
+
+
+@pytest.mark.parametrize(
+    "prop,pid",
+    [
+        ("headquarters", "P159"),
+        ("headquarters_state", "P131"),
+        ("country", "P17"),
+        ("country", "P27"),
+        ("current_league", "P118"),
+        ("league", "P118"),
+        ("in_city", "P131"),
+        ("in_state", "P131"),
+    ],
+)
+def test_flattened_attachments_cannot_prove_a_current_location_or_affiliation(
+    prop, pid
+):
+    ent = dict(person(1, "2000-05-05"), kind="team", facts={})
+    ent["facts"][prop] = [dict(id="Q321", label="Quarry Bay", pid=pid)]
+    assert evidence(ent) == []
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"rank": "deprecated"},
+        {"deprecated": True},
+        {"end": "2014-10-30"},
+        {"pid": "P159"},
+    ],
+)
+def test_only_supported_birthplaces_are_used(invalid):
+    ent = person(1, "1992-04-01")
+    place = dict(label="Harbor Creek", id="Q91", pid="P19")
+    ent["facts"]["birthplace"] = [dict(place, **invalid), dict(place, rank="preferred")]
+    assert [f["key"] for f in evidence(ent) if f["property"] == "birthplace"] == ["Q91"]
+
+
+def test_same_name_and_occupation_can_match_a_retired_player():
+    r = record(1)
+    r["options"] = [dict(name="Alder River 1")]
+    match = dict(
+        status="sure",
+        market_id=1,
+        market_name=r["name"],
+        role="option",
+        surfaces=["Alder River 1"],
+        wikidata_id="Q1",
+    )
+    old = Registry([person(1, "1960-01-04")], [match]).identify(r)
+    assert not old["subject"] and not old["options"]
+    active = Registry([person(1, "1999-01-04")], [match]).identify(r)
+    assert active["subject"]["qid"] == active["options"]["Alder River 1"]["qid"] == "Q1"
+
+
+def test_neutral_question_cannot_surface_a_sensitive_source():
+    left = record(1)
+    right = record(2)
+    book = Registry([person(1, "1994-03-01"), person(2, "1997-03-01")], [])
+
+    def generate(r):
+        idx = {x["ref"]: book.identify(x) for x in [r, right]}
+        assert idx[r["ref"]]["subject"]
+        return Engine(instant(NOW)).generate([r, right], idx)
+
+    assert any(v["kind"].startswith("birthday.") for v in generate(left))
+    assert not generate(
+        dict(left, name="Will Alder River 1 be charged with an offense after 5 goals?")
+    )
+
+
+@pytest.mark.parametrize(
+    "before,after,kind,n",
+    [
+        ((4, 1), (1, 4), "mirror", 3),
+        ((4, 1), (4, 6), "same_attack", 5),
+        ((4, 2), (1, 2), "same_defense", 3),
+        ((4, 3), (7, 9), "more_in_defeat", 3),
+        ((4, 3), (0, 2), "less_allowed", 1),
+        ((3, 0), (5, 0), "two_shutouts", 8),
+        ((3, 1), (5, 3), "same_margin", 4),
+        ((6, 2), (5, 3), "same_total", 2),
+        ((7, 6), (4, 2), "narrower", 3),
+        ((3, 0), (8, 4), "one_shutout", 4),
+        ((2, 2), (2, 1), "draw_to_win", 1),
+        ((2, 2), (4, 2), "level_defense", 2),
+        ((4, 1), (4, 4), "win_to_draw", 3),
+    ],
+)
+def test_detect_shared_constraints_from_the_team_side(before, after, kind, n):
+    from app.utils.originals_engine.finals import score_story
+
+    left, right = game(1, *before), game(2, *after[::-1])
+    tag, _, answer, proof, why = score_story(left, right, 0, 1)
+    assert tag == kind and answer == f"{n} point" + ("s" if n != 1 else "")
+    assert proof.endswith(f"= {n}.") and why
+    assert score_story(left, dict(right, category="hockey"), 0, 1) is None
+
+
+def test_history_needs_one_identity_unambiguous_dates_and_final_scores():
+    def stories(days, rename=False):
+        games = []
+        index = {}
+        for i, day in enumerate(days):
+            r = game(i + 1, 5, 0)
+            if i:
+                r.update(scores=[6, 7], winner="away", verdicts=["Lost", "Won"])
+            r["sides"][0] = "Quarry" if not rename or i == 0 else "Quarry II"
+            r["start"] = f"2026-05-0{day}T18:00:00Z"
+            r["at"] = f"2026-05-0{day}T21:00:00Z"
+            games.append(r)
+            index[r["ref"]] = dict(
+                subject=None,
+                options={r["sides"][0]: dict(label="Quarry", qid="Q55", facts=[])},
+            )
+        engine = Engine(instant(NOW))
+        engine.results_by_day(games, index)
+        return [
+            x for x in engine.results.values() if x["kind"].startswith("turnaround.")
+        ]
+
+    assert [x["number"] for x in stories([1, 3])] == ["1 point"]
+    assert not stories([1, 2, 2])
+    assert not stories([1, 2], True)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Will Quarry Works’ revenue grow?",
+        "Will Quarry Works's market cap rise?",
+        "When will Quarry Works launch its next product?",
+    ],
+)
+def test_business_subject_still_requires_an_exact_screened_role(title):
+    r = dict(record(1, "tech"), name=title)
+    e = dict(
+        person(1, "1996-01-01"), label="Quarry Works", kind="organisation", facts={}
+    )
+    binding = dict(
+        status="sure",
+        market_id=1,
+        market_name=title,
+        role="title",
+        surfaces=[e["label"]],
+        wikidata_id="Q1",
+    )
+    assert Registry([e], [binding]).identify(r)["subject"]["qid"] == "Q1"
+    assert not Registry([e], []).identify(r)["subject"]
+    assert not Registry([e], [dict(binding, role="option")]).identify(r)["subject"]

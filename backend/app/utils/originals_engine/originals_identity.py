@@ -14,23 +14,19 @@ _BAD = re.compile(
     r"\b(?:vs|versus|and|or|against|either|both|who|which|any|none|other|everyone|someone|what|no|yes|winner|field|draw|tie|to be determined)\b|[/&+]|\.{2}|…",
     re.I,
 )
+# The supplied seed flattens affiliations, headquarters and geopolitical
+# ties. It does not preserve claim status and validity intervals. Even a
+# single P159 or P17 value can be historical or deprecated. Require a future
+# as-of projection before using any of those fields, including indirect ones.
 _ALLOWED = {
-    "birthplace_state": "birth region",
-    "birthplace": "birthplace",
-    "educated_at": "school",
-    # P54 alone lacks a verified role and overlapping dates. Withhold team ties.
-    "current_league": "league in the record",
-    "league": "league",
-    "headquarters_state": "headquarters region",
-    "occupation": "occupation",
-    "creators": "creator",
-    "main_cast": "cast member",
-    "country": "country",
-    "year": "release year",
-    "height_cm": "recorded height in cm",
-    "in_state": "region",
-    "headquarters": "headquarters",
-    "in_city": "city",
+    "birthplace": {"P19"},
+    "educated_at": {"P69"},
+    "occupation": {"P106"},
+    "creators": {"P50", "P57", "P58", "P86", "P170", "P175"},
+    "main_cast": {"P161"},
+    "year": {"P577"},
+    "height_cm": {"P2048"},
+    "date_of_birth": {"P569"},
 }
 _ANCHOR = re.compile(
     r"^(.{3,70}?)(?:'s|’s)?\s*(?::\s*(?:next team|retirement|record)|(?:next team|debut date)\b)",
@@ -49,11 +45,15 @@ def evidence(entity: dict) -> list[dict]:
     qid = entity["wikidata_id"]
     out = []
     for field, item in sorted(entity.get("facts", {}).items()):
-        if field not in _ALLOWED and field != "date_of_birth":
+        if field not in _ALLOWED:
             continue
         for v in item if isinstance(item, list) else [item]:
-            if not isinstance(v, dict) or not re.fullmatch(
-                r"P\d+", str(v.get("pid", ""))
+            if (
+                not isinstance(v, dict)
+                or v.get("pid") not in _ALLOWED[field]
+                or v.get("rank", "normal") not in {"normal", "preferred"}
+                or v.get("deprecated")
+                or v.get("end") is not None
             ):
                 continue
             label = v.get("label") or v.get("value")
@@ -61,8 +61,6 @@ def evidence(entity: dict) -> list[dict]:
                 continue
             attr = field
             if field == "date_of_birth":
-                if v.get("pid") != "P569":
-                    continue
                 if v.get("precision", 0) < 9 or not re.match(
                     r"^\d{4}(?:-|$)", str(label)
                 ):
@@ -72,14 +70,6 @@ def evidence(entity: dict) -> list[dict]:
             if attr == "height_cm" and not (
                 isinstance(label, (int, float)) and 0 < label < 300
             ):
-                continue
-            if attr == "country" and entity["kind"] == "person":
-                # A citizenship statement need not describe the present. Keep it
-                # off the creative path until the record carries time qualifiers.
-                continue
-            if attr in {"birthplace_state", "headquarters_state"}:
-                # An administrative parent can be a county, district or state.
-                # Use the direct P19 or P159 value on the source entity instead.
                 continue
             key = str(v.get("id") or label)
             out.append(
@@ -128,6 +118,13 @@ def _role(title: str, category: str) -> tuple[str, str | None]:
         if athlete:
             return athlete[1], "person"
     if category in {"tech", "economics"}:
+        owner = re.match(
+            r"^(?:will )?(.{2,65}?)['’]s? (?:revenue|sales|earnings|market cap|stock|share price|quarterly|operating income|net income|profit)\b",
+            title,
+            re.I,
+        )
+        if owner:
+            return owner[1], "organisation"
         company = re.match(
             r"^(?:Will )?(?:the )?(.{2,65}?)\s+(?:\((?-i:[A-Z][A-Z.]{0,7})\)|IPO\b|capex\b|headcount\b|gross (?:margin|profit)\b|total revenue\b|announce[sd]? (?:an? )?(?:stock|buyback|merger)\b|default on\b|fail to (?:report|meet)\b)",
             title,
@@ -143,6 +140,14 @@ def _role(title: str, category: str) -> tuple[str, str | None]:
         )
         if person:
             return person[1], "person"
+    if category in {"entertainment", "tech", "economics"}:
+        release = re.match(
+            r"^(?:when )?will (.{3,65}?) (?:release|launch|announce|unveil|publish)\b",
+            title,
+            re.I,
+        )
+        if release:
+            return release[1], None
     a = _ANCHOR.match(title)
     if a:
         return a[1], "person"
@@ -288,6 +293,16 @@ class Registry:
             ).casefold()
             if sport not in clues:
                 return None
+            if ent["kind"] == "person":
+                # A retired player can share an active player's full name
+                # and occupation. Hold outlying career spans for a separate
+                # roster check. A plausible span alone never establishes a link.
+                end = str(row.get("end") or "")[:4]
+                years = [
+                    f["value"] for f in self.facts[q] if f["property"] == "birth_year"
+                ]
+                if end.isdigit() and any(int(end) - int(y) > 45 for y in years):
+                    return None
             if ent["kind"] == "team" and row.get("type") == "event":
                 desc = (ent.get("description") or "").casefold()
                 if "ncaab" in row.get("league", "") and (

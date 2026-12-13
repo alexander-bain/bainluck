@@ -20,6 +20,7 @@ from .finals import (
     final_groups,
     result_line,
     score_unit,
+    score_story,
     amount,
     show,
 )
@@ -28,6 +29,15 @@ PT = ZoneInfo("America/Los_Angeles")
 MAX_AGE = timedelta(hours=48)
 BAD = re.compile(
     r"\.\.\.|…|\b(?:betting|odds|sportsbook|moneyline|kalshi|polymarket|spread|versus live|tbd)\b|[€£$]|(?:^|\s)[+-]\d{3,4}\b",
+    re.I,
+)
+
+
+# A neutral fact about a person can still expose a sensitive allegation
+# when the evidence drawer displays its source. Exclude the entire input.
+_SENSITIVE = re.compile(
+    r"\b(?:arrest(?:ed|s)?|indict\w*|convict\w*|criminal\w*|plead\w*|guilty|"
+    r"prison|jail\w*|sentenc\w*|felon\w*|charged with|criminal charges?)\b",
     re.I,
 )
 
@@ -506,6 +516,9 @@ class Engine:
             comparisons(self, day, pool)
         for key, history in teams.items():
             history.sort(key=lambda x: x[0])
+            starts = Counter(
+                item[0].astimezone(PT).date().isoformat() for item in history
+            )
             for old, new in zip(history, history[1:]):
                 if old[0] >= new[0] or instant(old[1]["at"]) >= new[0]:
                     continue
@@ -513,11 +526,37 @@ class Engine:
                 first, second = old[2], new[2]
                 name = new[3]["label"]
                 when = [v[0].astimezone(PT).date().isoformat() for v in (old, new)]
-                if when[0] == when[1]:
+                if when[0] == when[1] or any(starts[day] != 1 for day in when):
                     continue
                 before = a["scores"][first] - a["scores"][1 - first]
                 after = b["scores"][second] - b["scores"][1 - second]
+                if (
+                    a["category"] != b["category"]
+                    or score_unit(a) != score_unit(b)
+                    or a["sides"][first] != b["sides"][second]
+                    or old[3]["label"] != name
+                    or a["sides"][first] != name
+                    or not readable(name)
+                ):
+                    continue
                 if before >= 0 or after <= 0:
+                    story = score_story(a, b, first, second)
+                    if not story:
+                        continue
+                    kind, title, value, proof, rule = story
+                    self.emit(
+                        "turnaround." + kind,
+                        f"{when[0]} and {when[1]} PT · {name} {title}",
+                        value,
+                        f"{result_line(a)}. {result_line(b)}. {proof}",
+                        [a, b],
+                        rule,
+                        detail={
+                            "identity": key[1],
+                            "positions": [first, second],
+                            "source": "https://www.wikidata.org/wiki/" + key[1],
+                        },
+                    )
                     continue
                 unit = score_unit(a)
                 self.emit(
@@ -785,6 +824,11 @@ class Engine:
         appearances = []
         winners = []
         for r in sorted(rows, key=lambda item: item["ref"]):
+            if r["type"] == "market" and (
+                r.get("category") == "legal" or _SENSITIVE.search(r["name"])
+            ):
+                self.held["sensitive source"] += 1
+                continue
             record = identities[r["ref"]]
             if record["subject"] and r["status"] == "open":
                 end = instant(r.get("end"))
