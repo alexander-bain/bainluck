@@ -219,3 +219,41 @@ async def test_publications_recently_finished_game_keeps_live_ttl_and_no_stale(
         assert pub_cache.read(4041, now=150.0) is None
         assert pub_cache.read_stale(4041, now=150.0) is None
     pub_cache._reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_publications_finished_without_checkpoint_or_completed_at_keeps_live_ttl(monkeypatch):
+    pub_cache._reset_for_tests()
+    monkeypatch.setattr(route, "_now_utc", lambda: NOW)
+    event_obj = SimpleNamespace(
+        id=4042,
+        status="completed",
+        completed_at=None,
+        event_tags=None,
+        sport=None,
+    )
+
+    async def _fake_resolve(_db, ev, *, requested_id):
+        return SimpleNamespace(event=ev, event_id=requested_id)
+
+    async def _fake_absorbed(_db, _ev):
+        return []
+
+    async def _fake_fold(_db, eid, _abs=()):
+        return [eid]
+
+    monkeypatch.setattr(route, "resolve_served_event", _fake_resolve)
+    monkeypatch.setattr(route, "serve_fold_absorbed_rows", _fake_absorbed)
+    monkeypatch.setattr(route, "folded_series_event_ids", _fake_fold)
+
+    class _FakeDB:
+        async def execute(self, stmt):
+            froms = {getattr(f, "name", None) for f in stmt.get_final_froms()}
+            if "probability_publications" in froms:
+                return _Result(rows=[])
+            return _Result(scalar=event_obj)
+
+    _body, ttl, allow_stale = await route._build_publications_payload(_FakeDB(), 4042)
+    assert ttl == pub_cache.LIVE_TTL
+    assert allow_stale is False
+    pub_cache._reset_for_tests()
