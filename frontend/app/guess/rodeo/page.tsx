@@ -66,7 +66,7 @@ const PRIMARY =
   "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 py-2.5 text-base font-black text-white transition-transform active:scale-95";
 const QUIET =
   "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95";
-const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
+const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-3.5 sm:p-4";
 
 type Phase = "guess" | "reveal";
 
@@ -77,9 +77,11 @@ function points(miss: number | null): string {
 
 function Stat({ label, value, testId }: { label: string; value: string; testId: string }) {
   return (
-    <div className="min-w-0 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2">
-      <div className="text-xs font-black uppercase tracking-wide text-text-secondary">{label}</div>
-      <div className="text-2xl font-black tabular-nums text-text-primary" data-testid={testId}>
+    <div className="min-w-0 rounded-xl border-2 border-surface-border bg-surface-card px-2 py-1 text-center sm:rounded-2xl sm:px-3 sm:py-2 sm:text-left">
+      <div className="text-[10px] font-black uppercase tracking-wide leading-none text-text-secondary sm:text-xs">
+        {label}
+      </div>
+      <div className="mt-0.5 text-base font-black tabular-nums leading-none text-text-primary sm:text-2xl" data-testid={testId}>
         {value}
       </div>
     </div>
@@ -349,17 +351,17 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
           <Stat label="Handicap" value={score === null ? "none" : oneDecimal(score)} testId="rodeo-handicap" />
         </div>
 
-        <div className={`${PANEL} space-y-3`} data-testid="rodeo-card">
+        <div className={`${PANEL} space-y-2 sm:space-y-3`} data-testid="rodeo-card">
           <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
             {card.topic}
           </span>
-          <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
+          <h2 className="text-[21px] font-black leading-tight text-text-primary sm:text-2xl">{card.prompt}</h2>
           <p className="text-sm leading-snug text-text-secondary" data-testid="rodeo-context">{card.sub}</p>
 
           {!revealing ? (
             <>
-              <p className="text-base font-bold text-text-primary">What chance does the world give this?</p>
-              <div className="text-center text-6xl font-black tabular-nums text-text-primary" data-testid="rodeo-guess" aria-live="polite">
+              <p className="text-sm font-bold leading-tight text-text-primary sm:text-base">What chance does the world give this?</p>
+              <div className="text-center text-4xl font-black tabular-nums leading-none text-text-primary sm:text-6xl" data-testid="rodeo-guess" aria-live="polite">
                 {guess}%
               </div>
               <div className="flex items-center gap-2">
@@ -534,13 +536,15 @@ export default function RodeoPage() {
 
   return (
     <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-8">
-      <div className="mx-auto max-w-md space-y-4">
-        <div className="pt-4 text-center">
-          <h1 className="text-3xl font-black text-text-primary">Oddly Fun Rodeo</h1>
-          <p className="mt-1 text-base text-text-secondary">
+      <div className="mx-auto max-w-md space-y-1.5 sm:space-y-4">
+        <div className="pt-0.5 sm:pt-3 text-center" data-testid="rodeo-header">
+          <h1 className="text-xl sm:text-3xl font-black leading-tight text-text-primary">Oddly Fun Rodeo</h1>
+          <p className="mt-0.5 text-xs sm:text-base leading-tight text-text-secondary">
             One slider after another. Stay within {RODEO_WINDOW} points of what the world thinks and the run goes on.
           </p>
-          <p className="mt-1 text-base text-text-primary">Nothing to bet, nothing to buy. Just a fun quiz.</p>
+          <p className="mt-0.5 text-xs sm:text-base font-medium leading-tight text-text-primary">
+            Nothing to bet, nothing to buy. Just a fun quiz.
+          </p>
         </div>
 
         <SignInGate game="rodeo">
