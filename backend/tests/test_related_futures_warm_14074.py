@@ -13,7 +13,7 @@ from app.routes import events as events_route
 from app.tasks import related_futures_warm as warmer
 from app.utils import related_futures_cache as rfc
 
-NOW = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2025, 1, 15, 18, 0, 0, tzinfo=timezone.utc)
 
 
 def _stamped_body(event_id: int, *, status: str, age_s: float) -> dict:

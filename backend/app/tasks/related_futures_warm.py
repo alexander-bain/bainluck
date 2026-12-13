@@ -64,16 +64,16 @@ async def _warm_related_futures(
                 await db.execute(
                     select(Event.id, Event.status, Event.commence_time)
                     .where(
+                        Event.status.in_(("live", "scheduled")),
                         or_(
-                            Event.status == "live",
                             and_(
-                                Event.status == "scheduled",
                                 Event.commence_time
                                 >= now - timedelta(hours=RECENT_LIVE_LOOKBACK_HOURS),
                                 Event.commence_time
                                 <= now + timedelta(hours=UPCOMING_HORIZON_HOURS),
                             ),
-                        )
+                            Event.status == "live",
+                        ),
                     )
                     .order_by(
                         case((Event.status == "live", 0), else_=1),
