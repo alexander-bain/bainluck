@@ -32,6 +32,12 @@ export type CardKind = "side" | "versus" | "four" | "leader" | "chance" | "count
  */
 export type CardFlavor = "side" | "versus" | "four" | "leader" | "straight" | "given" | "rest" | "count" | "duo";
 
+export interface CardFollowTarget {
+  market_id: number;
+  short: string;
+  topic: string;
+}
+
 interface CardBase {
   id: string;
   flavor: CardFlavor;
@@ -46,6 +52,10 @@ interface CardBase {
   short: string;
   /** One plain sentence on what the card is about, shown with the answer. */
   context: string;
+  /** Served market linkage from GET /api/guess/today (`follow_targets`). */
+  follow_targets?: CardFollowTarget[];
+  /** Optional direct futures market id on card fixtures. */
+  marketId?: number;
 }
 
 /** A named piece of the answer, drawn as a bar when the answer is shown. */

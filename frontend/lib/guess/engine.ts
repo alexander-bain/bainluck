@@ -618,6 +618,43 @@ export function guessLabel(card: PackCard, guess: number | null): string {
   }
 }
 
+/** The real world number/answer on a finished card, concise for the results card list. */
+export function cardAnswerLabel(card: PackCard): string {
+  switch (card.kind) {
+    case "side":
+    case "four":
+    case "chance":
+      return `${card.answer}%`;
+    case "versus":
+    case "leader": {
+      const best = card.options[fullGuess(card)];
+      return best ? `${best.short} ${best.percent}%` : "";
+    }
+    case "count":
+      return `${card.answer} of ${card.max}`;
+    case "duo":
+      return `${card.parts[0].answer}% and ${card.parts[1].answer}%`;
+  }
+}
+
+/** Resolve the primary `/futures/<id>` target for a card when available. */
+export function resolveCardMarketId(card: PackCard): number | null {
+  if (Array.isArray(card.follow_targets)) {
+    for (const t of card.follow_targets) {
+      if (t && Number.isInteger(t.market_id) && t.market_id > 0) {
+        return t.market_id;
+      }
+    }
+  }
+  if (typeof card.marketId === "number" && Number.isInteger(card.marketId) && card.marketId > 0) {
+    return card.marketId;
+  }
+  const m = /^(?:srv|m|market)-(\d+)(?:-|$)/i.exec(card.id.trim());
+  if (!m) return null;
+  const parsed = Number.parseInt(m[1], 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 /** A short name for what the card asks the player to do. Kept short: it shares one line of a phone with the topic. */
 export function kindLabel(card: PackCard): string {
   switch (card.flavor) {

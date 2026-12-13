@@ -84,15 +84,18 @@ import {
   groupEntryToPlayerEntry,
   GuessApiError,
   isAllowedNicknameChars,
+  loadCardDownReason,
   loadCardVote,
   mergeGroupPlayers,
   readerSafeBoardError,
   reportGuessBoardName,
   renameGroupEntry,
+  saveCardDownReason,
   saveCardVote,
   submitCardRating,
   submitGroupEntry,
   type AdminHiddenEntry,
+  type CardDownReason,
   type CardRatingTarget,
   type CardRatingVote,
   type GuessUserStatsResponse,
@@ -141,6 +144,7 @@ import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
 import SignedInStatsPanel from "./SignedInStatsPanel";
+import YourCardsPanel from "./YourCardsPanel";
 import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import {
   trackGuessBoardOpen,
@@ -149,6 +153,7 @@ import {
   trackGuessGameStart,
   trackGuessGetAppTap,
   trackGuessLinkShare,
+  trackGuessResultsTap,
   trackGuessStepCardAnswer,
 } from "@/lib/guess/analytics";
 import {
@@ -1921,6 +1926,8 @@ export default function ChanceGame({
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const [cardVotes, setCardVotes] = useState<Record<string, CardRatingVote>>({});
+  const [cardDownReasons, setCardDownReasons] = useState<Record<string, CardDownReason>>({});
+  const [dismissedDownCards, setDismissedDownCards] = useState<Record<string, boolean>>({});
   const [returnConfig, setReturnConfig] = useState<ReturnForecastResponse>(() => defaultReturnForecastConfig(pack.id));
   const [localReturnState, setLocalReturnState] = useState<LocalReturnResolution>({
     stage: "first_session",
@@ -3008,6 +3015,31 @@ export default function ChanceGame({
         });
     },
     [cardVotes, isLegacyPack, pack.id, voteKey],
+  );
+
+  const submitDownReason = useCallback(
+    (cardId: string, reason: CardDownReason) => {
+      const k = voteKey(cardId, "card");
+      if (cardDownReasons[k] || loadCardDownReason(pack.id, cardId) || dismissedDownCards[k]) return;
+      if (isLegacyPack) {
+        saveCardVote(pack.id, cardId, "card", "down");
+        saveCardDownReason(pack.id, cardId, reason);
+        setCardDownReasons((prev) => ({ ...prev, [k]: reason }));
+        return;
+      }
+      setDismissedDownCards((prev) => ({ ...prev, [k]: true }));
+      void submitCardRating({ day: pack.id, cardId, target: "card", vote: "down", reason })
+        .then(() => {
+          saveCardVote(pack.id, cardId, "card", "down");
+          saveCardDownReason(pack.id, cardId, reason);
+          clearFailedCardRating(pack.id, cardId, "card");
+          setCardDownReasons((prev) => ({ ...prev, [k]: reason }));
+        })
+        .catch(() => {
+          enqueueFailedCardRating({ day: pack.id, cardId, target: "card", vote: "down", reason });
+        });
+    },
+    [cardDownReasons, dismissedDownCards, isLegacyPack, pack.id, voteKey],
   );
 
   const recordAllFifteenFinished = useCallback(() => {
@@ -5392,6 +5424,12 @@ export default function ChanceGame({
               type="button"
               data-testid="everyone-today-link"
               onClick={() => {
+                trackGuessResultsTap({
+                  guess_day: pack.id,
+                  tap_target: "jump_everyone_today",
+                  has_group: Boolean(groupCode),
+                  is_legacy_pack: isLegacyPack,
+                });
                 setDetailsOpen(true);
                 setTimeout(() => {
                   const targetEl = everyoneTodayRef.current;
@@ -5461,6 +5499,31 @@ export default function ChanceGame({
         {!isLegacyPack && manualChallengeLink && returnSelfForecast !== "yes" && (
           <ManualChallengeLink url={manualChallengeLink} />
         )}
+
+        {!isLegacyPack && <RatingDeliveryStatus day={pack.id} />}
+        <YourCardsPanel
+          pack={pack}
+          me={me}
+          cardVotes={cardVotes}
+          cardDownReasons={cardDownReasons}
+          dismissedDownCards={dismissedDownCards}
+          hasGroup={Boolean(groupCode)}
+          isLegacyPack={isLegacyPack}
+          onRateCard={(cardId, cardIndex, vote) => {
+            submitRating(cardId, "card", vote);
+            if (vote === "up") {
+              setGame((g) => ({
+                ...g,
+                here: g.here.map((p, idx) =>
+                  idx === 0 ? { ...p, good: p.good.map((v, k) => (k === cardIndex ? true : v)) } : p,
+                ),
+              }));
+            }
+          }}
+          onRateDownReason={(cardId, _cardIndex, reason) => {
+            submitDownReason(cardId, reason);
+          }}
+        />
 
         {!isLegacyPack &&
           SHOW_WEBSITE_GET_APP_ROW &&
@@ -5648,41 +5711,6 @@ export default function ChanceGame({
           </section>
         )}
 
-        {!isLegacyPack && <RatingDeliveryStatus day={pack.id} />}
-        <section className={PANEL} data-testid="good-cards">
-          <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {pack.cards.map((c, i) => {
-              const savedVote = cardVotes[voteKey(c.id, "card")] ?? loadCardVote(pack.id, c.id, "card");
-              const on = savedVote === "up" || (savedVote === null && me?.good[i] === true);
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  aria-pressed={on}
-                  data-testid={`good-card-${c.id}`}
-                  onClick={() => {
-                    // Saved card votes are one-way; once a card has a vote, never clear its liked state or imply an un-vote.
-                    if (on || savedVote !== null) return;
-                    submitRating(c.id, "card", "up");
-                    setGame((g) => ({
-                      ...g,
-                      here: g.here.map((p, idx) =>
-                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? true : v)) } : p,
-                      ),
-                    }));
-                  }}
-                  className={`min-h-[44px] rounded-2xl border-2 px-3 text-left text-sm font-bold active:scale-95 ${
-                    on ? "border-text-primary bg-text-primary text-white" : "border-surface-border bg-surface-card text-text-primary"
-                  }`}
-                >
-                  <span aria-hidden="true">{c.emoji}</span> {c.short}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
         {(isToday || isLegacyPack) && (
           <button type="button" className={QUIET} onClick={playAgain} data-testid="again-button">
             {isDesktop ? "Someone else's turn" : "Someone else's turn on this phone"}
@@ -5707,6 +5735,16 @@ export default function ChanceGame({
         >
           <summary
             data-testid="results-more-details-toggle"
+            onClick={() => {
+              if (!detailsOpen) {
+                trackGuessResultsTap({
+                  guess_day: pack.id,
+                  tap_target: "open_more_details",
+                  has_group: Boolean(groupCode),
+                  is_legacy_pack: isLegacyPack,
+                });
+              }
+            }}
             className="flex min-h-[48px] cursor-pointer list-none items-center justify-between rounded-3xl border-2 border-surface-border bg-surface-card px-4 py-3 text-sm font-black text-text-primary active:scale-[0.99]"
           >
             <span>More details</span>
