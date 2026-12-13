@@ -250,26 +250,26 @@ nonisolated enum SpotlightIndexPlan10874 {
         PublicShortcutSpec(
             title: "Close races",
             query: "close races",
-            detail: "Open listings with top two within 5 points",
+            detail: "Open markets where the top two are within 5 points",
             keywords: ["close races", "coin flip", "tight", "5 points"]
         ),
         PublicShortcutSpec(
             title: "Big leads",
             query: "big leads",
-            detail: "Open listings led by 30 points or more",
+            detail: "Open markets led by 30 points or more",
             keywords: ["big leads", "frontrunners", "clear leaders", "30 points"]
         ),
         PublicShortcutSpec(
             title: "Long shots",
             query: "long shots",
-            detail: "Open yes or no listings at 10% or less",
+            detail: "Open yes or no markets at 10% or less",
             keywords: ["long shots", "underdogs", "unlikely", "10%"]
         ),
         PublicShortcutSpec(
             title: "Around 40%",
             query: "around 40%",
-            detail: "Open listings around 40% (37% to 43%)",
-            keywords: ["around 40%", "around 50%", "near 40%", "40 percent"]
+            detail: "Open markets around 40% (37% to 43%)",
+            keywords: ["around 40%", "near 40%", "40 percent"]
         ),
     ]
 

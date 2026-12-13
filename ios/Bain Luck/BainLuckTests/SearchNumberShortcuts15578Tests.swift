@@ -179,6 +179,12 @@ final class SearchNumberShortcuts15578Tests: XCTestCase {
         for item in publicItems {
             XCTAssertFalse(item.title.localizedCaseInsensitiveContains("question"))
             XCTAssertFalse(item.detail.localizedCaseInsensitiveContains("question"))
+            XCTAssertFalse(item.detail.localizedCaseInsensitiveContains("listing"), "Use 'markets', not 'listings': \(item.detail)")
+            XCTAssertTrue(item.detail.localizedCaseInsensitiveContains("markets"), "Expected 'markets' in detail: \(item.detail)")
+            if item.title == "Around 40%" {
+                XCTAssertTrue(item.keywords.contains("around 40%"))
+                XCTAssertFalse(item.keywords.contains(where: { $0.contains("50") }), "Around 40% keywords must not carry 50: \(item.keywords)")
+            }
             XCTAssertEqual(item.domain, SpotlightIndexPlan10874.publicShortcutsDomain)
             XCTAssertFalse(
                 item.domain.hasPrefix(SpotlightIndexPlan10874.rootDomain),
@@ -304,6 +310,35 @@ final class SearchNumberShortcuts15578Tests: XCTestCase {
                 "2 pt gap",
             ]
         )
+
+        let emptyNumberResponse = try makeEmptyNumberSearchResponse(query: "around 40%", degraded: nil)
+        let emptyNumberView = SearchView(
+            discoveryService: OfflineDiscovery15578(),
+            previewSets: [],
+            publicSetsService: OfflinePublicSets15578(),
+            searchFetch: { _, _ in emptyNumberResponse },
+            preloadedResults: emptyNumberResponse
+        )
+        .environmentObject(navCoordinator)
+        .environment(\.colorScheme, .light)
+
+        try renderAndCheck(
+            emptyNumberView,
+            fileName: "15578-search-empty-390.png",
+            dynamicType: .large,
+            height: 844,
+            expected: [
+                "Around 40%",
+                "Outcomes within 3 points of 40% (37% to 43%), nearest first.",
+                "Nothing fits right now. The numbers move, so try again later.",
+                "Search by chance",
+            ],
+            forbidden: [
+                "No Results",
+                "We couldn't find any teams",
+                "Try searching for",
+            ]
+        )
     }
 
     private func renderAndCheck<V: View>(
@@ -311,7 +346,8 @@ final class SearchNumberShortcuts15578Tests: XCTestCase {
         fileName: String?,
         dynamicType: DynamicTypeSize,
         height: CGFloat,
-        expected: [String]
+        expected: [String],
+        forbidden: [String] = []
     ) throws {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: height)
         let wrapped = view
@@ -372,6 +408,9 @@ final class SearchNumberShortcuts15578Tests: XCTestCase {
         let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
         for word in expected {
             XCTAssertTrue(strings.localizedCaseInsensitiveContains(word), "Missing '\(word)' in: \(strings)")
+        }
+        for bad in forbidden {
+            XCTAssertFalse(strings.localizedCaseInsensitiveContains(bad), "Forbidden '\(bad)' appeared in: \(strings)")
         }
         XCTAssertFalse(strings.contains("—"), "Long dash found in: \(strings)")
     }

@@ -1673,40 +1673,57 @@ struct SearchView: View {
                 .noteReviewPromptTrouble12304()
 
             case .empty:
-                VStack(spacing: 16) {
-                    ContentUnavailableView {
-                        Label("No Results", systemImage: "magnifyingglass")
-                    } description: {
-                        Text("We couldn't find any teams, games, or markets matching \"\(results.query)\".")
-                    } actions: {
-                        if !viewModel.selectedSport.isEmpty {
-                            Button("Clear sport filter") {
-                                viewModel.selectedSport = ""
-                                Task { await viewModel.search() }
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                    }
-
-                    VStack(spacing: 10) {
-                        Text("Try searching for")
-                            .font(.caption.weight(.medium))
+                if results.numberSearch != nil {
+                    VStack(spacing: 16) {
+                        Text("Nothing fits right now. The numbers move, so try again later.")
+                            .font(.subheadline)
                             .foregroundStyle(DS.textSecondaryReadable)
-                        FlowLayout(spacing: 8) {
-                            ForEach(quickSearches) { item in
-                                quickSearchChip(icon: item.icon, label: item.label) {
-                                    viewModel.query = item.query
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .accessibilityIdentifier("search15578.emptyNote")
+
+                        chanceSearchShortcutsSection
+                            .padding(.bottom, 8)
+                    }
+                    .listRowBackground(Color.clear)
+                } else {
+                    VStack(spacing: 16) {
+                        ContentUnavailableView {
+                            Label("No Results", systemImage: "magnifyingglass")
+                        } description: {
+                            Text("We couldn't find any teams, games, or markets matching \"\(results.query)\".")
+                        } actions: {
+                            if !viewModel.selectedSport.isEmpty {
+                                Button("Clear sport filter") {
+                                    viewModel.selectedSport = ""
                                     Task { await viewModel.search() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
+
+                        VStack(spacing: 10) {
+                            Text("Try searching for")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.textSecondaryReadable)
+                            FlowLayout(spacing: 8) {
+                                ForEach(quickSearches) { item in
+                                    quickSearchChip(icon: item.icon, label: item.label) {
+                                        viewModel.query = item.query
+                                        Task { await viewModel.search() }
+                                    }
                                 }
                             }
                         }
-                    }
-                    .padding(.bottom, 8)
-
-                    chanceSearchShortcutsSection
                         .padding(.bottom, 8)
+
+                        chanceSearchShortcutsSection
+                            .padding(.bottom, 8)
+                    }
+                    .listRowBackground(Color.clear)
                 }
-                .listRowBackground(Color.clear)
             }
         }
         .refreshable {
