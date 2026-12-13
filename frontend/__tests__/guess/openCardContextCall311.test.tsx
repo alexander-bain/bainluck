@@ -26,10 +26,9 @@ jest.mock("next/link", () => ({
   ),
 }));
 
-import ChanceGame from "@/app/guess/ChanceGame";
+import ChanceGame, { GAME_STICKY_CTA_CLASS } from "@/app/guess/ChanceGame";
 import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
-import { GAME_STICKY_CTA_CLASS } from "@/app/guess/stickyCta";
 import { emptyEntry } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
