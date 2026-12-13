@@ -1091,8 +1091,18 @@ extension FeedEventData {
 nonisolated struct FeedFuturesData: Decodable, Identifiable, Sendable {
     var fullFieldRendered: Bool? = nil
     var fieldPriceCoverageIncomplete: Bool? = nil
+    /// Call 314 Part 2: set client-side when a painted card is absent from a fresh
+    /// `/api/feed` answer so live chances are stripped and withheld immediately.
+    var probabilityWithheld: Bool? = nil
+
+    var isProbabilityWithheld: Bool {
+        probabilityWithheld == true || (status == "open" && fieldPriceCoverageIncomplete == true)
+    }
 
     var withdrawnProbabilityNotice: String? {
+        if probabilityWithheld == true {
+            return EventAtlasStates11666.noRecentPrice
+        }
         guard status == "open", fieldPriceCoverageIncomplete == true else { return nil }
         return EventAtlasStates11666.noRecentPrice
     }
@@ -1229,6 +1239,32 @@ nonisolated struct FeedFuturesData: Decodable, Identifiable, Sendable {
         if topOutcomes?.contains(where: { $0.sourceMark?.draws == true }) == true { return true }
         if discoverCard?.distributionOutcomes?.contains(where: { $0.sourceMark?.draws == true }) == true { return true }
         return false
+    }
+
+    /// Call 314 Part 2: strips all cached probabilities/rendered percents so an absent
+    /// painted card never continues showing a live chance while keeping its #11984 seat.
+    func withholdingProbabilities() -> FeedFuturesData {
+        var copy = self
+        copy.probabilityWithheld = true
+        copy.fieldPriceCoverageIncomplete = true
+        copy.sourceMark = nil
+        copy.deadlineMember = nil
+        copy.outcomeObservedAt = nil
+        copy.topOutcomes = topOutcomes?.map { row in
+            FeedFuturesOutcome(
+                id: row.id,
+                name: row.name,
+                probability: nil,
+                rank: row.rank,
+                movement: nil,
+                priceObservedAt: nil,
+                sourceMark: nil,
+                sortKey: row.sortKey,
+                isWinner: row.isWinner,
+                resolutionSource: row.resolutionSource
+            )
+        }
+        return copy
     }
 }
 

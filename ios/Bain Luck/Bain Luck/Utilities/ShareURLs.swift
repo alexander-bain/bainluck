@@ -459,7 +459,10 @@ func futuresShareMessage(
     let outcomes = data.topOutcomes ?? []
     let names = outcomes.map(\.name)
     let isBinaryYesNo = isBinaryYesNoOutcomes656A(names)
-    let isResolved = (data.resolved == true) || (data.status == "resolved")
+    let isResolved = DiscoverPriceRefresh.marketIsResolved(data)
+    if data.isProbabilityWithheld, !isResolved {
+        return buildMarketShareSentence656A(name: data.name)
+    }
     if isResolved {
         let winnerName: String? = {
             if let winner = data.winner?.trimmingCharacters(in: .whitespacesAndNewlines),

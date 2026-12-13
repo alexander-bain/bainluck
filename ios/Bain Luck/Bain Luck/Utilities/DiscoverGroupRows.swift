@@ -266,6 +266,7 @@ enum DiscoverGroupRows {
 
     /// The same existing-card eligibility as a standalone Discover member.
     static func fullCardStyle(for data: FeedFuturesData) -> FullCardStyle {
+        if data.isProbabilityWithheld || DiscoverPriceRefresh.marketIsResolved(data) { return .futures }
         if data.discoverCard?.suggestedFormat == "threshold_heatmap",
            (data.discoverCard?.thresholdPoints ?? []).filter({ $0.probability != nil }).count >= 2 { return .heatmap }
         if data.discoverCard?.suggestedFormat == "outcome_distribution",
@@ -276,6 +277,16 @@ enum DiscoverGroupRows {
     }
 
     static func compactSummary(for data: FeedFuturesData, now: Date = Date()) -> CompactSummary {
+        if DiscoverPriceRefresh.marketIsResolved(data) {
+            let winner = data.winner?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = (winner?.isEmpty == false ? winner : nil)
+                ?? data.topOutcomes?.first(where: { $0.isWinner == true })?.name
+                ?? EventAtlasStates11666.resultNotConfirmed
+            return CompactSummary(label: label, probability: nil, movement: nil)
+        }
+        if data.isProbabilityWithheld {
+            return CompactSummary(label: EventAtlasStates11666.noRecentPrice, probability: nil, movement: nil)
+        }
         let points = (data.discoverCard?.thresholdPoints ?? []).filter { $0.probability != nil }
         if fullCardStyle(for: data) == .heatmap {
             if isDateLadder(points) {
