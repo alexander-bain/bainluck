@@ -63,6 +63,20 @@ final class PlayDoorStats15594Tests: XCTestCase {
               "earned_points": 0,
               "max_points": 0,
               "accuracy": 0.0
+            },
+            "Science": {
+              "hits": 2,
+              "cards": 2,
+              "earned_points": 40,
+              "max_points": 40,
+              "accuracy": 1.0
+            },
+            "Tech": {
+              "hits": 3,
+              "cards": 4,
+              "earned_points": 60,
+              "max_points": 80,
+              "accuracy": 0.75
             }
           },
           "recent_plays": [
@@ -81,10 +95,11 @@ final class PlayDoorStats15594Tests: XCTestCase {
         XCTAssertEqual(stats.formattedAverageScore, "218.5")
         XCTAssertFalse(stats.isSparseTopicSample)
 
-        // Weather (0.875) first; tie between Sports (20 cards) and Culture (10 cards) broken by cards descending;
+        // Topics with >= 5 cards sort first (Weather 0.875, then Sports 20 cards / Culture 10 cards at 0.8);
+        // topics with < 5 cards sort strictly below them even at 100% (Science 2/2, then Tech 3/4);
         // Pop Culture (0 cards) excluded.
-        XCTAssertEqual(stats.rankedTopics.map(\.topic), ["Weather", "Sports", "Culture"])
-        XCTAssertEqual(stats.rankedTopics.map(\.percent), [88, 80, 80])
+        XCTAssertEqual(stats.rankedTopics.map(\.topic), ["Weather", "Sports", "Culture", "Science", "Tech"])
+        XCTAssertEqual(stats.rankedTopics.map(\.percent), [88, 80, 80, 100, 75])
     }
 
     func testSparseSampleIntegerAverageAndUnavailableDecode() throws {
@@ -384,13 +399,12 @@ final class PlayDoorStats15594Tests: XCTestCase {
             view: signedInPopulatedView,
             fileName: "15594-play-door-stats-390.png",
             dynamicType: .large,
-            height: 1220,
+            height: 1180,
             expected: [
                 "Welcome back, Jordan",
+                "Games played",
+                "Days in a row",
                 "Your Daily stats",
-                "6 days played",
-                "Streak",
-                "4 days",
                 "Best streak",
                 "5 days",
                 "Best score",
@@ -405,7 +419,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 "Odd stuff",
                 "73% (11 of 15)",
             ],
-            forbidden: ["Could not load", "Play a full day of cards"]
+            forbidden: ["Could not load", "Play a full day of cards", "6 days played"]
         )
 
         // 4. Signed-in player with finished games (390pt AX5 largest text size).
@@ -413,13 +427,15 @@ final class PlayDoorStats15594Tests: XCTestCase {
             view: signedInPopulatedView,
             fileName: "15594-play-door-stats-ax5-390.png",
             dynamicType: .accessibility5,
-            height: 4300,
+            height: 4100,
             expected: [
                 "Welcome back, Jordan",
                 "Your Daily stats",
-                "6 days played",
-                "4 days",
+                "Best streak",
+                "5 days",
+                "Best score",
                 "264",
+                "Average",
                 "218.5",
                 "Weather",
                 "88% (14 of 16)",
@@ -428,7 +444,7 @@ final class PlayDoorStats15594Tests: XCTestCase {
                 "Odd stuff",
                 "73% (11 of 15)",
             ],
-            forbidden: ["Could not load"]
+            forbidden: ["Could not load", "6 days played"]
         )
 
         // 5. Empty topics + fetch unavailable states while signed in after a finished game.

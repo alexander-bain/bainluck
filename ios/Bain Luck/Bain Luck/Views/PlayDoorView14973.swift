@@ -728,39 +728,49 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
 
     private func dailyStatsPopulatedCard(_ stats: DailyGameMyStats15594) -> some View {
         let topics = stats.rankedTopics
+        let showRepeatedWelcomeNumbers = !showsWelcomeBack
         return VStack(alignment: .leading, spacing: 14) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(PlayDoorCopy14973.dailyStatsHeading)
-                        .font(.headline.weight(.black))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Text(PlayDoorCopy14973.dailyStatsDaysPlayedLabel(stats.daysPlayed))
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
+            if showRepeatedWelcomeNumbers {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(PlayDoorCopy14973.dailyStatsHeading)
+                            .font(.headline.weight(.black))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Text(PlayDoorCopy14973.dailyStatsDaysPlayedLabel(stats.daysPlayed))
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(PlayDoorCopy14973.dailyStatsHeading)
-                        .font(.headline.weight(.black))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(PlayDoorCopy14973.dailyStatsDaysPlayedLabel(stats.daysPlayed))
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(PlayDoorCopy14973.dailyStatsHeading)
+                            .font(.headline.weight(.black))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(PlayDoorCopy14973.dailyStatsDaysPlayedLabel(stats.daysPlayed))
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+            } else {
+                Text(PlayDoorCopy14973.dailyStatsHeading)
+                    .font(.headline.weight(.black))
+                    .foregroundStyle(DS.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(spacing: 10) {
-                    dailyStatsTile(
-                        label: PlayDoorCopy14973.dailyStatsStreakLabel,
-                        value: PlayDoorCopy14973.dailyStatsStreakDaysValue(stats.currentStreak),
-                        identifier: "playDoor14973.myStats.streak"
-                    )
+                    if showRepeatedWelcomeNumbers {
+                        dailyStatsTile(
+                            label: PlayDoorCopy14973.dailyStatsStreakLabel,
+                            value: PlayDoorCopy14973.dailyStatsStreakDaysValue(stats.currentStreak),
+                            identifier: "playDoor14973.myStats.streak"
+                        )
+                    }
                     dailyStatsTile(
                         label: PlayDoorCopy14973.dailyStatsBestStreakLabel,
                         value: PlayDoorCopy14973.dailyStatsStreakDaysValue(stats.bestStreak),
@@ -777,7 +787,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                         identifier: "playDoor14973.myStats.averageScore"
                     )
                 }
-            } else {
+            } else if showRepeatedWelcomeNumbers {
                 VStack(spacing: 10) {
                     HStack(spacing: 10) {
                         dailyStatsTile(
@@ -801,6 +811,29 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                             label: PlayDoorCopy14973.dailyStatsAverageScoreLabel,
                             value: stats.formattedAverageScore,
                             identifier: "playDoor14973.myStats.averageScore"
+                        )
+                    }
+                }
+            } else {
+                Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 10) {
+                    GridRow {
+                        dailyStatsTile(
+                            label: PlayDoorCopy14973.dailyStatsBestStreakLabel,
+                            value: PlayDoorCopy14973.dailyStatsStreakDaysValue(stats.bestStreak),
+                            identifier: "playDoor14973.myStats.bestStreak",
+                            equalRowHeight: true
+                        )
+                        dailyStatsTile(
+                            label: PlayDoorCopy14973.dailyStatsBestScoreLabel,
+                            value: stats.formattedBestScore,
+                            identifier: "playDoor14973.myStats.bestScore",
+                            equalRowHeight: true
+                        )
+                        dailyStatsTile(
+                            label: PlayDoorCopy14973.dailyStatsAverageScoreLabel,
+                            value: stats.formattedAverageScore,
+                            identifier: "playDoor14973.myStats.averageScore",
+                            equalRowHeight: true
                         )
                     }
                 }
@@ -849,13 +882,17 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     private func dailyStatsTile(
         label: String,
         value: String,
-        identifier: String
+        identifier: String,
+        equalRowHeight: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label.uppercased())
                 .font(.caption.weight(.heavy))
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
+            if equalRowHeight {
+                Spacer(minLength: 0)
+            }
             Text(value)
                 .font(.title3.weight(.black).monospacedDigit())
                 .foregroundStyle(DS.textPrimary)
@@ -863,7 +900,11 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(
+            maxWidth: .infinity,
+            maxHeight: equalRowHeight ? .infinity : nil,
+            alignment: equalRowHeight ? .topLeading : .leading
+        )
         .background(DS.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
