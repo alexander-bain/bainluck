@@ -19467,16 +19467,17 @@ async def _score_futures(
                 _score_err,
             )
             continue
-    _hfd_counts = getattr(held_final_dates, "source_counts", None) or {}
-    logger.info(
-        "held_final_dates_summary path=discover markets_asked=%d held_found=%d game=%d container=%d anchor=%d deadline_lines_changed=%d",
-        len(markets),
-        len(held_final_dates),
-        int(_hfd_counts.get("game", 0)),
-        int(_hfd_counts.get("container", 0)),
-        int(_hfd_counts.get("anchor", 0)),
-        _held_deadline_lines_changed,
-    )
+    if not price_refresh:
+        _hfd_counts = getattr(held_final_dates, "source_counts", None) or {}
+        logger.info(
+            "held_final_dates_summary path=discover markets_asked=%d held_found=%d game=%d container=%d anchor=%d deadline_lines_changed=%d",
+            len(markets),
+            len(held_final_dates),
+            int(_hfd_counts.get("game", 0)),
+            int(_hfd_counts.get("container", 0)),
+            int(_hfd_counts.get("anchor", 0)),
+            _held_deadline_lines_changed,
+        )
     mark_timing("scoring_loop")
 
     if price_refresh:

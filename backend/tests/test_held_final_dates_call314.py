@@ -18,6 +18,13 @@ from app.utils.futures_highlights import compute_futures_highlight
 NOW = datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _reset_held_final_dates_cache():
+    hfd.clear_held_final_dates_cache()
+    yield
+    hfd.clear_held_final_dates_cache()
+
+
 def test_effective_copy_resolution_date_prefers_earlier_upcoming_held_date():
     venue_dt = NOW + timedelta(days=20)
     final_dt = NOW + timedelta(days=2)
@@ -261,7 +268,7 @@ async def test_score_futures_uses_held_final_date_for_deadline_copy(caplog):
             probability_change_24h=0.01,
             current_yes_bid=max(0.0, prob - 0.01),
             current_yes_ask=min(1.0, prob + 0.01),
-            rank=1 if oid == 1 else 2,
+            rank=oid,
             rank_change_24h=0,
             last_updated=now,
             price_changed_at=now,
@@ -316,7 +323,11 @@ async def test_score_futures_uses_held_final_date_for_deadline_copy(caplog):
         hook_generated_at=None,
         hook_leader_at_generation=None,
         image_url=None,
-        outcomes=[_outcome(1, "Team A", 0.60), _outcome(2, "Team B", 0.40)],
+        outcomes=[
+            _outcome(1, "Denver Nuggets", 0.45),
+            _outcome(2, "Boston Celtics", 0.35),
+            _outcome(3, "Oklahoma City Thunder", 0.20),
+        ],
         sport=SimpleNamespace(id=1, key="basketball_nba", name="NBA"),
     )
 
@@ -345,7 +356,7 @@ async def test_score_futures_uses_held_final_date_for_deadline_copy(caplog):
             None,
             PersonalizationContext(),
             preloaded_base={"markets": [market], "curator_ids": set()},
-            price_refresh=True,
+            price_refresh=False,
             timing_records=timings,
             timing_started_at=1.0,
         )
@@ -465,3 +476,225 @@ async def test_load_held_final_dates_skips_direct_event_for_tier1_field_future()
     dates = await hfd.load_held_final_dates(_RecordingDB(), [season_market, prop_market])
     assert 10 not in dates
     assert dates[11] == direct_dt
+
+
+@pytest.mark.asyncio
+async def test_load_held_final_dates_caches_hits_and_none_held_for_five_minutes(monkeypatch):
+    """Per-market 5-minute process cache serves both held dates and misses with 0 DB statements."""
+    hfd.clear_held_final_dates_cache()
+    anchor_dt = datetime(2025, 1, 17, 20, 0, tzinfo=timezone.utc)
+    now_mono = [1000.0]
+    monkeypatch.setattr(hfd.time, "monotonic", lambda: now_mono[0])
+
+    execute_calls = 0
+
+    class _CountingDB:
+        async def execute(self, stmt):
+            nonlocal execute_calls
+            execute_calls += 1
+            sql = str(stmt)
+            if "container_provider_anchors" in sql:
+                return SimpleNamespace(all=lambda: [("polymarket", "ev-1", anchor_dt)])
+            return SimpleNamespace(all=lambda: [])
+
+    db = _CountingDB()
+    held_m = SimpleNamespace(
+        id=91,
+        name="Held Future",
+        source="polymarket",
+        external_id="m-91",
+        event_id=None,
+        market_tier=1,
+        market_type="championship",
+        market_metadata={"polymarket_event_id": "ev-1"},
+    )
+    none_m = SimpleNamespace(
+        id=92,
+        name="No Held Future",
+        source="polymarket",
+        external_id="m-92",
+        event_id=None,
+        market_tier=1,
+        market_type="championship",
+        market_metadata=None,
+    )
+
+    first = await hfd.load_held_final_dates(db, [held_m, none_m])
+    assert first == {91: anchor_dt}
+    assert first.source_counts == {"game": 0, "container": 0, "anchor": 1}
+    assert execute_calls == 2  # container edge + anchor (no event_ids)
+
+    # Inside 5-minute TTL: 0 DB queries, same held date, source_counts, and cached miss for 92.
+    now_mono[0] += 299.0
+    second = await hfd.load_held_final_dates(db, [held_m, none_m])
+    assert second == {91: anchor_dt}
+    assert second.source_counts == {"game": 0, "container": 0, "anchor": 1}
+    assert execute_calls == 2
+
+    # Past 5-minute TTL: refreshes from DB.
+    now_mono[0] += 2.0
+    third = await hfd.load_held_final_dates(db, [held_m, none_m])
+    assert third == {91: anchor_dt}
+    assert execute_calls == 4
+
+    # Savepoint failure must not cache "none held".
+    hfd.clear_held_final_dates_cache()
+    failing_calls = 0
+
+    class _FlakyDB:
+        def begin_nested(self):
+            class _Ctx:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *_args):
+                    return False
+
+            return _Ctx()
+
+        async def execute(self, stmt):
+            nonlocal failing_calls
+            failing_calls += 1
+            if failing_calls <= 2:
+                raise RuntimeError("transient_db_err")
+            if "container_provider_anchors" in str(stmt):
+                return SimpleNamespace(all=lambda: [("polymarket", "ev-1", anchor_dt)])
+            return SimpleNamespace(all=lambda: [])
+
+    flaky = _FlakyDB()
+    assert await hfd.load_held_final_dates(flaky, [held_m]) == {}
+    assert await hfd.load_held_final_dates(flaky, [held_m]) == {91: anchor_dt}
+
+
+@pytest.mark.asyncio
+async def test_score_futures_price_refresh_skips_summary_log_and_reuses_held_cache(caplog):
+    """Price refresh skips held_final_dates_summary and hits the process cache across polls."""
+    import logging
+    from unittest.mock import AsyncMock, patch
+    from app.routes import feed as feed_mod
+    from app.utils import container_member_rendered_percent as cmrp
+    from app.utils.personalization import PersonalizationContext
+
+    hfd.clear_held_final_dates_cache()
+    now = datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc)
+    final_dt = now + timedelta(days=2)
+
+    def _outcome(oid: int, name: str, prob: float):
+        return SimpleNamespace(
+            id=oid,
+            market_id=59249499,
+            external_id=f"o-{oid}",
+            name=name,
+            current_probability=prob,
+            opening_probability=prob,
+            probability_change_24h=0.01,
+            current_yes_bid=max(0.0, prob - 0.01),
+            current_yes_ask=min(1.0, prob + 0.01),
+            rank=oid,
+            rank_change_24h=0,
+            last_updated=now - timedelta(minutes=1),
+            price_changed_at=now - timedelta(minutes=1),
+            price_observed_epoch=int((now - timedelta(minutes=1)).timestamp()),
+            is_winner=None,
+            resolution_source=None,
+            team_id=None,
+            winning_outcome=None,
+            is_withheld=False,
+        )
+
+    market = SimpleNamespace(
+        id=59249499,
+        name="Tournament Champion",
+        source="polymarket",
+        external_id="m-59249499",
+        sport_id=1,
+        event_id=None,
+        category="championship",
+        llm_sport_category="basketball",
+        market_tier=1,
+        market_type="field",
+        mutually_exclusive=True,
+        commence_time=None,
+        resolution_date=now + timedelta(days=20),
+        expiration_time=now + timedelta(days=20),
+        status="open",
+        volume_24h=5000.0,
+        liquidity=2000.0,
+        open_interest=1000.0,
+        group_id="g-59249499",
+        group_type=None,
+        canonical_market_key="tournament:champ",
+        story_key=None,
+        updated_at=now,
+        created_at=now - timedelta(days=5),
+        market_metadata={
+            "polymarket_event_id": "poly-ev-59249499",
+            "discover_llm": {
+                "schema_version": 1,
+                "topic": "Sports",
+                "subtopic": "basketball",
+                "archetype": "title_winner",
+                "audience_scope": "broad",
+                "salience_score": 4,
+                "entities": ["Team A"],
+                "junk_flags": [],
+            },
+        },
+        category_tags=[],
+        market_tags=[],
+        hook_description=None,
+        hook_generated_at=None,
+        hook_leader_at_generation=None,
+        image_url=None,
+        outcomes=[
+            _outcome(1, "Denver Nuggets", 0.45),
+            _outcome(2, "Boston Celtics", 0.35),
+            _outcome(3, "Oklahoma City Thunder", 0.20),
+        ],
+        sport=SimpleNamespace(id=1, key="basketball_nba", name="NBA"),
+    )
+
+    db_executes = 0
+
+    class _CountingDB:
+        async def execute(self, stmt):
+            nonlocal db_executes
+            db_executes += 1
+            if "container_provider_anchors" in str(stmt):
+                return SimpleNamespace(all=lambda: [("polymarket", "poly-ev-59249499", final_dt)])
+            return SimpleNamespace(all=lambda: [])
+
+        async def scalars(self, *_a, **_kw):
+            return SimpleNamespace(all=lambda: [])
+
+    db = _CountingDB()
+    with (
+        caplog.at_level(logging.INFO, logger=feed_mod.__name__),
+        patch.object(feed_mod, "withheld_price_outcome_ids_for_markets", AsyncMock(return_value={})),
+        patch.object(feed_mod, "_query_canonical_source_counts", AsyncMock(return_value=({}, {}))),
+        patch.object(feed_mod, "_team_names_by_id", AsyncMock(return_value={})),
+        patch.object(feed_mod, "out_legs_by_market", AsyncMock(return_value={})),
+        patch.object(feed_mod, "graded_out_leg_ids_by_market", AsyncMock(return_value={})),
+        patch.object(cmrp, "load_board_member_rendered_percents", AsyncMock(return_value={})),
+    ):
+        await feed_mod._score_futures(
+            db,
+            now,
+            None,
+            PersonalizationContext(),
+            preloaded_base={"markets": [market], "curator_ids": set()},
+            price_refresh=True,
+        )
+        first_execs = db_executes
+        await feed_mod._score_futures(
+            db,
+            now,
+            None,
+            PersonalizationContext(),
+            preloaded_base={"markets": [market], "curator_ids": set()},
+            price_refresh=True,
+        )
+
+    assert first_execs == 2
+    assert db_executes == first_execs  # 2nd poll made 0 held_final_dates DB calls
+    assert "held_final_dates_summary" not in caplog.text

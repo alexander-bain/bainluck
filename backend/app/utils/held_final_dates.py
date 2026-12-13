@@ -20,12 +20,35 @@ Sources (checked per batch, fault-tolerantly, returning ``datetime`` UTC):
 from __future__ import annotations
 
 import logging
+import threading
+import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 from sqlalchemy import func, select
 
 logger = logging.getLogger(__name__)
+
+_HELD_DATE_CACHE_TTL_SECONDS = 300.0
+_HELD_DATE_CACHE_MAX_ENTRIES = 8192
+_CACHE_LOCK = threading.Lock()
+# Key: (bind_id, market_id) -> (expires_at_mono, iso_utc_or_none, source_kind_or_none)
+_HELD_DATE_CACHE: OrderedDict[tuple[int, int], tuple[float, str | None, str | None]] = OrderedDict()
+
+
+def clear_held_final_dates_cache() -> None:
+    """Clear the per-worker held-date cache (used by unit tests)."""
+    with _CACHE_LOCK:
+        _HELD_DATE_CACHE.clear()
+
+
+def _cache_bind_id(db: Any) -> int:
+    bind = getattr(db, "bind", None)
+    if bind is None:
+        sync_session = getattr(db, "sync_session", None)
+        bind = getattr(sync_session, "bind", None) if sync_session is not None else None
+    return id(bind) if bind is not None else id(db)
 
 _CONTAINER_FINAL_KINDS = frozenset(
     {"tournament", "award_show", "card", "draft", "series"}
@@ -116,122 +139,170 @@ async def load_held_final_dates(
     db: Any, markets: Sequence[Any]
 ) -> HeldFinalDatesMap:
     """Return ``HeldFinalDatesMap({market.id: earliest_held_utc_datetime})`` for *markets*."""
-    from app.models.models import Container, ContainerProviderAnchor, Event, EventEdge
-
     if not markets or not callable(getattr(db, "execute", None)):
         return HeldFinalDatesMap()
 
-    market_ids: list[int] = []
-    event_ids: set[int] = set()
-    markets_by_event: dict[int, list[int]] = {}
-    anchor_pairs: set[tuple[str, str]] = set()
-    markets_by_anchor: dict[tuple[str, str], list[int]] = {}
-
+    unique_markets: list[tuple[int, Any]] = []
+    seen_market_ids: set[int] = set()
     for market in markets:
         mid = _loaded_attr(market, "id", None)
-        if not isinstance(mid, int) or isinstance(mid, bool):
+        if not isinstance(mid, int) or isinstance(mid, bool) or mid in seen_market_ids:
             continue
-        market_ids.append(mid)
+        seen_market_ids.add(mid)
+        unique_markets.append((mid, market))
 
-        ev_id = _loaded_attr(market, "event_id", None)
-        if isinstance(ev_id, int) and not isinstance(ev_id, bool) and _allows_direct_event_date(market):
-            event_ids.add(ev_id)
-            markets_by_event.setdefault(ev_id, []).append(mid)
-
-        source, pids = _market_provider_ids(market)
-        if source and pids:
-            for pid in pids:
-                pair = (source, pid)
-                anchor_pairs.add(pair)
-                markets_by_anchor.setdefault(pair, []).append(mid)
-
-    if not market_ids:
+    if not unique_markets:
         return HeldFinalDatesMap()
 
+    bind_id = _cache_bind_id(db)
+    now_mono = time.monotonic()
     held: dict[int, datetime] = {}
     winning_source: dict[int, str] = {}
+    miss_markets: list[tuple[int, Any]] = []
 
-    def _record(mid: int, dt: Any, src_kind: str) -> None:
-        norm = _utc(dt)
-        if norm is None:
-            return
-        prev = held.get(mid)
-        if prev is None or norm < prev:
-            held[mid] = norm
-            winning_source[mid] = src_kind
+    with _CACHE_LOCK:
+        for mid, market in unique_markets:
+            cache_key = (bind_id, mid)
+            cached = _HELD_DATE_CACHE.get(cache_key)
+            if cached is not None:
+                expires_at, iso_dt, src_kind = cached
+                if now_mono < expires_at:
+                    _HELD_DATE_CACHE.move_to_end(cache_key)
+                    if iso_dt is not None:
+                        held[mid] = datetime.fromisoformat(iso_dt)
+                        if src_kind is not None:
+                            winning_source[mid] = src_kind
+                    continue
+                _HELD_DATE_CACHE.pop(cache_key, None)
+            miss_markets.append((mid, market))
 
-    # 1. Direct Event.commence_time via market.event_id (single-game / prop markets)
-    if event_ids:
-        ev_rows = await _safe_query_all(
-            db,
-            select(Event.id, Event.commence_time).where(
-                Event.id.in_(sorted(event_ids)),
-                Event.commence_time.isnot(None),
-            ),
-            "direct event query",
-        )
-        if ev_rows:
-            for row in ev_rows:
-                eid = row[0] if isinstance(row, (tuple, list)) else getattr(row, "id", None)
-                dt = row[1] if isinstance(row, (tuple, list)) else getattr(row, "commence_time", None)
-                if isinstance(eid, int):
-                    for mid in markets_by_event.get(eid, ()):
-                        _record(mid, dt, "game")
+    if miss_markets:
+        from app.models.models import Container, ContainerProviderAnchor, Event, EventEdge
 
-    # 2. EventEdge -> Container.window_end
-    edge_rows = await _safe_query_all(
-        db,
-        select(EventEdge.child_id, func.min(Container.window_end))
-        .join(Container, Container.id == EventEdge.parent_id)
-        .where(
-            EventEdge.kind == "contains",
-            EventEdge.parent_type == "container",
-            EventEdge.child_type == "futures_market",
-            EventEdge.child_id.in_(market_ids),
-            Container.kind.in_(sorted(_CONTAINER_FINAL_KINDS)),
-            Container.window_end.isnot(None),
-        )
-        .group_by(EventEdge.child_id),
-        "container edge query",
-    )
-    if edge_rows:
-        for row in edge_rows:
-            mid = row[0] if isinstance(row, (tuple, list)) else getattr(row, "child_id", None)
-            dt = row[1] if isinstance(row, (tuple, list)) else None
-            if isinstance(mid, int):
-                _record(mid, dt, "container")
+        miss_ids: list[int] = []
+        event_ids: set[int] = set()
+        markets_by_event: dict[int, list[int]] = {}
+        anchor_pairs: set[tuple[str, str]] = set()
+        markets_by_anchor: dict[tuple[str, str], list[int]] = {}
 
-    # 3. ContainerProviderAnchor -> Container.window_end (IN filter + exact pair check in Python)
-    if anchor_pairs:
-        anchor_provs = sorted({prov for prov, _pid in anchor_pairs})
-        anchor_pids = sorted({pid for _prov, pid in anchor_pairs})
-        anchor_rows = await _safe_query_all(
-            db,
-            select(
-                ContainerProviderAnchor.provider,
-                ContainerProviderAnchor.provider_id,
-                Container.window_end,
+        for mid, market in miss_markets:
+            miss_ids.append(mid)
+            ev_id = _loaded_attr(market, "event_id", None)
+            if isinstance(ev_id, int) and not isinstance(ev_id, bool) and _allows_direct_event_date(market):
+                event_ids.add(ev_id)
+                markets_by_event.setdefault(ev_id, []).append(mid)
+
+            source, pids = _market_provider_ids(market)
+            if source and pids:
+                for pid in pids:
+                    pair = (source, pid)
+                    anchor_pairs.add(pair)
+                    markets_by_anchor.setdefault(pair, []).append(mid)
+
+        all_queries_ok = True
+
+        def _record(mid: int, dt: Any, src_kind: str) -> None:
+            norm = _utc(dt)
+            if norm is None:
+                return
+            prev = held.get(mid)
+            if prev is None or norm < prev:
+                held[mid] = norm
+                winning_source[mid] = src_kind
+
+        # 1. Direct Event.commence_time via market.event_id (single-game / prop markets)
+        if event_ids:
+            ev_rows = await _safe_query_all(
+                db,
+                select(Event.id, Event.commence_time).where(
+                    Event.id.in_(sorted(event_ids)),
+                    Event.commence_time.isnot(None),
+                ),
+                "direct event query",
             )
-            .join(
-                Container,
-                Container.id == ContainerProviderAnchor.container_id,
-            )
+            if ev_rows is None:
+                all_queries_ok = False
+            elif ev_rows:
+                for row in ev_rows:
+                    eid = row[0] if isinstance(row, (tuple, list)) else getattr(row, "id", None)
+                    dt = row[1] if isinstance(row, (tuple, list)) else getattr(row, "commence_time", None)
+                    if isinstance(eid, int):
+                        for mid in markets_by_event.get(eid, ()):
+                            _record(mid, dt, "game")
+
+        # 2. EventEdge -> Container.window_end
+        edge_rows = await _safe_query_all(
+            db,
+            select(EventEdge.child_id, func.min(Container.window_end))
+            .join(Container, Container.id == EventEdge.parent_id)
             .where(
-                ContainerProviderAnchor.provider.in_(anchor_provs),
-                ContainerProviderAnchor.provider_id.in_(anchor_pids),
+                EventEdge.kind == "contains",
+                EventEdge.parent_type == "container",
+                EventEdge.child_type == "futures_market",
+                EventEdge.child_id.in_(miss_ids),
                 Container.kind.in_(sorted(_CONTAINER_FINAL_KINDS)),
                 Container.window_end.isnot(None),
-            ),
-            "anchor query",
+            )
+            .group_by(EventEdge.child_id),
+            "container edge query",
         )
-        if anchor_rows:
-            for row in anchor_rows:
-                prov = row[0] if isinstance(row, (tuple, list)) else getattr(row, "provider", None)
-                pid = row[1] if isinstance(row, (tuple, list)) else getattr(row, "provider_id", None)
-                dt = row[2] if isinstance(row, (tuple, list)) else getattr(row, "window_end", None)
-                if isinstance(prov, str) and isinstance(pid, str) and (prov, pid) in anchor_pairs:
-                    for mid in markets_by_anchor.get((prov, pid), ()):
-                        _record(mid, dt, "anchor")
+        if edge_rows is None:
+            all_queries_ok = False
+        elif edge_rows:
+            for row in edge_rows:
+                mid = row[0] if isinstance(row, (tuple, list)) else getattr(row, "child_id", None)
+                dt = row[1] if isinstance(row, (tuple, list)) else None
+                if isinstance(mid, int):
+                    _record(mid, dt, "container")
+
+        # 3. ContainerProviderAnchor -> Container.window_end (IN filter + exact pair check in Python)
+        if anchor_pairs:
+            anchor_provs = sorted({prov for prov, _pid in anchor_pairs})
+            anchor_pids = sorted({pid for _prov, pid in anchor_pairs})
+            anchor_rows = await _safe_query_all(
+                db,
+                select(
+                    ContainerProviderAnchor.provider,
+                    ContainerProviderAnchor.provider_id,
+                    Container.window_end,
+                )
+                .join(
+                    Container,
+                    Container.id == ContainerProviderAnchor.container_id,
+                )
+                .where(
+                    ContainerProviderAnchor.provider.in_(anchor_provs),
+                    ContainerProviderAnchor.provider_id.in_(anchor_pids),
+                    Container.kind.in_(sorted(_CONTAINER_FINAL_KINDS)),
+                    Container.window_end.isnot(None),
+                ),
+                "anchor query",
+            )
+            if anchor_rows is None:
+                all_queries_ok = False
+            elif anchor_rows:
+                for row in anchor_rows:
+                    prov = row[0] if isinstance(row, (tuple, list)) else getattr(row, "provider", None)
+                    pid = row[1] if isinstance(row, (tuple, list)) else getattr(row, "provider_id", None)
+                    dt = row[2] if isinstance(row, (tuple, list)) else getattr(row, "window_end", None)
+                    if isinstance(prov, str) and isinstance(pid, str) and (prov, pid) in anchor_pairs:
+                        for mid in markets_by_anchor.get((prov, pid), ()):
+                            _record(mid, dt, "anchor")
+
+        if all_queries_ok:
+            expires_at = time.monotonic() + _HELD_DATE_CACHE_TTL_SECONDS
+            with _CACHE_LOCK:
+                for mid in miss_ids:
+                    cache_key = (bind_id, mid)
+                    held_dt = held.get(mid)
+                    _HELD_DATE_CACHE[cache_key] = (
+                        expires_at,
+                        held_dt.isoformat() if held_dt is not None else None,
+                        winning_source.get(mid),
+                    )
+                    _HELD_DATE_CACHE.move_to_end(cache_key)
+                while len(_HELD_DATE_CACHE) > _HELD_DATE_CACHE_MAX_ENTRIES:
+                    _HELD_DATE_CACHE.popitem(last=False)
 
     counts = {"game": 0, "container": 0, "anchor": 0}
     for src_kind in winning_source.values():
@@ -288,7 +359,7 @@ def baseline_resolving_soon_code(
         ):
             return "resolving_soon_1d" if days_until_exact <= 1.0 else "resolving_soon_2d"
         return None
-    if 0 < days_until <= 30 and days_until_exact <= 30.0:
+    if days_until <= 30 and days_until_exact <= 30.0:
         return "resolving_soon_7d" if days_until_exact <= 7.0 else "resolving_soon_30d"
     return None
 
