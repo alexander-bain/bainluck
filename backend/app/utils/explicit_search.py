@@ -23,6 +23,25 @@ _COUNTS.update({str(value): value for value in range(1, 6)})
 
 _WHOLE_PERCENT_RE = re.compile(r"([0-9]{1,3})%")
 
+NUMBER_SEARCH_CATEGORY_ALIASES: dict[str, str] = {
+    "sport": "sports",
+    "sports": "sports",
+    "politic": "politics",
+    "politics": "politics",
+    "econ": "economics",
+    "economic": "economics",
+    "economics": "economics",
+    "tech": "tech",
+    "technology": "tech",
+    "weather": "weather",
+    "entertainment": "entertainment",
+    "culture": "culture",
+    "geopolitics": "geopolitics",
+    "crypto": "crypto",
+    "business": "business",
+    "other": "other",
+}
+
 
 def number_search_intent(query: str) -> NumberSearchIntent | None:
     """Recognize the four chance-based Search intents apart from team/title searches."""
@@ -43,7 +62,10 @@ def number_search_intent(query: str) -> NumberSearchIntent | None:
         cat_tokens = lowered[in_idx + 1 :]
         if not cat_tokens:
             return None
-        category = " ".join(cat_tokens)
+        raw_category = " ".join(cat_tokens)
+        category = NUMBER_SEARCH_CATEGORY_ALIASES.get(raw_category)
+        if category is None:
+            return None
         phrase_tokens = lowered[:in_idx]
     else:
         phrase_tokens = lowered
