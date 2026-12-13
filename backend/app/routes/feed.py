@@ -10979,26 +10979,27 @@ def _prepare_feed_display_context(
     from app.utils.outcome_display import display_probability_divisor, normalize_display_probs
 
     raw_rows = _feed_display_rows(all_sorted_outcomes, market)
-    scale = (
-        1.0
-        if _outcomes_are_cumulative_ladder(all_sorted_outcomes, question)
-        else (
-            display_probability_divisor(
-                raw_rows,
-                mutually_exclusive=mutually_exclusive,
-                field_complete=field_complete,
-                question=question,
-            )
-            or 1.0
+    is_cum_ladder = _outcomes_are_cumulative_ladder(all_sorted_outcomes, question)
+    raw_divisor = (
+        None
+        if is_cum_ladder
+        else display_probability_divisor(
+            raw_rows,
+            mutually_exclusive=mutually_exclusive,
+            field_complete=field_complete,
+            question=question,
         )
     )
+    scale = 1.0 if is_cum_ladder else (raw_divisor or 1.0)
     full = [dict(r) for r in raw_rows]
-    normalize_display_probs(
-        full,
-        mutually_exclusive=mutually_exclusive,
-        field_complete=field_complete,
-        question=question,
-    )
+    norm_kwargs: dict[str, Any] = {
+        "mutually_exclusive": mutually_exclusive,
+        "field_complete": field_complete,
+        "question": question,
+    }
+    if not is_cum_ladder:
+        norm_kwargs["precomputed_divisor"] = raw_divisor
+    normalize_display_probs(full, **norm_kwargs)
     book_backed = mutually_exclusive is True and any("kalshi_no_bid" in row for row in full)
     by_id = {o["id"]: o for o in full if o["id"] is not None}
     by_name = {o["name"]: o for o in full}
@@ -14587,7 +14588,9 @@ async def _score_events(
             sport_prices_a_draw as _sport_prices_a_draw,
         )
 
-    for event in events:
+    for _score_idx, event in enumerate(events):
+        if _score_idx > 0 and (_score_idx & 15) == 0:
+            await asyncio.sleep(0)
         try:
             if not my_teams_only and price_refresh_events is None and day_events is None:
                 if (
@@ -17933,7 +17936,9 @@ async def _score_futures(
     scored_items: list[dict] = []
     # LAT-P105: the strict subset, populated only on the fused path.
     strict_items: list[dict] = []
-    for market in markets:
+    for _score_idx, market in enumerate(markets):
+        if _score_idx > 0 and (_score_idx & 15) == 0:
+            await asyncio.sleep(0)
         try:
             is_recycled = False
             # Ruling 188 (#11937): a market nobody is trading never takes a seat.
