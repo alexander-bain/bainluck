@@ -290,6 +290,171 @@ async def test_signed_in_plays_streaks_accuracy_and_board_flag():
 
 
 @pytest.mark.asyncio
+async def test_full_play_is_not_downgraded_by_later_partial_or_lower_replay():
+    """Finishing all 15 cards then submitting Step-1 or a lower score preserves the better play."""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            User.__table__,
+            GuessDailyEdition.__table__,
+            GuessGroupEntry.__table__,
+            GuessUserPlay.__table__,
+        ],
+    )
+    session_factory = sessionmaker(engine, expire_on_commit=False)
+
+    with session_factory() as session:
+        user1 = User(
+            firebase_uid="uid-upgrade-guard",
+            email="upgrade@example.com",
+            display_name="Upgrade Player",
+        )
+        session.add(user1)
+        session.add(
+            GuessDailyEdition(
+                day_pt=date(2026, 12, 4),
+                edition_code="p104",
+                frozen_at=datetime(2026, 12, 4, 8, 5, tzinfo=timezone.utc),
+                pack_json=_sample_pack("2026-12-04", "p104"),
+                source_snapshot=[],
+            )
+        )
+        session.commit()
+        user_id_1 = int(user1.id)
+
+    pack = _sample_pack("2026-12-04", "p104")
+    perfect = [full_guess(c) for c in pack["cards"]]
+    partial = perfect[:5]
+    worse_full = [0 for _ in pack["cards"]]
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    async def _override_user():
+        with session_factory() as session:
+            return session.get(User, user_id_1)
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+    app.dependency_overrides[auth_deps.get_current_user] = _override_user
+    app.dependency_overrides[auth_deps.get_optional_user] = _override_user
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_full = await client.post(
+                "/api/guess/me/plays",
+                json={"day": "2026-12-04", "answers": perfect, "step_times": [10, 12, 14]},
+            )
+            assert r_full.status_code == 200
+            assert r_full.json()["points"] == 250
+
+            # Follow up with Step-1 (5 cards) via /solo/entries: score & 15 answers must stay 250.
+            r_step1 = await client.post(
+                "/api/guess/solo/entries",
+                json={"day": "2026-12-04", "answers": partial, "step_times": [10]},
+            )
+            assert r_step1.status_code == 200
+
+            # Follow up with a lower 15-card replay via a group board: score stays 250 while board_entry_id attaches.
+            r_group = await client.post(
+                "/api/guess/groups/fam99999/entries",
+                json={"day": "2026-12-04", "nickname": "Maya", "answers": worse_full, "step_times": [10, 10, 10]},
+            )
+            assert r_group.status_code == 201
+            group_entry_id = int(r_group.json()["entry_id"])
+
+            r_stats = await client.get("/api/guess/me/stats")
+            assert r_stats.status_code == 200
+            stats = r_stats.json()
+            assert stats["best_score"] == 250
+            assert stats["recent_plays"][0]["score"] == 250
+            assert stats["accuracy_by_topic"]["Sports"]["accuracy"] == 1.0
+
+            with session_factory() as session:
+                row = session.query(GuessUserPlay).filter_by(user_id=user_id_1).one()
+                assert len(row.answers) == 15
+                assert int(row.score) == 250
+                assert row.board_entry_id == group_entry_id
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_integrity_error_never_fails_solo_or_group_submission(monkeypatch):
+    """Best-effort signed-in attribution never turns a concurrent IntegrityError into a 500."""
+    from sqlalchemy.exc import IntegrityError
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            User.__table__,
+            GuessDailyEdition.__table__,
+            GuessGroupEntry.__table__,
+            GuessUserPlay.__table__,
+        ],
+    )
+    session_factory = sessionmaker(engine, expire_on_commit=False)
+
+    with session_factory() as session:
+        user1 = User(firebase_uid="uid-race", email="race@example.com", display_name="Race")
+        session.add(user1)
+        session.add(
+            GuessDailyEdition(
+                day_pt=date(2026, 12, 4),
+                edition_code="p104",
+                frozen_at=datetime(2026, 12, 4, 8, 5, tzinfo=timezone.utc),
+                pack_json=_sample_pack("2026-12-04", "p104"),
+                source_snapshot=[],
+            )
+        )
+        session.commit()
+        user_id_1 = int(user1.id)
+
+    pack = _sample_pack("2026-12-04", "p104")
+    perfect = [full_guess(c) for c in pack["cards"]]
+
+    async def _raise_integrity(*_args, **_kwargs):
+        raise IntegrityError("stmt", {}, Exception("UNIQUE constraint failed: uq_guess_user_plays_user_day"))
+
+    monkeypatch.setattr(guess_routes, "upsert_signed_in_user_play", _raise_integrity)
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    async def _override_user():
+        with session_factory() as session:
+            return session.get(User, user_id_1)
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+    app.dependency_overrides[auth_deps.get_optional_user] = _override_user
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_solo = await client.post(
+                "/api/guess/solo/entries",
+                json={"day": "2026-12-04", "answers": perfect, "step_times": [10, 10, 10]},
+            )
+            assert r_solo.status_code == 200
+            assert r_solo.json()["points"] == 250
+
+            r_group = await client.post(
+                "/api/guess/groups/famrace1/entries",
+                json={"day": "2026-12-04", "nickname": "Maya", "answers": perfect, "step_times": [10, 10, 10]},
+            )
+            assert r_group.status_code == 201
+            assert len(r_group.json()["entries"]) == 1
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_me_stats_handles_missing_table_gracefully():
     """Pre-migration queries on /api/guess/me/stats return available=False cleanly."""
     engine = create_engine("sqlite:///:memory:")

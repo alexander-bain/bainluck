@@ -3057,6 +3057,33 @@ def summarize_user_play_stats(
     }
 
 
+def _apply_play_upgrade_fields(
+    existing: GuessUserPlay,
+    *,
+    answers: Sequence[int],
+    step_times: Sequence[int],
+    points: int,
+    correct_count: int,
+    topic_breakdown: Mapping[str, Any],
+    board_entry_id: Optional[int],
+    now_utc: datetime,
+) -> bool:
+    """Upgrade a saved daily play only when the new submission covers more cards or scores higher."""
+    existing_len = len(existing.answers or [])
+    new_len = len(answers)
+    upgraded = (new_len, int(points)) > (existing_len, int(existing.score))
+    if upgraded:
+        existing.answers = list(answers)
+        existing.step_times = list(step_times)
+        existing.score = int(points)
+        existing.correct_count = correct_count
+        existing.topic_breakdown = dict(topic_breakdown)
+        existing.completed_at = now_utc
+    if board_entry_id is not None and existing.board_entry_id is None:
+        existing.board_entry_id = int(board_entry_id)
+    return upgraded
+
+
 async def upsert_signed_in_user_play(
     db: AsyncSession,
     *,
@@ -3066,41 +3093,69 @@ async def upsert_signed_in_user_play(
     step_times: Sequence[int],
     board_entry_id: Optional[int] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Server-score and idempotently persist one signed-in player's daily /guess play."""
+    """Server-score and idempotently persist or upgrade one signed-in player's daily /guess play."""
     scored = score_solo_answers(edition.pack_json, answers, step_times)
     correct_count, topic_breakdown = compute_play_accuracy(edition.pack_json, scored["answers"])
 
-    existing = await db.scalar(
-        select(GuessUserPlay).where(
-            GuessUserPlay.user_id == int(user_id),
-            GuessUserPlay.day_pt == edition.day_pt,
-        )
-    )
     now_utc = datetime.now(timezone.utc)
-    if existing is None:
-        play = GuessUserPlay(
-            user_id=int(user_id),
-            day_pt=edition.day_pt,
+    persisted: Optional[GuessUserPlay] = None
+    try:
+        async with db.begin_nested():
+            existing = await db.scalar(
+                select(GuessUserPlay).where(
+                    GuessUserPlay.user_id == int(user_id),
+                    GuessUserPlay.day_pt == edition.day_pt,
+                )
+            )
+            if existing is None:
+                play = GuessUserPlay(
+                    user_id=int(user_id),
+                    day_pt=edition.day_pt,
+                    answers=scored["answers"],
+                    step_times=scored["step_times"],
+                    score=int(scored["points"]),
+                    correct_count=correct_count,
+                    topic_breakdown=topic_breakdown,
+                    board_entry_id=int(board_entry_id) if board_entry_id is not None else None,
+                    completed_at=now_utc,
+                )
+                db.add(play)
+                persisted = play
+            else:
+                _apply_play_upgrade_fields(
+                    existing,
+                    answers=scored["answers"],
+                    step_times=scored["step_times"],
+                    points=int(scored["points"]),
+                    correct_count=correct_count,
+                    topic_breakdown=topic_breakdown,
+                    board_entry_id=board_entry_id,
+                    now_utc=now_utc,
+                )
+                persisted = existing
+            await db.flush()
+    except IntegrityError:
+        existing = await db.scalar(
+            select(GuessUserPlay).where(
+                GuessUserPlay.user_id == int(user_id),
+                GuessUserPlay.day_pt == edition.day_pt,
+            )
+        )
+        if existing is None:
+            raise
+        _apply_play_upgrade_fields(
+            existing,
             answers=scored["answers"],
             step_times=scored["step_times"],
-            score=int(scored["points"]),
+            points=int(scored["points"]),
             correct_count=correct_count,
             topic_breakdown=topic_breakdown,
-            board_entry_id=int(board_entry_id) if board_entry_id is not None else None,
-            completed_at=now_utc,
+            board_entry_id=board_entry_id,
+            now_utc=now_utc,
         )
-        db.add(play)
-    else:
-        existing.answers = scored["answers"]
-        existing.step_times = scored["step_times"]
-        existing.score = int(scored["points"])
-        existing.correct_count = correct_count
-        existing.topic_breakdown = topic_breakdown
-        if board_entry_id is not None and existing.board_entry_id is None:
-            existing.board_entry_id = int(board_entry_id)
-        existing.completed_at = now_utc
+        persisted = existing
+        await db.flush()
 
-    await db.flush()
     all_plays = (
         await db.scalars(
             select(GuessUserPlay).where(GuessUserPlay.user_id == int(user_id))
@@ -3109,8 +3164,11 @@ async def upsert_signed_in_user_play(
     stats = summarize_user_play_stats(all_plays, today=today_pt())
     return {
         **scored,
-        "correct_count": correct_count,
-        "topic_breakdown": topic_breakdown,
+        "answers": list(persisted.answers),
+        "step_times": list(persisted.step_times),
+        "points": int(persisted.score),
+        "correct_count": int(persisted.correct_count),
+        "topic_breakdown": dict(persisted.topic_breakdown),
     }, stats
 
 

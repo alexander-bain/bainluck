@@ -939,6 +939,8 @@ async def submit_solo_guess_entry(
                     step_times=payload.step_times,
                 )
             await db.commit()
+        except IntegrityError as exc:
+            logger.warning("solo/entries guess_user_plays concurrent conflict: %s", exc)
         except (OperationalError, ProgrammingError) as exc:
             if "guess_user_plays" not in str(exc):
                 raise
@@ -1232,6 +1234,8 @@ async def submit_guess_group_entry(
                     step_times=scored["step_times"],
                     board_entry_id=entry_id,
                 )
+        except IntegrityError as exc:
+            logger.warning("group/entries guess_user_plays concurrent conflict: %s", exc)
         except (OperationalError, ProgrammingError) as exc:
             if "guess_user_plays" not in str(exc):
                 raise
