@@ -9,6 +9,7 @@ import {
   siblingFamilyExamTruth,
   type SiblingFamilyExam,
 } from "@/lib/evals/siblingFamilyExam";
+import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
 import { issueRef, pacificDayLabel } from "@/lib/evals/truth";
 import { examTruth, PASSES, type TwinExam } from "@/lib/evals/twinExam";
@@ -146,6 +147,63 @@ function GroupingsStatus({ siblingExam }: { siblingExam: SiblingFamilyExam | nul
   );
 }
 
+function CardQualityStatus() {
+  const record = CARD_QUALITY_14_NIGHTS;
+  const measuredDay = pacificDayLabel(record.truth.asOf) ?? record.truth.asOf;
+  const slices = [
+    { key: "writer", label: COPY.cardQualityWriterLabel, slice: record.writer },
+    { key: "scheduled", label: COPY.cardQualityScheduledLabel, slice: record.scheduled },
+  ] as const;
+
+  return (
+    <div
+      data-truth-scope={record.truth.kind}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-secondary"
+    >
+      <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
+      <span>
+        {COPY.cardQualityLeadBefore}{" "}
+        {slices.map((item, idx) => (
+          <span key={item.key}>
+            {idx > 0 ? "; " : ""}
+            {item.label}{" "}
+            <Figure
+              truth={record.truth}
+              value={`${item.slice.thumbsUpPct.toFixed(1)}%`}
+              className="font-semibold text-text-primary"
+            >
+              {`${item.slice.thumbsUpPct.toFixed(1)}%`}
+            </Figure>{" "}
+            (
+            <Figure
+              truth={record.truth}
+              value={String(item.slice.thumbsUp)}
+              className="font-semibold text-text-primary"
+            >
+              {item.slice.thumbsUp.toLocaleString("en-US")}
+            </Figure>{" "}
+            {COPY.cardQualityOf}{" "}
+            <Figure
+              truth={record.truth}
+              value={String(item.slice.ratings)}
+              className="font-semibold text-text-primary"
+            >
+              {item.slice.ratings.toLocaleString("en-US")}
+            </Figure>{" "}
+            {COPY.cardQualityRatingsSuffix})
+          </span>
+        ))}
+        . {COPY.coverageSourceBefore} {record.truth.source.label}.
+      </span>
+      <time dateTime={record.truth.asOf} className="text-micro text-text-secondary">
+        {measuredDay}
+      </time>
+      <TruthChip truth={record.truth} />
+      <RepoRefLink repoRef={issueRef(12619)} />
+    </div>
+  );
+}
+
 function CoverageStatus() {
   const coverage = KALSHI_NBA_COVERAGE;
   const measuredDay = pacificDayLabel(coverage.truth.asOf) ?? coverage.truth.asOf;
@@ -201,7 +259,7 @@ export default function NeedsListSection({
     {
       id: "card-quality",
       ...COPY.items.cardQuality,
-      status: <UnmeasuredLine issues={[12619]} />,
+      status: <CardQualityStatus />,
     },
     {
       id: "visual-variety",

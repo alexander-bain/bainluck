@@ -26,6 +26,7 @@ import NeedsListSection from "@/components/evals/NeedsListSection";
 import { fetchCalibration } from "@/lib/api";
 import { calibrationFixture } from "@/lib/evals/fixtures/calibration";
 import { scanEvalsDom } from "@/lib/evals/scanEvalsDom";
+import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
 import { libraryTruth, loadScoreboard } from "@/lib/evals/scoreboard";
 import { loadSiblingFamilyExam } from "@/lib/evals/siblingFamilyExam";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
@@ -95,11 +96,22 @@ describe("/evals eight needs list (#14083)", () => {
       expect(example?.textContent).toContain("For example");
     }
 
-    for (const unmeasuredId of ["search", "card-quality", "visual-variety", "discover-order", "speed"]) {
+    for (const unmeasuredId of ["search", "visual-variety", "discover-order", "speed"]) {
       const row = section?.querySelector(`[data-evals-need="${unmeasuredId}"]`);
       expect(row?.textContent).toContain("not measured yet");
       expect(row?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
     }
+
+    const cardQuality = section?.querySelector('[data-evals-need="card-quality"]');
+    expect(cardQuality?.textContent).toContain("98.1%");
+    expect(cardQuality?.textContent).toContain("53 of 54 ratings");
+    expect(cardQuality?.textContent).toContain("98.6%");
+    expect(cardQuality?.textContent).toContain("69 of 70 ratings");
+    expect(cardQuality?.querySelector('[data-truth-chip][data-truth="last_run"]')?.getAttribute("data-as-of")).toBe(
+      CARD_QUALITY_14_NIGHTS.truth.asOf,
+    );
+    expect(cardQuality?.querySelector("[data-age-days]")).not.toBeNull();
+    expect(cardQuality?.textContent).not.toContain("not measured yet");
 
     const groupings = section?.querySelector('[data-evals-need="grouping-creativity"]');
     expect(groupings?.textContent).toContain("20 of 20");
