@@ -27,6 +27,14 @@ READONLY_SCRIPT = Path(__file__).resolve().with_name("readonly_read.py")
 def _pct(num: int, den: int) -> str:
     if den <= 0:
         return "0.0%"
+    if den < 50:
+        return "too few to say"
+    return f"{(num / den) * 100:.1f}%"
+
+
+def _pct_full(num: int, den: int) -> str:
+    if den <= 0:
+        return "0.0%"
     return f"{(num / den) * 100:.1f}%"
 
 
@@ -205,17 +213,17 @@ def render_full_growth_read(
         "| Metric | Count | Share of Arrived |",
         "|---|---:|---:|",
         f"| **Arrived** (all doors) | **{arrived}** | 100.0% |",
-        f"| Answered first card (`first_card_answered`) | {card1} | {_pct(card1, arrived)} |",
-        f"| Finished Easy (`easy_finished`) | {easy_fin} | {_pct(easy_fin, arrived)} |",
-        f"| **Finished first game (`all_fifteen_finished`)** | **{all15}** | **{_pct(all15, arrived)}** |",
-        f"| **Came back next day (`opened_next_day`)** | **{next_day}** | **{_pct(next_day, arrived)}** ({_pct(next_day, all15)} of finishers) |",
-        f"| **Came back within 7 days (`opened_within_week`)** | **{within_week}** | **{_pct(within_week, arrived)}** ({_pct(within_week, all15)} of finishers) |",
-        f"| **Sent a group / invite link (`invite_sent`)** | **{invite_sent}** | **{_pct(invite_sent, arrived)}** ({_pct(invite_sent, all15)} of finishers) |",
-        f"| **Opened a group / invite link (`campaign=invite` arrived)** | **{invite_arrived}** | {_pct(invite_arrived, arrived)} of total arrivals |",
+        f"| Answered first card (`first_card_answered`) | {card1} | {_pct_full(card1, arrived)} |",
+        f"| Finished Easy (`easy_finished`) | {easy_fin} | {_pct_full(easy_fin, arrived)} |",
+        f"| **Finished first game (`all_fifteen_finished`)** | **{all15}** | **{_pct_full(all15, arrived)}** |",
+        f"| **Came back next day (`opened_next_day`)** | **{next_day}** | **{_pct_full(next_day, arrived)}** ({_pct_full(next_day, all15)} of finishers) |",
+        f"| **Came back within 7 days (`opened_within_week`)** | **{within_week}** | **{_pct_full(within_week, arrived)}** ({_pct_full(within_week, all15)} of finishers) |",
+        f"| **Sent a group / invite link (`invite_sent`)** | **{invite_sent}** | **{_pct_full(invite_sent, arrived)}** ({_pct_full(invite_sent, all15)} of finishers) |",
+        f"| **Opened a group / invite link (`campaign=invite` arrived)** | **{invite_arrived}** | {_pct_full(invite_arrived, arrived)} of total arrivals |",
         "",
         "### Native App Anonymous Telemetry",
         f"- `first_open`: **{first_open}**",
-        f"- `first_run_finished`: **{first_run_finished}** ({_pct(first_run_finished, first_open)} of `first_open`)",
+        f"- `first_run_finished`: **{first_run_finished}** ({_pct_full(first_run_finished, first_open)} of `first_open`)",
         f"- `previous_session_crashed`: **{crashed}**",
         "",
         "## Split by How They Arrived",
@@ -234,7 +242,7 @@ def render_full_growth_read(
         ww = int(t.get("opened_within_week") or 0)
         iv = int(t.get("invite_sent") or 0)
         lines.append(
-            f"| **{d.get('door')}** | {a} | {c1} ({_pct(c1, a)}) | {ef} ({_pct(ef, a)}) | {af} ({_pct(af, a)}) | {nd} ({_pct(nd, a)}) | {ww} ({_pct(ww, a)}) | {iv} ({_pct(iv, a)}) |"
+            f"| **{d.get('door')}** | {a} | {c1} ({_pct_full(c1, a)}) | {ef} ({_pct_full(ef, a)}) | {af} ({_pct_full(af, a)}) | {nd} ({_pct_full(nd, a)}) | {ww} ({_pct_full(ww, a)}) | {iv} ({_pct_full(iv, a)}) |"
         )
 
     lines.extend(
@@ -255,7 +263,7 @@ def render_full_growth_read(
         ww = int(t.get("opened_within_week") or 0)
         iv = int(t.get("invite_sent") or 0)
         lines.append(
-            f"| **{c.get('campaign')}** | {a} | {c1} ({_pct(c1, a)}) | {ef} ({_pct(ef, a)}) | {af} ({_pct(af, a)}) | {nd} ({_pct(nd, a)}) | {ww} ({_pct(ww, a)}) | {iv} ({_pct(iv, a)}) |"
+            f"| **{c.get('campaign')}** | {a} | {c1} ({_pct_full(c1, a)}) | {ef} ({_pct_full(ef, a)}) | {af} ({_pct_full(af, a)}) | {nd} ({_pct_full(nd, a)}) | {ww} ({_pct_full(ww, a)}) | {iv} ({_pct_full(iv, a)}) |"
         )
     lines.append("")
     return "\n".join(lines)
