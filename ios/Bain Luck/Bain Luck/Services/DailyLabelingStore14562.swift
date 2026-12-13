@@ -13,6 +13,7 @@ final class DailyLabelingStore14562: ObservableObject {
     @Published private(set) var dailyStatusMessage: String?
     @Published private(set) var isRefreshing: Bool = false
 
+    private(set) var sessionGeneration: UInt64 = 0
     private let fetchBatchesHandler: () async throws -> UnifiedBatchListResponse14562
 
     init(
@@ -36,6 +37,7 @@ final class DailyLabelingStore14562: ObservableObject {
     }
 
     func reset() {
+        sessionGeneration &+= 1
         batches = []
         dailyStreak = 0
         flaggedResolvedMessage = nil
@@ -49,11 +51,13 @@ final class DailyLabelingStore14562: ObservableObject {
             return
         }
         guard !isRefreshing else { return }
+        let session = sessionGeneration
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer { if session == sessionGeneration { isRefreshing = false } }
 
         do {
             let response = try await fetchBatchesHandler()
+            guard session == sessionGeneration, !Task.isCancelled else { return }
             apply(batchList: response)
         } catch {
             // Transient fetch failure preserves prior count without leaking data.
@@ -73,25 +77,15 @@ final class DailyLabelingStore14562: ObservableObject {
     /// so returning to My Stuff clears the badge to 0 on the final card.
     func applyAnsweredCard(
         batchId: String,
-        dailyStreak updatedStreak: Int?
+        dailyStreak updatedStreak: Int?,
+        score: CheckScoreSummary14562? = nil,
+        skipped: Bool = false
     ) {
         if let updatedStreak {
             dailyStreak = updatedStreak
         }
         guard let idx = batches.firstIndex(where: { $0.batchId == batchId }) else { return }
-        let existing = batches[idx]
-        let nextCompleted = min(existing.totalItems, existing.completedCount + 1)
-        batches[idx] = UnifiedBatchSummaryOption14562(
-            batchId: existing.batchId,
-            surface: existing.surface,
-            questionKind: existing.questionKind,
-            title: existing.title,
-            shortLabel: existing.shortLabel,
-            intro: existing.intro,
-            exampleCount: existing.exampleCount,
-            totalItems: existing.totalItems,
-            completedCount: nextCompleted
-        )
+        batches[idx].answered(score: score, skipped: skipped)
     }
 
     /// Synchronizes local batch completion against a freshly loaded detail payload.
@@ -103,17 +97,6 @@ final class DailyLabelingStore14562: ObservableObject {
             flaggedResolvedMessage = resolvedMsg
         }
         guard let idx = batches.firstIndex(where: { $0.batchId == detail.batchId }) else { return }
-        let existing = batches[idx]
-        batches[idx] = UnifiedBatchSummaryOption14562(
-            batchId: existing.batchId,
-            surface: existing.surface,
-            questionKind: existing.questionKind,
-            title: existing.title,
-            shortLabel: existing.shortLabel,
-            intro: existing.intro,
-            exampleCount: existing.exampleCount,
-            totalItems: detail.totalItems,
-            completedCount: min(detail.totalItems, detail.alreadyCompleted)
-        )
+        batches[idx].sync(detail)
     }
 }

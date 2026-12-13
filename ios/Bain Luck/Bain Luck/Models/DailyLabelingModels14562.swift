@@ -87,6 +87,7 @@ nonisolated struct UnifiedLabelItem14562: Codable, Sendable, Equatable, Identifi
     let kind: String
     let prompt: String
     let card: UnifiedCardPayload14562
+    var choices: [LabelChoiceSpec14562]? = nil
 
     var id: String { itemKey }
 }
@@ -111,8 +112,46 @@ nonisolated struct UnifiedBatchSummaryOption14562: Codable, Sendable, Equatable,
     let shortLabel: String
     let intro: String
     let exampleCount: Int
-    let totalItems: Int
-    let completedCount: Int
+    var totalItems: Int
+    var completedCount: Int
+    var usedFor: String? = nil
+    var checkScore: CheckScoreSummary14562? = nil
+    var answeredCount: Int? = nil
+    var skippedCount: Int? = nil
+
+    var answerBreakdown: String? {
+        guard let answeredCount, let skippedCount,
+              answeredCount >= 0, skippedCount >= 0, completedCount >= skippedCount,
+              answeredCount == completedCount - skippedCount else { return nil }
+        return "\(answeredCount) answered · \(skippedCount) skipped"
+    }
+
+    mutating func sync(_ detail: UnifiedBatchDetailResponse14562) {
+        guard detail.batchId == batchId else { return }
+        if completedCount != detail.alreadyCompleted {
+            answeredCount = nil
+            skippedCount = nil
+        }
+        totalItems = detail.totalItems
+        completedCount = min(totalItems, detail.alreadyCompleted)
+        usedFor = detail.usedFor ?? usedFor
+        checkScore = remainingCount == 0 ? detail.checkScore ?? checkScore : nil
+    }
+
+    mutating func answered(score: CheckScoreSummary14562?, skipped: Bool) {
+        guard remainingCount > 0 else { return }
+        if answerBreakdown != nil {
+            if skipped { skippedCount? += 1 } else { answeredCount? += 1 }
+        }
+        completedCount += 1
+        checkScore = remainingCount == 0 ? score : nil
+    }
+
+    var summaryLine: String {
+        let status = remainingCount == 0 ? "Done" : "\(remainingCount) left"
+        let checks = remainingCount == 0 ? checkScore?.line : nil
+        return [status, answerBreakdown, checks].compactMap { $0 }.joined(separator: " · ")
+    }
 
     var id: String { batchId }
 
@@ -129,6 +168,45 @@ nonisolated struct CheckScoreSummary14562: Codable, Sendable, Equatable {
     let checksCorrect: Int
     let checksTotal: Int
     let accuracyPct: Double?
+
+    var line: String? {
+        guard checksTotal > 0, (0...checksTotal).contains(checksCorrect) else { return nil }
+        return "\(checksCorrect) of \(checksTotal) checks right"
+    }
+}
+
+nonisolated enum LabelDisplay {
+    /// Placeholder-only text can be a sequence of redacted tokens. Keep real thresholds like "<1%".
+    static func hasText(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed.range(of: #"^(?:<[^<>]*>\s*)+$"#, options: .regularExpression) == nil
+    }
+
+    /// The input is a calendar day, not a timestamp to convert to the device time zone.
+    static func calendarDay(_ raw: String?) -> String? {
+        guard let raw, raw.count == 10, let date = try? Date(raw, strategy: .iso8601.year().month().day()),
+              date.formatted(.iso8601.year().month().day()) == raw else { return nil }
+        let display = DateFormatter()
+        display.locale = Locale(identifier: "en_US")
+        display.timeZone = TimeZone(secondsFromGMT: 0)
+        display.dateFormat = "MMM d, yyyy"
+        return display.string(from: date)
+    }
+}
+
+/// An observation about a card after this reviewer's vote. It is not proof of cause.
+nonisolated struct LabelObservedChange: Codable, Sendable, Equatable {
+    let title: String
+    let action: String
+    let change: String
+    let day: String
+
+    var line: String? {
+        guard LabelDisplay.hasText(title), let day = LabelDisplay.calendarDay(day),
+              ["fix", "drop"].contains(action), ["changed", "removed"].contains(change) else { return nil }
+        let outcome = change == "changed" ? "The card changed later." : "The card later left Discover."
+        return "You chose \(action == "fix" ? "Fix" : "Drop") on \(day). \(outcome)"
+    }
 }
 
 nonisolated struct AnswerCheckFeedback14562: Codable, Sendable, Equatable {
@@ -147,6 +225,7 @@ nonisolated struct UnifiedBatchListResponse14562: Codable, Sendable, Equatable {
     let flaggedResolvedMessage: String?
     let dailyStatusMessage: String?
     let batches: [UnifiedBatchSummaryOption14562]
+    var flaggedChanges: [LabelObservedChange]? = nil
 }
 
 nonisolated struct UnifiedBatchDetailResponse14562: Codable, Sendable, Equatable {
@@ -166,6 +245,22 @@ nonisolated struct UnifiedBatchDetailResponse14562: Codable, Sendable, Equatable
     let flaggedResolvedCount: Int?
     let flaggedResolvedMessage: String?
     let items: [UnifiedLabelItem14562]
+    var usedFor: String? = nil
+    var flaggedChanges: [LabelObservedChange]? = nil
+}
+
+/// Only the signed-in reviewer’s own set totals. No peer records or item-level grades.
+nonisolated struct LabelAssignmentSummary: Decodable, Sendable {
+    let batchId: String
+    let doneCount: Int
+    let answeredCount: Int
+    let skippedCount: Int
+    let checkScore: CheckScoreSummary14562?
+
+    func matches(batch: String, completed: Int) -> Bool {
+        batchId == batch && completed == doneCount && skippedCount >= 0 &&
+            skippedCount <= doneCount && answeredCount == doneCount - skippedCount
+    }
 }
 
 nonisolated struct UnifiedLabelAnswerRequest14562: Codable, Sendable, Equatable {
@@ -176,6 +271,9 @@ nonisolated struct UnifiedLabelAnswerRequest14562: Codable, Sendable, Equatable 
     let itemKey: String
     let answer: String
     let note: String?
+    var elapsedMs: Int? = nil
+    var previewReceipt: String? = nil
+    var playedReason: String? = nil
 }
 
 nonisolated struct UnifiedLabelAnswerResponse14562: Codable, Sendable, Equatable {
@@ -190,4 +288,40 @@ nonisolated struct UnifiedLabelAnswerResponse14562: Codable, Sendable, Equatable
     let checkFeedback: AnswerCheckFeedback14562?
     let checkScore: CheckScoreSummary14562?
     let dailyStreak: Int?
+}
+
+/// Sent only to the local preview. Final answers never carry the query.
+nonisolated struct LabelSearchRequest: Encodable, Sendable, Equatable {
+    let batchId: String
+    let itemKey: String
+    let position: Int
+    let query: String
+}
+
+nonisolated struct LabelSearchPreview: Decodable, Sendable, Equatable {
+    let batchId: String
+    let itemKey: String
+    let position: Int
+    let receipt: String
+    let firstTitle: String?
+
+    func matches(_ request: LabelSearchRequest) -> Bool {
+        batchId == request.batchId && itemKey == request.itemKey && position == request.position &&
+        receipt.utf8.count == 64 && receipt.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } &&
+        firstTitle.map(LabelDisplay.hasText) != false
+    }
+}
+
+nonisolated extension LabelSearchPreview {
+    private enum CodingKeys: String, CodingKey { case batchId, itemKey, position, receipt, firstTitle }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        batchId = try data.decode(String.self, forKey: .batchId)
+        itemKey = try data.decode(String.self, forKey: .itemKey)
+        position = try data.decode(Int.self, forKey: .position)
+        receipt = try data.decode(String.self, forKey: .receipt)
+        // An explicit null means no result. A missing field means a broken response.
+        firstTitle = try data.decode(String?.self, forKey: .firstTitle)
+    }
 }

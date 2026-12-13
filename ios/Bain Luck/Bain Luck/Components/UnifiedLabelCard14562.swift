@@ -240,21 +240,29 @@ struct UnifiedLabelCard14562: View {
             } else if !rows.isEmpty {
                 VStack(spacing: 6) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        HStack(spacing: 8) {
-                            Text(row.label)
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            if let pct = row.percent {
-                                Text(Self.formattedPercent(percent: pct))
-                                    .font(.subheadline.weight(.semibold))
-                                    .monospacedDigit()
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 8) {
+                                Text(row.label)
+                                    .font(.subheadline)
                                     .foregroundStyle(.primary)
-                            } else if let displayValue = row.displayValue, !displayValue.isEmpty {
-                                Text(displayValue)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                if let pct = row.percent {
+                                    Text(Self.formattedPercent(percent: pct))
+                                        .font(.subheadline.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.primary)
+                                } else if let displayValue = row.displayValue, !displayValue.isEmpty {
+                                    Text(displayValue)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                }
+                            }
+                            if cardStyle == "bars", let percent = row.percent {
+                                ProgressView(value: Double(min(100, max(0, percent))), total: 100)
+                                    .progressViewStyle(.linear)
+                                    .tint(.accentColor)
+                                    .accessibilityHidden(true)
                             }
                         }
                         .padding(.horizontal, 10)
