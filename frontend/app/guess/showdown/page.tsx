@@ -130,6 +130,10 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
   useEffect(() => {
     const changed = prevAuthKeyRef.current !== undefined && prevAuthKeyRef.current !== authUserKey;
     prevAuthKeyRef.current = authUserKey;
+    if (changed) {
+      setSubmitting(false);
+      setSubmitError(null);
+    }
     if (changed && finalServerRound) {
       const targetAuthKey = authUserKey;
       const targetRoundCode = finalServerRound.round_code;
