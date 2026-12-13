@@ -115,18 +115,33 @@ def _ids_of(row: Any) -> dict[str, Any]:
     return out
 
 
+def _game_anchors_of(row: Any) -> set[tuple[str, str]]:
+    raw = row.get("game_anchors") if isinstance(row, Mapping) else getattr(row, "game_anchors", None)
+    if not raw or isinstance(raw, (str, bytes)):
+        return set()
+    out: set[tuple[str, str]] = set()
+    for item in raw:
+        if isinstance(item, (tuple, list)) and len(item) == 2 and item[0] and item[1]:
+            out.add((str(item[0]), str(item[1])))
+    return out
+
+
 def shared_provider_ids(a: Any, b: Any) -> set[str]:
-    """The provider-id columns on which ``a`` and ``b`` genuinely agree.
+    """The provider-id columns (and game anchors) on which ``a`` and ``b`` genuinely agree.
 
     Both sides must be non-null. Two rows that are both missing an id do not
     "agree" on it — that reading is how ``NULL == NULL`` becomes a merge, and
     it is the shape of the Case B clause this module exists to delete.
     """
     ids_a, ids_b = _ids_of(a), _ids_of(b)
-    return {
+    shared = {
         col for col in PROVIDER_ID_COLUMNS
         if ids_a[col] is not None and ids_a[col] == ids_b[col]
     }
+    anchors_a, anchors_b = _game_anchors_of(a), _game_anchors_of(b)
+    for src, _sid in anchors_a & anchors_b:
+        shared.add(f"anchor:{src}")
+    return shared
 
 
 def may_merge(a: Any, b: Any) -> bool:

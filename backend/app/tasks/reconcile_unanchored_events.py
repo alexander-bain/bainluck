@@ -111,7 +111,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from app.utils.event_merge_invariant import (
     MAX_ABSORPTION_SEPARATION_SECONDS,
@@ -176,7 +176,9 @@ def classify_row(row: Any) -> str:
     ``shadow_twin_count`` (rows that look like the same game and share NO id).
     """
     ids = {col: getattr(row, col, None) for col in PROVIDER_ID_COLUMNS}
-    anchored = any(v is not None for v in ids.values())
+    anchored = any(v is not None for v in ids.values()) or bool(
+        getattr(row, "has_game_anchor", False)
+    )
 
     if anchored:
         # An id DID arrive. Three separate questions follow, and the old code
@@ -212,6 +214,10 @@ _CENSUS_SQL = text(
            e.external_id,
            e.espn_id,
            e.statpal_fixture_id,
+           EXISTS (
+             SELECT 1 FROM event_provider_anchors a
+              WHERE a.event_id = e.id AND a.id_kind = 'game'
+           ) AS has_game_anchor,
            (
              SELECT COUNT(*) FROM events o
               WHERE o.id <> e.id
@@ -220,10 +226,23 @@ _CENSUS_SQL = text(
                   OR (e.espn_id IS NOT NULL AND o.espn_id = e.espn_id)
                   OR (e.statpal_fixture_id IS NOT NULL
                       AND o.statpal_fixture_id = e.statpal_fixture_id)
+                  OR EXISTS (
+                       SELECT 1 FROM event_provider_anchors a1
+                         JOIN event_provider_anchors a2
+                           ON a2.source = a1.source
+                          AND a2.source_id = a1.source_id
+                          AND a2.id_kind = a1.id_kind
+                          AND a2.id_kind = 'game'
+                        WHERE a1.event_id = e.id AND a2.event_id = o.id
+                  )
                 )
            ) AS twin_count,
            CASE WHEN (e.external_id IS NOT NULL OR e.espn_id IS NOT NULL
-                      OR e.statpal_fixture_id IS NOT NULL) THEN (
+                      OR e.statpal_fixture_id IS NOT NULL
+                      OR EXISTS (
+                           SELECT 1 FROM event_provider_anchors a
+                            WHERE a.event_id = e.id AND a.id_kind = 'game'
+                      )) THEN (
              -- The METER, not a merge predicate. See the module docstring: this
              -- is the name-and-time reading ruling 048 deleted, computed here
              -- ONLY so an invisible duplicate stops being counted as a success.
@@ -265,6 +284,15 @@ _CENSUS_SQL = text(
                   OR (e.statpal_fixture_id IS NOT NULL
                       AND s.statpal_fixture_id IS NOT NULL
                       AND s.statpal_fixture_id = e.statpal_fixture_id)
+                  OR EXISTS (
+                       SELECT 1 FROM event_provider_anchors a1
+                         JOIN event_provider_anchors a2
+                           ON a2.source = a1.source
+                          AND a2.source_id = a1.source_id
+                          AND a2.id_kind = a1.id_kind
+                          AND a2.id_kind = 'game'
+                        WHERE a1.event_id = e.id AND a2.event_id = s.id
+                  )
                 )
            ) ELSE 0 END AS shadow_twin_count
       FROM events e
@@ -300,7 +328,26 @@ _TWIN_SQL = text(
              AND o.espn_id = CAST(:espn_id AS varchar))
          OR (CAST(:statpal_fixture_id AS varchar) IS NOT NULL
              AND o.statpal_fixture_id = CAST(:statpal_fixture_id AS varchar))
+         OR EXISTS (
+              SELECT 1 FROM event_provider_anchors a1
+                JOIN event_provider_anchors a2
+                  ON a2.source = a1.source
+                 AND a2.source_id = a1.source_id
+                 AND a2.id_kind = a1.id_kind
+                 AND a2.id_kind = 'game'
+               WHERE a1.event_id = :eid AND a2.event_id = o.id
+         )
        )
+    """
+)
+
+
+_ANCHORS_SQL = text(
+    """
+    SELECT event_id, source, source_id
+      FROM event_provider_anchors
+     WHERE id_kind = 'game'
+       AND event_id IN :eids
     """
 )
 
@@ -400,23 +447,59 @@ async def reconcile(
             errors.append(f"twin lookup for {row.id}: {type(exc).__name__}")
             continue
 
+        anchors_by_eid: dict[int, set[tuple[str, str]]] = {}
+        needs_anchor_lookup = any(
+            not any(
+                getattr(row, col, None) is not None and getattr(row, col, None) == twin[col]
+                for col in PROVIDER_ID_COLUMNS
+            )
+            for twin in twins
+        )
+        if needs_anchor_lookup:
+            try:
+                async with session.begin_nested():
+                    eids = [int(row.id)] + [int(t["id"]) for t in twins]
+                    arows = (
+                        await session.execute(
+                            _ANCHORS_SQL.bindparams(bindparam("eids", expanding=True)),
+                            {"eids": eids},
+                        )
+                    ).mappings().all()
+                    for ar in arows:
+                        anchors_by_eid.setdefault(int(ar["event_id"]), set()).add(
+                            (str(ar["source"]), str(ar["source_id"]))
+                        )
+            except Exception:  # noqa: BLE001 — fail open when anchor table absent in mocks
+                anchors_by_eid = {}
+            row.game_anchors = anchors_by_eid.get(int(row.id), set())
+
         for twin in twins:
+            twin_row = _Row(twin)
+            twin_row.game_anchors = anchors_by_eid.get(int(twin["id"]), set())
+            shared_cols = [
+                col for col in PROVIDER_ID_COLUMNS
+                if getattr(row, col, None) is not None
+                and getattr(row, col, None) == twin[col]
+            ]
+            shared_anchors = sorted(
+                f"anchor:{src}"
+                for src, _sid in (
+                    (getattr(row, "game_anchors", set()) or set())
+                    & (twin_row.game_anchors or set())
+                )
+            )
             pair = {
                 "unanchored_event_id": row.id,
                 "twin_event_id": twin["id"],
                 "matchup": f"{row.away_team_name} @ {row.home_team_name}",
-                "shared_on": [
-                    col for col in PROVIDER_ID_COLUMNS
-                    if getattr(row, col, None) is not None
-                    and getattr(row, col, None) == twin[col]
-                ],
+                "shared_on": shared_cols + shared_anchors,
             }
             try:
                 # The invariant, immediately before any destructive step — even
                 # though the SQL above is already id-keyed. The redundancy is the
                 # design: the query proves the candidate set was chosen correctly,
                 # this proves the row in hand is safe to destroy now.
-                assert_mergeable(row, _Row(twin), context="reconcile_unanchored_events")
+                assert_mergeable(row, twin_row, context="reconcile_unanchored_events")
             except UnanchoredMergeRefused as exc:
                 refused.append({**pair, "reason": str(exc)[:300]})
                 continue
@@ -544,6 +627,7 @@ class _Row:
         "id", "sport_id", "commence_time", "status", "home_team_name",
         "away_team_name", "event_tags", "external_id", "espn_id",
         "statpal_fixture_id", "twin_count", "shadow_twin_count",
+        "has_game_anchor", "game_anchors",
     )
 
     def __init__(self, mapping):

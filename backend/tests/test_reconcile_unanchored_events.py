@@ -304,3 +304,29 @@ class TestTheTagAgreesWithTheRegistry:
         from app.services.event_registry import _TAG_UNANCHORED
 
         assert UNANCHORED_TAG == _TAG_UNANCHORED
+
+
+class TestGameAnchorsTwinLookup:
+    def test_classify_row_treats_game_anchor_as_anchored(self):
+        row = _Row(
+            event_tags=[UNANCHORED_TAG, "provenance:source:polymarket"],
+            has_game_anchor=True,
+            twin_count=1,
+        )
+        assert classify_row(row) == DISPOSITION_DRAINABLE
+
+    def test_may_merge_accepts_shared_game_anchor_and_refuses_mismatch(self):
+        from app.utils.event_merge_invariant import (
+            UnanchoredMergeRefused,
+            assert_mergeable,
+            may_merge,
+        )
+
+        a = _Row(id=1, game_anchors={("polymarket", "pm:123")})
+        b = _Row(id=2, game_anchors={("polymarket", "pm:123")})
+        c = _Row(id=3, game_anchors={("polymarket", "pm:999")})
+        assert may_merge(a, b) is True
+        assert_mergeable(a, b, context="test")
+        assert may_merge(a, c) is False
+        with pytest.raises(UnanchoredMergeRefused):
+            assert_mergeable(a, c, context="test")
