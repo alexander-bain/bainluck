@@ -733,6 +733,18 @@ def test_macro_rates_and_oil_fold_independently():
     assert {b["data"]["title"] for b in bundles} == {"Fed & Rates", "Oil"}
 
 
+def test_oil_production_market_excluded_from_oil_price_bundle_15605():
+    """#15605: oil output markets must not bundle under 'Where is the oil price going?' even with stale _quality_story_key."""
+    prod_item = _story_item(59164946, "Will North Dakota crude oil production rise YoY?", category="economics")
+    prod_item["_quality_story_key"] = "story:oil"
+    items = [
+        _story_item(3, "Will WTI crude oil close above $80?", category="economics"),
+        prod_item,
+    ]
+    result = assemble_story_theme_bundles(items)
+    assert all(it.get("type") != "bundle" for it in result)
+
+
 def test_slice1_geopolitics_behaviour_is_preserved():
     """The two original keys keep folding, with their original labels."""
     items = [

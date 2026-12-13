@@ -243,6 +243,7 @@ def _extract_subject(market: Mapping[str, Any], domain: str) -> str:
         )
         if m:
             return m.group("city").strip()
+        return ""
     elif domain == "box_office_opening_weekend":
         m = re.search(
             r"^(?P<film>.+?)\s+(?:(?:\d{1,2}(?:st|nd|rd|th)|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+weekend(?:\s+box\s+office)?|opening\s+weekend|domestic\s+opening|box\s+office)\b",
@@ -333,18 +334,56 @@ _BOX_OFFICE_TITLE_RE = re.compile(
     r"\b(?:opening\s+weekend|domestic\s+opening|opening\s+gross|box\s+office)\b",
     re.IGNORECASE,
 )
+_WEATHER_HIGH_EXTREME_RE = re.compile(
+    r"\b(?:high(?:est)?\s+temperature|daily\s+high|high\s+temp|high\s+in|max(?:imum)?\s+temperature)\b",
+    re.IGNORECASE,
+)
+_WEATHER_LOW_EXTREME_RE = re.compile(
+    r"\b(?:low(?:est)?\s+temperature|daily\s+low|low\s+temp|low\s+in|min(?:imum)?\s+temperature|coldest)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_weather_daily_high_market(market: Mapping[str, Any]) -> bool:
+    """Return True only when the market explicitly measures a high temperature."""
+    name = str(market.get("name") or "").strip()
+    if not name or _WEATHER_LOW_EXTREME_RE.search(name):
+        return False
+    return bool(_WEATHER_HIGH_EXTREME_RE.search(name))
+
+
+def _heading_promises_opening_stage(
+    *,
+    domain: str,
+    section_title: str,
+    title: Optional[str],
+    kicker: Optional[str],
+    footer: str,
+) -> bool:
+    if domain != "box_office_opening_weekend":
+        return False
+    heading_text = " ".join(
+        str(part or "") for part in (section_title, title, kicker, footer)
+    ).lower()
+    return "opening" in heading_text
 
 
 def _is_box_office_opening_weekend_market(
     market: Mapping[str, Any],
     outcome_mappings: Sequence[Mapping[str, Any]],
+    *,
+    require_opening_stage: bool = False,
 ) -> bool:
-    """Return True only for theatrical box-office opening gross bracket markets (#14372)."""
+    """Return True only for theatrical box-office weekend gross bracket markets (#14372, #15605)."""
     name = str(market.get("name") or "").strip()
     if not name or _AWARDS_MARKET_RE.search(name):
         return False
     if not _BOX_OFFICE_TITLE_RE.search(name):
         return False
+    if require_opening_stage:
+        weekend_number, _, _ = _parse_box_office_weekend_info(name)
+        if weekend_number != 1:
+            return False
     gross_bucket_count = 0
     for o in outcome_mappings:
         label = str(o.get("name") or o.get("label") or "").strip()
@@ -748,10 +787,22 @@ def select_field_leaders(
     seen_subjects: set[str] = set()
     dropped_reasons: list[tuple[str, str]] = []
 
+    require_opening_stage = _heading_promises_opening_stage(
+        domain=domain,
+        section_title=section_title,
+        title=title,
+        kicker=kicker,
+        footer=footer,
+    )
+
     for m in raw_list:
         mid = int(m["id"])
         status = str(m.get("status") or "open").strip().lower()
         if status != "open":
+            continue
+
+        if domain == "weather_daily_highs" and not _is_weather_daily_high_market(m):
+            dropped_reasons.append(("field_leaders", f"wrong_weather_extreme:{mid}"))
             continue
 
         subject = _extract_subject(m, domain)
@@ -817,7 +868,9 @@ def select_field_leaders(
 
         outcome_mappings = [o for o in outcomes if isinstance(o, Mapping)]
         if domain == "box_office_opening_weekend" and not _is_box_office_opening_weekend_market(
-            m, outcome_mappings
+            m,
+            outcome_mappings,
+            require_opening_stage=require_opening_stage,
         ):
             dropped_reasons.append(("field_leaders", f"not_box_office_opening_weekend:{mid}"))
             continue
@@ -1121,6 +1174,8 @@ async def _load_field_leaders_from_db(
                 FuturesMarket.category == "weather",
                 FuturesMarket.llm_sport_category == "weather",
             ),
+            FuturesMarket.name.ilike("%high%"),
+            ~FuturesMarket.name.ilike("%low%"),
             FuturesMarket.resolution_date >= window_floor,
             FuturesMarket.resolution_date <= window_ceil,
         )

@@ -859,3 +859,76 @@ async def test_field_leaders_and_sibling_family_db_loader_bounds_resolution_date
     assert ("field_leaders", "missing_resolution_date:999") in res_bo_undated.reasons
 
 
+@pytest.mark.asyncio
+async def test_tomorrows_highs_refuses_lowest_temperature_markets_15605():
+    """#15605: heading/footer promising tomorrow's highs must refuse low-temperature markets."""
+    highs = [
+        _city_market(201, "Chicago", [("44°–45°", 0.38), ("46°–47°", 0.32), ("48°–49°", 0.30)]),
+        _city_market(202, "Miami", [("80°–81°", 0.48), ("82°–83°", 0.32), ("84°–85°", 0.20)]),
+    ]
+    lows = [
+        {
+            **_city_market(75925277, "London", [("40°–41°", 0.30), ("42°–43°", 0.45), ("44°–45°", 0.25)]),
+            "name": "Lowest temperature in London on November 6?",
+        },
+        {
+            **_city_market(75937284, "NYC", [("36°–37°", 0.35), ("38°–39°", 0.45), ("40°–41°", 0.20)]),
+            "name": "Lowest temperature in NYC on November 6?",
+        },
+    ]
+
+    res = await tomorrows_highs(highs + lows, now=NOW_UTC)
+    assert isinstance(res, RoundupRefusal)
+    assert ("field_leaders", "wrong_weather_extreme:75925277") in res.reasons
+    assert ("field_leaders", "wrong_weather_extreme:75937284") in res.reasons
+
+    third_high = _city_market(203, "Boston", [("50°–51°", 0.36), ("52°–53°", 0.34), ("54°–55°", 0.30)])
+    coherent = await tomorrows_highs(highs + lows + [third_high], now=NOW_UTC)
+    assert isinstance(coherent, RoundupMembers)
+    assert {m["market_id"] for m in coherent.rows} == {201, 202, 203}
+
+
+@pytest.mark.asyncio
+async def test_opening_weekend_refuses_subsequent_weekend_box_office_15605():
+    """#15605: heading promising opening weekends must refuse 4th/subsequent weekend markets."""
+    obs = "2025-11-20T11:30:00+00:00"
+    res_dt = "2025-11-23T23:59:00+00:00"
+    now = datetime(2025, 11, 20, 12, 0, tzinfo=timezone.utc)
+
+    def _film(mid: int, name: str):
+        return {
+            "id": mid,
+            "name": name,
+            "category": "entertainment",
+            "llm_sport_category": "entertainment",
+            "mutually_exclusive": True,
+            "status": "open",
+            "source": "polymarket",
+            "resolution_date": res_dt,
+            "outcomes": [
+                {"id": mid * 10 + 1, "name": "20m+", "probability": 0.45, "observed_at": obs},
+                {"id": mid * 10 + 2, "name": "10m-20m", "probability": 0.35, "observed_at": obs},
+                {"id": mid * 10 + 3, "name": "<10m", "probability": 0.20, "observed_at": obs},
+            ],
+        }
+
+    openers = [
+        _film(801, "Alpha Opening Weekend Box Office"),
+        _film(802, "Beta Opening Weekend Box Office"),
+    ]
+    fourth_weekend = _film(
+        75153931,
+        '"The Hunger Games: Sunrise on the Reaping" 4th Weekend Box Office',
+    )
+    refused = await opening_weekend([*openers, fourth_weekend], now=now)
+    assert isinstance(refused, RoundupRefusal)
+    assert ("field_leaders", "not_box_office_opening_weekend:75153931") in refused.reasons
+
+    coherent = await opening_weekend(
+        [*openers, fourth_weekend, _film(803, "Gamma Opening Weekend Box Office")],
+        now=now,
+    )
+    assert isinstance(coherent, RoundupMembers)
+    assert {m["market_id"] for m in coherent.rows} == {801, 802, 803}
+
+
