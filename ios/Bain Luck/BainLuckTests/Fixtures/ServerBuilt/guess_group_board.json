@@ -21,6 +21,7 @@
         50
       ],
       "entry_id": 101,
+      "is_signed_in": false,
       "nickname": "Quinn",
       "points": 89,
       "step_labels": [
@@ -59,6 +60,7 @@
         40
       ],
       "entry_id": 102,
+      "is_signed_in": false,
       "nickname": "Morgan",
       "points": 79,
       "step_labels": [
