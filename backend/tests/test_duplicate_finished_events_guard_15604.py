@@ -40,7 +40,7 @@ def test_duplicate_finished_events_guard_detects_5m_window_and_swapped_teams():
     events = [
         _ev(1, commence_time=t0),
         _ev(2, commence_time=t0 + timedelta(minutes=5)),  # exact 5m boundary -> caught
-        _ev(3, commence_time=t0 + timedelta(minutes=5, seconds=1)),  # 5m+1s -> not a dup of 1 (but dup of 2)
+        _ev(3, commence_time=t0 + timedelta(minutes=5, seconds=1)),  # 5m+1s from id 1, pairs with id 2
         _ev(4, home_team_id=200, away_team_id=100, commence_time=t0, sport_id=11),  # different league -> separate
         _ev(5, home_team_id=200, away_team_id=100, commence_time=t0 + timedelta(minutes=2), sport_id=11),  # swapped teams, same league -> caught
         _ev(6, commence_time=t0, event_tags=["provenance:duplicate-of:1"]),  # already tagged -> excluded
