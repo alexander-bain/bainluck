@@ -1,3 +1,5 @@
+> **Historical (marked Sat Dec 12, 2026).** This was the plan, as of September 2026, for the first App Store submission. The app is on the App Store and version 1.1 is released. Builds now go through Xcode Cloud, are cut on the coordinator's line and are sent to Apple only on the owner's. The next build's list is issue #14822.
+
 # App Store Launch Plan
 
 Everything needed to submit Bain Luck 1.0 to the App Store. Realistic time: **3-4 hours** (mostly screenshots + App Store Connect metadata).

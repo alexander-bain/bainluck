@@ -1,3 +1,5 @@
+> **Historical (marked Sat Dec 12, 2026).** This is the launch-readiness ledger of August 2026. The app is on the App Store and version 1.1 is released. What comes first now is in `docs/START-HERE.md`; the next build's list is issue #14822. Kept as the record.
+
 # LAUNCH-READINESS LEDGER
 # The answer to "will this ever land," maintained as a list instead of a feeling.
 # Refresh: every Monday scoreboard session updates the State column; any lane
