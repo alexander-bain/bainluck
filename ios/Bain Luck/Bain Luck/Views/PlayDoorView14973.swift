@@ -80,13 +80,17 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     let onGoogleSignIn: () -> Void
     let preloadedExamples: [GuessFirstScreenExample14966]?
     private let examplesStore: PlayDoorExamplesStore14966
+    let sharePlayEnabled: Bool
+    let isEligibleForSharePlayOverride: Bool?
     @ViewBuilder let dailyDestination: () -> DailyContent
     @ViewBuilder let rodeoDestination: () -> RodeoContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
 
+    @ObservedObject private var sharePlayCoordinator: ShowdownSharePlayCoordinator15250
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showQuietSignInSheet = false
+    @State private var showSharePlayShowdown = false
     /// Locked once before the appearance's first frame so a late fetch never shifts this screen.
     @State private var examplesDay = DailyGameBadge625A.pacificDayString()
     @State private var lockedExamplesForAppearance: [GuessFirstScreenExample14966]
@@ -105,6 +109,9 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         onGoogleSignIn: @escaping () -> Void = {},
         preloadedExamples: [GuessFirstScreenExample14966]? = nil,
         examplesStore: PlayDoorExamplesStore14966 = .shared,
+        sharePlayEnabled: Bool = ShowdownSharePlayFeature15250.isEnabled,
+        isEligibleForSharePlay: Bool? = nil,
+        sharePlayCoordinator: ShowdownSharePlayCoordinator15250 = .shared,
         @ViewBuilder dailyDestination: @escaping () -> DailyContent,
         @ViewBuilder rodeoDestination: @escaping () -> RodeoContent,
         @ViewBuilder showdownDestination: @escaping () -> ShowdownContent
@@ -120,6 +127,9 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.onGoogleSignIn = onGoogleSignIn
         self.preloadedExamples = preloadedExamples
         self.examplesStore = examplesStore
+        self.sharePlayEnabled = sharePlayEnabled
+        self.isEligibleForSharePlayOverride = isEligibleForSharePlay
+        _sharePlayCoordinator = ObservedObject(wrappedValue: sharePlayCoordinator)
         let initial = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
         self._lockedExamplesForAppearance = State(initialValue: initial)
         self.dailyDestination = dailyDestination
@@ -154,6 +164,22 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
             VStack(alignment: .leading, spacing: 16) {
                 heroHeader
                 todayCard(isButtonPinned: isPinned)
+
+                if sharePlayEnabled && (isEligibleForSharePlayOverride ?? sharePlayCoordinator.isEligibleForGroupSession) {
+                    ShowdownSharePlayEntryCard15250(
+                        errorMessage: sharePlayCoordinator.lastErrorMessage,
+                        includeInviteShareLink: false
+                    ) {
+                        Task { await sharePlayCoordinator.startSharePlay() }
+                    }
+                    .padding(14)
+                    .background(DS.cardBg)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(DS.border, lineWidth: 1.5)
+                    )
+                }
 
                 if !isPlayedToday && !isSignedIn && hasFinishedAnyGame {
                     quietSignInButton
@@ -194,6 +220,14 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 ShowdownLinkRoundView15350(roundCode: roundCode)
             }
         }
+        .navigationDestination(isPresented: $showSharePlayShowdown) {
+            showdownDestination()
+        }
+        .onChange(of: sharePlayCoordinator.hasActiveSession) { _, active in
+            if sharePlayEnabled && active {
+                showSharePlayShowdown = true
+            }
+        }
         .onAppear {
             examplesDay = DailyGameBadge625A.pacificDayString()
             lockedExamplesForAppearance = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
@@ -221,6 +255,14 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
             }
             .presentationDetents([.medium, .large])
         }
+        #if os(iOS)
+        .sheet(isPresented: Binding(
+            get: { sharePlayEnabled && sharePlayCoordinator.showingSharingSheet },
+            set: { sharePlayCoordinator.showingSharingSheet = $0 }
+        )) {
+            GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
+        }
+        #endif
     }
 
     private var quietSignInButton: some View {
