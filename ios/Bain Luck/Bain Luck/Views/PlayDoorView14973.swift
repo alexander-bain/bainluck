@@ -102,6 +102,10 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     /// Locked once before the appearance's first frame so a late fetch never shifts this screen.
     @State private var examplesDay = DailyGameBadge625A.pacificDayString()
     @State private var lockedExamplesForAppearance: [GuessFirstScreenExample14966]
+    /// Locked once per appearance so late-arriving account history never swaps the hero
+    /// header above `todayCard` while a reader is on Play (#14341).
+    @State private var lockedHasFinishedAnyGameForAppearance: Bool
+    @State private var lockedWelcomeSummaryForAppearance: PlayDoorWelcomeBackSummary15310?
     @State private var inlinePlayButtonMaxY: CGFloat? = nil
     @State private var viewportHeight: CGFloat? = nil
 
@@ -150,6 +154,10 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         _sharePlayCoordinator = ObservedObject(wrappedValue: sharePlayCoordinator)
         let initial = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
         self._lockedExamplesForAppearance = State(initialValue: initial)
+        self._lockedHasFinishedAnyGameForAppearance = State(initialValue: hasFinishedAnyGame)
+        self._lockedWelcomeSummaryForAppearance = State(
+            initialValue: (isSignedIn && hasFinishedAnyGame) ? returningSummary : nil
+        )
         self.dailyDestination = dailyDestination
         self.rodeoDestination = rodeoDestination
         self.showdownDestination = showdownDestination
@@ -199,7 +207,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                     )
                 }
 
-                if !isPlayedToday && !isSignedIn && hasFinishedAnyGame {
+                if !isPlayedToday && !isSignedIn && lockedHasFinishedAnyGameForAppearance {
                     quietSignInButton
                 }
 
@@ -251,12 +259,17 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         .onAppear {
             examplesDay = DailyGameBadge625A.pacificDayString()
             lockedExamplesForAppearance = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
+            syncAppearanceHeaderLock()
             AnalyticsService.trackScreen(name: "play_door", type: "guess_start")
         }
         .onChange(of: isSignedIn) { _, signedIn in
             if signedIn {
                 showQuietSignInSheet = false
             }
+            syncAppearanceHeaderLock()
+        }
+        .onChange(of: isPlayedToday) { _, _ in
+            syncAppearanceHeaderLock()
         }
         .sheet(isPresented: $showQuietSignInSheet) {
             NavigationStack {
@@ -302,13 +315,18 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
 
     // MARK: - Sections
 
+    private func syncAppearanceHeaderLock() {
+        lockedHasFinishedAnyGameForAppearance = hasFinishedAnyGame
+        lockedWelcomeSummaryForAppearance = (isSignedIn && hasFinishedAnyGame) ? returningSummary : nil
+    }
+
     private var showsWelcomeBack: Bool {
-        isSignedIn && hasFinishedAnyGame && returningSummary != nil
+        isSignedIn && lockedHasFinishedAnyGameForAppearance && lockedWelcomeSummaryForAppearance != nil
     }
 
     private var heroHeader: some View {
         VStack(spacing: 14) {
-            if showsWelcomeBack, let summary = returningSummary {
+            if showsWelcomeBack, let summary = lockedWelcomeSummaryForAppearance {
                 welcomeBackHeader(summary)
             } else {
                 Text(PlayDoorCopy14973.title)
