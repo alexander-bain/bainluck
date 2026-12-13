@@ -1070,14 +1070,10 @@ async def submit_guess_group_entry(
     async def _existing_entry_response(entry_id: int) -> dict[str, Any]:
         response.status_code = 200
         board_payload = await build_group_board_payload(db, edition, clean_code)
-        out: dict[str, Any] = {
+        return {
             **board_payload,
             "entry_id": int(entry_id),
         }
-        entry_key = make_entry_rename_key(int(entry_id))
-        if entry_key:
-            out["entry_key"] = entry_key
-        return out
 
     existing = await db.scalar(
         select(GuessGroupEntry).where(

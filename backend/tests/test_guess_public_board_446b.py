@@ -943,7 +943,7 @@ async def test_save_same_game_under_second_name_in_same_group_returns_existing_w
     d1 = r1.json()
     assert d1.get("entry_key")
 
-    # Same game under a new name in the same group returns 200 with existing entry_id + entry_key, no new row.
+    # Same game under a new name in the same group returns 200 with existing entry_id and NO entry_key, no new row.
     r2 = await client.post(
         "/api/guess/groups/crew123456/entries",
         headers={"x-forwarded-for": "10.8.0.1"},
@@ -952,11 +952,11 @@ async def test_save_same_game_under_second_name_in_same_group_returns_existing_w
     assert r2.status_code == 200
     d2 = r2.json()
     assert d2["entry_id"] == d1["entry_id"]
-    assert d2["entry_key"] == d1["entry_key"]
+    assert "entry_key" not in d2
     assert len(d2["entries"]) == 1
     assert db_sess.query(GuessGroupEntry).filter(GuessGroupEntry.day_pt == date.fromisoformat(day)).count() == 1
 
-    # Same-nickname replay also returns entry_key.
+    # Same-nickname replay also returns NO entry_key.
     r3 = await client.post(
         "/api/guess/groups/crew123456/entries",
         headers={"x-forwarded-for": "10.8.0.1"},
@@ -964,5 +964,5 @@ async def test_save_same_game_under_second_name_in_same_group_returns_existing_w
     )
     assert r3.status_code == 200
     assert r3.json()["entry_id"] == d1["entry_id"]
-    assert r3.json()["entry_key"] == d1["entry_key"]
+    assert "entry_key" not in r3.json()
 

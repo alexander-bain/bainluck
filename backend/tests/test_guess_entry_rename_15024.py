@@ -61,7 +61,7 @@ async def test_submit_returns_entry_key_only_on_201_and_patch_renames_without_st
     assert replay_res.status_code == 200
     replay_body = replay_res.json()
     assert replay_body["entry_id"] == entry_id
-    assert replay_body["entry_key"] == entry_key
+    assert "entry_key" not in replay_body
 
     # GET group board and GET public board must NEVER expose entry_key.
     group_get = await client.get(f"/api/guess/groups/alpha12345?day={day}")
@@ -158,7 +158,7 @@ async def test_patch_rename_enforces_key_auth_collision_and_nickname_rules(
     id_b = res_b.json()["entry_id"]
     key_b = res_b.json()["entry_key"]
 
-    # Idempotent replay returns 200 with existing entry_id and its entry_key (#15561).
+    # Idempotent replay returns 200 with existing entry_id and NO entry_key (#15561).
     board_a = (await client.get(f"/api/guess/groups/alpha12345?day={day}")).json()["entries"][0]
     replay_a = await client.post(
         "/api/guess/groups/alpha12345/entries",
@@ -170,7 +170,22 @@ async def test_patch_rename_enforces_key_auth_collision_and_nickname_rules(
         },
     )
     assert replay_a.status_code == 200
-    assert replay_a.json()["entry_key"] == key_a
+    assert replay_a.json()["entry_id"] == id_a
+    assert "entry_key" not in replay_a.json()
+
+    # Different-nickname replay of public board answers/step_times also returns NO entry_key.
+    replay_other = await client.post(
+        "/api/guess/groups/alpha12345/entries",
+        json={
+            "day": day,
+            "nickname": "Copycat",
+            "answers": board_a["answers"],
+            "step_times": board_a["step_times"],
+        },
+    )
+    assert replay_other.status_code == 200
+    assert replay_other.json()["entry_id"] == id_a
+    assert "entry_key" not in replay_other.json()
 
     # Wrong/tampered key -> 403.
     bad_key_res = await client.patch(
