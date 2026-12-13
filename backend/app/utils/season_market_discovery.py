@@ -295,7 +295,7 @@ def read(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
     if cached is not None:
         return cached
     try:
-        raw = client.get(key)
+        raw = client.get(cache_key(sport_key, event_is_finished))
     except Exception:
         logger.warning(
             "season-market discovery: read failed for %s — reader will rebuild",
@@ -306,6 +306,23 @@ def read(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
     if decoded is not None:
         _l1_write(client, key, decoded, min(ttl_for(decoded), L1_READ_CAP_S))
     return decoded
+
+
+def _write_redis(
+    client: object, sport_key: str, event_is_finished: bool, market_ids: list[int]
+) -> bool:
+    try:
+        client.setex(
+            cache_key(sport_key, event_is_finished),
+            ttl_for(market_ids),
+            json.dumps(list(market_ids)),
+        )
+    except Exception:
+        logger.warning(
+            "season-market discovery: write failed for %s", sport_key
+        )
+        return False
+    return True
 
 
 def write(
@@ -322,20 +339,14 @@ def write(
     client = rc if rc is not None else _client()
     if client is None:
         return False
-    key = cache_key(sport_key, event_is_finished)
-    ttl_s = ttl_for(market_ids)
-    try:
-        client.setex(
-            key,
-            ttl_s,
-            json.dumps(list(market_ids)),
-        )
-    except Exception:
-        logger.warning(
-            "season-market discovery: write failed for %s", sport_key
-        )
+    if not _write_redis(client, sport_key, event_is_finished, market_ids):
         return False
-    _l1_write(client, key, market_ids, ttl_s)
+    _l1_write(
+        client,
+        cache_key(sport_key, event_is_finished),
+        market_ids,
+        ttl_for(market_ids),
+    )
     return True
 
 
