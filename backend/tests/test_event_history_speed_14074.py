@@ -118,5 +118,59 @@ async def test_route_serves_stale_hit_for_settled_finished_and_refreshes(monkeyp
 def test_encode_history_payload_handles_decimal_fallback():
     raw_ok = events_route._encode_history_payload({"event_id": 1, "points": 2})
     assert json.loads(raw_ok) == {"event_id": 1, "points": 2}
-    raw_dec = events_route._encode_history_payload({"event_id": 1, "val": Decimal("0.25")})
-    assert json.loads(raw_dec) == {"event_id": 1, "val": 0.25}
+    raw_dec = events_route._encode_history_payload({"p": Decimal("0.55")})
+    assert json.loads(raw_dec) == {"p": 0.55}
+
+
+@pytest.mark.asyncio
+async def test_late_settled_event_keeps_short_lease_despite_earlier_observed_play_end():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from tests.test_history_play_end_not_result_write_1833 import (
+        EVENT_ID,
+        _books,
+        _kalshi_rows,
+        _score,
+        _Session,
+    )
+
+    now = datetime.now(timezone.utc)
+    tip = (now - timedelta(hours=8)).replace(second=0, microsecond=0)
+    recent_completed_at = (now - timedelta(minutes=2)).replace(microsecond=0)
+    event = SimpleNamespace(
+        id=EVENT_ID,
+        status="completed",
+        commence_time=tip,
+        completed_at=recent_completed_at,
+        home_team_name="Dubai Basketball",
+        away_team_name="Real Madrid",
+        home_score=78,
+        away_score=77,
+        sport=SimpleNamespace(key="basketball_euroleague"),
+        sport_id=1,
+        box_score_data=None,
+        win_probability_sources={"kalshi": {"value": 0.99}},
+    )
+    scores = [_score(event, recent_completed_at + timedelta(milliseconds=50), 78, 77)]
+    session = _Session(event, _books(tip), _kalshi_rows(tip), scores)
+
+    marks, token = ehc.begin_marks()
+    try:
+        payload = await events_route.get_event_odds_history(
+            event_id=EVENT_ID,
+            hours=24,
+            response=MagicMock(headers={}),
+            db=session,
+        )
+    finally:
+        ehc.end_marks(token)
+
+    # Confirm the #1833 late-settlement play-end shift ran (`score_history` was moved back ~6h).
+    last_score_ts = datetime.fromisoformat(payload["score_history"][-1]["timestamp"])
+    assert last_score_ts < recent_completed_at - timedelta(hours=1)
+    # Lease decision MUST use `completed_at` (~2m old -> 45s short lease, no stale), not `observed_play_end`.
+    assert ehc.lease_and_stale_for(marks, payload, now_utc=now) == (
+        ehc.FINISHED_TTL,
+        False,
+    )

@@ -37793,9 +37793,12 @@ async def get_event_odds_history_cached(
             if (val := sub.headers.get(name))
         }
         lease, allow_stale = ehc.lease_and_stale_for(marks, payload)
-        if publish and lease > 0:
+        if publish:
             target_key = finished_key if marks.finished else key
-            ehc.write(target_key, body, cache_control, lease, allow_stale=allow_stale)
+            if lease > 0:
+                ehc.write(target_key, body, cache_control, lease, allow_stale=allow_stale)
+            elif session is not None:
+                ehc.drop_stale(target_key)
         return body, cache_control, extra_headers
 
     async def _refresh_finished() -> tuple[bytes, Optional[str], dict[str, str]]:
@@ -40052,7 +40055,6 @@ async def get_event_odds_history(
             score_history,
         )
     if observed_play_end is not None:
-        _history_mark_finished(True, finished_at=observed_play_end)
         # The final score was captured when the result was written; it was the
         # score when play ended. Same instant as the settlement point, so the
         # score chart and the probability chart end together.

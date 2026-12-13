@@ -317,6 +317,9 @@ def _drop_stale(key: tuple) -> None:
         _stale_total_bytes -= len(entry.stored)
 
 
+drop_stale = _drop_stale
+
+
 def invalidate_event(event_id: int) -> int:
     """Drop every cached L1 entry for ``event_id`` in this process."""
     eid = int(event_id)
