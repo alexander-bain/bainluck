@@ -616,4 +616,77 @@ def test_polymarket_multi_candidate_yesno_kept_while_ladder_excluded():
         now=now,
     )
     ids = {m.market.id for m in matches}
-    assert ids == {601, 602}
+    assert ids == {601}
+
+
+def test_call325_at_most_one_per_group_and_ungrouped_untouched():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    grouped = [
+        _market(
+            700 + i,
+            f"Candidate {i} wins",
+            [
+                _outcome(7000 + i * 2, "Yes", 0.02 + i * 0.005, last_updated=fresh),
+                _outcome(7001 + i * 2, "No", 0.98 - i * 0.005, last_updated=fresh),
+            ],
+            group_id="polymarket:999",
+        )
+        for i in range(12)
+    ]
+    ungrouped = [
+        _market(
+            800 + i,
+            f"Solo {i}",
+            [
+                _outcome(8000 + i * 2, "Yes", 0.04 + i * 0.005, last_updated=fresh),
+                _outcome(8001 + i * 2, "No", 0.96 - i * 0.005, last_updated=fresh),
+            ],
+            group_id=None,
+        )
+        for i in range(9)
+    ]
+    matches = select_number_search_markets(
+        grouped + ungrouped,
+        number_search_intent("long shots"),
+        now=now,
+    )
+    ids = [m.market.id for m in matches]
+    assert len(ids) == 10
+    assert [mid for mid in ids if 700 <= mid < 712] == [700]
+    assert set(ids) == {700} | {800 + i for i in range(9)}
+
+
+def test_call325_ladder_regex_catches_full_months_percent_and_plus():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    ladder_pairs = [
+        ("pm:march", "X happens by March 31", "X happens by April 30"),
+        ("pm:june", "X happens before June", "X happens before July"),
+        ("pm:pct_q", "Rate reaches 3%?", "Rate reaches 4%?"),
+        ("pm:pct_in", "Rate at 3% in June", "Rate at 4% in June"),
+        ("pm:plus", "Striker scores 5+ goals", "Striker scores 6+ goals"),
+    ]
+    markets = []
+    next_id = 900
+    for suffix, name_a, name_b in ladder_pairs:
+        gid = f"polymarket:{suffix}"
+        for name in (name_a, name_b):
+            markets.append(
+                _market(
+                    next_id,
+                    name,
+                    [
+                        _outcome(next_id * 10 + 1, "Yes", 0.40, last_updated=fresh),
+                        _outcome(next_id * 10 + 2, "No", 0.60, last_updated=fresh),
+                    ],
+                    group_id=gid,
+                )
+            )
+            next_id += 1
+    matches = select_number_search_markets(
+        markets,
+        number_search_intent("around 40%"),
+        now=now,
+    )
+    assert matches == []
