@@ -32192,7 +32192,7 @@ async def _build_game_markets(
 _related_futures_cache: dict[int, tuple[float, str, str, dict]] = {}
 # event_id → (timestamp, source_status, cache_version, response)
 _RELATED_FUTURES_LIVE_TTL = 60
-_RELATED_FUTURES_MAX_SIZE = 128
+_RELATED_FUTURES_MAX_SIZE = 10
 
 
 _SEASON_DISCOVERY_LEASE_WAIT_SECONDS = 1.5

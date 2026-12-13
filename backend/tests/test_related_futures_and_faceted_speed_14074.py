@@ -14,7 +14,8 @@ from app.routes import events as events_route
 
 
 def test_related_futures_cache_bounds_prevent_early_thrashing():
-    assert events_route._RELATED_FUTURES_MAX_SIZE >= 128
+    # #13532 pins per-event L1 to 10 (L2 Redis handles misses); sport-wide metadata cap is raised.
+    assert events_route._RELATED_FUTURES_MAX_SIZE == 10
     assert events_route._RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES >= 64
 
 
