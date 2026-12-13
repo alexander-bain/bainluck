@@ -547,33 +547,10 @@ nonisolated struct SportsTabSessionStability14338 {
                 hasLockedBands = true
             }
         } else {
-            let freshByID = Dictionary(
-                allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            var seenIDs = Set<String>()
-            for group in lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups {
-                for item in group.items {
-                    seenIDs.insert(item.id)
-                }
-            }
-            lockedLiveGroups = Self.reconcilingLockedBand(
-                lockedLiveGroups,
-                with: freshLiveGroups,
-                freshByID: freshByID,
-                seenIDs: &seenIDs
-            )
-            lockedUpcomingGroups = Self.reconcilingLockedBand(
-                lockedUpcomingGroups,
-                with: freshUpcomingGroups,
-                freshByID: freshByID,
-                seenIDs: &seenIDs
-            )
-            lockedJustHappenedGroups = Self.reconcilingLockedBand(
-                lockedJustHappenedGroups,
-                with: freshJustHappenedGroups,
-                freshByID: freshByID,
-                seenIDs: &seenIDs
+            reconcileLockedBandsInPlace(
+                liveGroups: freshLiveGroups,
+                upcomingGroups: freshUpcomingGroups,
+                justHappenedGroups: freshJustHappenedGroups
             )
         }
 
@@ -591,16 +568,8 @@ nonisolated struct SportsTabSessionStability14338 {
             if !siblingsPending && (!freshShelfCards.isEmpty || !allFreshGroups.isEmpty) {
                 hasLockedShelf = true
             }
-        } else if !lockedShelfCards.isEmpty {
-            // Update matching cards in place with refreshed odds/prices without
-            // changing count or order while the reader is viewing the screen (#14338 Rule 7).
-            let freshByID = Dictionary(
-                freshShelfCards.map { ($0.id, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            lockedShelfCards = lockedShelfCards.map { existing in
-                freshByID[existing.id] ?? existing
-            }
+        } else {
+            reconcileLockedShelfInPlace(freshShelfCards)
         }
     }
 
@@ -688,40 +657,12 @@ nonisolated struct SportsTabSessionStability14338 {
             && bandIDs(lockedJustHappenedGroups) == bandIDs(freshJustHappenedGroups)
 
         if sameBandMembership {
-            let freshByID = Dictionary(
-                allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
-                uniquingKeysWith: { first, _ in first }
+            reconcileLockedBandsInPlace(
+                liveGroups: freshLiveGroups,
+                upcomingGroups: freshUpcomingGroups,
+                justHappenedGroups: freshJustHappenedGroups
             )
-            var seenIDs = Set(
-                (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups)
-                    .flatMap(\.items)
-                    .map(\.id)
-            )
-            lockedLiveGroups = Self.reconcilingLockedBand(
-                lockedLiveGroups,
-                with: freshLiveGroups,
-                freshByID: freshByID,
-                seenIDs: &seenIDs
-            )
-            lockedUpcomingGroups = Self.reconcilingLockedBand(
-                lockedUpcomingGroups,
-                with: freshUpcomingGroups,
-                freshByID: freshByID,
-                seenIDs: &seenIDs
-            )
-            lockedJustHappenedGroups = Self.reconcilingLockedBand(
-                lockedJustHappenedGroups,
-                with: freshJustHappenedGroups,
-                freshByID: freshByID,
-                seenIDs: &seenIDs
-            )
-            let freshShelfByID = Dictionary(
-                freshShelfCards.map { ($0.id, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            if !lockedShelfCards.isEmpty {
-                lockedShelfCards = lockedShelfCards.map { freshShelfByID[$0.id] ?? $0 }
-            }
+            reconcileLockedShelfInPlace(freshShelfCards)
             return
         }
 
@@ -759,6 +700,52 @@ nonisolated struct SportsTabSessionStability14338 {
             merged.append(cat)
         }
         lockedCategories = merged
+    }
+
+    private mutating func reconcileLockedBandsInPlace(
+        liveGroups freshLiveGroups: [SportsLeagueGroup401B],
+        upcomingGroups freshUpcomingGroups: [SportsLeagueGroup401B],
+        justHappenedGroups freshJustHappenedGroups: [SportsLeagueGroup401B]
+    ) {
+        let allFreshGroups = freshLiveGroups + freshUpcomingGroups + freshJustHappenedGroups
+        let freshByID = Dictionary(
+            allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var seenIDs = Set(
+            (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups)
+                .flatMap(\.items)
+                .map(\.id)
+        )
+        lockedLiveGroups = Self.reconcilingLockedBand(
+            lockedLiveGroups,
+            with: freshLiveGroups,
+            freshByID: freshByID,
+            seenIDs: &seenIDs
+        )
+        lockedUpcomingGroups = Self.reconcilingLockedBand(
+            lockedUpcomingGroups,
+            with: freshUpcomingGroups,
+            freshByID: freshByID,
+            seenIDs: &seenIDs
+        )
+        lockedJustHappenedGroups = Self.reconcilingLockedBand(
+            lockedJustHappenedGroups,
+            with: freshJustHappenedGroups,
+            freshByID: freshByID,
+            seenIDs: &seenIDs
+        )
+    }
+
+    private mutating func reconcileLockedShelfInPlace(_ freshShelfCards: [SportsFuturesShelf13013.ShelfCard]) {
+        guard !lockedShelfCards.isEmpty else { return }
+        // Update matching cards in place with refreshed odds/prices without
+        // changing count or order while the reader is viewing the screen (#14338 Rule 7).
+        let freshByID = Dictionary(
+            freshShelfCards.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        lockedShelfCards = lockedShelfCards.map { freshByID[$0.id] ?? $0 }
     }
 
     mutating func resetForExplicitReload(preserveCategories: Bool = false) {

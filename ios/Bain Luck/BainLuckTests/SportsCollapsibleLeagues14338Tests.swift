@@ -279,6 +279,7 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         width: CGFloat = 390,
         height: CGFloat = 1520
     ) -> HostedHarness14338 {
+        DailyGameAXTreeCall227.ensureAutomationEnabled()
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let window: UIWindow = {
             if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
