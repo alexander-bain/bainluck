@@ -39,6 +39,13 @@ _LINE_OR_SPREAD_RE = re.compile(
     r"\s[+-][0-9]+(?:\.5)?(?:\s|$))",
     re.IGNORECASE,
 )
+_SIBLING_LADDER_NAME_RE = re.compile(
+    r"(?:\b(?:above|below|over|under|at\s+least|at\s+most|more\s+than|less\s+than|"
+    r"greater\s+than|fewer\s+than|between|"
+    r"(?:by|before|on)\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b|"
+    r"[<>≥≤]|\b\d+(?:[.,]\d+)?(?:k|m|b|\+|%|\s+bps)\b)",
+    re.IGNORECASE,
+)
 
 _CATEGORY_ALIASES = {
     "sport": "sports",
@@ -162,7 +169,11 @@ def _detect_sibling_ladder_groups(markets: Iterable[Any]) -> set[str]:
                 break
         else:
             if all(len(getattr(m, "outcomes", None) or []) <= 2 for m in members):
-                ladder_groups.add(gid)
+                if not str(gid).startswith("polymarket:") or any(
+                    _SIBLING_LADDER_NAME_RE.search(str(getattr(m, "name", "") or ""))
+                    for m in members
+                ):
+                    ladder_groups.add(gid)
     return ladder_groups
 
 

@@ -11864,6 +11864,11 @@ async def _run_number_search(
     try:
         remaining = max(0.05, deadline - time.monotonic())
         fresh_cutoff = now - NUMBER_SEARCH_MAX_QUOTE_AGE
+        outcome_count_sq = (
+            select(func.count(FuturesOutcome.id))
+            .where(FuturesOutcome.market_id == FuturesMarket.id)
+            .scalar_subquery()
+        )
         pool_filters = [
             FuturesMarket.status == "open",
             FuturesMarket.event_id.is_(None),
@@ -11875,15 +11880,23 @@ async def _run_number_search(
         ]
         if intent.category is None:
             if intent.kind in ("around_chance", "long_shots"):
-                pool_filters.append(
-                    FuturesMarket.outcomes.any(func.lower(FuturesOutcome.name) == "yes")
-                )
+                pool_filters.extend([
+                    FuturesMarket.outcomes.any(func.lower(FuturesOutcome.name) == "yes"),
+                    FuturesMarket.outcomes.any(func.lower(FuturesOutcome.name) == "no"),
+                ])
             else:
-                pool_filters.append(
+                pool_filters.extend([
                     ~FuturesMarket.outcomes.any(
                         func.lower(FuturesOutcome.name).in_(("yes", "over", "above"))
-                    )
-                )
+                    ),
+                    or_(
+                        outcome_count_sq == 2,
+                        FuturesMarket.outcomes.any(
+                            func.lower(FuturesOutcome.name).in_(("draw", "tie"))
+                        ),
+                        FuturesMarket.market_metadata["mutually_exclusive"].as_boolean().is_(True),
+                    ),
+                ])
         pool_stmt = (
             select(FuturesMarket)
             .options(selectinload(FuturesMarket.outcomes))
