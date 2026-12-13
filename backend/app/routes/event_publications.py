@@ -23,6 +23,13 @@ Boundary: ``4974-UX-READER-SLICE-1-BOUNDARY.md`` section A.
 
 from __future__ import annotations
 
+import json
+
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover
+    _orjson = None
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +39,7 @@ from app.models import Event
 from app.models.models import ProbabilityPublication
 from app.routes.events import resolve_served_event
 from app.services.database import get_db
+from app.utils import event_publications_cache as _pub_cache
 from app.utils.proven_duplicates import folded_series_event_ids
 from app.utils.publication_reader import READ_LIMIT, publications_body
 from app.utils.serve_fold_absorbed import serve_fold_absorbed_rows
@@ -39,6 +47,12 @@ from app.utils.serve_fold_absorbed import serve_fold_absorbed_rows
 router = APIRouter()
 
 CACHE_CONTROL = "public, max-age=60"
+
+
+def _encode_body(payload: dict) -> bytes:
+    if _orjson is not None:
+        return _orjson.dumps(payload)
+    return json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
 
 def publications_statement(event_id: int):
@@ -55,32 +69,56 @@ def publications_statement(event_id: int):
     )
 
 
-@router.get("/{event_id}/publications")
-async def get_event_publications(
-    event_id: int,
-    response: Response,
-    db: AsyncSession = Depends(get_db),
-):
-    """Stored probability checkpoints for the event page's finished-game chart."""
+async def _build_publications_payload(
+    db: AsyncSession, requested_event_id: int
+) -> tuple[bytes, float, bool]:
     event = (
         await db.execute(
-            select(Event).options(selectinload(Event.sport)).where(Event.id == event_id)
+            select(Event).options(selectinload(Event.sport)).where(Event.id == requested_event_id)
         )
     ).scalar_one_or_none()
     if event is None:
         raise HTTPException(status_code=404, detail="Event not found")
 
-    served = await resolve_served_event(db, event, requested_id=event_id)
+    served = await resolve_served_event(db, event, requested_id=requested_event_id)
     event = served.event
-    event_id = served.event_id
+    served_event_id = served.event_id
 
     absorbed = await serve_fold_absorbed_rows(db, event)
-    fold_ids = await folded_series_event_ids(db, event_id, absorbed)
+    fold_ids = await folded_series_event_ids(db, served_event_id, absorbed)
     folded = len(fold_ids) > 1
 
     rows = None
     if not folded:
-        rows = (await db.execute(publications_statement(event_id))).all()
+        rows = (await db.execute(publications_statement(served_event_id))).all()
 
-    response.headers["Cache-Control"] = CACHE_CONTROL
-    return publications_body(event_id, rows, folded=folded)
+    payload = publications_body(served_event_id, rows, folded=folded)
+    status = str(getattr(event, "status", None) or "").lower()
+    is_finished = status in _pub_cache.FINISHED_STATUSES
+    ttl = _pub_cache.FINISHED_TTL if is_finished else _pub_cache.LIVE_TTL
+    return _encode_body(payload), ttl, is_finished
+
+
+@router.get("/{event_id}/publications")
+async def get_event_publications(
+    event_id: int,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    fresh: bool = False,
+):
+    """Stored probability checkpoints for the event page's finished-game chart."""
+    _ = response
+
+    async def _refresh() -> tuple[bytes, float, bool]:
+        from app.services.database import async_session_maker
+
+        async with async_session_maker() as refresh_db:
+            return await _build_publications_payload(refresh_db, event_id)
+
+    return await _pub_cache.serve_cached_or_build(
+        event_id=event_id,
+        fresh=fresh,
+        cache_control=CACHE_CONTROL,
+        build=lambda: _build_publications_payload(db, event_id),
+        refresh_build=_refresh,
+    )
