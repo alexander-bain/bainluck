@@ -20,6 +20,10 @@ export type DailyCheckInState =
   | { status: "answered"; answer: string }
   | { status: "skipped" };
 
+export type NotifyChannelState =
+  | { status: "open" }
+  | { status: "answered"; answer: string; day?: string; appCounted?: boolean };
+
 export const DAILY_CHECK_INS: readonly DailyCheckInSpec[] = [
   {
     topic: "length",
@@ -96,18 +100,25 @@ export function dailyQuestionForPack(packId: string): DailyCheckInSpec {
   return DAILY_CHECK_INS[sum % 2];
 }
 
-export function loadNotifyChannelState(): DailyCheckInState {
+export function loadNotifyChannelState(): NotifyChannelState {
   if (typeof window === "undefined") return { status: "open" };
   try {
     const raw = window.localStorage.getItem(NOTIFY_CHANNEL_STATE_KEY);
     if (!raw) return { status: "open" };
-    const parsed = JSON.parse(raw) as { status?: unknown; answer?: unknown };
+    const parsed = JSON.parse(raw) as { status?: unknown; answer?: unknown; day?: unknown; appCounted?: unknown };
     if (
       parsed.status === "answered" &&
       typeof parsed.answer === "string" &&
       NOTIFY_CHANNEL_SPEC.options.some((o) => o.value === parsed.answer)
     ) {
-      return { status: "answered", answer: parsed.answer };
+      const day = typeof parsed.day === "string" && parsed.day.trim() ? parsed.day.trim() : undefined;
+      const appCounted = parsed.appCounted === true ? true : undefined;
+      return {
+        status: "answered",
+        answer: parsed.answer,
+        ...(day ? { day } : {}),
+        ...(appCounted ? { appCounted } : {}),
+      };
     }
     return { status: "open" };
   } catch {
@@ -115,7 +126,12 @@ export function loadNotifyChannelState(): DailyCheckInState {
   }
 }
 
-export function saveNotifyChannelState(state: { status: "answered"; answer: string }): void {
+export function saveNotifyChannelState(state: {
+  status: "answered";
+  answer: string;
+  day: string;
+  appCounted?: boolean;
+}): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(NOTIFY_CHANNEL_STATE_KEY, JSON.stringify(state));

@@ -289,7 +289,9 @@ describe("#15585 Ruling 778: C — website app ask on Apple devices and notify c
     await flushUi();
 
     expect(host!.querySelector('[data-testid="come-back-ask-card"]')?.getAttribute("data-done")).toBe("yes");
-    expect(host!.querySelector('[data-testid="come-back-get-app-button"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="come-back-get-app-mark"]')).not.toBeNull();
+    expect(host!.querySelector('[data-testid="come-back-ask-note"]')?.textContent).toBe("Thanks, noted.");
+    expect(host!.querySelector('[data-testid="come-back-get-app-button"]')).not.toBeNull();
     expect(recordedSteps).toContain("G:get_app_tap");
     expect(recordedSteps).toContain("G:tell_app");
     expect(trackedEventsOf("guess_get_app_tap")).toEqual([

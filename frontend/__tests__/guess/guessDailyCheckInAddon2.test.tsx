@@ -579,6 +579,10 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
         is_legacy_pack: false,
       },
     ]);
+    const storedDont = JSON.parse(
+      window.localStorage.getItem("bainluck_guess_notify_channel_state_v1") ?? "{}",
+    ) as { status?: string; answer?: string; day?: string };
+    expect(storedDont).toMatchObject({ status: "answered", answer: "dont", day: dayB });
 
     // Reloading keeps it closed and does not double-count.
     await mountGame(packB);

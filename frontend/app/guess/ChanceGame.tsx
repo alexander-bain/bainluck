@@ -165,6 +165,7 @@ import {
   saveNotifyChannelState,
   type DailyCheckInSpec,
   type DailyCheckInState,
+  type NotifyChannelState,
 } from "@/lib/guess/dailyCheckIn";
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
 import { buildOutgoingShareUrl } from "@/lib/share";
@@ -1997,7 +1998,7 @@ export default function ChanceGame({
   const coin = useMemo(() => coinEntry(pack), [pack]);
   const [dailyCheckIn, setDailyCheckIn] = useState<DailyCheckInSpec>(() => dailyQuestionForPack(pack.id));
   const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
-  const [notifyChannelState, setNotifyChannelState] = useState<DailyCheckInState>({ status: "open" });
+  const [notifyChannelState, setNotifyChannelState] = useState<NotifyChannelState>({ status: "open" });
   const auth = useOptionalAuthContext();
   const latestAuthRef = useRef(auth);
   latestAuthRef.current = auth;
@@ -2261,12 +2262,26 @@ export default function ChanceGame({
   const answerNotifyChannel = useCallback(
     (answerValue: "app_notification" | "email" | "dont") => {
       if (notifyChannelState.status === "answered") {
-        if (notifyChannelState.answer === answerValue) return;
-        if (notifyChannelState.answer === "app_notification" || notifyChannelState.answer === "dont") return;
+        if (notifyChannelState.answer === "dont") return;
+        if (notifyChannelState.answer === answerValue && notifyChannelState.day === pack.id) return;
       }
-      const nextState: { status: "answered"; answer: string } = { status: "answered", answer: answerValue };
+      const alreadyCountedApp =
+        notifyChannelState.status === "answered" &&
+        (Boolean(notifyChannelState.appCounted) || notifyChannelState.answer === "app_notification");
+      const nextState = {
+        status: "answered" as const,
+        answer: answerValue,
+        day: pack.id,
+        ...(alreadyCountedApp || answerValue === "app_notification" ? { appCounted: true } : {}),
+      };
       setNotifyChannelState(nextState);
       saveNotifyChannelState(nextState);
+      if (answerValue === "app_notification" && alreadyCountedApp) {
+        return;
+      }
+      if (notifyChannelState.status === "answered" && notifyChannelState.answer === answerValue) {
+        return;
+      }
       const tellStep =
         answerValue === "app_notification"
           ? "tell_app"
@@ -5550,7 +5565,12 @@ export default function ChanceGame({
 
         {!isLegacyPack && SHOW_WEBSITE_GET_APP_ROW && (
           <ComeBackAskCard
-            done={Boolean(checklistDoneState.getApp)}
+            done={
+              Boolean(checklistDoneState.getApp) ||
+              (notifyChannelState.status === "answered" &&
+                notifyChannelState.answer === "app_notification" &&
+                notifyChannelState.day === pack.id)
+            }
             notifyAnswer={notifyChannelState.status === "answered" ? notifyChannelState.answer : null}
             onGetApp={() => {
               handleGetAppTap("results_card");
@@ -5635,9 +5655,9 @@ export default function ChanceGame({
         />
 
         <section className={PANEL} data-testid="what-bain-luck-is">
-          <div className="text-sm font-black text-text-primary">What Bain Luck is</div>
+          <div className="text-sm font-black text-text-primary">Every card was a live number</div>
           <p className="mt-1 text-sm text-text-primary">
-            Plain probabilities from live markets across sports, news, weather, and more.
+            Bain Luck shows what the world thinks will happen, as one clear percentage. Nothing to bet, nothing to buy.
           </p>
           <a
             href="/discover"
@@ -5652,7 +5672,7 @@ export default function ChanceGame({
             }
             className="mt-2 inline-flex min-h-[44px] items-center text-sm font-bold text-text-primary underline underline-offset-4 active:opacity-70"
           >
-            Explore Discover →
+            See what is moving today
           </a>
         </section>
 

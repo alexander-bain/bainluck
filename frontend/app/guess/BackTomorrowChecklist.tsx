@@ -469,26 +469,26 @@ export function ComeBackAskCard({
   if (notifyAnswer === "dont") return null;
 
   const getAppHref = appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp);
-  const appTapped = done || notifyAnswer === "app_notification";
+  const appTapped = done;
   const emailTapped = !appTapped && notifyAnswer === "email";
 
   return (
     <section
-      className="rounded-3xl border-2 border-surface-border bg-surface-card p-4 space-y-3"
+      className="rounded-3xl bg-text-primary p-4 text-white space-y-3"
       data-testid="come-back-ask-card"
       data-done={appTapped ? "yes" : "no"}
     >
       <div className="flex items-start gap-2.5">
         {appTapped && <VerdictCircleMark outcome="right" testId="come-back-get-app-mark" />}
-        <h2 className="text-base font-black leading-snug text-text-primary">
+        <h2 className="text-base font-black leading-snug text-white">
           {COME_BACK_ASK_COPY.heading}
         </h2>
       </div>
 
-      <ul className="space-y-1.5 text-sm font-medium text-text-primary" data-testid="come-back-ask-reasons">
+      <ul className="space-y-1.5 text-sm font-medium text-white" data-testid="come-back-ask-reasons">
         {COME_BACK_ASK_COPY.reasons.map((reason) => (
           <li key={reason} className="flex items-start gap-2 leading-snug">
-            <span className="mt-0.5 font-black text-accent-brand" aria-hidden="true">
+            <span className="mt-0.5 font-black text-white" aria-hidden="true">
               ✓
             </span>
             <span>{reason}</span>
@@ -496,52 +496,46 @@ export function ComeBackAskCard({
         ))}
       </ul>
 
-      {!appTapped && (
-        <div className="space-y-2 pt-0.5">
-          <a
-            href={getAppHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={onGetApp}
-            data-testid="come-back-get-app-button"
-            className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-text-primary px-4 text-sm font-black text-white transition-transform active:scale-95"
+      <div className="space-y-1.5 pt-0.5">
+        <a
+          href={getAppHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={onGetApp}
+          data-testid="come-back-get-app-button"
+          className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-surface-card px-4 text-sm font-black text-text-primary transition-transform active:scale-95"
+        >
+          {COME_BACK_ASK_COPY.getApp}
+        </a>
+        <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-1">
+          <button
+            type="button"
+            disabled={emailTapped}
+            aria-pressed={emailTapped}
+            onClick={onEmailInstead}
+            data-testid="come-back-email-button"
+            className="inline-flex min-h-[44px] items-center justify-center px-2 text-xs font-bold text-white underline underline-offset-4 transition-opacity active:opacity-75 disabled:opacity-70"
           >
-            {COME_BACK_ASK_COPY.getApp}
-          </a>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={emailTapped}
-              aria-pressed={emailTapped}
-              onClick={onEmailInstead}
-              data-testid="come-back-email-button"
-              className={`min-h-[44px] rounded-xl border-2 px-3 text-xs font-bold transition-transform ${
-                emailTapped
-                  ? "border-text-primary bg-surface-elevated text-text-primary"
-                  : "border-surface-border bg-surface-card text-text-primary active:scale-95"
-              }`}
-            >
-              {COME_BACK_ASK_COPY.emailInstead}
-            </button>
-            <button
-              type="button"
-              onClick={onNoThanks}
-              data-testid="come-back-no-thanks-button"
-              className="min-h-[44px] rounded-xl border-2 border-surface-border bg-surface-card px-3 text-xs font-bold text-text-secondary-strong transition-transform active:scale-95"
-            >
-              {COME_BACK_ASK_COPY.noThanks}
-            </button>
-          </div>
+            {COME_BACK_ASK_COPY.emailInstead}
+          </button>
+          <button
+            type="button"
+            onClick={onNoThanks}
+            data-testid="come-back-no-thanks-button"
+            className="inline-flex min-h-[44px] items-center justify-center px-2 text-xs font-bold text-white underline underline-offset-4 transition-opacity active:opacity-75"
+          >
+            {COME_BACK_ASK_COPY.noThanks}
+          </button>
         </div>
-      )}
+      </div>
 
       {appTapped && (
-        <p className="text-sm font-semibold text-text-secondary" data-testid="come-back-ask-note">
+        <p className="text-sm font-semibold text-white" data-testid="come-back-ask-note">
           {COME_BACK_ASK_COPY.appDoneNote}
         </p>
       )}
       {emailTapped && (
-        <p className="text-sm font-semibold text-text-secondary" data-testid="come-back-ask-note">
+        <p className="text-sm font-semibold text-white" data-testid="come-back-ask-note">
           {COME_BACK_ASK_COPY.emailNote}
         </p>
       )}

@@ -41,6 +41,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 
 import ChanceGame from "@/app/guess/ChanceGame";
 import { COME_BACK_ASK_COPY } from "@/app/guess/BackTomorrowChecklist";
+import { saveNotifyChannelState } from "@/lib/guess/dailyCheckIn";
 import { sanitizeEvent } from "@/lib/analytics/sanitize";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
@@ -154,8 +155,26 @@ describe("#15642 Slice 3 — Come-back ask, More to play side-by-side, What Bain
     expect(moreGrid?.querySelector('[data-testid="results-way-rodeo"]')).not.toBeNull();
     expect(moreGrid?.querySelector('[data-testid="results-way-showdown"]')).not.toBeNull();
 
-    // What Bain Luck is links to /discover and counts tap cleanly
+    // Dark panel styling, white button, two 44px underlined links
+    expect(comeBack.className).toContain("bg-text-primary");
+    expect(comeBack.className).toContain("text-white");
+    const appLink = comeBack.querySelector('[data-testid="come-back-get-app-button"]') as HTMLAnchorElement;
+    const emailLink = comeBack.querySelector('[data-testid="come-back-email-button"]') as HTMLButtonElement;
+    const dontLink = comeBack.querySelector('[data-testid="come-back-no-thanks-button"]') as HTMLButtonElement;
+    expect(appLink.className).toContain("bg-surface-card");
+    expect(appLink.className).toContain("text-text-primary");
+    expect(emailLink.className).toContain("underline");
+    expect(emailLink.className).toContain("min-h-[44px]");
+    expect(dontLink.className).toContain("underline");
+    expect(dontLink.className).toContain("min-h-[44px]");
+
+    // What Bain Luck is uses ruled copy, links to /discover, and counts tap cleanly
+    expect(whatIs.textContent).toContain("Every card was a live number");
+    expect(whatIs.textContent).toContain(
+      "Bain Luck shows what the world thinks will happen, as one clear percentage. Nothing to bet, nothing to buy.",
+    );
     const discoverLink = whatIs.querySelector('[data-testid="results-discover-link"]') as HTMLAnchorElement;
+    expect(discoverLink.textContent).toBe("See what is moving today");
     expect(discoverLink.getAttribute("href")).toBe("/discover");
     discoverLink.addEventListener("click", (e) => e.preventDefault());
     await act(async () => {
@@ -187,8 +206,57 @@ describe("#15642 Slice 3 — Come-back ask, More to play side-by-side, What Bain
       whatIs.textContent ?? "",
       moreToPlay.textContent ?? "",
     ]) {
-      expect(s).not.toMatch(/\b(bet|bets|betting|wager|wagers|sportsbook|bookmaker|oddsmaker|odds)\b/i);
+      const stripped = s.replace(/Nothing to bet, nothing to buy\./g, "");
+      expect(stripped).not.toMatch(/\b(bet|bets|betting|wager|wagers|sportsbook|bookmaker|oddsmaker|odds)\b/i);
       expect(s).not.toMatch(/[\u2014\u2013]|--/);
     }
+  });
+
+  it("keeps Get the app button on today's card when app_notification was stored on an earlier day and counts app_notification once", async () => {
+    saveNotifyChannelState({ status: "answered", answer: "app_notification", day: "2024-01-14" });
+    const pack: GamePack = { ...GUESS_PACK, id: "2024-01-15", code: "s3b" };
+    const me = emptyEntry(pack, "Maya", "here");
+    me.guesses = pack.cards.map((c) => fullGuess(c));
+    saveGame({
+      packId: pack.id,
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+    });
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="come-back-ask-card"]')?.getAttribute("data-done")).toBe("no");
+    expect(host.querySelector('[data-testid="come-back-get-app-mark"]')).toBeNull();
+    expect(host.querySelector('[data-testid="come-back-ask-note"]')).toBeNull();
+    const appLink = host.querySelector('[data-testid="come-back-get-app-button"]') as HTMLAnchorElement;
+    expect(appLink).not.toBeNull();
+    expect(appLink.textContent).toBe("Get the app");
+
+    // Tapping Get the app today shows today's tick + note and tracks get-app tap without re-emitting app_notification
+    appLink.addEventListener("click", (e) => e.preventDefault());
+    await act(async () => {
+      appLink.click();
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="come-back-ask-card"]')?.getAttribute("data-done")).toBe("yes");
+    expect(host.querySelector('[data-testid="come-back-get-app-mark"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="come-back-ask-note"]')?.textContent).toBe("Thanks, noted.");
+    expect(host.querySelector('[data-testid="come-back-get-app-button"]')).not.toBeNull();
+    expect(mockTrackEvent).toHaveBeenCalledWith(
+      "guess_get_app_tap",
+      expect.objectContaining({ guess_day: "2024-01-15", surface: "results_card" }),
+    );
+    expect(mockTrackEvent).not.toHaveBeenCalledWith(
+      "guess_daily_prompt",
+      expect.objectContaining({ prompt_topic: "notify_channel", prompt_answer: "app_notification" }),
+    );
   });
 });
