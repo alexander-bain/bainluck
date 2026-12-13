@@ -12126,11 +12126,6 @@ async def search_events(
                 _hit = _recheck_cached_number_search_cards(
                     _hit, now=datetime.now(timezone.utc)
                 )
-                _record_search_query(
-                    _hit, q=q, request=request, current_user=current_user
-                )
-                response.headers[SEARCH_CACHE_HEADER] = "hit"
-                return await attach_search_collections(db, _hit)
             # OUTSIDE the try above, on purpose, and it is the #2117 lesson
             # transplanted rather than re-derived. Inside it, an exception here
             # would skip the `return` and silently convert a cache HIT into a
@@ -12140,11 +12135,12 @@ async def search_events(
             # instead of a promise about a callee.
             _record_search_query(_hit, q=q, request=request, current_user=current_user)
             response.headers[SEARCH_CACHE_HEADER] = "hit"
-            # #13514: cached search bodies live up to 180s (or 600s head-warm),
-            # so any live (or past-kickoff scheduled) game card is overlaid from
-            # current DB state while keeping non-live cache hits at 0 DB reads.
-            _hit, _live_refresh_status = await _refresh_live_search_results(db, _hit)
-            response.headers[LIVE_SEARCH_REFRESH_HEADER] = _live_refresh_status
+            if _number_intent is None:
+                # #13514: cached search bodies live up to 180s (or 600s head-warm),
+                # so any live (or past-kickoff scheduled) game card is overlaid from
+                # current DB state while keeping non-live cache hits at 0 DB reads.
+                _hit, _live_refresh_status = await _refresh_live_search_results(db, _hit)
+                response.headers[LIVE_SEARCH_REFRESH_HEADER] = _live_refresh_status
             # #9653: publication is live authority, so the hubs this page's games
             # belong to are read on every serve, never from the cached body.
             return await attach_search_collections(db, _hit)
