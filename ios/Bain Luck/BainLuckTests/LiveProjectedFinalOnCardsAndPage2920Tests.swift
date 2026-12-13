@@ -354,4 +354,135 @@ final class LiveProjectedFinalOnCardsAndPage2920Tests: XCTestCase {
         XCTAssertTrue(body.contains("ladderWhileLive:live==.absent"), "the ladders only when nothing was served")
         XCTAssertEqual(occurrences("liveProjection", in: page), 0, "the page never reads the object's fields itself")
     }
+
+    /// Call 298 (#15527, comment 7621222406): when the detail reply clears sportsbook projections
+    /// because sportsbooks sit out of the live blend, a retained `/history` `pm_spread_data.projected_final`
+    /// built from sportsbooks must not reappear on either `EventDetailView.projectionText` or
+    /// `EventSportHeadlines12472`, whereas a current market-only projection (`kalshi`/`polymarket`)
+    /// may stay.
+    func testWithheldLiveBooksDetailRefusesRetainedSportsbookHistoryButAllowsMarketOnly298() throws {
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+
+        let detailJSON = """
+        {
+          "id": 990298,
+          "sport": "americanfootball_nfl",
+          "sport_name": "NFL",
+          "home_team": "Northport Hawks",
+          "away_team": "Southside Wolves",
+          "commence_time": "2026-12-10T17:00:00Z",
+          "status": "live",
+          "home_score": 10,
+          "away_score": 9,
+          "hero_probability": 0.992,
+          "hero_probability_away": 0.008,
+          "hero_probability_source": "blend",
+          "hero_sportsbook_count": 0,
+          "current_odds": {
+            "home_probability": 0.992,
+            "away_probability": 0.008,
+            "projected_home_score": null,
+            "projected_away_score": null
+          },
+          "espn": {
+            "period": "Q2",
+            "game_clock": "4:12",
+            "home_score": 10,
+            "away_score": 9
+          }
+        }
+        """
+        let event = try dec.decode(EventDetail.self, from: Data(detailJSON.utf8))
+        let now = ISO8601DateFormatter().date(from: "2026-12-10T18:30:00Z")!
+
+        let sportsbookHistory = try dec.decode(PMSpreadData.ProjectedFinal.self, from: Data("""
+        {
+          "home_score": 24.5,
+          "away_score": 13.5,
+          "spread_source": "sportsbook",
+          "total_source": "sportsbook"
+        }
+        """.utf8))
+        XCTAssertTrue(sportsbookHistory.usesSportsbooks)
+
+        let blendedWithBooksHistory = try dec.decode(PMSpreadData.ProjectedFinal.self, from: Data("""
+        {
+          "home_score": 21.0,
+          "away_score": 14.0,
+          "spread_source": "blended",
+          "total_source": "kalshi",
+          "spread_sources": ["sportsbook", "kalshi"],
+          "total_sources": ["kalshi"]
+        }
+        """.utf8))
+        XCTAssertTrue(blendedWithBooksHistory.usesSportsbooks)
+
+        let marketOnlyHistory = try dec.decode(PMSpreadData.ProjectedFinal.self, from: Data("""
+        {
+          "home_score": 23.0,
+          "away_score": 12.0,
+          "spread_source": "kalshi",
+          "total_source": "polymarket",
+          "spread_sources": ["kalshi"],
+          "total_sources": ["polymarket"]
+        }
+        """.utf8))
+        XCTAssertFalse(marketOnlyHistory.usesSportsbooks)
+
+        // Retained sportsbook history must NOT print while books sit out.
+        for retained in [sportsbookHistory, blendedWithBooksHistory] {
+            XCTAssertNil(
+                EventDetailView.projectionText(
+                    event,
+                    ladderHome: retained.homeScore,
+                    ladderAway: retained.awayScore,
+                    ladderUsesSportsbooks: retained.usesSportsbooks,
+                    hasScore: true,
+                    now: now
+                )
+            )
+            let headline = EventSportHeadlines12472.resolve(
+                event: event,
+                awayFullName: event.awayTeam,
+                homeFullName: event.homeTeam,
+                liveStatusText: "Q2 · 4:12",
+                hasScore: true,
+                numberStreams: false,
+                ladderHome: retained.homeScore,
+                ladderAway: retained.awayScore,
+                ladderUsesSportsbooks: retained.usesSportsbooks,
+                now: now
+            )
+            XCTAssertNil(headline.away.liveProjectedNumberText)
+            XCTAssertNil(headline.home.liveProjectedNumberText)
+        }
+
+        // Current market-only history projection MAY stay while books sit out.
+        XCTAssertEqual(
+            EventDetailView.projectionText(
+                event,
+                ladderHome: marketOnlyHistory.homeScore,
+                ladderAway: marketOnlyHistory.awayScore,
+                ladderUsesSportsbooks: marketOnlyHistory.usesSportsbooks,
+                hasScore: true,
+                now: now
+            ),
+            "Proj. 12-23"
+        )
+        let marketHeadline = EventSportHeadlines12472.resolve(
+            event: event,
+            awayFullName: event.awayTeam,
+            homeFullName: event.homeTeam,
+            liveStatusText: "Q2 · 4:12",
+            hasScore: true,
+            numberStreams: false,
+            ladderHome: marketOnlyHistory.homeScore,
+            ladderAway: marketOnlyHistory.awayScore,
+            ladderUsesSportsbooks: marketOnlyHistory.usesSportsbooks,
+            now: now
+        )
+        XCTAssertEqual(marketHeadline.away.liveProjectedNumberText, "12")
+        XCTAssertEqual(marketHeadline.home.liveProjectedNumberText, "23")
+    }
 }

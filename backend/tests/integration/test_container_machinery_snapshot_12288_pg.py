@@ -1295,6 +1295,62 @@ async def _seed_all_candidates(session, now_dt: datetime) -> None:
     await session.commit()
 
 
+FIXED_NOW_DT = datetime(2026, 12, 10, 20, 0, tzinfo=timezone.utc)
+
+
+def _in_window_eval_now(defn: dict, default_now: datetime) -> datetime | None:
+    """Return an instant strictly inside a candidate's validity window, or None if unwindowed."""
+    rule = defn.get("rule") or {}
+    raw_from, raw_until = rule.get("valid_from"), rule.get("valid_until")
+    if raw_from is None and raw_until is None:
+        return None
+    start = (
+        datetime.fromisoformat(str(raw_from).replace("Z", "+00:00")).astimezone(timezone.utc)
+        if raw_from is not None
+        else None
+    )
+    end = (
+        datetime.fromisoformat(str(raw_until).replace("Z", "+00:00")).astimezone(timezone.utc)
+        if raw_until is not None
+        else None
+    )
+    if (start is None or default_now >= start) and (end is None or default_now < end):
+        return default_now
+    if start is not None and end is not None:
+        return start + (end - start) / 2
+    if start is not None:
+        return start + timedelta(hours=1)
+    assert end is not None
+    return end - timedelta(hours=1)
+
+
+async def _evaluate_candidates_respecting_windows(session, default_now: datetime) -> list[dict]:
+    """Evaluate windowed candidates inside their own window and the rest at ``default_now``."""
+    definitions = [load_machinery_definition(path) for path in discover_machinery_candidate_paths()]
+    windowed_by_slug: dict[str, datetime] = {}
+    rest_slugs: list[str] = []
+    for defn in definitions:
+        slug = defn["slug"]
+        win_now = _in_window_eval_now(defn, default_now)
+        if win_now is None:
+            rest_slugs.append(slug)
+        else:
+            windowed_by_slug[slug] = win_now
+
+    by_slug: dict[str, dict] = {}
+    if rest_slugs:
+        for item in await evaluate_machinery_candidates_preview(
+            session, slugs=rest_slugs, now=default_now
+        ):
+            by_slug[item["slug"]] = item
+    for slug, win_now in windowed_by_slug.items():
+        for item in await evaluate_machinery_candidates_preview(
+            session, slugs=[slug], now=win_now
+        ):
+            by_slug[item["slug"]] = item
+    return [by_slug[defn["slug"]] for defn in definitions if defn["slug"] in by_slug]
+
+
 @pytest.fixture
 async def pg_machinery(monkeypatch):
     monkeypatch.setenv("CONTAINERS_READ_CACHE_ENABLED", "false")
@@ -1314,7 +1370,7 @@ async def pg_machinery(monkeypatch):
             await conn.run_sync(tbl.create)
 
     maker = async_sessionmaker(engine, expire_on_commit=False)
-    now_dt = datetime.now(timezone.utc)
+    now_dt = FIXED_NOW_DT
     async with maker() as seed_session:
         await _seed_all_candidates(seed_session, now_dt)
 
@@ -1569,7 +1625,7 @@ async def test_evaluate_machinery_candidates_preview_returns_all_ok_with_zero_er
 
     caplog.set_level(logging.WARNING, logger=cm.__name__)
     async with maker() as session:
-        items = await evaluate_machinery_candidates_preview(session, now=now_dt)
+        items = await _evaluate_candidates_respecting_windows(session, now_dt)
 
     assert len(items) == expected_count
     for item in items:
@@ -1592,7 +1648,14 @@ async def test_evaluate_machinery_candidates_preview_returns_all_ok_with_zero_er
         call_count += 1
         return await real_load(db, defn, *args, **kwargs)
 
+    real_produce = cm.produce_container_machinery
+
+    async def _fixed_produce(db, defn, *, now=None):
+        return await real_produce(db, defn, now=now or now_dt)
+
     monkeypatch.setattr(cm, "_load_snapshot_from_db", _counting_load)
+    monkeypatch.setattr(cm, "produce_container_machinery", _fixed_produce)
+    monkeypatch.setattr(cm.time, "time", lambda: now_dt.timestamp())
     caplog.set_level(logging.INFO, logger=cm.__name__)
     async with maker() as session:
         first = await cm.serve_machinery_candidate_preview(
@@ -1633,7 +1696,7 @@ async def test_error_item_logs_slug_and_exception_class_and_keeps_session_usable
     caplog.set_level(logging.WARNING, logger=cm.__name__)
 
     async with maker() as session:
-        items = await evaluate_machinery_candidates_preview(session, now=now_dt)
+        items = await _evaluate_candidates_respecting_windows(session, now_dt)
 
     by_slug = {it["slug"]: it for it in items}
     assert by_slug["machinery-nfl-week"]["status"] == "error"
