@@ -52,7 +52,10 @@ export const DAILY_CHECK_INS: readonly DailyCheckInSpec[] = [
 
 const CHECK_IN_SLOT_PREFIX = "bainluck_guess_checkin_v1:";
 const NOTIFY_CHANNEL_ANSWERED_KEY = "bainluck_guess_notify_channel_answered_v1";
+const NOTIFY_CHANNEL_STATE_KEY = "bainluck_guess_notify_channel_state_v1";
 const DAY_ID_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export const NOTIFY_CHANNEL_SPEC: DailyCheckInSpec = DAILY_CHECK_INS[2];
 
 function dayRotationIndex(packId: string): number {
   const m = DAY_ID_RE.exec(packId.trim());
@@ -71,6 +74,55 @@ function dayRotationIndex(packId: string): number {
 
 export function dailyCheckInForPack(packId: string): DailyCheckInSpec {
   return DAILY_CHECK_INS[dayRotationIndex(packId)];
+}
+
+/**
+ * #15642 Slice 3: notification-channel choices moved into the unified
+ * "Tomorrow's game, on your phone." ask, so the bottom one-tap slot rotates
+ * only over daily set feedback questions (`length` / `difficulty`).
+ */
+export function dailyQuestionForPack(packId: string): DailyCheckInSpec {
+  const m = DAY_ID_RE.exec(packId.trim());
+  if (m) {
+    const epochDay = Math.floor(
+      Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86_400_000,
+    );
+    return DAILY_CHECK_INS[((epochDay % 2) + 2) % 2];
+  }
+  let sum = 0;
+  for (let i = 0; i < packId.length; i += 1) {
+    sum += packId.charCodeAt(i);
+  }
+  return DAILY_CHECK_INS[sum % 2];
+}
+
+export function loadNotifyChannelState(): DailyCheckInState {
+  if (typeof window === "undefined") return { status: "open" };
+  try {
+    const raw = window.localStorage.getItem(NOTIFY_CHANNEL_STATE_KEY);
+    if (!raw) return { status: "open" };
+    const parsed = JSON.parse(raw) as { status?: unknown; answer?: unknown };
+    if (
+      parsed.status === "answered" &&
+      typeof parsed.answer === "string" &&
+      NOTIFY_CHANNEL_SPEC.options.some((o) => o.value === parsed.answer)
+    ) {
+      return { status: "answered", answer: parsed.answer };
+    }
+    return { status: "open" };
+  } catch {
+    return { status: "open" };
+  }
+}
+
+export function saveNotifyChannelState(state: { status: "answered"; answer: string }): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(NOTIFY_CHANNEL_STATE_KEY, JSON.stringify(state));
+    markNotifyChannelCheckInAnswered();
+  } catch {
+    // Browser storage is best-effort; never block the results view.
+  }
 }
 
 export function hasAnsweredNotifyChannelCheckIn(): boolean {

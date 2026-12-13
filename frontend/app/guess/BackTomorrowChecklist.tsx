@@ -434,49 +434,117 @@ export function SoloBoardInviteCard({
   );
 }
 
+export const COME_BACK_ASK_COPY = {
+  heading: "Tomorrow's game, on your phone.",
+  reasons: [
+    "A reminder at 9:00 AM when the cards are ready",
+    "A 1 on the icon until the day is played",
+    "The crown icon for winning a group",
+  ],
+  getApp: "Get the app",
+  emailInstead: "Email me instead",
+  noThanks: "No thanks",
+  emailNote: "Email is not ready yet.",
+  appDoneNote: "Thanks, noted.",
+} as const;
+
 /**
- * #15585 (Ruling 778: C): main "Get the app" ask for anyone finishing on an Apple
- * device when the 3-row checklist is not expanded.
+ * #15642 Slice 3: The one come-back ask on Daily results ("Tomorrow's game,
+ * on your phone."), folding in the `notify_channel` one-tap choices under the
+ * button while keeping their analytics/funnel event names intact.
  */
-export function GetAppAskCard({
+export function ComeBackAskCard({
   done = false,
+  notifyAnswer = null,
   onGetApp,
+  onEmailInstead,
+  onNoThanks,
 }: {
   done?: boolean;
+  notifyAnswer?: string | null;
   onGetApp: () => void;
+  onEmailInstead: () => void;
+  onNoThanks: () => void;
 }) {
+  if (notifyAnswer === "dont") return null;
+
   const getAppHref = appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp);
+  const appTapped = done || notifyAnswer === "app_notification";
+  const emailTapped = !appTapped && notifyAnswer === "email";
+
   return (
     <section
-      className="rounded-3xl border-2 border-surface-border bg-surface-card p-4"
-      data-testid="results-get-app-card"
-      data-done={done ? "yes" : "no"}
+      className="rounded-3xl border-2 border-surface-border bg-surface-card p-4 space-y-3"
+      data-testid="come-back-ask-card"
+      data-done={appTapped ? "yes" : "no"}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex min-w-[180px] flex-1 items-start gap-2.5">
-          {done && <VerdictCircleMark outcome="right" testId="results-get-app-mark" />}
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-black leading-snug text-text-primary">
-              {BACK_TOMORROW_CHECKLIST_COPY.getApp.title}
-            </div>
-            <p className="mt-0.5 text-sm font-medium leading-snug text-text-primary">
-              {BACK_TOMORROW_CHECKLIST_COPY.getApp.line}
-            </p>
-          </div>
-        </div>
-        {!done && (
+      <div className="flex items-start gap-2.5">
+        {appTapped && <VerdictCircleMark outcome="right" testId="come-back-get-app-mark" />}
+        <h2 className="text-base font-black leading-snug text-text-primary">
+          {COME_BACK_ASK_COPY.heading}
+        </h2>
+      </div>
+
+      <ul className="space-y-1.5 text-sm font-medium text-text-primary" data-testid="come-back-ask-reasons">
+        {COME_BACK_ASK_COPY.reasons.map((reason) => (
+          <li key={reason} className="flex items-start gap-2 leading-snug">
+            <span className="mt-0.5 font-black text-accent-brand" aria-hidden="true">
+              ✓
+            </span>
+            <span>{reason}</span>
+          </li>
+        ))}
+      </ul>
+
+      {!appTapped && (
+        <div className="space-y-2 pt-0.5">
           <a
             href={getAppHref}
             target="_blank"
             rel="noopener noreferrer"
             onClick={onGetApp}
-            data-testid="results-get-app-button"
-            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
+            data-testid="come-back-get-app-button"
+            className="flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-text-primary px-4 text-sm font-black text-white transition-transform active:scale-95"
           >
-            {BACK_TOMORROW_CHECKLIST_COPY.getApp.button}
+            {COME_BACK_ASK_COPY.getApp}
           </a>
-        )}
-      </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={emailTapped}
+              aria-pressed={emailTapped}
+              onClick={onEmailInstead}
+              data-testid="come-back-email-button"
+              className={`min-h-[44px] rounded-xl border-2 px-3 text-xs font-bold transition-transform ${
+                emailTapped
+                  ? "border-text-primary bg-surface-elevated text-text-primary"
+                  : "border-surface-border bg-surface-card text-text-primary active:scale-95"
+              }`}
+            >
+              {COME_BACK_ASK_COPY.emailInstead}
+            </button>
+            <button
+              type="button"
+              onClick={onNoThanks}
+              data-testid="come-back-no-thanks-button"
+              className="min-h-[44px] rounded-xl border-2 border-surface-border bg-surface-card px-3 text-xs font-bold text-text-secondary-strong transition-transform active:scale-95"
+            >
+              {COME_BACK_ASK_COPY.noThanks}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {appTapped && (
+        <p className="text-sm font-semibold text-text-secondary" data-testid="come-back-ask-note">
+          {COME_BACK_ASK_COPY.appDoneNote}
+        </p>
+      )}
+      {emailTapped && (
+        <p className="text-sm font-semibold text-text-secondary" data-testid="come-back-ask-note">
+          {COME_BACK_ASK_COPY.emailNote}
+        </p>
+      )}
     </section>
   );
 }

@@ -1188,6 +1188,7 @@ export interface GuessResultsTapParams {
     | 'open_market'
     | 'open_more_details'
     | 'jump_everyone_today'
+    | 'open_discover'
     | 'card_thumb_up'
     | 'card_thumb_down'
     | 'card_down_reason';

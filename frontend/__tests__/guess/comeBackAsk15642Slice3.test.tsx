@@ -1,0 +1,194 @@
+/** @jest-environment jsdom */
+/**
+ * #15642 Slice 3 — The one come-back ask, More to play side-by-side, What Bain Luck is:
+ *  - Renders ComeBackAskCard ("Tomorrow's game, on your phone.") directly after
+ *    "Your 15 cards" (and above "More to play"), with 3 app reasons and
+ *    "Get the app", "Email me instead", and "No thanks".
+ *  - Renders "More to play" with Rodeo and Showdown in a 2-column side-by-side grid.
+ *  - Renders "What Bain Luck is" right below "More to play" with link to `/discover`
+ *    counting `guess_results_tap` (`what_bain_luck_is_discover`).
+ *  - Bottom one-tap question (`daily-check-in`) renders set questions without repeating
+ *    the notification question.
+ */
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+const mockTrackEvent = jest.fn();
+
+jest.mock("@/lib/analytics/core", () => ({
+  trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}));
+
+jest.mock("@/hooks", () => ({
+  usePageTracking: jest.fn(),
+  useScrollDepth: jest.fn(),
+  useEngagementTime: jest.fn(),
+}));
+
+jest.mock("@/components/AuthProvider", () => ({
+  __esModule: true,
+  useOptionalAuthContext: () => null,
+}));
+
+jest.mock("@/lib/guess/winChance", () => ({
+  winChances: (_pack: unknown, entries: unknown[]) =>
+    entries.length === 0 ? [] : entries.map(() => 1 / entries.length),
+  winChanceHistory: (_pack: unknown, entries: unknown[], upTo: number) =>
+    Array.from({ length: upTo + 1 }, () =>
+      entries.length === 0 ? [] : entries.map(() => 1 / entries.length),
+    ),
+}));
+
+import ChanceGame from "@/app/guess/ChanceGame";
+import { COME_BACK_ASK_COPY } from "@/app/guess/BackTomorrowChecklist";
+import { sanitizeEvent } from "@/lib/analytics/sanitize";
+import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import { GUESS_PACK } from "@/lib/guess/pack";
+import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
+import type { GamePack } from "@/lib/guess/types";
+
+function mockJsonResponse(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
+async function flushUi(rounds = 8): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+}
+
+describe("#15642 Slice 3 — Come-back ask, More to play side-by-side, What Bain Luck is", () => {
+  let host: HTMLDivElement;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    mockTrackEvent.mockClear();
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    saveBetCheckAnswer("no");
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/day/") && url.includes("/board")) {
+        return mockJsonResponse(200, {
+          day: "2024-01-15",
+          entry_count: 1,
+          players: [],
+          score_curve: [],
+        });
+      }
+      return mockJsonResponse(200, { ok: true });
+    }) as typeof fetch;
+
+    host = document.createElement("div");
+    document.body.appendChild(host);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    host.remove();
+  });
+
+  it("orders Your 15 cards -> ComeBackAskCard -> More to play (grid-cols-2) -> What Bain Luck is -> fun-vote -> daily-check-in -> details", async () => {
+    const pack: GamePack = { ...GUESS_PACK, id: "2024-01-15", code: "s3a" };
+    const me = emptyEntry(pack, "Maya", "here");
+    me.guesses = pack.cards.map((c) => fullGuess(c));
+    saveGame({
+      packId: pack.id,
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [me],
+      link: [],
+    });
+
+    await act(async () => {
+      root = createRoot(host);
+      root.render(<ChanceGame pack={pack} initialGroupCode={null} isLegacyPack={false} isToday={true} />);
+    });
+    await flushUi();
+
+    const yourCards = host.querySelector('[data-testid="your-cards-panel"]') as HTMLElement;
+    const comeBack = host.querySelector('[data-testid="come-back-ask-card"]') as HTMLElement;
+    const moreToPlay = host.querySelector('[data-testid="results-more-ways"]') as HTMLElement;
+    const whatIs = host.querySelector('[data-testid="what-bain-luck-is"]') as HTMLElement;
+    const funVote = host.querySelector('[data-testid="fun-vote"]') as HTMLElement;
+    const checkIn = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
+    const details = host.querySelector('[data-testid="results-more-details"]') as HTMLElement;
+
+    expect(yourCards).not.toBeNull();
+    expect(comeBack).not.toBeNull();
+    expect(moreToPlay).not.toBeNull();
+    expect(whatIs).not.toBeNull();
+    expect(funVote).not.toBeNull();
+    expect(checkIn).not.toBeNull();
+    expect(details).not.toBeNull();
+
+    // Strict top-to-bottom order
+    expect(yourCards.compareDocumentPosition(comeBack) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(comeBack.compareDocumentPosition(moreToPlay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(moreToPlay.compareDocumentPosition(whatIs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(whatIs.compareDocumentPosition(funVote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(funVote.compareDocumentPosition(checkIn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(checkIn.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Old separate get-the-app row is gone
+    expect(host.querySelector('[data-testid="results-get-app-card"]')).toBeNull();
+
+    // More to play puts Rodeo & Showdown side-by-side
+    const moreGrid = moreToPlay.querySelector(".grid.grid-cols-2");
+    expect(moreGrid).not.toBeNull();
+    expect(moreGrid?.querySelector('[data-testid="results-way-rodeo"]')).not.toBeNull();
+    expect(moreGrid?.querySelector('[data-testid="results-way-showdown"]')).not.toBeNull();
+
+    // What Bain Luck is links to /discover and counts tap cleanly
+    const discoverLink = whatIs.querySelector('[data-testid="results-discover-link"]') as HTMLAnchorElement;
+    expect(discoverLink.getAttribute("href")).toBe("/discover");
+    discoverLink.addEventListener("click", (e) => e.preventDefault());
+    await act(async () => {
+      discoverLink.click();
+    });
+    expect(mockTrackEvent).toHaveBeenCalledWith(
+      "guess_results_tap",
+      expect.objectContaining({
+        guess_day: "2024-01-15",
+        tap_target: "open_discover",
+      }),
+    );
+
+    const sanitized = sanitizeEvent("guess_results_tap", {
+      guess_day: "2024-01-15",
+      tap_target: "open_discover",
+      has_group: false,
+      is_legacy_pack: false,
+    });
+    expect(sanitized?.params.tap_target).toBe("open_discover");
+
+    // Copy ban check on all new Slice 3 copy
+    for (const s of [
+      COME_BACK_ASK_COPY.heading,
+      ...COME_BACK_ASK_COPY.reasons,
+      COME_BACK_ASK_COPY.getApp,
+      COME_BACK_ASK_COPY.emailInstead,
+      COME_BACK_ASK_COPY.noThanks,
+      whatIs.textContent ?? "",
+      moreToPlay.textContent ?? "",
+    ]) {
+      expect(s).not.toMatch(/\b(bet|bets|betting|wager|wagers|sportsbook|bookmaker|oddsmaker|odds)\b/i);
+      expect(s).not.toMatch(/[\u2014\u2013]|--/);
+    }
+  });
+});
