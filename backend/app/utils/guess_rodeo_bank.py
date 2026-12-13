@@ -22,7 +22,8 @@ import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -31,6 +32,7 @@ from app.models.models import (
     Event,
     FuturesMarket,
     FuturesOutcome,
+    GuessCardRating,
     GuessDailyEdition,
     GuessRodeoCard,
 )
@@ -94,6 +96,49 @@ RODEO_MACHINE_CARDS_CLEARED: bool = True
 
 def _is_daily_stock_row(row: GuessRodeoCard) -> bool:
     return str((row.tags or {}).get("source") or "") == DAILY_STOCK_TAG_SOURCE
+
+
+_RODEO_CARD_ID_RE = re.compile(r"^srv-(\d+)$")
+
+
+async def _load_thumbs_down_retired_card_ids(
+    db: AsyncSession,
+    card_ids: Optional[Sequence[int]] = None,
+) -> set[int]:
+    """Return bank card ids whose stored player thumbs-down strictly outnumber thumbs-up (#14919, Call 308)."""
+    stmt = (
+        select(GuessCardRating.card_id)
+        .group_by(GuessCardRating.card_id)
+        .having(
+            func.coalesce(func.sum(GuessCardRating.card_down), 0)
+            > func.coalesce(func.sum(GuessCardRating.card_up), 0)
+        )
+    )
+    if card_ids is not None:
+        keys = [f"srv-{int(cid)}" for cid in card_ids]
+        if not keys:
+            return set()
+        stmt = stmt.where(GuessCardRating.card_id.in_(keys))
+    else:
+        stmt = stmt.where(GuessCardRating.card_id.like("srv-%"))
+
+    retired: set[int] = set()
+    try:
+        if hasattr(db, "begin_nested"):
+            async with db.begin_nested():
+                rows = (await db.scalars(stmt)).all()
+        else:
+            rows = (await db.scalars(stmt)).all()
+    except (OperationalError, ProgrammingError) as exc:
+        msg = str(exc).lower()
+        if "no such table" in msg or "does not exist" in msg or "undefinedtable" in msg:
+            return set()
+        raise
+    for raw_cid in rows:
+        m = _RODEO_CARD_ID_RE.match(str(raw_cid or ""))
+        if m:
+            retired.add(int(m.group(1)))
+    return retired
 
 
 async def _upsert_proposed_card(
@@ -963,12 +1008,16 @@ async def refresh_guess_rodeo_cards_bank(
     # Call 232: Settle owner-rated "good" machine rows BEFORE the market loop so no
     # sibling market, scan edge, quote/percent exit, or topic cap can switch one off;
     # only a market no longer in status "open" does.
+    thumbs_down_retired_ids = await _load_thumbs_down_retired_card_ids(db)
     for row in owner_good_rows:
         market = markets_by_id.get(int(row.market_id))
         if market is None:
             continue
         pair = (int(row.market_id), int(row.outcome_id))
         if pair in keep_pairs:
+            continue
+        if not _is_daily_stock_row(row) and int(row.id) in thumbs_down_retired_ids:
+            drop_reason_by_pair[pair] = "thumbs_down_outnumber_up"
             continue
         event = (
             events_by_id.get(int(market.event_id))
@@ -1088,6 +1137,9 @@ async def refresh_guess_rodeo_cards_bank(
                 continue
             has_proposer_mark = bool(existing_tags.get("proposer_version"))
             is_daily_stock = _is_daily_stock_row(existing)
+            if not is_daily_stock and int(existing.id) in thumbs_down_retired_ids:
+                drop_reason_by_pair[pair] = "thumbs_down_outnumber_up"
+                continue
             if is_daily_stock or has_proposer_mark:
                 if (
                     statement_faults(
@@ -1250,6 +1302,7 @@ async def refresh_guess_rodeo_cards_bank(
         }
 
     deactivated = 0
+    thumbs_down_retired_this_run: list[int] = []
     deactivated_by_reason: dict[str, int] = {
         "fault": 0,
         "group_or_key_taken": 0,
@@ -1258,6 +1311,7 @@ async def refresh_guess_rodeo_cards_bank(
         "live_or_settling_soon": 0,
         "topic_full": 0,
         "market_not_open": 0,
+        "thumbs_down_outnumber_up": 0,
     }
     for pair, row in existing_by_pair.items():
         if row.active and pair not in keep_pairs:
@@ -1269,13 +1323,17 @@ async def refresh_guess_rodeo_cards_bank(
                 mid
             )
             if drop_reason is None:
-                if mid in markets_by_id:
+                if not _is_daily_stock_row(row) and int(row.id) in thumbs_down_retired_ids:
+                    drop_reason = "thumbs_down_outnumber_up"
+                elif mid in markets_by_id:
                     drop_reason = "no_dealable_outcome"
                 elif mid in open_unscanned_mids:
                     drop_reason = "not_scanned"
                 else:
                     drop_reason = "market_not_open"
             deactivated_by_reason[drop_reason] += 1
+            if drop_reason == "thumbs_down_outnumber_up":
+                thumbs_down_retired_this_run.append(int(row.id))
 
     # Close the read/maintenance transaction BEFORE calling any LLM.
     await db.commit()
@@ -1527,6 +1585,7 @@ async def refresh_guess_rodeo_cards_bank(
         "stock_cards_synced": stock_cards_synced,
         "cards_deactivated": deactivated,
         "cards_deactivated_by_reason": deactivated_by_reason,
+        "thumbs_down_retired_ids": sorted(thumbs_down_retired_this_run),
         "llm_calls": llm_calls,
         "llm_rejected": llm_rejected,
         "llm_skipped": llm_skipped,
@@ -1613,6 +1672,11 @@ async def load_served_rodeo_cards(
         select(GuessDailyEdition).where(GuessDailyEdition.day_pt == today_pt)
     )
     blocked_daily_market_ids = _daily_edition_source_market_ids(daily_edition)
+    thumbs_down_retired_ids = (
+        await _load_thumbs_down_retired_card_ids(db, [int(card.id) for card, _ in rows])
+        if not include_all
+        else set()
+    )
     cards: list[dict[str, Any]] = []
     by_topic: dict[str, int] = {topic: 0 for topic in RODEO_TOPICS}
 
@@ -1627,6 +1691,8 @@ async def load_served_rodeo_cards(
             continue
         card_source = str((card.tags or {}).get("source") or DEFAULT_MACHINE_CARD_SOURCE)
         if not include_all:
+            if card_source != DAILY_STOCK_TAG_SOURCE and int(card.id) in thumbs_down_retired_ids:
+                continue
             # Call 189 (#14971): drop any card rated meh/bad; allow machine cards rated good even before global clearance.
             owner_verdict = owner_card_rating_for_statement(card.prompt)
             if owner_verdict in ("meh", "bad"):
