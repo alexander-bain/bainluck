@@ -10750,8 +10750,11 @@ def _feed_display_rows(outcomes: list, market=None) -> list[dict]:
 def _feed_display_scale(
     all_sorted_outcomes: list, question: str | None = None, *,
     mutually_exclusive: bool | None = None, field_complete: bool = True, market=None,
+    _prepared: dict | None = None,
 ) -> float:
     """The detail page's full-field divisor, before the card preview (#11995)."""
+    if _prepared is not None:
+        return _prepared["scale"]
     from app.utils.outcome_display import display_probability_divisor
 
     if _outcomes_are_cumulative_ladder(all_sorted_outcomes, question):
@@ -11026,7 +11029,14 @@ def _normalize_feed_probabilities(
     book_backed = _prepared["book_backed"]
     by_id = _prepared["by_id"]
     by_name = _prepared["by_name"]
-    scale = _prepared["scale"]
+    scale = _feed_display_scale(
+        all_sorted_outcomes,
+        question,
+        mutually_exclusive=mutually_exclusive,
+        field_complete=field_complete,
+        market=market,
+        _prepared=_prepared,
+    )
     for o in top_outcomes:
         row = by_id.get(o.get("id")) or by_name.get(o.get("name"))
         if row is not None:
@@ -16346,7 +16356,14 @@ async def _score_sports_mode_futures(
             field_complete=field_complete,
             market=market,
         )
-        _display_scale = _display_ctx["scale"]
+        _display_scale = _feed_display_scale(
+            card_outcomes,
+            market.name,
+            mutually_exclusive=_exclusivity,
+            field_complete=field_complete,
+            market=market,
+            _prepared=_display_ctx,
+        )
         _card_name_by_oid = {id(o): _card_outcome_name(o) for o in card_outcomes}
         display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
         _display_comparisons = normalized_field_comparisons(
@@ -18291,7 +18308,14 @@ async def _score_futures(
                 field_complete=field_complete,
                 market=market,
             )
-            _display_scale = _display_ctx["scale"]
+            _display_scale = _feed_display_scale(
+                card_outcomes,
+                market.name,
+                mutually_exclusive=_exclusivity,
+                field_complete=field_complete,
+                market=market,
+                _prepared=_display_ctx,
+            )
             _card_name_by_oid = {id(o): _card_outcome_name(o) for o in card_outcomes}
             display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
             _display_comparisons = normalized_field_comparisons(
