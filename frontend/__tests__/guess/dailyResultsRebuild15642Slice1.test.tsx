@@ -55,7 +55,7 @@ import type { GamePack } from "@/lib/guess/types";
 function makeInventedPack(): GamePack {
   return {
     ...GUESS_PACK,
-    id: "2026-12-13",
+    id: "2024-01-15",
     code: "p1",
     cards: GUESS_PACK.cards.map((c, idx) => ({
       ...c,
@@ -149,7 +149,7 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
     expect(midLine).toMatch(/^Pure Luck beats 90 (about \d+ times? in 100|less than once in 100)\.$/);
     expect(findBannedCopy(midLine)).toEqual([]);
 
-    const hrsLine = hoursUntilNextDailyCards(new Date("2026-12-13T18:00:00Z")); // 10:00 AM PST -> 14h
+    const hrsLine = hoursUntilNextDailyCards(new Date("2024-01-15T18:00:00Z")); // 10:00 AM PST -> 14h
     expect(hrsLine).toBe("New cards in 14 hours.");
     expect(hrsLine.toLowerCase()).not.toContain("pacific");
     expect(hrsLine.toLowerCase()).not.toContain("pst");

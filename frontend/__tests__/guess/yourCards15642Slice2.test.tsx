@@ -127,7 +127,7 @@ function makePackWithFollowTargets(): GamePack {
   });
   return {
     ...GUESS_PACK,
-    id: "2026-12-13",
+    id: "2024-01-15",
     code: "fic15",
     cards,
   };
@@ -162,7 +162,7 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
       }
       if (url.includes("/api/guess/day/") && url.includes("/board")) {
         return mockJsonResponse(200, {
-          day: "2026-12-13",
+          day: "2024-01-15",
           entry_count: 1,
           players: [],
           score_curve: [],
@@ -249,7 +249,7 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
     expect(mockTrackEvent).toHaveBeenCalledWith(
       "guess_results_tap",
       expect.objectContaining({
-        guess_day: "2026-12-13",
+        guess_day: "2024-01-15",
         tap_target: "open_market",
         card_index: 0,
         market_id: 900101,
@@ -411,7 +411,7 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
     expect(resolveCardMarketId(versus)).toBeNull();
 
     const sanitized = sanitizeEvent("guess_results_tap", {
-      guess_day: "2026-12-13",
+      guess_day: "2024-01-15",
       tap_target: "open_market",
       card_index: 2,
       market_id: 99911,
@@ -421,7 +421,7 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
     expect(sanitized).toEqual({
       name: "guess_results_tap",
       params: {
-        guess_day: "2026-12-13",
+        guess_day: "2024-01-15",
         tap_target: "open_market",
         card_index: 2,
         market_id: 99911,
