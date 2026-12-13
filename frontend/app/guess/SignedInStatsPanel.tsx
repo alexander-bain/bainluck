@@ -29,12 +29,17 @@ export function formatAverageScore(value: number | null): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
+export const MIN_TOPIC_SAMPLE_CARDS = 5;
+
 export function sortTopicAccuracy(
   accuracyByTopic: Record<string, GuessTopicStats>,
 ): Array<[string, GuessTopicStats]> {
   return Object.entries(accuracyByTopic)
     .filter(([, row]) => Boolean(row) && row.cards > 0)
     .sort(([topicA, a], [topicB, b]) => {
+      const aUnderMin = a.cards < MIN_TOPIC_SAMPLE_CARDS ? 1 : 0;
+      const bUnderMin = b.cards < MIN_TOPIC_SAMPLE_CARDS ? 1 : 0;
+      if (aUnderMin !== bUnderMin) return aUnderMin - bUnderMin;
       if (b.accuracy !== a.accuracy) return b.accuracy - a.accuracy;
       if (b.cards !== a.cards) return b.cards - a.cards;
       return topicA.localeCompare(topicB);

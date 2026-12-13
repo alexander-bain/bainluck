@@ -239,4 +239,123 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     expect(host.querySelector('[data-testid="signed-in-stats"]')).toBeNull();
     expect(host.querySelector('[data-testid="signed-in-stats-loading"]')).toBeNull();
   });
+
+  it("keeps the fun vote and daily check-in at the exact same position when stats arrive late", async () => {
+    seedFinishedLocalDaily(DAY_TEST.id);
+    mockAuthState = {
+      ...mockAuthState,
+      user: { uid: "uid-maya", displayName: "Maya" },
+      isAuthenticated: true,
+      getToken: jest.fn(async () => "tok-maya"),
+    };
+
+    let resolveStats!: (resp: Response) => void;
+    const statsDeferred = new Promise<Response>((resolve) => {
+      resolveStats = resolve;
+    });
+
+    const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/guess/me/stats")) {
+        return statsDeferred;
+      }
+      if (url.includes("/api/guess/me/games")) {
+        return mockJsonResponse(200, {
+          daily_played: true,
+          daily_streak: 3,
+          daily_game: null,
+          rodeo_best_run: 0,
+          showdown_played: 0,
+        });
+      }
+      if (url.includes("/api/guess/board")) {
+        return mockJsonResponse(200, {
+          day: DAY_TEST.id,
+          total_count: 1,
+          page: 1,
+          page_size: 25,
+          entries: [
+            {
+              entry_id: 401,
+              rank: 1,
+              nickname: "Maya",
+              points: 210,
+              step_points: [50, 70, 90],
+              is_signed_in: true,
+            },
+          ],
+          pure_luck: null,
+        });
+      }
+      return mockJsonResponse(200, {});
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await act(async () => {
+      root.render(<ChanceGame pack={DAY_TEST} isToday={false} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="fun-vote"]') !== null);
+    await waitForCondition(() => host.querySelector('[data-testid="daily-check-in"]') !== null);
+
+    const resultsEl = host.querySelector('[data-testid="results"]') as HTMLElement;
+    const childrenBefore = Array.from(resultsEl.children);
+    const funVoteIndexBefore = childrenBefore.findIndex((el) =>
+      el.querySelector('[data-testid="fun-vote"]') || el.getAttribute("data-testid") === "fun-vote",
+    );
+    const checkInIndexBefore = childrenBefore.findIndex((el) =>
+      el.querySelector('[data-testid="daily-check-in"]') ||
+      el.getAttribute("data-testid") === "daily-check-in",
+    );
+    const siblingsBeforeFunVote = childrenBefore
+      .slice(0, funVoteIndexBefore)
+      .map((el) => el.getAttribute("data-testid") ?? el.tagName);
+
+    expect(funVoteIndexBefore).toBeGreaterThan(-1);
+    expect(checkInIndexBefore).toBeGreaterThan(funVoteIndexBefore);
+    expect(host.querySelector('[data-testid="signed-in-stats"]')).toBeNull();
+
+    await act(async () => {
+      resolveStats(
+        mockJsonResponse(200, {
+          available: true,
+          error: null,
+          days_played: 3,
+          current_streak: 3,
+          best_streak: 3,
+          best_score: 210,
+          average_score: 190,
+          accuracy_by_topic: {
+            Sports: { hits: 9, cards: 10, earned_points: 180, max_points: 200, accuracy: 0.9 },
+          },
+          recent_plays: [{ day: "2025-11-15", score: 210, correct_count: 11 }],
+        }),
+      );
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="signed-in-stats"]') !== null);
+
+    const childrenAfter = Array.from(resultsEl.children);
+    const funVoteEl = host.querySelector('[data-testid="fun-vote"]') as HTMLElement;
+    const checkInEl = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
+    const statsEl = host.querySelector('[data-testid="signed-in-stats"]') as HTMLElement;
+    const funVoteIndexAfter = childrenAfter.findIndex((el) =>
+      el.querySelector('[data-testid="fun-vote"]') || el.getAttribute("data-testid") === "fun-vote",
+    );
+    const checkInIndexAfter = childrenAfter.findIndex((el) =>
+      el.querySelector('[data-testid="daily-check-in"]') ||
+      el.getAttribute("data-testid") === "daily-check-in",
+    );
+    const siblingsAfterFunVote = childrenAfter
+      .slice(0, funVoteIndexAfter)
+      .map((el) => el.getAttribute("data-testid") ?? el.tagName);
+
+    expect(siblingsAfterFunVote).toEqual(siblingsBeforeFunVote);
+    expect(funVoteIndexAfter).toBe(funVoteIndexBefore);
+    expect(checkInIndexAfter).toBe(checkInIndexBefore);
+    expect(
+      Boolean(checkInEl.compareDocumentPosition(statsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(
+      Boolean(funVoteEl.compareDocumentPosition(statsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+  });
 });
