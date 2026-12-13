@@ -1,0 +1,786 @@
+"""Tests for #14505 Piece 4 — signed-in /guess stats, upgrade guard, and board is_signed_in built on guess_user_games."""
+
+from __future__ import annotations
+
+import contextlib
+from datetime import date, datetime, timezone
+import json
+from pathlib import Path
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import sessionmaker
+
+from app.dependencies import auth as auth_deps
+from app.main import app
+from app.models.models import (
+    Base,
+    Container,
+    EventEdge,
+    FuturesMarket,
+    FuturesOutcome,
+    GuessDailyEdition,
+    GuessGroupEntry,
+    GuessUserAnswer,
+    GuessUserGame,
+    User,
+)
+from app.routes import guess as guess_routes
+from app.routes import guess_sync as guess_sync_routes
+from app.services.database import get_db, get_db_rw
+from app.utils.guess_daily import full_guess
+
+SCHEDULE_PATH = Path(__file__).resolve().parents[1] / "data" / "guess" / "daily_schedule.json"
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(_type, _compiler, **_kw):  # pragma: no cover - DDL shim
+    return "JSON"
+
+
+@compiles(ARRAY, "sqlite")
+def _compile_array_sqlite(_type, _compiler, **_kw):  # pragma: no cover - DDL shim
+    return "JSON"
+
+
+class _SyncAsyncSession:
+    def __init__(self, session):
+        self._session = session
+
+    def get_bind(self):
+        return self._session.get_bind()
+
+    def add(self, instance):
+        self._session.add(instance)
+
+    async def flush(self):
+        self._session.flush()
+
+    async def commit(self):
+        self._session.commit()
+
+    async def rollback(self):
+        self._session.rollback()
+
+    @contextlib.asynccontextmanager
+    async def begin_nested(self):
+        nested = self._session.begin_nested()
+        try:
+            yield nested
+            nested.commit()
+        except Exception:
+            nested.rollback()
+            raise
+
+    async def execute(self, statement, params=None):
+        return self._session.execute(statement, params or {})
+
+    async def scalar(self, statement):
+        return self._session.scalar(statement)
+
+    async def scalars(self, statement):
+        return self._session.scalars(statement)
+
+
+def _setup_sqlite_db():
+    engine = create_engine("sqlite:///:memory:")
+    pending = [
+        User.__table__,
+        GuessDailyEdition.__table__,
+        GuessGroupEntry.__table__,
+        GuessUserGame.__table__,
+        GuessUserAnswer.__table__,
+        FuturesMarket.__table__,
+        FuturesOutcome.__table__,
+        Container.__table__,
+        EventEdge.__table__,
+    ]
+    seen: dict[str, object] = {}
+    while pending:
+        table = pending.pop()
+        if table.key in seen:
+            continue
+        seen[table.key] = table
+        pending.extend(fk.column.table for fk in table.foreign_keys)
+    Base.metadata.create_all(engine, tables=list(seen.values()), checkfirst=True)
+    return engine, sessionmaker(engine, expire_on_commit=False)
+
+
+def _sample_pack(day_str: str, code: str = "p401") -> dict:
+    sched = json.loads(SCHEDULE_PATH.read_text())
+    sample_day = next(iter(sched["days"].values()))
+    cards = []
+    topics = ["Sports", "Stars", "Odd stuff"]
+    for idx in range(15):
+        if idx % 3 == 0:
+            cards.append(
+                {
+                    "id": f"c_{idx}",
+                    "kind": "side",
+                    "topic": topics[idx % 3],
+                    "emoji": "🏀",
+                    "prompt": f"Prompt {idx}",
+                    "short": f"Short {idx}",
+                    "context": "Context",
+                    "sideA": "Yes",
+                    "sideB": "No",
+                    "answer": 65,
+                    "roastHigh": "Nice.",
+                    "roastLow": "Missed.",
+                }
+            )
+        else:
+            cards.append(
+                {
+                    "id": f"c_{idx}",
+                    "kind": "chance",
+                    "topic": topics[idx % 3],
+                    "emoji": "🎲",
+                    "prompt": f"Chance {idx}",
+                    "short": f"Chance {idx}",
+                    "context": "Context",
+                    "answer": 55,
+                    "roastHigh": "Spot on.",
+                    "roastLow": "Off.",
+                }
+            )
+    return {
+        "id": day_str,
+        "code": code,
+        "perRound": 5,
+        "steps": sample_day["steps"],
+        "topics": sample_day["topics"],
+        "cards": cards,
+    }
+
+
+def _build_daily_answers(cards: list[dict], *, count: int = 15, hit_all: bool = True) -> list[dict]:
+    out = []
+    for idx, card in enumerate(cards[:count]):
+        guess_val = full_guess(card) if hit_all else (1 if card["kind"] == "side" else 0)
+        is_hit = hit_all
+        pts = 20 if hit_all else 0
+        out.append(
+            {
+                "card_index": idx,
+                "card_id": card["id"],
+                "card_kind": card["kind"],
+                "market_id": None,
+                "outcome_id": None,
+                "topic": card["topic"],
+                "categories_snapshot": [],
+                "guess_value": guess_val,
+                "answer_value": card["answer"],
+                "abs_error": 0.0 if hit_all else 55.0,
+                "signed_bias": 0.0 if hit_all else -55.0,
+                "is_correct": is_hit,
+                "points": pts,
+            }
+        )
+    return out
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock_14505(monkeypatch):
+    from app.utils import guess_daily as gd_mod
+
+    frozen_today = date(2025, 11, 15)
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = datetime(2025, 11, 15, 20, 0, 0, tzinfo=timezone.utc)
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(gd_mod, "datetime", _FrozenDatetime)
+    monkeypatch.setattr(gd_mod, "today_pt", lambda now=None: frozen_today)
+    monkeypatch.setattr(guess_routes, "today_pt", lambda now=None: frozen_today)
+    monkeypatch.setattr(guess_sync_routes, "today_pt", lambda now=None: frozen_today)
+    guess_routes._reset_rate_limits_for_tests()
+    yield
+    guess_routes._reset_rate_limits_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_me_stats_requires_authentication():
+    """Signed-out requests to /me/stats are rejected cleanly and retired /me/plays is gone."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        r_get = await client.get("/api/guess/me/stats")
+        assert r_get.status_code in (401, 403)
+        r_retired = await client.post(
+            "/api/guess/me/plays",
+            json={"answers": [0] * 15, "step_times": [10, 10, 10]},
+        )
+        assert r_retired.status_code in (404, 405)
+
+
+@pytest.mark.asyncio
+async def test_me_games_populates_me_stats_streaks_accuracy_and_board_flag(monkeypatch):
+    """Games saved only via /me/games feed /me/stats and mark is_signed_in without PII."""
+    engine, session_factory = _setup_sqlite_db()
+    day1 = date(2025, 11, 14)
+    day2 = date(2025, 11, 15)
+    pack1 = _sample_pack(day1.isoformat(), "p114")
+    pack2 = _sample_pack(day2.isoformat(), "p115")
+
+    with session_factory() as session:
+        user1 = User(firebase_uid="uid-p1", email="p1@example.com", display_name="Player One")
+        user2 = User(firebase_uid="uid-p2", email="p2@example.com", display_name="Player Two")
+        session.add_all([user1, user2])
+        session.add_all(
+            [
+                GuessDailyEdition(
+                    day_pt=day1,
+                    edition_code="p114",
+                    frozen_at=datetime(2025, 11, 14, 8, 5, tzinfo=timezone.utc),
+                    pack_json=pack1,
+                    source_snapshot=[],
+                ),
+                GuessDailyEdition(
+                    day_pt=day2,
+                    edition_code="p115",
+                    frozen_at=datetime(2025, 11, 15, 8, 5, tzinfo=timezone.utc),
+                    pack_json=pack2,
+                    source_snapshot=[],
+                ),
+            ]
+        )
+        session.commit()
+        uid1 = int(user1.id)
+
+    perfect2 = [full_guess(c) for c in pack2["cards"]]
+    guest2 = [0 for _ in pack2["cards"]]
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"tok-1": {"uid": "uid-p1"}, "tok-2": {"uid": "uid-p2"}}.get(token),
+    )
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Save Day 1 only through /me/games (like the iOS app or cross-device sync).
+            r_day1 = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-1"},
+                json={
+                    "game_kind": "daily",
+                    "day_pt": day1.isoformat(),
+                    "client_game_id": "ios-daily-2025-11-14",
+                    "score": 250,
+                    "correct_count": 15,
+                    "cards_count": 15,
+                    "step_times": [10, 12, 14],
+                    "answers": _build_daily_answers(pack1["cards"], count=15, hit_all=True),
+                },
+            )
+            assert r_day1.status_code == 200
+            assert r_day1.json()["status"] == "saved"
+
+            # 2. Submit Day 2 anonymously first for a group row, then link it only via /me/games.
+            r_group_signed_in_later = await client.post(
+                "/api/guess/groups/fam4505a/entries",
+                json={
+                    "day": day2.isoformat(),
+                    "nickname": "Maya",
+                    "answers": perfect2,
+                    "step_times": [10, 10, 10],
+                },
+            )
+            assert r_group_signed_in_later.status_code == 201
+            maya_entry_id = int(r_group_signed_in_later.json()["entry_id"])
+
+            r_day2 = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-1"},
+                json={
+                    "game_kind": "daily",
+                    "day_pt": day2.isoformat(),
+                    "client_game_id": "web-daily-2025-11-15",
+                    "board_entry_id": maya_entry_id,
+                    "score": 250,
+                    "correct_count": 15,
+                    "cards_count": 15,
+                    "step_times": [10, 10, 10],
+                    "answers": _build_daily_answers(pack2["cards"], count=15, hit_all=True),
+                },
+            )
+            assert r_day2.status_code == 200
+            assert r_day2.json()["game"]["board_entry_id"] == maya_entry_id
+
+            # 3. Guest submits on the same group board.
+            r_guest = await client.post(
+                "/api/guess/groups/fam4505a/entries",
+                json={
+                    "day": day2.isoformat(),
+                    "nickname": "Devon",
+                    "answers": guest2,
+                    "step_times": [15, 15, 15],
+                },
+            )
+            assert r_guest.status_code == 201
+            board_entries = {e["nickname"]: e for e in r_guest.json()["entries"]}
+            assert board_entries["Maya"]["is_signed_in"] is True
+            assert board_entries["Devon"]["is_signed_in"] is False
+            for row in board_entries.values():
+                assert "user_id" not in row
+                assert "email" not in row
+                assert "firebase_uid" not in row
+
+            # 4. Public board snapshot also carries is_signed_in without leaking PII.
+            r_pub = await client.get(f"/api/guess/board?day={day2.isoformat()}")
+            assert r_pub.status_code == 200
+            pub_by_id = {int(e["entry_id"]): e for e in r_pub.json()["entries"]}
+            assert pub_by_id[maya_entry_id]["is_signed_in"] is True
+            guest_eid = int(board_entries["Devon"]["entry_id"])
+            assert pub_by_id[guest_eid]["is_signed_in"] is False
+
+            # 4b. Saving a Rodeo run (points=0, different hit rule) leaves Daily accuracy_by_topic unchanged.
+            r_rodeo = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-1"},
+                json={
+                    "game_kind": "rodeo",
+                    "day_pt": day2.isoformat(),
+                    "client_game_id": "web-rodeo-2025-11-15-1",
+                    "score": 2,
+                    "correct_count": 2,
+                    "cards_count": 2,
+                    "step_times": [],
+                    "answers": [
+                        {
+                            "card_index": 0,
+                            "card_id": "rodeo-1",
+                            "card_kind": "chance",
+                            "market_id": None,
+                            "outcome_id": None,
+                            "topic": "Sports",
+                            "categories_snapshot": [],
+                            "guess_value": 10,
+                            "answer_value": 90,
+                            "abs_error": 80.0,
+                            "signed_bias": -80.0,
+                            "is_correct": False,
+                            "points": 0,
+                        },
+                        {
+                            "card_index": 1,
+                            "card_id": "rodeo-2",
+                            "card_kind": "chance",
+                            "market_id": None,
+                            "outcome_id": None,
+                            "topic": "Weather",
+                            "categories_snapshot": [],
+                            "guess_value": 20,
+                            "answer_value": 85,
+                            "abs_error": 65.0,
+                            "signed_bias": -65.0,
+                            "is_correct": False,
+                            "points": 0,
+                        },
+                    ],
+                },
+            )
+            assert r_rodeo.status_code == 200
+
+            # 5. /me/stats reflects both Daily /me/games days, matches /me/games.daily_streak, and excludes Rodeo from accuracy_by_topic.
+            r_games = await client.get(
+                f"/api/guess/me/games?day={day2.isoformat()}",
+                headers={"Authorization": "Bearer tok-1"},
+            )
+            assert r_games.status_code == 200
+            r_stats = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-1"})
+            assert r_stats.status_code == 200
+            stats = r_stats.json()
+            assert stats["available"] is True
+            assert stats["days_played"] == 2
+            assert stats["current_streak"] == 2
+            assert stats["current_streak"] == r_games.json()["daily_streak"]
+            assert stats["best_streak"] == 2
+            assert stats["best_score"] == 250
+            assert stats["average_score"] == 250.0
+            assert [p["day"] for p in stats["recent_plays"]] == [day2.isoformat(), day1.isoformat()]
+            assert stats["accuracy_by_topic"]["Sports"]["hits"] == 10
+            assert stats["accuracy_by_topic"]["Sports"]["cards"] == 10
+            assert stats["accuracy_by_topic"]["Sports"]["accuracy"] == 1.0
+            assert "Weather" not in stats["accuracy_by_topic"]
+
+            # 6. Separate signed-in account starts clean with zero cross-leakage.
+            r_other = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-2"})
+            assert r_other.status_code == 200
+            other = r_other.json()
+            assert other["days_played"] == 0
+            assert other["current_streak"] == 0
+            assert other["best_score"] is None
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_group_entry_fills_empty_board_entry_id_on_existing_daily_game(monkeypatch):
+    """Signed-in group submission fills empty board_entry_id on matching existing GuessUserGame."""
+    engine, session_factory = _setup_sqlite_db()
+    day = date(2025, 11, 15)
+    pack = _sample_pack(day.isoformat(), "p115")
+
+    with session_factory() as session:
+        user1 = User(firebase_uid="uid-g1", email="g1@example.com", display_name="Group Link")
+        session.add(user1)
+        session.add(
+            GuessDailyEdition(
+                day_pt=day,
+                edition_code="p115",
+                frozen_at=datetime(2025, 11, 15, 8, 5, tzinfo=timezone.utc),
+                pack_json=pack,
+                source_snapshot=[],
+            )
+        )
+        session.commit()
+        uid1 = int(user1.id)
+
+    perfect = [full_guess(c) for c in pack["cards"]]
+    mismatched = [0 for _ in pack["cards"]]
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-g1"} if token == "tok-g1" else None,
+    )
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Player saves Daily via /me/games before posting to any group board.
+            r_save = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-g1"},
+                json={
+                    "game_kind": "daily",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "web-daily-2025-11-15",
+                    "score": 250,
+                    "correct_count": 15,
+                    "cards_count": 15,
+                    "step_times": [10, 10, 10],
+                    "answers": _build_daily_answers(pack["cards"], count=15, hit_all=True),
+                },
+            )
+            assert r_save.status_code == 200
+            assert r_save.json()["game"]["board_entry_id"] is None
+
+            # 2. Signed-in group post with different answers never attaches board_entry_id.
+            r_mismatch = await client.post(
+                "/api/guess/groups/famlink0/entries",
+                headers={"Authorization": "Bearer tok-g1"},
+                json={
+                    "day": day.isoformat(),
+                    "nickname": "Devon",
+                    "answers": mismatched,
+                    "step_times": [10, 10, 10],
+                },
+            )
+            assert r_mismatch.status_code == 201
+            assert r_mismatch.json()["entries"][0]["is_signed_in"] is False
+
+            # 3. Signed-in group post with matching answers fills empty board_entry_id and marks is_signed_in.
+            r_match = await client.post(
+                "/api/guess/groups/famlink1/entries",
+                headers={"Authorization": "Bearer tok-g1"},
+                json={
+                    "day": day.isoformat(),
+                    "nickname": "Maya",
+                    "answers": perfect,
+                    "step_times": [10, 10, 10],
+                },
+            )
+            assert r_match.status_code == 201
+            matched_entry_id = int(r_match.json()["entry_id"])
+            assert r_match.json()["entries"][0]["is_signed_in"] is True
+
+            with session_factory() as session:
+                game = session.scalar(select(GuessUserGame).where(GuessUserGame.user_id == uid1))
+                assert game is not None
+                assert game.board_entry_id == matched_entry_id
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_full_daily_game_is_not_downgraded_by_partial_or_lower_replay_on_me_games(monkeypatch):
+    """Step-1 upgrades to full 15 cards on /me/games, and full plays never downgrade."""
+    engine, session_factory = _setup_sqlite_db()
+    day = date(2025, 11, 15)
+    pack = _sample_pack(day.isoformat(), "p115")
+
+    with session_factory() as session:
+        user1 = User(firebase_uid="uid-up1", email="up1@example.com", display_name="Upgrade One")
+        session.add(user1)
+        session.commit()
+        uid1 = int(user1.id)
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-up1"} if token == "tok-up1" else None,
+    )
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Save partial Step-1 (5 cards, score 40).
+            r_step1 = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-up1"},
+                json={
+                    "game_kind": "daily",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "web-daily-2025-11-15",
+                    "score": 40,
+                    "correct_count": 2,
+                    "cards_count": 5,
+                    "step_times": [10],
+                    "answers": _build_daily_answers(pack["cards"], count=5, hit_all=False),
+                },
+            )
+            assert r_step1.status_code == 200
+            assert r_step1.json()["game"]["cards_count"] == 5
+
+            # 2. Complete full 15 cards (score 250) -> upgrades existing Daily row cleanly.
+            r_full = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-up1"},
+                json={
+                    "game_kind": "daily",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "web-daily-2025-11-15",
+                    "score": 250,
+                    "correct_count": 15,
+                    "cards_count": 15,
+                    "step_times": [10, 12, 14],
+                    "answers": _build_daily_answers(pack["cards"], count=15, hit_all=True),
+                },
+            )
+            assert r_full.status_code == 200
+            assert r_full.json()["status"] == "saved"
+            assert r_full.json()["game"]["score"] == 250
+            assert r_full.json()["game"]["cards_count"] == 15
+
+            # 3. Replay partial Step-1 AND a lower 15-card run via carry-in -> never downgrades 250.
+            r_downgrade_partial = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-up1"},
+                json={
+                    "game_kind": "daily",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "web-daily-2025-11-15",
+                    "score": 40,
+                    "correct_count": 2,
+                    "cards_count": 5,
+                    "step_times": [10],
+                    "answers": _build_daily_answers(pack["cards"], count=5, hit_all=False),
+                },
+            )
+            assert r_downgrade_partial.status_code == 200
+            assert r_downgrade_partial.json()["status"] == "already_saved"
+            assert r_downgrade_partial.json()["game"]["score"] == 250
+
+            r_downgrade_full = await client.post(
+                "/api/guess/me/games/carry-in",
+                headers={"Authorization": "Bearer tok-up1"},
+                json={
+                    "games": [
+                        {
+                            "game_kind": "daily",
+                            "day_pt": day.isoformat(),
+                            "client_game_id": "web-daily-other-device",
+                            "score": 90,
+                            "correct_count": 4,
+                            "cards_count": 15,
+                            "step_times": [12, 12, 12],
+                            "answers": _build_daily_answers(pack["cards"], count=15, hit_all=False),
+                        }
+                    ]
+                },
+            )
+            assert r_downgrade_full.status_code == 200
+            assert r_downgrade_full.json()["kept_existing_daily_count"] == 1
+            assert r_downgrade_full.json()["results"][0]["game"]["score"] == 250
+
+            # 4. Claims of more cards (cards_count=16) with fewer actual answers (1) leave saved 15-card play untouched on both save and carry-in.
+            r_inflated_save = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-up1"},
+                json={
+                    "game_kind": "daily",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "web-daily-2025-11-15",
+                    "score": 10,
+                    "correct_count": 1,
+                    "cards_count": 16,
+                    "step_times": [10],
+                    "answers": _build_daily_answers(pack["cards"], count=1, hit_all=False),
+                },
+            )
+            assert r_inflated_save.status_code == 200
+            assert r_inflated_save.json()["status"] == "already_saved"
+            assert r_inflated_save.json()["game"]["score"] == 250
+            assert r_inflated_save.json()["game"]["cards_count"] == 15
+
+            r_inflated_carry = await client.post(
+                "/api/guess/me/games/carry-in",
+                headers={"Authorization": "Bearer tok-up1"},
+                json={
+                    "games": [
+                        {
+                            "game_kind": "daily",
+                            "day_pt": day.isoformat(),
+                            "client_game_id": "web-daily-inflated-device",
+                            "score": 10,
+                            "correct_count": 1,
+                            "cards_count": 16,
+                            "step_times": [10],
+                            "answers": _build_daily_answers(pack["cards"], count=1, hit_all=False),
+                        }
+                    ]
+                },
+            )
+            assert r_inflated_carry.status_code == 200
+            assert r_inflated_carry.json()["kept_existing_daily_count"] == 1
+            assert r_inflated_carry.json()["results"][0]["game"]["score"] == 250
+
+            r_stats = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-up1"})
+            assert r_stats.status_code == 200
+            stats = r_stats.json()
+            assert stats["best_score"] == 250
+            assert stats["recent_plays"][0]["score"] == 250
+            assert stats["accuracy_by_topic"]["Sports"]["accuracy"] == 1.0
+
+            with session_factory() as session:
+                game = session.scalar(select(GuessUserGame).where(GuessUserGame.user_id == uid1))
+                assert game is not None
+                assert game.score == 250
+                assert game.cards_count == 15
+                answer_count = len(
+                    list(session.scalars(select(GuessUserAnswer).where(GuessUserAnswer.game_id == game.id)).all())
+                )
+                assert answer_count == 15
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_me_stats_handles_missing_table_gracefully(monkeypatch):
+    """Missing guess_user_games table returns available=False cleanly instead of 500."""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[User.__table__])
+    session_factory = sessionmaker(engine, expire_on_commit=False)
+
+    with session_factory() as session:
+        user1 = User(firebase_uid="uid-pre", email="pre@example.com", display_name="Pre")
+        session.add(user1)
+        session.commit()
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    monkeypatch.setattr(
+        auth_deps,
+        "verify_id_token",
+        lambda token: {"uid": "uid-pre"} if token == "tok-pre" else None,
+    )
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-pre"})
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["available"] is False
+            assert body["error"] == "table_missing"
+            assert body["days_played"] == 0
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_integrity_error_never_fails_group_submission(monkeypatch):
+    """Best-effort board_entry_id attribution never turns a concurrent IntegrityError into a 500."""
+    engine, session_factory = _setup_sqlite_db()
+    day = date(2025, 11, 15)
+    pack = _sample_pack(day.isoformat(), "p115")
+
+    with session_factory() as session:
+        user1 = User(firebase_uid="uid-race", email="race@example.com", display_name="Race")
+        session.add(user1)
+        session.add(
+            GuessDailyEdition(
+                day_pt=day,
+                edition_code="p115",
+                frozen_at=datetime(2025, 11, 15, 8, 5, tzinfo=timezone.utc),
+                pack_json=pack,
+                source_snapshot=[],
+            )
+        )
+        session.commit()
+        user_id_1 = int(user1.id)
+
+    perfect = [full_guess(c) for c in pack["cards"]]
+
+    async def _raise_integrity(*_args, **_kwargs):
+        raise IntegrityError("stmt", {}, Exception("concurrent board_entry_id conflict"))
+
+    monkeypatch.setattr(
+        guess_routes,
+        "attach_board_entry_to_existing_daily_game",
+        _raise_integrity,
+    )
+
+    async def _override_db():
+        with session_factory() as session:
+            yield _SyncAsyncSession(session)
+
+    async def _override_user():
+        with session_factory() as session:
+            return session.get(User, user_id_1)
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_db_rw] = _override_db
+    app.dependency_overrides[auth_deps.get_optional_user] = _override_user
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_group = await client.post(
+                "/api/guess/groups/famrace1/entries",
+                json={"day": day.isoformat(), "nickname": "Maya", "answers": perfect, "step_times": [10, 10, 10]},
+            )
+            assert r_group.status_code == 201
+            assert len(r_group.json()["entries"]) == 1
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

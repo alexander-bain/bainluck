@@ -181,6 +181,122 @@ final class PlayDoorReminder15236Tests: XCTestCase {
         }
     }
 
+    func testFirstFrameUsesCachedNotificationStatusAndDrawsOfferWithoutPostLoadJump() throws {
+        let suite = "PlayDoorReminderFirstFrame.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tracker = DailyGameReturnPing12619(
+            defaults: defaults,
+            endpointURLProvider: { nil },
+            deliveryAllowed: { false }
+        )
+        let editionURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures")
+            .appendingPathComponent("ServerBuilt")
+            .appendingPathComponent("guess_today.json")
+        let decodedEdition = try JSONDecoder().decode(DailyGameEdition12619.self, from: Data(contentsOf: editionURL))
+        let today = DailyGameBadge625A.pacificDayString()
+        let edition = DailyGameEdition12619(
+            day: today,
+            todayDay: today,
+            isToday: true,
+            editionCode: decodedEdition.editionCode,
+            frozenAt: decodedEdition.frozenAt,
+            returnForecastPercent: decodedEdition.returnForecastPercent,
+            betCheckYesPct: decodedEdition.betCheckYesPct,
+            pack: DailyGamePack12619(
+                id: today,
+                code: decodedEdition.pack.code,
+                asOf: decodedEdition.pack.asOf,
+                perRound: decodedEdition.pack.perRound,
+                steps: decodedEdition.pack.steps,
+                coinTaps: decodedEdition.pack.coinTaps,
+                coinSliders: decodedEdition.pack.coinSliders,
+                topics: decodedEdition.pack.topics,
+                cards: decodedEdition.pack.cards
+            )
+        )
+
+        let nmDefaultsKey = "bainluck_last_known_notification_auth_status_v1"
+        let hadSavedStatus = UserDefaults.standard.object(forKey: nmDefaultsKey) != nil
+        let previousSavedRaw = UserDefaults.standard.integer(forKey: nmDefaultsKey)
+        let previousCachedStatus = NotificationManager.shared.cachedAuthorizationStatus
+        defer {
+            NotificationManager.shared.recordAuthorizationStatus(previousCachedStatus)
+            if !hadSavedStatus {
+                UserDefaults.standard.removeObject(forKey: nmDefaultsKey)
+            } else {
+                UserDefaults.standard.set(previousSavedRaw, forKey: nmDefaultsKey)
+            }
+        }
+
+        // Hold the async OS status reader suspended so renderPhone inspects Frame 1 directly from cachedAuthorizationStatus.
+        let pendingReader: @Sendable () async -> UNAuthorizationStatus = {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            return .notDetermined
+        }
+
+        // First-frame host render with cached `.notDetermined` must already render the offer before any async task finishes.
+        NotificationManager.shared.recordAuthorizationStatus(.notDetermined)
+        let notDeterminedVM = DailyGameViewModel12619(
+            loader: { edition },
+            tracker: tracker,
+            runClockLoop: false,
+            todayDayPT: today
+        )
+        notDeterminedVM.seedForTesting(
+            edition,
+            startAtIndex: 14,
+            answers: Array(repeating: 50, count: edition.pack.cards.count),
+            phase: .finished
+        )
+
+        let nav1 = NavigationCoordinator()
+        nav1.dailyGameEnabledForTabRouting = true
+        nav1.selectedTab = .play
+        let hostView1 = DailyGameTabHost12619(
+            vm: notDeterminedVM,
+            notificationAuthStatusReader: pendingReader
+        )
+            .environmentObject(nav1)
+            .environmentObject(AuthManager(restoreOnInit: false))
+        let (_, joined1, root1) = Self.renderPhone(
+            hostView1,
+            dynamicType: .large,
+            uiSize: .large
+        )
+        XCTAssertTrue(joined1.contains("Want to know when tomorrow's game is ready?"), "First frame missing offer prompt: \(joined1)")
+        XCTAssertTrue(joined1.contains("Remind me tomorrow"), "First frame missing offer button: \(joined1)")
+        XCTAssertNotNil(Self.findElement(identifiedBy: "playDoor14973.reminderOffer", in: root1.view))
+
+        // Cached `.denied` persists across UserDefaults and also draws the offer on frame 1.
+        NotificationManager.shared.recordAuthorizationStatus(.denied)
+        XCTAssertEqual(UserDefaults.standard.integer(forKey: nmDefaultsKey), UNAuthorizationStatus.denied.rawValue)
+        let (_, joinedDenied, rootDenied) = Self.renderPhone(
+            DailyGameTabHost12619(vm: notDeterminedVM, notificationAuthStatusReader: pendingReader)
+                .environmentObject(nav1)
+                .environmentObject(AuthManager(restoreOnInit: false)),
+            dynamicType: .large,
+            uiSize: .large
+        )
+        XCTAssertTrue(joinedDenied.contains("Want to know when tomorrow's game is ready?"), "Denied first frame missing offer: \(joinedDenied)")
+        XCTAssertNotNil(Self.findElement(identifiedBy: "playDoor14973.reminderOffer", in: rootDenied.view))
+
+        // Cached `.authorized` omits the offer cleanly on frame 1.
+        NotificationManager.shared.recordAuthorizationStatus(.authorized)
+        let (_, joinedAuthorized, _) = Self.renderPhone(
+            DailyGameTabHost12619(vm: notDeterminedVM, notificationAuthStatusReader: pendingReader)
+                .environmentObject(nav1)
+                .environmentObject(AuthManager(restoreOnInit: false)),
+            dynamicType: .large,
+            uiSize: .large
+        )
+        XCTAssertFalse(joinedAuthorized.contains("Want to know when tomorrow's game is ready?"), "Authorized first frame showed offer: \(joinedAuthorized)")
+        XCTAssertFalse(joinedAuthorized.contains("Remind me tomorrow"), "Authorized first frame showed offer CTA: \(joinedAuthorized)")
+    }
+
     private static func renderPhone<V: View>(
         _ view: V,
         dynamicType: DynamicTypeSize,

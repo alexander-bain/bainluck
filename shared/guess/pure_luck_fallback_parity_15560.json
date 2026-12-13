@@ -1,0 +1,387 @@
+{
+  "issue": 15560,
+  "description": "Shared Pure Luck parity set: server fallback is single source of truth when coinTaps/coinSliders are absent.",
+  "pack": {
+    "code": "parity15560",
+    "steps": [
+      {
+        "name": "Easy"
+      },
+      {
+        "name": "Medium"
+      },
+      {
+        "name": "Hard"
+      }
+    ],
+    "cards": [
+      {
+        "id": "e1",
+        "step": 0,
+        "kind": "side",
+        "topic": "Sports",
+        "prompt": "Test team alpha wins",
+        "answer": 62,
+        "options": [
+          {
+            "label": "Over 50%",
+            "percent": 62
+          },
+          {
+            "label": "Under 50%",
+            "percent": 38
+          }
+        ]
+      },
+      {
+        "id": "e2",
+        "step": 0,
+        "kind": "versus",
+        "topic": "Sports",
+        "prompt": "Which is more likely?",
+        "options": [
+          {
+            "label": "Option A",
+            "percent": 55
+          },
+          {
+            "label": "Option B",
+            "percent": 35
+          }
+        ]
+      },
+      {
+        "id": "e3",
+        "step": 0,
+        "kind": "side",
+        "topic": "Stars",
+        "prompt": "Test film beta opens first",
+        "answer": 41,
+        "options": [
+          {
+            "label": "Over 50%",
+            "percent": 41
+          },
+          {
+            "label": "Under 50%",
+            "percent": 59
+          }
+        ]
+      },
+      {
+        "id": "e4",
+        "step": 0,
+        "kind": "versus",
+        "topic": "Odd stuff",
+        "prompt": "Which is more likely?",
+        "options": [
+          {
+            "label": "Event X",
+            "percent": 28
+          },
+          {
+            "label": "Event Y",
+            "percent": 47
+          }
+        ]
+      },
+      {
+        "id": "e5",
+        "step": 0,
+        "kind": "side",
+        "topic": "Odd stuff",
+        "prompt": "Test metric gamma rises",
+        "answer": 74,
+        "options": [
+          {
+            "label": "Over 50%",
+            "percent": 74
+          },
+          {
+            "label": "Under 50%",
+            "percent": 26
+          }
+        ]
+      },
+      {
+        "id": "m1",
+        "step": 1,
+        "kind": "four",
+        "topic": "Sports",
+        "prompt": "Test four card 1",
+        "options": [
+          15,
+          35,
+          55,
+          75
+        ],
+        "answer": 55
+      },
+      {
+        "id": "m2",
+        "step": 1,
+        "kind": "four",
+        "topic": "Stars",
+        "prompt": "Test four card 2",
+        "options": [
+          10,
+          30,
+          50,
+          70
+        ],
+        "answer": 30
+      },
+      {
+        "id": "m3",
+        "step": 1,
+        "kind": "leader",
+        "topic": "Sports",
+        "prompt": "Which of these is most likely?",
+        "options": [
+          {
+            "label": "Alpha",
+            "percent": 45
+          },
+          {
+            "label": "Beta",
+            "percent": 30
+          },
+          {
+            "label": "Gamma",
+            "percent": 15
+          },
+          {
+            "label": "Delta",
+            "percent": 10
+          }
+        ]
+      },
+      {
+        "id": "m4",
+        "step": 1,
+        "kind": "four",
+        "topic": "Odd stuff",
+        "prompt": "Test four card 4",
+        "options": [
+          20,
+          40,
+          60,
+          80
+        ],
+        "answer": 80
+      },
+      {
+        "id": "m5",
+        "step": 1,
+        "kind": "leader",
+        "topic": "Stars",
+        "prompt": "Which of these is most likely?",
+        "options": [
+          {
+            "label": "One",
+            "percent": 40
+          },
+          {
+            "label": "Two",
+            "percent": 25
+          },
+          {
+            "label": "Three",
+            "percent": 20
+          },
+          {
+            "label": "Four",
+            "percent": 15
+          }
+        ]
+      },
+      {
+        "id": "h1",
+        "step": 2,
+        "kind": "chance",
+        "topic": "Odd stuff",
+        "prompt": "Test chance card 1",
+        "answer": 27
+      },
+      {
+        "id": "h2",
+        "step": 2,
+        "kind": "count",
+        "topic": "Sports",
+        "prompt": "Test odd-max count card 2",
+        "max": 11,
+        "answer": 4
+      },
+      {
+        "id": "h3",
+        "step": 2,
+        "kind": "chance",
+        "topic": "Stars",
+        "prompt": "Test chance card 3",
+        "answer": 68
+      },
+      {
+        "id": "h4",
+        "step": 2,
+        "kind": "duo",
+        "topic": "Sports",
+        "prompt": "Test duo card 4",
+        "parts": [
+          {
+            "label": "Part A",
+            "answer": 60
+          },
+          {
+            "label": "Part B",
+            "answer": 35
+          }
+        ]
+      },
+      {
+        "id": "h5",
+        "step": 2,
+        "kind": "count",
+        "topic": "Odd stuff",
+        "prompt": "Test odd-max count card 5",
+        "max": 7,
+        "answer": 3
+      }
+    ],
+    "coinTaps": [
+      1,
+      0,
+      1,
+      0,
+      1,
+      2,
+      3,
+      1,
+      0,
+      2,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "coinSliders": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      44,
+      3,
+      81,
+      3100,
+      2
+    ]
+  },
+  "expected": {
+    "with_draws": {
+      "answers": [
+        1,
+        0,
+        1,
+        0,
+        1,
+        2,
+        3,
+        1,
+        0,
+        2,
+        44,
+        3,
+        81,
+        3100,
+        2
+      ],
+      "points": 91,
+      "step_points": [
+        30,
+        15,
+        46
+      ]
+    },
+    "missing_taps": {
+      "answers": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        2,
+        3,
+        2,
+        2,
+        3,
+        44,
+        3,
+        81,
+        3100,
+        2
+      ],
+      "points": 81,
+      "step_points": [
+        20,
+        15,
+        46
+      ]
+    },
+    "missing_sliders": {
+      "answers": [
+        1,
+        0,
+        1,
+        0,
+        1,
+        2,
+        3,
+        1,
+        0,
+        2,
+        50,
+        5,
+        50,
+        5100,
+        3
+      ],
+      "points": 93,
+      "step_points": [
+        30,
+        15,
+        48
+      ]
+    },
+    "missing_both": {
+      "answers": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        2,
+        3,
+        2,
+        2,
+        3,
+        50,
+        5,
+        50,
+        5100,
+        3
+      ],
+      "points": 83,
+      "step_points": [
+        20,
+        15,
+        48
+      ]
+    }
+  }
+}

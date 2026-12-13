@@ -3790,12 +3790,28 @@ private struct FirstReturnReceipt15395: View {
 /// Kept inside `DailyGameView12619.swift` (which emits `daily_game` screen tracking)
 /// and mounted only when `ReleaseSurfaces.dailyGameEnabled` is true.
 struct DailyGameTabHost12619: View {
-    @StateObject private var vm = DailyGameViewModel12619()
+    private let notificationAuthStatusReader15236: @Sendable () async -> UNAuthorizationStatus
+    @StateObject private var vm: DailyGameViewModel12619
     @StateObject private var accountSyncController = DailyGameAccountSyncController15290()
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var navCoordinator: NavigationCoordinator
     @Environment(\.scenePhase) private var scenePhase
-    @State private var notificationAuthStatus15236: UNAuthorizationStatus = .authorized
+    @State private var notificationAuthStatus15236: UNAuthorizationStatus
+
+    @MainActor
+    init(
+        vm: DailyGameViewModel12619? = nil,
+        initialNotificationAuthorizationStatus: UNAuthorizationStatus? = nil,
+        notificationAuthStatusReader: (@Sendable () async -> UNAuthorizationStatus)? = nil
+    ) {
+        self.notificationAuthStatusReader15236 = notificationAuthStatusReader ?? {
+            await NotificationManager.shared.notificationAuthorizationStatus()
+        }
+        _vm = StateObject(wrappedValue: vm ?? DailyGameViewModel12619())
+        _notificationAuthStatus15236 = State(
+            initialValue: initialNotificationAuthorizationStatus ?? NotificationManager.shared.cachedAuthorizationStatus
+        )
+    }
 
     var body: some View {
         NavigationStack(path: $navCoordinator.playDoorPath) {
@@ -3924,8 +3940,7 @@ struct DailyGameTabHost12619: View {
 
     @MainActor
     private func currentNotificationAuthorizationStatus() async -> UNAuthorizationStatus {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        return settings.authorizationStatus
+        await notificationAuthStatusReader15236()
     }
 
     @MainActor
