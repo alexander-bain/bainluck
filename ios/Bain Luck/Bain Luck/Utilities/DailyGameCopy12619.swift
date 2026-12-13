@@ -484,9 +484,27 @@ enum DailyGameCopy12619 {
     static func postResultBoardInviteContext(sender: String) -> String {
         "See how you and \(sender) did."
     }
-    static let postResultMoreWaysHeading = "Two more ways to play"
-    static let postResultRodeoLine = "Sliders, one after another. Stay within 20 points and the run goes on."
+    static let postResultMoreWaysHeading = "More to play"
+    static let postResultRodeoTitle = "The Rodeo"
+    static let postResultRodeoLine = "Stay within 20 points and keep going."
+    static let postResultShowdownTitle = "Showdown"
+    static let postResultShowdownLine = "Ten cards, one phone. Closest wins."
     static let postResultAddAnswersProfileLine = "Add today's answers to your profile. Free."
+
+    // MARK: - Come-Back Reminder & What Bain Luck Is (`#15642` Slice 3)
+    static let comeBackReminderHeading = "Tomorrow's game, on time."
+    static let comeBackReminderReasons = [
+        "A reminder at 9:00 AM when the cards are ready",
+        "A 1 on the icon until the day is played",
+        "The crown icon for winning a group",
+    ]
+    static let comeBackReminderCTA = "Remind me at 9:00 AM"
+    static let comeBackReminderNoThanks = "No thanks"
+    static let comeBackReminderDoneNote = "Reminder set for 9:00 AM."
+
+    static let whatBainLuckIsHeading = "Every card was a live number"
+    static let whatBainLuckIsBody = "Bain Luck shows what the world thinks will happen, as one clear percentage. Nothing to bet, nothing to buy."
+    static let whatBainLuckIsExploreCTA = "See what is moving today"
 
     // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
     static let boardReportButton = "Report"

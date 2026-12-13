@@ -20,6 +20,7 @@ struct DailyGameView12619: View {
     let onGoogleSignIn: () -> Void
     let onRequestSignIn: (() async -> Bool)?
     let onRequestReminder: (() async throws -> Bool)?
+    let onExploreDiscover: () -> Void
     @StateObject private var groupBoardVM: DailyGameGroupBoardViewModel12619
     @StateObject private var publicBoardVM: DailyGamePublicBoardViewModel12619
     @StateObject private var boardReportController: DailyGameBoardReportController15010
@@ -29,6 +30,7 @@ struct DailyGameView12619: View {
     private let crownSwitch: DailyGameWinnerCrownSwitch640A
     private let boardAutoSender: DailyGameBoardAutoSenderCall211
     private let morningReminder: DailyGameMorningReminder14725
+    private let comeBackDismissStore: DailyGameComeBackDismissStore15642
     private let initialNotificationsAuthorized: Bool?
     private let initialMorningReminderEnabled: Bool?
 
@@ -65,6 +67,8 @@ struct DailyGameView12619: View {
     @State private var canReloadExistingBoard = false
     @State private var moreDetailsExpanded15642 = false
     @State private var yourCardsExpanded15642 = false
+    @State private var comeBackAskDismissed15642: Bool
+    @State private var comeBackAskAcceptedInSession15642 = false
     @State private var selectedMarketId15642: Int?
     @State private var keptGroupCodeState: String?
     @State private var savedBoardNameState: String?
@@ -122,6 +126,8 @@ struct DailyGameView12619: View {
         accountSyncController: DailyGameAccountSyncController15290? = nil,
         boardAutoSender: DailyGameBoardAutoSenderCall211? = nil,
         morningReminder: DailyGameMorningReminder14725 = .shared,
+        comeBackDismissStore: DailyGameComeBackDismissStore15642 = .shared,
+        onExploreDiscover: @escaping () -> Void = {},
         initialShowInPlayGraphsCall218: Bool = false,
         initialNotificationsAuthorized: Bool? = nil,
         initialMorningReminderEnabled: Bool? = nil,
@@ -129,7 +135,8 @@ struct DailyGameView12619: View {
         initialReminderPermissionNote: String? = nil,
         initialReminderSchedulingFailed: Bool = false,
         initialMoreDetailsExpanded15642: Bool = false,
-        initialYourCardsExpanded15642: Bool = false
+        initialYourCardsExpanded15642: Bool = false,
+        initialComeBackReminderDismissed15642: Bool? = nil
     ) {
         self.vm = vm
         self.isSignedIn = isSignedIn
@@ -152,6 +159,8 @@ struct DailyGameView12619: View {
         self.crownSwitch = crownSwitch
         self.boardAutoSender = boardAutoSender ?? DailyGameBoardAutoSenderCall211(store: groupStore)
         self.morningReminder = morningReminder
+        self.comeBackDismissStore = comeBackDismissStore
+        self.onExploreDiscover = onExploreDiscover
         self.initialNotificationsAuthorized = initialNotificationsAuthorized
         self.initialMorningReminderEnabled = initialMorningReminderEnabled
         self._notificationsAuthorizedState = State(initialValue: initialNotificationsAuthorized ?? false)
@@ -165,6 +174,7 @@ struct DailyGameView12619: View {
         self._reminderSchedulingFailed = State(initialValue: initialReminderSchedulingFailed)
         self._moreDetailsExpanded15642 = State(initialValue: initialMoreDetailsExpanded15642)
         self._yourCardsExpanded15642 = State(initialValue: initialYourCardsExpanded15642)
+        self._comeBackAskDismissed15642 = State(initialValue: initialComeBackReminderDismissed15642 ?? comeBackDismissStore.isDismissed())
     }
 
     var body: some View {
@@ -1922,7 +1932,23 @@ struct DailyGameView12619: View {
             // 4. Your 15 cards (`#15642` Slice 2: 3 visible + Show all 15 + thumbs + market tap-through).
             yourCardsSection15642(pack: pack)
 
-            // 5. Middle asks & more to play.
+            // 5. Come-back reminder ask (`#15642` Slice 3), middle asks, More to play, What Bain Luck is.
+            if shouldShowComeBackReminderAsk15642 {
+                DailyGameComeBackReminderCard15642(
+                    isBusy: isReminderBusy,
+                    isAccepted: comeBackAskAcceptedInSession15642,
+                    statusNote: comeBackReminderStatusNote15642,
+                    onRemind: {
+                        triggerComeBackReminderOptIn15642()
+                    },
+                    onNoThanks: {
+                        comeBackDismissStore.dismissForThreeDays()
+                        comeBackAskDismissed15642 = true
+                        vm.recordReminderOutcome(accepted: false)
+                    }
+                )
+            }
+
             if offersFirstForecast {
                 backTomorrowCard
 
@@ -1931,7 +1957,9 @@ struct DailyGameView12619: View {
                 }
             }
 
-            if vm.postResultAsk != .challenge && (!offersFirstForecast || vm.backTomorrowChoice != .yes) {
+            if vm.postResultAsk != .challenge,
+               vm.postResultAsk != .reminder,
+               (!offersFirstForecast || vm.backTomorrowChoice != .yes) {
                 postResultAskCard(pack: pack)
             }
 
@@ -1943,6 +1971,16 @@ struct DailyGameView12619: View {
                 onAppleSignIn: onAppleSignIn,
                 onGoogleSignIn: onGoogleSignIn
             )
+
+            DailyGameWhatBainLuckIsCard15642 {
+                AnalyticsService.trackGuessResultsTap(
+                    guessDay: pack.id,
+                    tapTarget: "open_discover",
+                    hasGroup: activeGroupBoardCode != nil,
+                    isLegacyPack: false
+                )
+                onExploreDiscover()
+            }
 
             // 6. Folded behind one tap: step/topic breakdowns, charts, curve, and Everyone today.
             VStack(alignment: .leading, spacing: 0) {
@@ -3174,6 +3212,49 @@ struct DailyGameView12619: View {
         return (accepted, accepted || authorizedDuringRequest, accepted && morningReminder.isEnabled)
     }
 
+    private var shouldShowComeBackReminderAsk15642: Bool {
+        guard vm.isShowingTodaysDaily, !comeBackAskDismissed15642 else { return false }
+        return comeBackAskAcceptedInSession15642 || !isChecklistReminderDone
+    }
+
+    private var comeBackReminderStatusNote15642: String? {
+        if reminderSchedulingFailed {
+            return "Couldn’t turn on the reminder. Try again."
+        }
+        if let reminderPermissionNote, !notificationsAuthorizedState {
+            return reminderPermissionNote
+        }
+        return nil
+    }
+
+    private func triggerComeBackReminderOptIn15642() {
+        guard !isReminderBusy else { return }
+        isReminderBusy = true
+        reminderSchedulingFailed = false
+        reminderPermissionNote = nil
+        Task {
+            defer { isReminderBusy = false }
+            let result = await Self.performChecklistReminderOptIn728(
+                notificationsAuthorized: notificationsAuthorizedState,
+                vm: vm,
+                isSignedIn: isSignedIn,
+                playedToday: vm.hasPlayedCurrentPacificDay,
+                onRequestReminder: onRequestReminder,
+                morningReminder: morningReminder
+            )
+            if result.authorized {
+                notificationsAuthorizedState = true
+            } else {
+                await showReminderPermissionNote()
+            }
+            morningReminderEnabledState = result.reminderEnabled
+            reminderSchedulingFailed = result.authorized && !result.reminderEnabled
+            if result.accepted && result.reminderEnabled {
+                comeBackAskAcceptedInSession15642 = true
+            }
+        }
+    }
+
     private func triggerChecklistReminderOptIn() {
         guard !isReminderBusy else { return }
         isReminderBusy = true
@@ -4180,7 +4261,11 @@ struct DailyGameTabHost12619: View {
             onRequestReminder: {
                 await requestDailyReminderPermission()
             },
-            accountSyncController: accountSyncController
+            accountSyncController: accountSyncController,
+            onExploreDiscover: {
+                navCoordinator.playDoorPath = []
+                navCoordinator.selectedTab = .discover
+            }
         )
     }
 
