@@ -1110,6 +1110,7 @@ export interface AnalyticsEventMap {
   // Daily game /guess rotating post-result check-in (#12619 Item 2, 471: A, #15585)
   guess_daily_prompt: GuessDailyPromptParams;
   guess_get_app_tap: GuessGetAppTapParams;
+  guess_results_tap: GuessResultsTapParams;
 
   // Unlisted /guess/start, /guess/rodeo, /guess/showdown (#14919, #14984)
   guess_start_door_tap: GuessStartDoorTapParams;
@@ -1175,6 +1176,23 @@ export interface GuessGetAppTapParams {
   guess_day: string;
   surface: 'checklist' | 'results_card';
   campaign: string;
+  has_group: boolean;
+  is_legacy_pack: boolean;
+}
+
+export interface GuessResultsTapParams {
+  guess_day: string;
+  tap_target:
+    | 'show_all_cards'
+    | 'show_fewer_cards'
+    | 'open_market'
+    | 'open_more_details'
+    | 'jump_everyone_today'
+    | 'card_thumb_up'
+    | 'card_thumb_down'
+    | 'card_down_reason';
+  card_index?: number;
+  market_id?: number;
   has_group: boolean;
   is_legacy_pack: boolean;
 }

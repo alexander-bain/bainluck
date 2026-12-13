@@ -62,6 +62,7 @@ const FINISHED_ANY_SLOT = "bainluck_guess_finished_any_v1";
 const PENDING_GROUP_PREFIX = "bainluck_guess_group_v1:";
 const REPORTED_ENTRIES_PREFIX = "bainluck_guess_reported_v1:";
 const OWN_ENTRIES_PREFIX = "bainluck_guess_own_entries_v1:";
+const SAVED_SUBMISSIONS_PREFIX = "bainluck_guess_saved_sub_v1:";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
 const pendingGroupSlotFor = (day: string) => `${PENDING_GROUP_PREFIX}${day.trim()}`;
 const reportedEntriesSlotFor = (day: string) => `${REPORTED_ENTRIES_PREFIX}${day.trim()}`;
@@ -609,4 +610,74 @@ export function saveOwnBoardEntryId(day: string, entryId: number): number[] {
   const cleanDay = day.trim();
   if (!cleanDay) return [];
   return saveDayEntryIdToList(ownEntriesSlotFor(cleanDay), entryId);
+}
+
+export interface SavedDailySubmissionRecord {
+  fingerprint: string;
+  groupCode: string | null;
+  entryId: number | null;
+  nickname: string | null;
+}
+
+export function buildDailySubmissionFingerprint(answers: readonly number[], stepTimes: readonly number[]): string {
+  return `${answers.join(",")}|${stepTimes.join(",")}`;
+}
+
+export function loadSavedDailySubmission(day: string, fingerprint: string): SavedDailySubmissionRecord | null {
+  if (typeof window === "undefined") return null;
+  const cleanDay = day.trim();
+  if (!cleanDay || !fingerprint) return null;
+  try {
+    const raw = window.localStorage.getItem(`${SAVED_SUBMISSIONS_PREFIX}${cleanDay}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    const list = Array.isArray(parsed) ? parsed : [];
+    for (const item of list) {
+      if (item && typeof item === "object" && (item as { fingerprint?: unknown }).fingerprint === fingerprint) {
+        const rec = item as {
+          fingerprint: string;
+          groupCode?: unknown;
+          entryId?: unknown;
+          nickname?: unknown;
+        };
+        return {
+          fingerprint: rec.fingerprint,
+          groupCode: typeof rec.groupCode === "string" && rec.groupCode.trim() ? rec.groupCode.trim() : null,
+          entryId: typeof rec.entryId === "number" && rec.entryId > 0 ? rec.entryId : null,
+          nickname: typeof rec.nickname === "string" && rec.nickname.trim() ? rec.nickname.trim() : null,
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSavedDailySubmission(day: string, record: SavedDailySubmissionRecord): void {
+  if (typeof window === "undefined") return;
+  const cleanDay = day.trim();
+  if (!cleanDay || !record.fingerprint) return;
+  const key = `${SAVED_SUBMISSIONS_PREFIX}${cleanDay}`;
+  try {
+    const raw = window.localStorage.getItem(key);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    const existing = Array.isArray(parsed)
+      ? parsed.filter(
+          (item): item is SavedDailySubmissionRecord =>
+            Boolean(item && typeof item === "object" && typeof (item as { fingerprint?: unknown }).fingerprint === "string"),
+        )
+      : [];
+    const idx = existing.findIndex((r) => r.fingerprint === record.fingerprint);
+    const merged: SavedDailySubmissionRecord = {
+      fingerprint: record.fingerprint,
+      groupCode: record.groupCode ?? (idx >= 0 ? existing[idx].groupCode : null),
+      entryId: record.entryId ?? (idx >= 0 ? existing[idx].entryId : null),
+      nickname: record.nickname ?? (idx >= 0 ? existing[idx].nickname : null),
+    };
+    const next = idx >= 0 ? existing.map((r, i) => (i === idx ? merged : r)) : [...existing, merged];
+    window.localStorage.setItem(key, JSON.stringify(next));
+  } catch {
+    // Browser storage is best-effort; never block the results screen.
+  }
 }

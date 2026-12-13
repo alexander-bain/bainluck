@@ -39,6 +39,13 @@ _LINE_OR_SPREAD_RE = re.compile(
     r"\s[+-][0-9]+(?:\.5)?(?:\s|$))",
     re.IGNORECASE,
 )
+_SIBLING_LADDER_NAME_RE = re.compile(
+    r"(?:\b(?:above|below|over|under|at\s+least|at\s+most|more\s+than|less\s+than|"
+    r"greater\s+than|fewer\s+than|between|"
+    r"(?:by|before|on)\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b|"
+    r"[<>≥≤]|\b\d+(?:[.,]\d+)?(?:k|m|b|\+|%|\s+bps)\b)",
+    re.IGNORECASE,
+)
 
 _CATEGORY_ALIASES = {
     "sport": "sports",
@@ -162,7 +169,11 @@ def _detect_sibling_ladder_groups(markets: Iterable[Any]) -> set[str]:
                 break
         else:
             if all(len(getattr(m, "outcomes", None) or []) <= 2 for m in members):
-                ladder_groups.add(gid)
+                if not str(gid).startswith("polymarket:") or any(
+                    _SIBLING_LADDER_NAME_RE.search(str(getattr(m, "name", "") or ""))
+                    for m in members
+                ):
+                    ladder_groups.add(gid)
     return ladder_groups
 
 
@@ -201,6 +212,11 @@ def _surviving_fresh_legs(
     return real
 
 
+def _inc(counts_out: dict[str, int] | None, key: str) -> None:
+    if counts_out is not None:
+        counts_out[key] = counts_out.get(key, 0) + 1
+
+
 def _evaluate_market(
     market: Any,
     intent: NumberSearchIntent,
@@ -208,9 +224,11 @@ def _evaluate_market(
     withheld_ids: set[int],
     now: datetime,
     sibling_ladder_groups: set[str],
+    counts_out: dict[str, int] | None = None,
 ) -> NumberSearchMatch | None:
     if not _market_category_matches(market, intent.category):
         return None
+    _inc(counts_out, "1_category_match")
 
     all_outcomes = list(getattr(market, "outcomes", None) or ())
     if _is_excluded_market(
@@ -220,10 +238,12 @@ def _evaluate_market(
         sibling_ladder_groups=sibling_ladder_groups,
     ):
         return None
+    _inc(counts_out, "2_not_excluded")
 
     legs = _surviving_fresh_legs(all_outcomes, withheld_ids=withheld_ids, now=now)
     if not legs:
         return None
+    _inc(counts_out, "3_fresh_legs")
 
     leg_dicts = [
         {"id": getattr(o, "id", idx), "name": getattr(o, "name", ""), "probability": float(o.current_probability)}
@@ -253,6 +273,7 @@ def _evaluate_market(
         exp_w = semantics.get("expected_winners")
         if exp_w is not None and exp_w != 1:
             return None
+        _inc(counts_out, "4_shape_relation")
         if not display_field_is_complete(market, all_outcomes, withheld_ids=withheld_ids):
             return None
         if is_over_field_sum_cap(leg_dicts, mutually_exclusive=True):
@@ -275,12 +296,14 @@ def _evaluate_market(
         second_name = _norm_choice(ranked[1][0]["name"])
         if not top_name or top_name == second_name:
             return None
+        _inc(counts_out, "5_field_or_yesno_valid")
         p1 = ranked[0][1]
         p2 = ranked[1][1]
         gap = p1 - p2
         if intent.kind == "close_races":
             if not (0 <= gap <= CLOSE_RACES_MAX_GAP_PCT):
                 return None
+            _inc(counts_out, "6_threshold_match")
             return NumberSearchMatch(
                 market=market,
                 kind=intent.kind,
@@ -289,6 +312,7 @@ def _evaluate_market(
             )
         if gap < BIG_LEADS_MIN_GAP_PCT:
             return None
+        _inc(counts_out, "6_threshold_match")
         return NumberSearchMatch(
             market=market,
             kind=intent.kind,
@@ -302,6 +326,7 @@ def _evaluate_market(
     by_name = {_norm_choice(d["name"]): (d, o) for d, o in zip(leg_dicts, legs)}
     if "yes" not in by_name or "no" not in by_name:
         return None
+    _inc(counts_out, "4_shape_relation")
 
     yes_dict, yes_orm = by_name["yes"]
     no_dict, _no_orm = by_name["no"]
@@ -314,10 +339,12 @@ def _evaluate_market(
     )
 
     if intent.kind == "around_chance":
+        _inc(counts_out, "5_field_or_yesno_valid")
         assert intent.target_pct is not None
         dist = abs(yes_pct - intent.target_pct)
         if dist > AROUND_CHANCE_RADIUS_PCT:
             return None
+        _inc(counts_out, "6_threshold_match")
         return NumberSearchMatch(
             market=market,
             kind=intent.kind,
@@ -329,8 +356,10 @@ def _evaluate_market(
     raw_yes = float(yes_orm.current_probability)
     if raw_yes <= 0.0 or is_venue_floor_price(raw_yes):
         return None
+    _inc(counts_out, "5_field_or_yesno_valid")
     if yes_pct <= 0 or yes_pct > LONG_SHOTS_MAX_PCT:
         return None
+    _inc(counts_out, "6_threshold_match")
     return NumberSearchMatch(
         market=market,
         kind=intent.kind,
@@ -346,12 +375,25 @@ def select_number_search_markets(
     withheld_by_market: Mapping[int, set[int]] | None = None,
     now: datetime | None = None,
     limit: int = NUMBER_SEARCH_RESULT_LIMIT,
+    counts_out: dict[str, int] | None = None,
 ) -> list[NumberSearchMatch]:
     """Select and rank up to `limit` qualifying markets for a number search."""
     now_utc = _utc_dt(now) or datetime.now(timezone.utc)
     market_list = list(markets)
     sibling_ladder_groups = _detect_sibling_ladder_groups(market_list)
     withheld_map = withheld_by_market or {}
+    if counts_out is not None:
+        counts_out.update(
+            {
+                "0_pool": len(market_list),
+                "1_category_match": 0,
+                "2_not_excluded": 0,
+                "3_fresh_legs": 0,
+                "4_shape_relation": 0,
+                "5_field_or_yesno_valid": 0,
+                "6_threshold_match": 0,
+            }
+        )
 
     matches: list[NumberSearchMatch] = []
     for market in market_list:
@@ -362,6 +404,7 @@ def select_number_search_markets(
             withheld_ids=withheld_map.get(mid, set()),
             now=now_utc,
             sibling_ladder_groups=sibling_ladder_groups,
+            counts_out=counts_out,
         )
         if match is not None:
             matches.append(match)

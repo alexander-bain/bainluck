@@ -164,7 +164,7 @@ final class DiscoverViewModelLoadTests: XCTestCase {
     private func cached(_ ids: [Int]) throws -> CachedDiscoverFeed {
         CachedDiscoverFeed(
             response: try futuresResponse(ids: ids, offset: 0, hasMore: true, limit: 200),
-            storedAt: ISO8601DateFormatter().date(from: "2026-07-28T12:00:00Z")!,
+            storedAt: Date().addingTimeInterval(-60),
             ttlSeconds: 5,
             identity: "anon:s1"
         )

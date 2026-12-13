@@ -8784,7 +8784,7 @@ async def _serve_shorter_fallback_response(
     fallback_payload["served_hours"] = served_hours
     if is_preparing:
         fallback_payload["retry_after_seconds"] = 20
-        if route_kind == "hist":
+        if route_kind in {"hist", "reghist"}:
             existing_vh = fallback_payload.get("venue_history")
             if isinstance(existing_vh, dict):
                 fallback_payload["venue_history"] = {**existing_vh, "fill": "requested"}
@@ -8794,7 +8794,7 @@ async def _serve_shorter_fallback_response(
                     "status": "preparing",
                 }
 
-    safe_route = "hist" if route_kind == "hist" else "tl"
+    safe_route = "hist" if route_kind in {"hist", "reghist"} else "tl"
     safe_range = "full" if full_range else "window"
     safe_market_id = int(
         getattr(market, "id", 0) or fallback_payload.get("market_id") or 0
@@ -8822,6 +8822,24 @@ async def _serve_shorter_fallback_response(
     )
 
 
+_SHORT_BUILT_AHEAD_MAX_AGE_SECONDS = 60.0
+
+
+def _is_recent_short_built_ahead(
+    resp_res,
+    *,
+    max_age_seconds: float = _SHORT_BUILT_AHEAD_MAX_AGE_SECONDS,
+) -> bool:
+    """Return True when a short-window chart-store response was built within max_age_seconds."""
+    built_at = getattr(resp_res, "built_at", None)
+    if not isinstance(built_at, datetime):
+        return False
+    aware_built_at = (
+        built_at if built_at.tzinfo is not None else built_at.replace(tzinfo=timezone.utc)
+    )
+    return (datetime.now(timezone.utc) - aware_built_at).total_seconds() <= max_age_seconds
+
+
 def _response_from_cached_chart_read(
     *,
     resp_res,
@@ -8830,6 +8848,7 @@ def _response_from_cached_chart_read(
     fresh: bool,
     page_cache_key: tuple,
     market: Optional[FuturesMarket],
+    allow_stale: Optional[bool] = None,
 ) -> Response:
     if not fresh and not resp_res.stale:
         resolved_full = bool(
@@ -8842,7 +8861,21 @@ def _response_from_cached_chart_read(
             if (route_kind == "tl" and resolved_full)
             else _futures_page_cache.SUBROUTE_TTL
         )
-        _futures_page_cache.write(page_cache_key, resp_res.body_bytes, ttl, allow_stale=True)
+        allow_stale_l1 = True if allow_stale is None else bool(allow_stale)
+        if not allow_stale_l1:
+            built_at = getattr(resp_res, "built_at", None)
+            if isinstance(built_at, datetime):
+                aware_built_at = (
+                    built_at if built_at.tzinfo is not None else built_at.replace(tzinfo=timezone.utc)
+                )
+                remaining_ttl = _SHORT_BUILT_AHEAD_MAX_AGE_SECONDS - (
+                    datetime.now(timezone.utc) - aware_built_at
+                ).total_seconds()
+                ttl = min(ttl, remaining_ttl)
+            else:
+                ttl = 0.0
+        if ttl > 0.0:
+            _futures_page_cache.write(page_cache_key, resp_res.body_bytes, ttl, allow_stale=allow_stale_l1)
     return Response(
         content=resp_res.body_bytes,
         media_type="application/json",
@@ -8931,6 +8964,7 @@ async def _handle_chart_budget_fallback(
                     fresh=fresh,
                     page_cache_key=page_cache_key,
                     market=None,
+                    allow_stale=bool(full_range or hours > _SHORTER_FALLBACK_HOURS),
                 )
         terminal_failed = bool(resp_res is not None and resp_res.terminal_failed)
         enqueued = (
@@ -8974,7 +9008,11 @@ async def _serve_or_prepare_off_path_chart_response(
     full_range = wants_full_range(history_range)
     if not full_range and hours <= _SHORTER_FALLBACK_HOURS:
         if not fresh:
-            return None
+            l1_hit = _futures_page_cache.read(page_cache_key)
+            if l1_hit is not None:
+                return _futures_page_cache._json_response(l1_hit, "hit")
+            if hours != _SHORTER_FALLBACK_HOURS or top_n != 10 or route_kind not in {"hist", "reghist"}:
+                return None
         short_scope = resolve_response_scope_key(
             route_kind, hours=hours, full_range=False, top_n=top_n
         )
@@ -8984,15 +9022,20 @@ async def _serve_or_prepare_off_path_chart_response(
                 db,
                 market_id=market_id,
                 scope_key=short_scope,
-                enqueue_if_stale=True,
-                force_refresh=True,
+                enqueue_if_stale=bool(fresh),
+                force_refresh=bool(fresh),
             )
         except ChartBudgetExceeded:
             await safe_rollback(db)
             return None
         finally:
             _CURRENT_CHART_DEADLINE.reset(dl_token)
-        if short_res.hit and short_res.body_bytes and not short_res.stale:
+        if (
+            short_res.hit
+            and short_res.body_bytes
+            and not short_res.stale
+            and _is_recent_short_built_ahead(short_res)
+        ):
             return _response_from_cached_chart_read(
                 resp_res=short_res,
                 route_kind=route_kind,
@@ -9000,6 +9043,7 @@ async def _serve_or_prepare_off_path_chart_response(
                 fresh=fresh,
                 page_cache_key=page_cache_key,
                 market=None,
+                allow_stale=False,
             )
         return None
 
@@ -10621,17 +10665,72 @@ async def get_futures_history_cached(
     """Cached HTTP entry for ``GET /api/futures/{market_id}/history`` (<= 60 s)."""
     pair = get_registered_futures_pair(market_id)
     if pair is not None and representation != REPRESENTATION_SOURCE:
+        canonical_id = int(pair.canonical.market_id)
         key = _futures_page_cache.history_key(
-            pair.canonical.market_id, outcome_id, hours, top_n, champion, history_range
+            canonical_id, outcome_id, hours, top_n, champion, history_range
         )
-        return await _futures_page_cache.serve_cached_or_build(
-            key=f"registered:{key}",
-            fresh=fresh,
-            build=lambda: _registered_history_response(
-                db, pair, outcome_id, hours, top_n, history_range
-            ),
-            ttl_for=_futures_page_cache.history_ttl,
+        reg_key = f"registered:{key}"
+        cacheable_reg = outcome_id is None and not (
+            isinstance(champion, str) and champion.strip()
         )
+        if cacheable_reg:
+            off_path_resp = await _serve_or_prepare_off_path_chart_response(
+                db=db,
+                route_kind="reghist",
+                market_id=canonical_id,
+                hours=hours,
+                top_n=top_n,
+                history_range=history_range,
+                fresh=fresh,
+                page_cache_key=reg_key,
+                fallback_build_for_hours=lambda short_h: _registered_history_response(
+                    db, pair, outcome_id, short_h, top_n, None
+                ),
+            )
+            if off_path_resp is not None:
+                return off_path_resp
+
+        long_range_reg = wants_full_range(history_range) or hours > 168
+
+        async def _refresh_registered() -> dict:
+            from app.services.database import async_session_maker
+
+            async with async_session_maker() as refresh_db:
+                return await _registered_history_response(
+                    refresh_db, pair, outcome_id, hours, top_n, history_range
+                )
+
+        try:
+            return await _futures_page_cache.serve_cached_or_build(
+                key=reg_key,
+                fresh=fresh,
+                build=lambda: _registered_history_response(
+                    db, pair, outcome_id, hours, top_n, history_range
+                ),
+                ttl_for=_futures_page_cache.history_ttl,
+                market_lock_key=("history_market", canonical_id) if long_range_reg else None,
+                allow_stale=long_range_reg,
+                refresh_build=_refresh_registered if (long_range_reg and not fresh) else None,
+            )
+        except (HTTPException, ChartBudgetExceeded) as exc:
+            if BYPASS_OFF_PATH_CHART_GATE.get() or (
+                isinstance(exc, HTTPException) and exc.status_code != 504
+            ):
+                raise
+            return await _handle_chart_budget_fallback(
+                db=db,
+                route_kind="reghist",
+                market_id=canonical_id,
+                hours=hours,
+                top_n=top_n,
+                history_range=history_range,
+                fresh=fresh,
+                page_cache_key=reg_key,
+                cacheable_resp=cacheable_reg,
+                fallback_build_for_hours=lambda short_h: _registered_history_response(
+                    db, pair, outcome_id, short_h, top_n, None
+                ),
+            )
     long_range = wants_full_range(history_range) or hours > 168
     hist_key = _futures_page_cache.history_key(
         market_id,
@@ -10663,6 +10762,21 @@ async def get_futures_history_cached(
         )
         if off_path_resp is not None:
             return off_path_resp
+
+    async def _refresh_standard() -> dict:
+        from app.services.database import async_session_maker
+
+        async with async_session_maker() as refresh_db:
+            return await get_futures_history(
+                market_id=market_id,
+                outcome_id=outcome_id,
+                hours=hours,
+                top_n=top_n,
+                champion=champion,
+                db=refresh_db,
+                history_range=history_range,
+            )
+
     try:
         return await _futures_page_cache.serve_cached_or_build(
             key=hist_key,
@@ -10679,6 +10793,7 @@ async def get_futures_history_cached(
             ttl_for=_futures_page_cache.history_ttl,
             market_lock_key=("history_market", int(market_id)) if long_range else None,
             allow_stale=long_range,
+            refresh_build=_refresh_standard if (long_range and not fresh) else None,
         )
     except (HTTPException, ChartBudgetExceeded) as exc:
         if BYPASS_OFF_PATH_CHART_GATE.get() or (
@@ -10747,26 +10862,41 @@ async def _registered_history_response(
     actual_hours = hours
     if selected:
         requested_ids = {row["id"] for row in selected}
-        for identity in (pair.canonical, pair.alias):
-            side_ids = (
-                {alias_by_canonical.get(oid, oid) for oid in requested_ids}
-                if identity == pair.alias
-                else requested_ids
-            )
-            source = await get_futures_history(
-                market_id=identity.market_id,
-                outcome_id=next(iter(side_ids)) if outcome_id is not None else None,
-                hours=hours,
-                top_n=top_n,
-                champion=None,
-                db=db,
-                history_range=history_range,
-                selected_outcome_ids=side_ids,
-            )
-            histories[identity.source] = source["outcomes"]
-            actual_hours = max(actual_hours, source.get("actual_hours", hours))
-            if detail_range := source.get("history_range"):
-                ranges.append(detail_range)
+        # Bound both venue reads under ONE cumulative deadline so registered pairs
+        # never spend two 3.5s budgets sequentially (#14074, 112897 504s).
+        share_budget = not BYPASS_OFF_PATH_CHART_GATE.get()
+        dl_tok = (
+            _CURRENT_CHART_DEADLINE.set(_CURRENT_CHART_DEADLINE.get() or new_chart_deadline())
+            if share_budget
+            else None
+        )
+        gate_tok = BYPASS_OFF_PATH_CHART_GATE.set(True) if share_budget else None
+        try:
+            for identity in (pair.canonical, pair.alias):
+                side_ids = (
+                    {alias_by_canonical.get(oid, oid) for oid in requested_ids}
+                    if identity == pair.alias
+                    else requested_ids
+                )
+                source = await get_futures_history(
+                    market_id=identity.market_id,
+                    outcome_id=next(iter(side_ids)) if outcome_id is not None else None,
+                    hours=hours,
+                    top_n=top_n,
+                    champion=None,
+                    db=db,
+                    history_range=history_range,
+                    selected_outcome_ids=side_ids,
+                )
+                histories[identity.source] = source["outcomes"]
+                actual_hours = max(actual_hours, source.get("actual_hours", hours))
+                if detail_range := source.get("history_range"):
+                    ranges.append(detail_range)
+        finally:
+            if gate_tok is not None:
+                BYPASS_OFF_PATH_CHART_GATE.reset(gate_tok)
+            if dl_tok is not None:
+                _CURRENT_CHART_DEADLINE.reset(dl_tok)
 
     lines = merge_registered_pair_history(pair, histories, selected)
     for rank, line in enumerate(lines, 1):

@@ -646,6 +646,33 @@ def _iter_schedule_day_cards(
     return out
 
 
+def collect_scheduled_main_market_ids_near_day(
+    target_day: date,
+    *,
+    window_days: int = 6,
+    only_days: Optional[Sequence[date] | set[date] | frozenset[date]] = None,
+    schedule: Optional[Mapping[str, Any]] = None,
+) -> list[int]:
+    """Return sorted main-card market IDs from written schedule days within ±window_days."""
+    sched = schedule if schedule is not None else load_daily_schedule()
+    allowed_days = set(only_days) if only_days is not None else None
+    avoid: set[int] = set()
+    for raw_k, day_obj in (sched.get("days") or {}).items():
+        if not isinstance(day_obj, Mapping):
+            continue
+        try:
+            sched_day = date.fromisoformat(str(raw_k))
+        except ValueError:
+            continue
+        if allowed_days is not None and sched_day not in allowed_days:
+            continue
+        if abs((sched_day - target_day).days) > window_days:
+            continue
+        for tmpl in _iter_schedule_day_cards(day_obj, include_spares=False):
+            avoid.update(_referenced_market_ids(tmpl))
+    return sorted(avoid)
+
+
 def has_banned_reader_language(text: str) -> bool:
     return bool(_BANNED_LANGUAGE_RE.search(str(text or "")))
 
@@ -2082,15 +2109,22 @@ def _assemble_day_entry(
     market_details: Mapping[int, Mapping[str, Any]],
     reference_time: datetime,
     failure_out: Optional[dict[str, str]] = None,
+    avoid_main_market_ids: Optional[set[int]] = None,
 ) -> Optional[dict[str, Any]]:
     """Select 15 primaries + spares from `validated_by_step` satisfying pack invariants."""
     day_str = day_pt.isoformat()
+    avoid_main_set = avoid_main_market_ids or set()
     pools: dict[str, list[dict[str, Any]]] = {
         step_key: [copy.deepcopy(c) for c in validated_by_step.get(step_key) or ()]
         for step_key in ("easy", "medium", "hard")
     }
     for step_key in ("easy", "medium", "hard"):
-        if len(pools[step_key]) < 5:
+        eligible_primary_count = sum(
+            1
+            for c in pools[step_key]
+            if not (avoid_main_set and any(mid in avoid_main_set for mid in _referenced_market_ids(c)))
+        )
+        if eligible_primary_count < 5:
             if failure_out is not None:
                 failure_out["step"] = step_key
                 failure_out["reason"] = (
@@ -2112,6 +2146,8 @@ def _assemble_day_entry(
         if target_kind is None and cand.get("kind") not in allowed_kinds:
             return False
         mids = _referenced_market_ids(cand)
+        if avoid_main_set and any(mid in avoid_main_set for mid in mids):
+            return False
         if any(mid in used_market_ids for mid in mids):
             return False
         if _card_subject_keys(cand, market_details) & used_subject_keys:
@@ -3768,6 +3804,7 @@ async def write_guess_daily_day(
     effort_override: Any = _UNSET,
     advisor_config: Optional[Mapping[str, Any]] = None,
     reserved_stories: Optional[Any] = None,
+    avoid_main_market_ids: Optional[Sequence[int] | set[int]] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Two-stage daily writer: choose planned markets once, then write step cards on those markets."""
     call_day_early = today or reference_time.date()
@@ -3835,6 +3872,10 @@ async def write_guess_daily_day(
             is None
         ]
     candidates_by_id: dict[int, Mapping[str, Any]] = {int(c["id"]): c for c in candidates}
+    avoid_main_set: set[int] = {int(mid) for mid in (avoid_main_market_ids or ())}
+    avoid_main_candidates_excluded = (
+        sum(1 for cid in candidates_by_id if cid in avoid_main_set) if avoid_main_set else 0
+    )
     allowed_candidate_outcomes: dict[int, set[str]] = {
         int(cand["id"]): {
             str(item[0])
@@ -4077,7 +4118,7 @@ async def write_guess_daily_day(
                         used_fixed.update(mids)
                         plan_by_step[sk].append(dict(ent))
     elif candidates:
-        initial_plan = _run_choose(step_cycle, blocked_mids=set())
+        initial_plan = _run_choose(step_cycle, blocked_mids=set(avoid_main_set))
         if initial_plan is None:
             max_calls = 0
         else:
@@ -4087,6 +4128,7 @@ async def write_guess_daily_day(
         max_calls = 0
 
     write_attempts_by_step: dict[str, int] = {s: 0 for s in step_cycle}
+    spare_choose_used = False
     for attempt_idx in range(max_calls):
         needed = {
             step_key: max(0, 7 - len(validated_by_step[step_key]))
@@ -4098,6 +4140,7 @@ async def write_guess_daily_day(
                 day_pt=target_day,
                 market_details=market_details,
                 reference_time=reference_time,
+                avoid_main_market_ids=avoid_main_set,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -4112,6 +4155,7 @@ async def write_guess_daily_day(
                 day_pt=target_day,
                 market_details=market_details,
                 reference_time=reference_time,
+                avoid_main_market_ids=avoid_main_set,
             )
             if day_entry is not None:
                 built_day_entry = day_entry
@@ -4123,7 +4167,9 @@ async def write_guess_daily_day(
             stopped_reason = "no_candidate_markets"
             break
 
-        blocked_for_call = refused_market_ids if spare_only_pass else twice_refused_market_ids
+        blocked_for_call = (
+            refused_market_ids if spare_only_pass else twice_refused_market_ids
+        ) | (avoid_main_set if not spare_only_pass else set())
 
         # Pick high-effort cutoff retry step or builder-named retry step first,
         # then primaries (<5), then spares (<7).
@@ -4146,6 +4192,10 @@ async def write_guess_daily_day(
         if needed[target_step] == 0 and builder_retry_step != target_step:
             target_step = min(step_cycle, key=lambda s: len(validated_by_step[s]))
 
+        # Adjust primary-vs-spare block list after `target_step` is known:
+        # only slots < 5 (main cards) avoid `avoid_main_set`; spares (>= 5) may use them.
+        if len(validated_by_step[target_step]) >= 5:
+            blocked_for_call = refused_market_ids if spare_only_pass else twice_refused_market_ids
         step_candidates, step_plan_entries = _planned_candidates_for_step(
             plan_by_step[target_step],
             candidates_by_id=candidates_by_id,
@@ -4174,12 +4224,41 @@ async def write_guess_daily_day(
             }
             extra_plan = _run_choose(
                 short_steps,
-                blocked_mids=accepted_market_ids | refused_market_ids | already_planned_mids,
+                blocked_mids=accepted_market_ids | refused_market_ids | already_planned_mids | avoid_main_set,
                 per_step_count=5,
             )
             if extra_plan:
                 for sk in short_steps:
                     plan_by_step[sk].extend(extra_plan.get(sk) or ())
+                step_candidates, step_plan_entries = _planned_candidates_for_step(
+                    plan_by_step[target_step],
+                    candidates_by_id=candidates_by_id,
+                    accepted_market_ids=accepted_market_ids,
+                    blocked_market_ids=blocked_for_call,
+                )
+        elif (
+            spare_only_pass
+            and avoid_main_set
+            and not step_candidates
+            and not spare_choose_used
+            and fixed_plan is None
+        ):
+            spare_choose_used = True
+            spare_steps = [s for s in step_cycle if needed[s] > 0] or [target_step]
+            already_planned_mids = {
+                mid
+                for s in step_cycle
+                for ent in plan_by_step[s]
+                for mid in _plan_entry_market_ids(ent)
+            }
+            extra_spare_plan = _run_choose(
+                spare_steps,
+                blocked_mids=accepted_market_ids | refused_market_ids | already_planned_mids,
+                per_step_count=2,
+            )
+            if extra_spare_plan:
+                for sk in spare_steps:
+                    plan_by_step[sk].extend(extra_spare_plan.get(sk) or ())
                 step_candidates, step_plan_entries = _planned_candidates_for_step(
                     plan_by_step[target_step],
                     candidates_by_id=candidates_by_id,
@@ -4206,6 +4285,7 @@ async def write_guess_daily_day(
                         day_pt=target_day,
                         market_details=market_details,
                         reference_time=reference_time,
+                        avoid_main_market_ids=avoid_main_set,
                     )
                     if day_entry is not None:
                         built_day_entry = day_entry
@@ -4358,6 +4438,7 @@ async def write_guess_daily_day(
         batch_seen_fps = set(accepted_fps)
         batch_seen_market_ids = set(accepted_market_ids)
         batch_seen_subjects = set(accepted_subject_keys)
+        batch_step_counts = {s: len(validated_by_step[s]) for s in step_cycle}
         pending_batch: list[tuple[str, dict[str, Any], str, str]] = []
         for raw_card in extracted_cards:
             card = copy.deepcopy(dict(raw_card))
@@ -4384,19 +4465,28 @@ async def write_guess_daily_day(
             tmpl_fp = template_content_fingerprint(card)
             card["id"] = f"w_{step_key[0]}_{tmpl_fp}"
             reasons: list[str] = []
-            passed = validate_written_card(
-                card,
-                expected_step=step_key,
-                market_details=market_details,
-                reference_time=reference_time,
-                day_seed=target_day.isoformat(),
-                played_fps=batch_seen_fps,
-                allowed_candidate_outcomes=allowed_candidate_outcomes,
-                used_market_ids=batch_seen_market_ids,
-                used_subject_keys=batch_seen_subjects,
-                reasons_out=reasons,
-                reserved_stories=reserved_stories,
-            )
+            is_main_slot = batch_step_counts[step_key] < 5
+            if (
+                is_main_slot
+                and avoid_main_set
+                and any(mid in avoid_main_set for mid in _referenced_market_ids(card))
+            ):
+                passed = False
+                reasons = ["avoid_main_market"]
+            else:
+                passed = validate_written_card(
+                    card,
+                    expected_step=step_key,
+                    market_details=market_details,
+                    reference_time=reference_time,
+                    day_seed=target_day.isoformat(),
+                    played_fps=batch_seen_fps,
+                    allowed_candidate_outcomes=allowed_candidate_outcomes,
+                    used_market_ids=batch_seen_market_ids,
+                    used_subject_keys=batch_seen_subjects,
+                    reasons_out=reasons,
+                    reserved_stories=reserved_stories,
+                )
             if not passed and reasons and set(reasons).issubset(
                 {"context_ungrounded_fact", "roast_ungrounded_fact"}
             ):
@@ -4428,6 +4518,7 @@ async def write_guess_daily_day(
                 batch_seen_fps.add(tmpl_fp)
                 batch_seen_market_ids.update(_referenced_market_ids(card))
                 batch_seen_subjects.update(_card_subject_keys(card, market_details))
+                batch_step_counts[step_key] += 1
                 pending_batch.append((step_key, card, claim_fp, tmpl_fp))
             else:
                 r = reasons[0] if reasons else "rejected"
@@ -4435,7 +4526,8 @@ async def write_guess_daily_day(
                     r = cutoff_reason
                     cutoff_reported_this_call = True
                 rejection_counts[r] = rejection_counts.get(r, 0) + 1
-                _record_refused_card(step_key, card, r)
+                if r != "avoid_main_market":
+                    _record_refused_card(step_key, card, r)
                 _log_writer_card(
                     target_day,
                     status="refused",
@@ -4566,6 +4658,7 @@ async def write_guess_daily_day(
                 market_details=market_details,
                 reference_time=reference_time,
                 failure_out=failure_info,
+                avoid_main_market_ids=avoid_main_set,
             )
             if candidate_day is not None and second_look_enabled and second_look_client is not None and not day_subject_overlap_checked:
                 day_subject_overlap_checked = True
@@ -4624,6 +4717,7 @@ async def write_guess_daily_day(
                             market_details=market_details,
                             reference_time=reference_time,
                             failure_out=failure_info,
+                            avoid_main_market_ids=avoid_main_set,
                         )
             if candidate_day is not None:
                 built_day_entry = candidate_day
@@ -4645,6 +4739,7 @@ async def write_guess_daily_day(
         day_pt=target_day,
         market_details=market_details,
         reference_time=reference_time,
+        avoid_main_market_ids=avoid_main_set,
     )
     if day_entry is None and built_day_entry is not None:
         day_entry = built_day_entry
@@ -4746,6 +4841,7 @@ async def write_guess_daily_day(
         "cards_per_topic": cards_per_topic,
         "candidate_pool_per_topic": candidate_pool_per_topic,
         "rejections": rejection_counts,
+        "avoid_main_candidates_excluded": avoid_main_candidates_excluded,
         "stopped_reason": stopped_reason,
     }
     return day_entry, metrics

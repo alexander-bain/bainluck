@@ -25,8 +25,7 @@ export function formatStatDayLabel(isoDay: string): string {
 
 export function formatAverageScore(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return "--";
-  const rounded = Math.round(value * 10) / 10;
-  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return String(Math.round(value));
 }
 
 export const MIN_TOPIC_SAMPLE_CARDS = 5;
