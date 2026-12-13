@@ -46,6 +46,8 @@ export const APP_STORE_CAMPAIGNS = {
   footerBadge: "web-footer-badge",
   /** The footer's "Get the app" line on phone widths. */
   footerGetTheApp: "web-footer-get-the-app",
+  /** The /guess result's "Get the app" button after a finished game (#15585). */
+  gameGetTheApp: "web-game-get-the-app",
 } as const;
 
 export type AppStoreCampaign = (typeof APP_STORE_CAMPAIGNS)[keyof typeof APP_STORE_CAMPAIGNS];
