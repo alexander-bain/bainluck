@@ -70,6 +70,8 @@ export default function BottomNav() {
     };
   }, [browseOpen]);
 
+  const effectivePlayHref = pathname === "/guess" ? "/guess/start" : playHref;
+
   const tabs = [
     {
       label: "Discover",
@@ -85,7 +87,7 @@ export default function BottomNav() {
     },
     {
       label: "Play",
-      href: playHref,
+      href: effectivePlayHref,
       isPlay: true,
       icon: PlayIcon,
       isActive: pathname === "/guess" || Boolean(pathname?.startsWith("/guess/")),
