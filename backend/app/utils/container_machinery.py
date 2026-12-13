@@ -8045,7 +8045,7 @@ def _machinery_preview_expired_response(
     )
     if not allow_error_envelope:
         raise HTTPException(
-            status_code=503,
+            status_code=410,
             detail={
                 "state": "expired",
                 "slug": canonical_slug,
@@ -8102,8 +8102,9 @@ async def serve_machinery_candidate_preview(
 
     Slice 6 Item 2c: when ``slug`` is a known candidate and its read fails or refuses,
     never return ``None`` (which would fall through to an empty unpublished page or silently
-    drop the grouping from the preview list). Instead raise HTTP 503 for direct container
-    reads or return an explicit ``status='error'`` envelope for preview-list reads.
+    drop the grouping from the preview list). Instead raise HTTP 410 for expired dated
+    candidates, HTTP 503 for direct container reads whose read fails or refuses, or
+    return an explicit status envelope for preview-list reads.
 
     Preview cache (60s per slug, ok responses only): avoids repeated full snapshot rebuilds
     when opening or refreshing ``/admin/groupings-preview`` while never caching errors.

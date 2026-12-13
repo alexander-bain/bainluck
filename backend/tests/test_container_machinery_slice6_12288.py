@@ -609,7 +609,7 @@ async def test_dated_candidate_past_window_says_dates_passed_not_error_15580(
     finally:
         cm.reset_machinery_preview_cache_for_tests()
 
-    # Direct read (`allow_error_envelope=False`) raises HTTPException with state='expired'.
+    # Direct read (`allow_error_envelope=False`) raises HTTPException 410 Gone with state='expired'.
     with pytest.raises(HTTPException) as exc_info:
         await serve_machinery_candidate_preview(
             "machinery-nba-cup-final-2026",
@@ -617,6 +617,44 @@ async def test_dated_candidate_past_window_says_dates_passed_not_error_15580(
             now=after_window_dt,
             allow_error_envelope=False,
         )
-    assert exc_info.value.status_code == 503
+    assert exc_info.value.status_code == 410
     assert exc_info.value.detail["state"] == "expired"
     assert exc_info.value.detail["error_code"] == "dates_passed"
+    assert exc_info.value.detail["slug"] == "machinery-nba-cup-final-2026"
+    assert exc_info.value.detail["valid_until"] == "2026-12-12T00:00:00-08:00"
+    assert "dates" in exc_info.value.detail["message"].lower()
+
+    # Direct HTTP route (`get_container`) surfaces that same 410 Gone status + body.
+    from types import SimpleNamespace
+
+    from app.routes import admin_utils
+    from app.routes.containers import get_container
+
+    monkeypatch.setenv("CONTAINERS_READ_ENABLED", "true")
+    monkeypatch.setattr(cm, "container_machinery_enabled", lambda: False)
+
+    async def _admin_ok(*_a: object, **_kw: object) -> bool:
+        return True
+
+    monkeypatch.setattr(admin_utils, "_check_admin_auth", _admin_ok)
+    req_admin = SimpleNamespace(
+        headers={"Authorization": "Bearer admin-ok"},
+        url=SimpleNamespace(path="/api/containers/machinery-nba-cup-final-2026"),
+    )
+    with pytest.raises(HTTPException) as route_exc:
+        await get_container(
+            slug="machinery-nba-cup-final-2026",
+            include_children=True,
+            revision=None,
+            cursor=None,
+            limit=None,
+            market_revision=None,
+            market_cursor=None,
+            market_limit=None,
+            compact=True,
+            debug_timing=False,
+            db=_NeverHitSession(),
+            request=req_admin,
+        )
+    assert route_exc.value.status_code == 410
+    assert route_exc.value.detail == exc_info.value.detail
