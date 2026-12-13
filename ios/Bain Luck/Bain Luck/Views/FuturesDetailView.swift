@@ -235,7 +235,8 @@ struct FuturesDetailView: View {
     var body: some View {
         Group {
             if viewModel.loading {
-                ProgressView()
+                ProgressView("Loading…")
+                    .accessibilityIdentifier("futures-loading-indicator")
             } else if let error = viewModel.error, viewModel.market == nil {
                 ContentUnavailableView(
                     "Error",
