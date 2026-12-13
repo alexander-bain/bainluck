@@ -18,7 +18,7 @@ import pytest
 from app.routes import feed_prices as route
 from app.utils.proven_duplicates import FoldedBlendView
 
-NOW = datetime(2026, 12, 13, 20, 0, tzinfo=timezone.utc)
+NOW = datetime(2024, 8, 7, 20, 0, tzinfo=timezone.utc)
 
 
 def _scalar_result(rows):
