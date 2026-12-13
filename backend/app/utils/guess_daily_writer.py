@@ -57,6 +57,10 @@ from app.utils.guess_daily import (
     today_pt,
     versus_prompt_is_valid,
 )
+from app.utils.guess_rodeo_rules import (  # noqa: F401
+    _CONTEXT_LEAN_RE as _CONTEXT_LEAN_RE,
+    has_context_lean_language,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -167,25 +171,6 @@ _BANNED_LANGUAGE_RE = re.compile(
     r"\b(?:un)?pric(?:e|es|ed|ing)\b|"
     r"(?<!\w)[+-]\d{3,4}(?!\w)"
     r")",
-    re.IGNORECASE,
-)
-
-#: Lean words banned in card hint lines (`context` / `sub`) per #14989.
-_CONTEXT_LEAN_RE = re.compile(
-    r"\b(?:"
-    r"favor(?:ite|ites|ed)|"
-    r"front[\s-]?runners?|"
-    r"unlikely|"
-    r"likely|"
-    r"expected|"
-    r"leads|"
-    r"leading|"
-    r"top\s+picks?|"
-    r"long[\s-]?shots?|"
-    r"(?:few|most)\s+think|"
-    r"most\s+expect|"
-    r"a\s+lock"
-    r")\b",
     re.IGNORECASE,
 )
 
@@ -648,11 +633,6 @@ def _iter_schedule_day_cards(
 
 def has_banned_reader_language(text: str) -> bool:
     return bool(_BANNED_LANGUAGE_RE.search(str(text or "")))
-
-
-def has_context_lean_language(text: str) -> bool:
-    """Return True when a hint line under a card gives away which side leans."""
-    return bool(_CONTEXT_LEAN_RE.search(str(text or "")))
 
 
 _INTERROGATIVE_START_RE = re.compile(
