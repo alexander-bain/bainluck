@@ -399,6 +399,7 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
         { label: "North?", short: "North", emoji: "🟦", answer: 25 },
         { label: "South?", short: "South", emoji: "🟨", answer: 75 },
       ],
+      roastFar: "Sample duo roast.",
       context: "Context.",
     };
     expect(cardAnswerLabel(side)).toBe("64%");
