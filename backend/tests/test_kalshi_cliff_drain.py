@@ -1880,3 +1880,118 @@ class TestHistoricalCutoffRouting14296:
         assert len(summary_lines) == 1
         assert "opening_set=1 " in summary_lines[0]
         assert drain._format_capped_count(0, False) == 0
+
+    @pytest.mark.asyncio
+    async def test_historical_404_near_cutoff_falls_back_to_live_tier(self, monkeypatch):
+        """#14296 / #14310 follow-up: archive 404 near cutoff tries the live tier."""
+        import httpx
+
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=61)
+        req = httpx.Request("GET", "https://api.elections.kalshi.com/trade-api/v2/historical")
+        err_404 = httpx.HTTPStatusError(
+            "not found", request=req, response=httpx.Response(404, request=req)
+        )
+        t_candle = int((cutoff - timedelta(days=2)).timestamp())
+        fakes = _install_fakes(
+            monkeypatch,
+            rows=[_Row(3010, "KX-BOUNDARY-1D", cutoff - timedelta(days=1))],
+            candles_by_ticker={
+                "KX-BOUNDARY-1D": [{"t": t_candle, "yes_price": 0.58}],
+            },
+            markets={},
+            historical_cutoff=cutoff,
+            historical_errors={"KX-BOUNDARY-1D": err_404},
+            opening_rowcount_fn=lambda _p: 1,
+        )
+
+        async def _fake_filter(_sess, batch):
+            return list(batch)
+
+        async def _fake_dirty(*_a, **_kw):
+            return None
+
+        monkeypatch.setattr(
+            "app.utils.futures_snapshot_dedup.filter_new_snapshot_rows", _fake_filter
+        )
+        monkeypatch.setattr(
+            "app.services.futures_chart_cache.mark_futures_chart_cache_dirty", _fake_dirty
+        )
+
+        res = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+
+        assert res["run"]["historical_tier_outcomes"] == 1
+        assert res["run"]["historical_fallback_to_live"] == 1
+        assert res["run"]["live_tier_outcomes"] == 1
+        assert res["run"]["live_tier_with_history"] == 1
+        assert res["run"]["snapshots_created"] == 1
+        assert res["run"]["opening_probabilities_set"] == 1
+        assert res["run"]["empty_purged"] == 0
+        assert res["cumulative"]["historical_fallback_to_live"] == 1
+        assert [c[0] for c in fakes["service"].historical_candle_calls] == ["KX-BOUNDARY-1D"]
+        assert [c[0] for c in fakes["service"].candle_calls] == ["KX-BOUNDARY-1D"]
+
+    @pytest.mark.asyncio
+    async def test_historical_404_near_cutoff_live_empty_present_not_purged(
+        self, monkeypatch
+    ):
+        """#14296: archive 404 near cutoff with empty live candles checks get_market."""
+        import httpx
+
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=61)
+        req = httpx.Request("GET", "https://api.elections.kalshi.com/trade-api/v2/historical")
+        err_404 = httpx.HTTPStatusError(
+            "not found", request=req, response=httpx.Response(404, request=req)
+        )
+        fakes = _install_fakes(
+            monkeypatch,
+            rows=[_Row(3011, "KX-BOUNDARY-EMPTY", cutoff - timedelta(days=2))],
+            candles_by_ticker={},
+            markets={"KX-BOUNDARY-EMPTY": {"ticker": "KX-BOUNDARY-EMPTY", "status": "finalized"}},
+            historical_cutoff=cutoff,
+            historical_errors={"KX-BOUNDARY-EMPTY": err_404},
+        )
+
+        res = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+
+        assert res["run"]["empty_present"] == 1
+        assert res["run"]["empty_purged"] == 0
+        assert res["run"]["historical_fallback_to_live"] == 0
+        assert fakes["service"].market_calls == ["KX-BOUNDARY-EMPTY"]
+
+    @pytest.mark.asyncio
+    async def test_historical_404_far_before_cutoff_skips_live_fallback(
+        self, monkeypatch
+    ):
+        """#14296: old archive 404s well before cutoff mark empty_purged without extra live calls."""
+        import httpx
+
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=61)
+        req = httpx.Request("GET", "https://api.elections.kalshi.com/trade-api/v2/historical")
+        err_404 = httpx.HTTPStatusError(
+            "not found", request=req, response=httpx.Response(404, request=req)
+        )
+        t_candle = int((cutoff - timedelta(days=20)).timestamp())
+        fakes = _install_fakes(
+            monkeypatch,
+            rows=[
+                _Row(
+                    3012,
+                    "KX-OLD-ARCHIVED",
+                    cutoff - timedelta(days=drain.HISTORICAL_TO_LIVE_FALLBACK_DAYS + 3),
+                )
+            ],
+            candles_by_ticker={"KX-OLD-ARCHIVED": [{"t": t_candle, "yes_price": 0.41}]},
+            markets={},
+            historical_cutoff=cutoff,
+            historical_errors={"KX-OLD-ARCHIVED": err_404},
+        )
+
+        res = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+
+        assert res["run"]["empty_purged"] == 1
+        assert res["run"]["historical_fallback_to_live"] == 0
+        assert res["run"]["snapshots_created"] == 0
+        assert fakes["service"].candle_calls == []
