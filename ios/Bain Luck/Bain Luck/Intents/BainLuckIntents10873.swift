@@ -198,6 +198,102 @@ nonisolated enum IntentFailure10873: Error, CustomLocalizedStringResourceConvert
     }
 }
 
+nonisolated enum NumberSearchKind15578: String, AppEnum, Sendable {
+    case closeRaces = "close races"
+    case bigLeads = "big leads"
+    case longShots = "long shots"
+
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Chance Search")
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .closeRaces: DisplayRepresentation(title: "Close races"),
+        .bigLeads: DisplayRepresentation(title: "Big leads"),
+        .longShots: DisplayRepresentation(title: "Long shots"),
+    ]
+}
+
+nonisolated enum NumberSearchSiriRunner15578 {
+    typealias Fetcher = @Sendable (String) async throws -> SearchResponse
+
+    @MainActor
+    static func execute(
+        query: String,
+        fetch: @escaping Fetcher = { q in
+            try await APIClient.shared.fetchSearch(query: q, requiresNetwork: true)
+        }
+    ) async -> String {
+        let normalized = NumberSearchShortcuts15578.normalizedQuery(for: query) ?? query
+        var response: SearchResponse?
+        var failed = false
+        do {
+            response = try await IntentReadDeadline10873.run {
+                try await fetch(normalized)
+            }
+        } catch {
+            failed = true
+        }
+        if let url = IntentLinks10873.search(query: normalized) {
+            _ = IntentRouteHandoff10873.shared.post(url)
+        }
+        return NumberSearchShortcuts15578.spokenSummary(query: normalized, response: response, failed: failed)
+    }
+}
+
+struct ShowNumberSearchIntent15578: AppIntent {
+    static let title: LocalizedStringResource = "Search by Chance"
+    static let description = IntentDescription(
+        "Finds close races, big leads, or long shots in Bain Luck and opens Search.")
+    static let openAppWhenRun: Bool = true
+
+    @Parameter(title: "Search Type")
+    var kind: NumberSearchKind15578
+
+    @Parameter(title: "Category")
+    var category: String?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Show \(\.$kind) in \(\.$category)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let trimmedCategory = category?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let query = trimmedCategory.isEmpty ? kind.rawValue : "\(kind.rawValue) in \(trimmedCategory)"
+        let spoken = await NumberSearchSiriRunner15578.execute(query: query)
+        return .result(value: spoken, dialog: IntentDialog("\(spoken)"))
+    }
+}
+
+struct SearchAroundChanceIntent15578: AppIntent {
+    static let title: LocalizedStringResource = "Search Around a Chance"
+    static let description = IntentDescription(
+        "Finds open questions near a percentage chance and opens Search in Bain Luck.")
+    static let openAppWhenRun: Bool = true
+
+    @Parameter(
+        title: "Chance Percent",
+        description: "Percentage between 1 and 99.",
+        inclusiveRange: (lowerBound: 1, upperBound: 99),
+        requestValueDialog: "What percentage chance would you like to search around?"
+    )
+    var targetPercent: Int
+
+    @Parameter(title: "Category")
+    var category: String?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Search around \(\.$targetPercent)% in \(\.$category)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let clamped = min(99, max(1, targetPercent))
+        let trimmedCategory = category?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawQuery = trimmedCategory.isEmpty ? "around \(clamped)%" : "around \(clamped)% in \(trimmedCategory)"
+        let spoken = await NumberSearchSiriRunner15578.execute(query: rawQuery)
+        return .result(value: spoken, dialog: IntentDialog("\(spoken)"))
+    }
+}
+
 /// The phrases Siri listens for. Every phrase names the app, as Apple requires.
 /// Registering them promises these phrases and these Shortcuts actions — not
 /// free-form questions.
@@ -217,6 +313,15 @@ nonisolated struct BainLuckShortcuts10873: AppShortcutsProvider {
             ],
             shortTitle: "Ask About a Team",
             systemImageName: "sportscourt"
+        )
+        AppShortcut(
+            intent: ShowNumberSearchIntent15578(),
+            phrases: [
+                "Show \(\.$kind) in \(.applicationName)",
+                "\(.applicationName) \(\.$kind)",
+            ],
+            shortTitle: "Chance Searches",
+            systemImageName: "scope"
         )
         AppShortcut(
             intent: GetProbabilityIntent10873(),

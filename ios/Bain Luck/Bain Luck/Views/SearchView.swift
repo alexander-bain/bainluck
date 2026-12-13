@@ -122,7 +122,9 @@ struct SearchView: View {
         maxSetPillsInEmptyState: Int? = SearchView.defaultMaxSetPillsInEmptyState,
         preloadedTrendingSearches: [TrendingQuery] = [],
         preloadedRecentSearches: [String] = [],
-        trendingFetch: SearchViewModel.TrendingFetching? = nil
+        trendingFetch: SearchViewModel.TrendingFetching? = nil,
+        searchFetch: SearchViewModel.SearchFetching? = nil,
+        preloadedResults: SearchResponse? = nil
     ) {
         self.macPlace = macPlace
         self.previewSets = previewSets
@@ -152,12 +154,23 @@ struct SearchView: View {
             return []
         }()
 
-        let vm = macPlace?.models(orMake: {
+        let makeVM = { () -> SearchViewModel in
+            if let searchFetch, let trendingFetch {
+                return SearchViewModel(searchFetch: searchFetch, trendingFetch: trendingFetch)
+            }
+            if let searchFetch {
+                return SearchViewModel(searchFetch: searchFetch)
+            }
             if let trendingFetch {
                 return SearchViewModel(trendingFetch: trendingFetch)
             }
             return SearchViewModel()
-        }) ?? (trendingFetch.map { SearchViewModel(trendingFetch: $0) } ?? SearchViewModel())
+        }
+        let vm = macPlace?.models(orMake: makeVM) ?? makeVM()
+        if let preloadedResults {
+            vm.query = preloadedResults.query
+            vm.results = preloadedResults
+        }
         if !preloadedTrendingSearches.isEmpty {
             vm.setTrendingSearchesForTesting(preloadedTrendingSearches)
         }
@@ -351,6 +364,9 @@ struct SearchView: View {
         guard navCoordinator.selectedTab == .search,
               let query = navCoordinator.consumeSearchQuery() else { return }
         if !path.isEmpty { path = NavigationPath() }
+        if NumberSearchShortcuts15578.isNumberSearchQuery(query) {
+            viewModel.selectedSport = ""
+        }
         viewModel.query = query
         Task { await viewModel.search() }
     }
@@ -687,6 +703,8 @@ struct SearchView: View {
                         }
                     }
                 }
+
+                chanceSearchShortcutsSection
 
                 // Trending / Explore when known at Frame 1 or promoted on refresh/return (#14341).
                 if trendingAboveHint {
@@ -1216,8 +1234,117 @@ struct SearchView: View {
         .foregroundStyle(.primary)
     }
 
+    @ViewBuilder
+    private var chanceSearchShortcutsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            emptySectionHeader13672("Search by chance")
+
+            let shortcuts = NumberSearchShortcuts15578.all
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) {
+                    ForEach(shortcuts) { shortcut in
+                        chanceSearchShortcutButton(shortcut)
+                    }
+                }
+            } else {
+                Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 8) {
+                    GridRow {
+                        ForEach(shortcuts.prefix(2)) { shortcut in
+                            chanceSearchShortcutButton(shortcut)
+                        }
+                    }
+                    GridRow {
+                        ForEach(shortcuts.dropFirst(2)) { shortcut in
+                            chanceSearchShortcutButton(shortcut)
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("search15578.chanceShortcuts")
+    }
+
+    private func chanceSearchShortcutButton(_ shortcut: NumberSearchShortcut15578) -> some View {
+        Button {
+            viewModel.selectedSport = ""
+            viewModel.query = shortcut.query
+            Task { await viewModel.search() }
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Image(systemName: shortcut.icon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(colorScheme == .dark ? Color.blue : DS.blueReadable)
+                    Text(shortcut.title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(colorScheme == .dark ? Color.primary : DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(shortcut.explanation)
+                    .font(.caption)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(
+                colorScheme == .dark ? Color.cardBackground : DS.cardBg,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(colorScheme == .dark ? Color.white.opacity(0.14) : DS.border, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("search15578.shortcut.\(shortcut.id)")
+    }
+
+    @ViewBuilder
+    private func numberSearchExplanationSection(_ meta: SearchNumberSearchMeta15578) -> some View {
+        let categoryDisplay = meta.category.map { sportCategoryDisplayName($0) }
+        Section {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(NumberSearchShortcuts15578.title(for: meta))
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(colorScheme == .dark ? Color.primary : DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(NumberSearchShortcuts15578.resultsExplanation(for: meta, categoryDisplay: categoryDisplay))
+                        .font(.caption)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    Task { await viewModel.search() }
+                } label: {
+                    Text("Refresh")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(colorScheme == .dark ? Color.blue : DS.blueReadable)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            (colorScheme == .dark ? Color.blue : DS.blueReadable).opacity(0.12),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("search15578.refresh")
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
     private func searchResults(_ results: SearchResponse) -> some View {
         List {
+            if let nsMeta = results.numberSearch {
+                numberSearchExplanationSection(nsMeta)
+            }
             // Tournament hubs the query names, above everything else.
             //
             // Searching "US Open" during the US Open returned no events at all —
@@ -1575,9 +1702,15 @@ struct SearchView: View {
                         }
                     }
                     .padding(.bottom, 8)
+
+                    chanceSearchShortcutsSection
+                        .padding(.bottom, 8)
                 }
                 .listRowBackground(Color.clear)
             }
+        }
+        .refreshable {
+            await viewModel.search()
         }
         #if os(iOS)
         .listStyle(.insetGrouped)
@@ -2045,6 +2178,18 @@ struct SearchView: View {
                     Text("No recent probability")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+
+                if let ns = market.numberSearch,
+                   let reason = NumberSearchShortcuts15578.cardReasonLabel(for: ns) {
+                    Text(reason)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DS.blueReadable)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(DS.blueReadable.opacity(0.12), in: Capsule())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("search15578.cardReason")
                 }
             }
             .padding(.vertical, 2)
