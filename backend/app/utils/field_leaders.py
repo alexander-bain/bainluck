@@ -1175,7 +1175,6 @@ async def _load_field_leaders_from_db(
                 FuturesMarket.llm_sport_category == "weather",
             ),
             FuturesMarket.name.ilike("%high%"),
-            ~FuturesMarket.name.ilike("%low%"),
             FuturesMarket.resolution_date >= window_floor,
             FuturesMarket.resolution_date <= window_ceil,
         )

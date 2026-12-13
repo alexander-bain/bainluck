@@ -889,6 +889,64 @@ async def test_tomorrows_highs_refuses_lowest_temperature_markets_15605():
 
 
 @pytest.mark.asyncio
+async def test_load_field_leaders_from_db_keeps_high_temp_with_low_substring_15613():
+    """Do not exclude high-temp markets whose names contain 'low' inside another word."""
+    yellowknife = {
+        **_city_market(
+            301,
+            "Yellowknife",
+            [("0°–1°", 0.35), ("2°–3°", 0.45), ("4°–5°", 0.20)],
+        ),
+        "name": "Highest temperature in Yellowknife below 5° on November 6?",
+    }
+    rows = [
+        yellowknife,
+        _city_market(302, "Chicago", [("44°–45°", 0.38), ("46°–47°", 0.32), ("48°–49°", 0.30)]),
+        _city_market(303, "Miami", [("80°–81°", 0.48), ("82°–83°", 0.32), ("84°–85°", 0.20)]),
+        {
+            **_city_market(304, "London", [("40°–41°", 0.30), ("42°–43°", 0.45), ("44°–45°", 0.25)]),
+            "name": "Lowest temperature in London on November 6?",
+        },
+    ]
+
+    class _FakeScalars:
+        def __init__(self, items):
+            self._items = items
+
+        def all(self):
+            return list(self._items)
+
+    class _FakeResult:
+        def __init__(self, items):
+            self._items = items
+
+        def scalars(self):
+            return _FakeScalars(self._items)
+
+    class _FakeWeatherDB:
+        def __init__(self, items):
+            self._items = items
+            self.compiled_sql = []
+
+        async def execute(self, stmt):
+            compiled_obj = stmt.compile(compile_kwargs={"literal_binds": False})
+            compiled = str(compiled_obj)
+            self.compiled_sql.append(compiled)
+            assert "not (" not in compiled.lower()
+            assert all(
+                "%low%" not in str(val).lower()
+                for val in (compiled_obj.params or {}).values()
+            )
+            return _FakeResult(self._items)
+
+    fake_db = _FakeWeatherDB(rows)
+    res = await tomorrows_highs(fake_db, now=NOW_UTC)
+    assert len(fake_db.compiled_sql) == 1
+    assert isinstance(res, RoundupMembers)
+    assert {m["market_id"] for m in res.rows} == {301, 302, 303}
+
+
+@pytest.mark.asyncio
 async def test_opening_weekend_refuses_subsequent_weekend_box_office_15605():
     """#15605: heading promising opening weekends must refuse 4th/subsequent weekend markets."""
     obs = "2025-11-20T11:30:00+00:00"
