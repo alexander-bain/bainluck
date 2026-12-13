@@ -301,7 +301,12 @@ from app.utils.search_intent import (
     parse_intent,
     promote_answering_rows,
 )
-from app.utils.explicit_search import explicit_search
+from app.utils.explicit_search import NumberSearchIntent, explicit_search, number_search_intent
+from app.utils.number_search import (
+    NUMBER_SEARCH_POOL_LIMIT,
+    NUMBER_SEARCH_RESULT_LIMIT,
+    select_number_search_markets,
+)
 from app.config.major_team_search import MAJOR_TEAM_QUERY_ALIASES
 from app.utils.search_cache import (
     SEARCH_CACHE_HEADER,
@@ -11828,6 +11833,154 @@ def _record_search_query(payload: dict, *, q: str, request: Request, current_use
         logger.warning("search-log dispatch failed: %s", exc)
 
 
+async def _run_number_search(
+    *,
+    db: AsyncSession,
+    q: str,
+    intent: NumberSearchIntent,
+    deadline: float,
+    now: datetime,
+    page: int,
+    per_page: int,
+    sport: Optional[str],
+    days_back: int,
+    include_upcoming: bool,
+    request: Request,
+    current_user: Optional[User],
+    debug_timing: bool,
+) -> dict:
+    """Serve the four chance-based Search intents (#15578, 775: A) using Search's shape."""
+    import asyncio as _num_asyncio
+
+    t0 = time.perf_counter()
+    degraded: list[str] = []
+    formatted_futures: list[dict] = []
+    withheld_by_market: dict[int, set[int]] = {}
+    shed_ids: list[int] = []
+
+    try:
+        remaining = max(0.05, deadline - time.monotonic())
+        pool_stmt = (
+            select(FuturesMarket)
+            .options(selectinload(FuturesMarket.outcomes))
+            .options(selectinload(FuturesMarket.sport))
+            .where(
+                FuturesMarket.status == "open",
+                FuturesMarket.event_id.is_(None),
+                or_(
+                    FuturesMarket.resolution_date.is_(None),
+                    FuturesMarket.resolution_date > now,
+                ),
+            )
+            .order_by(
+                func.coalesce(
+                    FuturesMarket.volume_24h,
+                    FuturesMarket.volume,
+                    FuturesMarket.liquidity,
+                    0,
+                ).desc(),
+                FuturesMarket.id.asc(),
+            )
+            .limit(NUMBER_SEARCH_POOL_LIMIT)
+        )
+        pool_result = await _num_asyncio.wait_for(
+            db.execute(pool_stmt), timeout=remaining
+        )
+        pool_markets = list(pool_result.scalars().unique().all())
+
+        pre_matches = select_number_search_markets(
+            pool_markets,
+            intent,
+            now=now,
+            limit=NUMBER_SEARCH_RESULT_LIMIT * 3,
+        )
+        for cand in pre_matches:
+            if time.monotonic() >= deadline:
+                degraded.append("futures")
+                break
+            withheld = await _search_withheld_price_ids(db, cand.market, shed=shed_ids)
+            if withheld:
+                withheld_by_market[int(cand.market.id)] = withheld
+            if shed_ids:
+                if "futures" not in degraded:
+                    degraded.append("futures")
+                break
+
+        if not degraded:
+            final_matches = select_number_search_markets(
+                [cand.market for cand in pre_matches],
+                intent,
+                withheld_by_market=withheld_by_market,
+                now=now,
+                limit=NUMBER_SEARCH_RESULT_LIMIT,
+            )
+            for match in final_matches:
+                mid = int(match.market.id)
+                card = _format_futures_for_search(
+                    match.market,
+                    withheld=withheld_by_market.get(mid),
+                )
+                card["number_search"] = {
+                    "kind": match.kind,
+                    "gap_pct": match.gap_pct,
+                    "chance_pct": match.chance_pct,
+                    "pool_limit": NUMBER_SEARCH_POOL_LIMIT,
+                }
+                formatted_futures.append(card)
+    except Exception as exc:
+        if _is_timeout_or_query_canceled(exc) or isinstance(exc, _num_asyncio.TimeoutError):
+            if "futures" not in degraded:
+                degraded.append("futures")
+            formatted_futures = []
+        else:
+            raise
+
+    total_count = len(formatted_futures)
+    payload: dict[str, Any] = {
+        "query": q,
+        "teams": [],
+        "event_concepts": [],
+        "results": [],
+        "futures": formatted_futures,
+        "futures_families": [],
+        "number_search": {
+            "kind": intent.kind,
+            "target_pct": intent.target_pct,
+            "category": intent.category,
+            "pool_limit": NUMBER_SEARCH_POOL_LIMIT,
+        },
+        "pagination": {
+            "page": page,
+            "per_page": per_page,
+            "total_results": total_count,
+            "total_pages": 1 if total_count else 0,
+            "has_next": False,
+            "has_prev": False,
+        },
+        "sports": [],
+        "filters": {
+            "sport": sport,
+            "days_back": days_back,
+            "include_upcoming": include_upcoming,
+        },
+        **({"degraded": degraded} if degraded else {}),
+        **(
+            {
+                "debug_timing": {
+                    "number_search_ms": round((time.perf_counter() - t0) * 1000),
+                    "total_ms": round((time.perf_counter() - t0) * 1000),
+                }
+            }
+            if debug_timing
+            else {}
+        ),
+    }
+    _record_search_query(payload, q=q, request=request, current_user=current_user)
+    if _force_search_cache_rebuild.get():
+        return payload
+    return await attach_search_collections(db, payload)
+
+
 @router.get("/search")
 @_with_search_parallel_cleanup
 async def search_events(
@@ -11875,7 +12028,8 @@ async def search_events(
     #
     # The read is guarded on `debug_timing` alone, and the write below adds
     # `degraded` — see each site for why the two conditions are not the same.
-    _explicit_search = explicit_search(q)
+    _number_intent = number_search_intent(q)
+    _explicit_search = None if _number_intent is not None else explicit_search(q)
     _next_games = _explicit_search.next_games if _explicit_search else None
     _search_cache_key = search_response_cache_key(
         q=q,
@@ -11888,14 +12042,10 @@ async def search_events(
     )
     if _explicit_search:
         _search_cache_key += ":explicit-v1"
-    # #3526: `_force_search_cache_rebuild` joins the READ condition and ONLY the
-    # read. The warmer sets it so this call skips the cached body and rebuilds,
-    # while the write below still fires — which is what lets the warmer refresh
-    # an entry without first DELETING it and blanking it for every real user in
-    # the meantime. See the var's own comment for why it must never reach the
-    # write condition.
+    # #15578: number searches always recheck live numbers and 48h freshness at display time.
     _search_cache_readable = (
-        not debug_timing
+        _number_intent is None
+        and not debug_timing
         and not _force_search_cache_rebuild.get()
         and search_response_cache_enabled()
     )
@@ -11961,6 +12111,23 @@ async def search_events(
         _t0 = time.perf_counter()
 
     await _apply_search_statement_timeout(db, _deadline)
+
+    if _number_intent is not None:
+        return await _run_number_search(
+            db=db,
+            q=q,
+            intent=_number_intent,
+            deadline=_deadline,
+            now=now,
+            page=page,
+            per_page=per_page,
+            sport=sport,
+            days_back=days_back,
+            include_upcoming=include_upcoming,
+            request=request,
+            current_user=current_user,
+            debug_timing=debug_timing,
+        )
 
     # T2-3 (#5060) reached `/typeahead` and stopped there; #5688 is the same
     # defect on the page a reader actually lands on. The rule is the one that

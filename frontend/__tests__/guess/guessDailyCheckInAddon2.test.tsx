@@ -3,9 +3,20 @@ import React, { StrictMode, act } from "react";
 import { createRoot } from "react-dom/client";
 
 const mockTrackEvent = jest.fn();
+const recordedSteps: string[] = [];
 
 jest.mock("@/lib/analytics/core", () => ({
   trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}));
+
+jest.mock("@/lib/funnelCount", () => ({
+  __esModule: true,
+  recordFunnelStep: (door: string, step: string) => {
+    recordedSteps.push(`${door}:${step}`);
+  },
+  checkAndRecordFunnelReturn: () => undefined,
+  recordGuessFirstDayFact: () => false,
+  flushFunnelCounts: async () => undefined,
 }));
 
 jest.mock("@/hooks", () => ({
@@ -27,8 +38,10 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import {
   DAILY_CHECK_INS,
+  dailyCheckInForBrowser,
   dailyCheckInForPack,
   loadDailyCheckInState,
+  markNotifyChannelCheckInAnswered,
 } from "@/lib/guess/dailyCheckIn";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveGame } from "@/lib/guess/storage";
@@ -72,10 +85,15 @@ function trackedEventsOf(name: string): Record<string, unknown>[] {
 }
 
 describe("Daily Guess post-result check-in rotation (471: A, #12619 Item 2)", () => {
-  it("asks about interest without offering an unavailable reminder", async () => {
-    const reminder = DAILY_CHECK_INS.find((item) => item.topic === "reminder");
-    expect(reminder?.prompt).toBe("Would a reminder for tomorrow’s set be useful?");
-    expect(reminder?.options.map((option) => option.value)).toEqual(["yes", "no"]);
+  it("asks how to notify under a new topic without offering an email form", async () => {
+    const notify = DAILY_CHECK_INS.find((item) => item.topic === "notify_channel");
+    expect(notify?.prompt).toBe("How should we tell you when tomorrow's game is ready?");
+    expect(notify?.options.map((option) => option.value)).toEqual([
+      "app_notification",
+      "email",
+      "dont",
+    ]);
+    expect(DAILY_CHECK_INS.some((item) => (item.topic as string) === "reminder")).toBe(false);
   });
 
   it("contains the exact three prompt wordings and option sets", () => {
@@ -99,11 +117,12 @@ describe("Daily Guess post-result check-in rotation (471: A, #12619 Item 2)", ()
         ],
       },
       {
-        topic: "reminder",
-        prompt: "Would a reminder for tomorrow’s set be useful?",
+        topic: "notify_channel",
+        prompt: "How should we tell you when tomorrow's game is ready?",
         options: [
-          { value: "yes", label: "Yes" },
-          { value: "no", label: "No" },
+          { value: "app_notification", label: "App notification" },
+          { value: "email", label: "Email" },
+          { value: "dont", label: "Don't" },
         ],
       },
     ]);
@@ -117,7 +136,7 @@ describe("Daily Guess post-result check-in rotation (471: A, #12619 Item 2)", ()
       expect(specs[i].topic).not.toBe(specs[i - 1].topic);
     }
     expect(new Set(specs.slice(0, 3).map((s) => s.topic))).toEqual(
-      new Set(["length", "difficulty", "reminder"]),
+      new Set(["length", "difficulty", "notify_channel"]),
     );
     expect(specs[3].topic).toBe(specs[0].topic);
   });
@@ -154,6 +173,7 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
 
   beforeEach(() => {
     mockTrackEvent.mockReset();
+    recordedSteps.length = 0;
     window.localStorage.clear();
     window.scrollTo = jest.fn();
     host = document.createElement("div");
@@ -255,6 +275,7 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
 
   it("keeps result & fun-vote unblocked, persists one-tap answer across reload, and blocks any second count", async () => {
     const dayId = "2026-11-28";
+    markNotifyChannelCheckInAnswered();
     const expected = dailyCheckInForPack(dayId);
     const { pack, postUrls } = setupResultsPack(dayId);
 
@@ -342,6 +363,7 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
 
   it("renders a different prompt on another day and keeps skip dismissed across reload without blocking results", async () => {
     const dayId = "2026-11-29";
+    markNotifyChannelCheckInAnswered();
     const otherDaySpec = dailyCheckInForPack("2026-11-28");
     const todaySpec = dailyCheckInForPack(dayId);
     expect(todaySpec.topic).not.toBe(otherDaySpec.topic);
@@ -381,6 +403,7 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
 
   it("ignores stored check-in payloads for a different prompt topic or an unknown choice", async () => {
     const dayId = "2026-11-28";
+    markNotifyChannelCheckInAnswered();
     const todaySpec = dailyCheckInForPack(dayId);
     const otherTopic = todaySpec.topic === "length" ? "difficulty" : "length";
     expect(todaySpec.options.some((o) => o.value === "about_right")).toBe(true);
@@ -420,6 +443,7 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
   });
 
   it("uses 'this game' and drops 'for today' on an earlier day's length and difficulty check-ins (#14822 finding 7)", async () => {
+    markNotifyChannelCheckInAnswered();
     const candidates = ["2026-11-28", "2026-11-29", "2026-11-30"];
     const lengthDay = candidates.find((d) => dailyCheckInForPack(d).topic === "length")!;
     const difficultyDay = candidates.find((d) => dailyCheckInForPack(d).topic === "difficulty")!;
@@ -440,5 +464,122 @@ describe("ChanceGame post-result one-tap check-in UI (471: A)", () => {
     const diffText = host.querySelector('[data-testid="daily-check-in"]')?.textContent ?? "";
     expect(diffText).toContain("How hard was this game?");
     expect(diffText).not.toMatch(/today's/i);
+  });
+
+  it("asks the notification-channel question first for a browser that has never answered it, then rotates by day (#15585)", async () => {
+    // 2026-11-28 rotates to "length" on a repeat browser, but a fresh browser gets "notify_channel" first.
+    const lengthDay = ["2026-11-28", "2026-11-29", "2026-11-30"].find(
+      (d) => dailyCheckInForPack(d).topic === "length",
+    )!;
+    const nextDay = ["2026-11-28", "2026-11-29", "2026-11-30"].find(
+      (d) => d !== lengthDay && dailyCheckInForPack(d).topic === "difficulty",
+    )!;
+
+    expect(dailyCheckInForBrowser(lengthDay).topic).toBe("notify_channel");
+
+    const { pack, postUrls } = setupResultsPack(lengthDay);
+    await mountGame(pack);
+    const panel = host.querySelector('[data-testid="daily-check-in"]');
+    expect(panel?.textContent).toContain("How should we tell you when tomorrow's game is ready?");
+
+    const appBtn = host.querySelector('[data-testid="daily-check-in-app_notification"]') as HTMLAnchorElement;
+    expect(appBtn).not.toBeNull();
+    expect(appBtn.textContent).toBe("App notification");
+    expect(appBtn.getAttribute("href")).toContain("ct=web-game-get-the-app");
+
+    const emailBtn = host.querySelector('[data-testid="daily-check-in-email"]') as HTMLButtonElement;
+    expect(emailBtn.textContent).toBe("Email");
+    const dontBtn = host.querySelector('[data-testid="daily-check-in-dont"]') as HTMLButtonElement;
+    expect(dontBtn.textContent).toBe("Don't");
+
+    await act(async () => {
+      emailBtn.click();
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toBe("Email is not ready yet.");
+    expect(host.querySelectorAll('input[type="email"]')).toHaveLength(0);
+    expect(trackedEventsOf("guess_daily_prompt")).toEqual([
+      {
+        guess_day: lengthDay,
+        prompt_topic: "notify_channel",
+        prompt_answer: "email",
+        has_group: true,
+        is_legacy_pack: false,
+      },
+    ]);
+    expect(recordedSteps).toContain("G:tell_email");
+    expect(postUrls).toEqual([]);
+
+    // Reloading the same day keeps the answered notification-channel card instead of flipping mid-day.
+    await mountGame(pack);
+    expect(host.querySelector('[data-testid="daily-check-in"]')?.textContent).toContain(
+      "How should we tell you when tomorrow's game is ready?",
+    );
+    expect(host.querySelector('[data-testid="daily-check-in-note"]')?.textContent).toBe("Email is not ready yet.");
+
+    // Next finished game on another day resumes the daily calendar rotation.
+    expect(dailyCheckInForBrowser(nextDay).topic).toBe("difficulty");
+    const { pack: nextPack } = setupResultsPack(nextDay);
+    await mountGame(nextPack);
+    expect(host.querySelector('[data-testid="daily-check-in"]')?.textContent).toContain(
+      dailyCheckInForPack(nextDay).prompt,
+    );
+  });
+
+  it("counts App notification and Don't under notify_channel, and Don't closes across reload (#15585)", async () => {
+    const dayA = "2026-11-28";
+    const { pack: packA, postUrls: postUrlsA } = setupResultsPack(dayA);
+    await mountGame(packA);
+
+    const appLink = host.querySelector('[data-testid="daily-check-in-app_notification"]') as HTMLAnchorElement;
+    expect(appLink.getAttribute("href")).toContain("ct=web-game-get-the-app");
+    appLink.addEventListener("click", (e) => e.preventDefault());
+    await act(async () => {
+      appLink.click();
+    });
+    await flushUi();
+    expect(trackedEventsOf("guess_daily_prompt")).toEqual([
+      {
+        guess_day: dayA,
+        prompt_topic: "notify_channel",
+        prompt_answer: "app_notification",
+        has_group: true,
+        is_legacy_pack: false,
+      },
+    ]);
+    expect(recordedSteps).toContain("G:tell_app");
+    expect(postUrlsA).toEqual([]);
+
+    // Fresh browser answering Don't closes the question cleanly while still counting once.
+    window.localStorage.clear();
+    mockTrackEvent.mockReset();
+    recordedSteps.length = 0;
+    const dayB = "2026-11-29";
+    const { pack: packB } = setupResultsPack(dayB);
+    await mountGame(packB);
+
+    const dontBtn = host.querySelector('[data-testid="daily-check-in-dont"]') as HTMLButtonElement;
+    await act(async () => {
+      dontBtn.click();
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="daily-check-in"]')).toBeNull();
+    expect(recordedSteps).toContain("G:tell_none");
+    expect(trackedEventsOf("guess_daily_prompt")).toEqual([
+      {
+        guess_day: dayB,
+        prompt_topic: "notify_channel",
+        prompt_answer: "dont",
+        has_group: true,
+        is_legacy_pack: false,
+      },
+    ]);
+
+    // Reloading keeps it closed and does not double-count.
+    await mountGame(packB);
+    expect(host.querySelector('[data-testid="daily-check-in"]')).toBeNull();
+    expect(trackedEventsOf("guess_daily_prompt")).toHaveLength(1);
   });
 });

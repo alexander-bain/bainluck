@@ -30,6 +30,7 @@ import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
 import { libraryTruth, loadScoreboard } from "@/lib/evals/scoreboard";
 import { loadSiblingFamilyExam } from "@/lib/evals/siblingFamilyExam";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
+import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import { loadExam } from "@/lib/evals/twinExam";
 
 const fetchCalibrationMock = fetchCalibration as jest.Mock;
@@ -96,11 +97,22 @@ describe("/evals eight needs list (#14083)", () => {
       expect(example?.textContent).toContain("For example");
     }
 
-    for (const unmeasuredId of ["search", "visual-variety", "discover-order", "speed"]) {
+    for (const unmeasuredId of ["search", "visual-variety", "discover-order"]) {
       const row = section?.querySelector(`[data-evals-need="${unmeasuredId}"]`);
       expect(row?.textContent).toContain("not measured yet");
       expect(row?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
     }
+
+    const speed = section?.querySelector('[data-evals-need="speed"]');
+    expect(speed?.textContent).toContain("14.4% (475 of 3,288)");
+    expect(speed?.textContent).toContain("7.3% (53 of 731)");
+    expect(speed?.textContent).toContain("2.3% (7 of 309)");
+    expect(speed?.textContent).toContain("10 of 18");
+    expect(speed?.querySelector('[data-truth-chip][data-truth="last_run"]')?.getAttribute("data-as-of")).toBe(
+      SPEED_LOG_SAMPLE.truth.asOf,
+    );
+    expect(speed?.querySelector("[data-age-days]")).not.toBeNull();
+    expect(speed?.textContent).not.toContain("not measured yet");
 
     const cardQuality = section?.querySelector('[data-evals-need="card-quality"]');
     expect(cardQuality?.textContent).toContain("98.1%");

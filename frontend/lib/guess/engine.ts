@@ -18,7 +18,7 @@
 // most common tap, the average slider) scored as if it were one more player,
 // so a group can see whether it was smarter than its members.
 
-import { sha256Hex } from "../analytics/sanitize";
+import { sha256Hex } from "../sha256";
 import type { GamePack, PackCard, PlayerEntry, TapCard } from "./types";
 
 /** What a slider pays for dead on. */

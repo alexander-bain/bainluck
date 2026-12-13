@@ -32,6 +32,7 @@ backend/app/routes/events.py -> __tests__/lib/wallClockDatedFixtures14091.test.t
 backend/app/routes/feed.py -> __tests__/components/forYouCueRenderPaths.test.tsx
 backend/app/routes/feed.py -> __tests__/ios/myStuffAllowedSportKeysParity14107.test.ts
 backend/app/routes/funnel.py -> __tests__/ios/marketingVersionPassesTelemetrySanitizers14863.test.ts
+backend/app/routes/funnel.py -> __tests__/lib/funnelCount14566.test.tsx
 backend/app/services/apns_alert.py -> __tests__/ios/firstRunAlertsMatchServer14188.test.ts
 backend/app/services/apns_alert.py -> __tests__/ios/gameAlertsOfferCardMatchesServer14190.test.ts
 backend/app/services/kalshi_api.py -> __tests__/lib/outcomeExclusivityQ479.test.ts

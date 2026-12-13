@@ -3231,6 +3231,26 @@ _STORY_PRESIDENTIAL_RE = re.compile(r"\bpresidential\b")
 _STORY_MAYORAL_RE = re.compile(r"\b((mayoral|mayor)\s+election|mayor\s+winner)\b")
 _STORY_EARNINGS_1_RE = re.compile(r"\b(beat|miss|report|quarterly)\b.*\bearnings\b")
 _STORY_EARNINGS_2_RE = re.compile(r"\bearnings\b.*\b(beat|miss|report|quarterly)\b")
+_NON_PRICE_COMMODITY_RE = re.compile(
+    r"\b(production|output|produce|produced|producing|supply|inventories|inventory|reserves?|rig\s+count|drilling|exports?|imports?|consumption|demand|barrels?\s+per\s+day|bpd|mbpd|mmbpd|yoy|year[- ]over[- ]year)\b",
+    re.I,
+)
+_COMMODITY_PRICE_CUE_RE = re.compile(
+    r"\b(price|prices|pricing|trade\s+above|trade\s+below|close\s+above|close\s+below|settle\s+above|settle\s+below|per\s+barrel|bbl|\$\s*\d)\b",
+    re.I,
+)
+
+
+def is_non_price_commodity_market(name: str | None) -> bool:
+    """Return True when a commodity question measures output/volume rather than price (#15605)."""
+    text = str(name or "").strip()
+    if not text:
+        return False
+    return bool(_NON_PRICE_COMMODITY_RE.search(text)) and not bool(
+        _COMMODITY_PRICE_CUE_RE.search(text)
+    )
+
+
 _STORY_OIL_RE = re.compile(r"\b(wti|crude oil|brent oil|oil)\b")
 _STORY_ALIENS_RE = re.compile(r"\b(aliens?|ufo|extraterrestrial)\b")
 _STORY_SPACEX_IPO_RE = re.compile(r"\b(ipo|public|bank)\b")
@@ -3342,7 +3362,7 @@ def _story_key(name: str, category: str) -> str | None:
     if _STORY_EARNINGS_1_RE.search(lower) or _STORY_EARNINGS_2_RE.search(lower):
         return "story:single_stock_earnings"
 
-    if _STORY_OIL_RE.search(lower):
+    if _STORY_OIL_RE.search(lower) and not is_non_price_commodity_market(name):
         return "story:oil"
 
     if _STORY_ALIENS_RE.search(lower):

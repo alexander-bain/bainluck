@@ -80,6 +80,7 @@ struct ShowdownSharePlayEntryCard15250: View {
 struct ShowdownSharePlayGameView15250: View {
     @ObservedObject var vm: ShowdownSharePlayViewModel15250
     var errorMessage: String? = nil
+    var notifyTransportOnLeave: Bool = true
     let onLeave: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -183,7 +184,7 @@ struct ShowdownSharePlayGameView15250: View {
             }
 
             secondaryButton(title: ShowdownSharePlayCopy15250.leaveButton) {
-                vm.leaveGame()
+                vm.leaveGame(notifyTransport: notifyTransportOnLeave)
                 onLeave()
             }
             .frame(maxWidth: .infinity)
@@ -396,7 +397,7 @@ struct ShowdownSharePlayGameView15250: View {
             .fixedSize(horizontal: false, vertical: true)
 
         secondaryButton(title: ShowdownSharePlayCopy15250.leaveButton) {
-            vm.leaveGame()
+            vm.leaveGame(notifyTransport: notifyTransportOnLeave)
             onLeave()
         }
         .frame(maxWidth: .infinity)
@@ -455,7 +456,7 @@ struct ShowdownSharePlayGameView15250: View {
                 }
 
                 primaryButton(title: ShowdownSharePlayCopy15250.leaveButton) {
-                    vm.leaveGame()
+                    vm.leaveGame(notifyTransport: notifyTransportOnLeave)
                     onLeave()
                 }
                 .accessibilityIdentifier("showdown15250.finalLeave")

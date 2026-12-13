@@ -168,6 +168,12 @@ export const NEEDS_LIST_COPY = {
   cardQualityScheduledLabel: "on scheduled nights:",
   cardQualityOf: "of",
   cardQualityRatingsSuffix: "ratings",
+  speedLeadBefore: "Over twenty-four hours, reads taking over two seconds:",
+  speedDiscoverLabel: "Discover and feed reads",
+  speedSearchLabel: "Search",
+  speedSportsLabel: "Sports list",
+  speedMyTeamsLabel: "My teams' markets",
+  speedOf: "of",
   items: {
     search: {
       title: "Search",
