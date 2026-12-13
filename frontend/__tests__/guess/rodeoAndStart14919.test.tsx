@@ -402,7 +402,7 @@ describe("Showdown, the ten-slider version", () => {
   };
 
   it("keeps a player's miss on one line on the board (at phone width it broke after \"by\")", () => {
-    expect(stripComments(read("app/guess/showdown/page.tsx"))).toMatch(/<span className="whitespace-nowrap">off by \{row\.last\}<\/span>/);
+    expect(stripComments(read("app/guess/showdown/ShowdownSharedResult.tsx"))).toMatch(/<span className="whitespace-nowrap">off by \{row\.last\}<\/span>/);
   });
 
   it("is ten cards, and Pure Luck carries the daily game's own name", () => {

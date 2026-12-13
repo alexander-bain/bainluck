@@ -114,6 +114,50 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
         XCTAssertEqual(collidedWorst, "Sam Lee is skeptical at 20% — check Sam Lee.")
     }
 
+    func testSpokenNamesKeepsGeneratedPlayerNumberWhole() {
+        let withOther = DailyGameRoast14803.spokenNames(["Player 3724", "Sam Lee"])
+        XCTAssertEqual(withOther["Player 3724"], "Player 3724")
+        XCTAssertEqual(withOther["Sam Lee"], "Sam")
+
+        let twoGenerated = DailyGameRoast14803.spokenNames(["Player 3724", "Player 9001", "Sam Lee"])
+        XCTAssertEqual(twoGenerated["Player 3724"], "Player 3724")
+        XCTAssertEqual(twoGenerated["Player 9001"], "Player 9001")
+        XCTAssertEqual(twoGenerated["Sam Lee"], "Sam")
+
+        let exactGeneratedClash = DailyGameRoast14803.spokenNames(["Player 3724", "player 3724", "Sam Lee"])
+        XCTAssertEqual(exactGeneratedClash["Player 3724"], "Player 3724")
+        XCTAssertEqual(exactGeneratedClash["player 3724"], "player 3724")
+        XCTAssertEqual(exactGeneratedClash["Sam Lee"], "Sam Lee")
+
+        let literalPlayerWord = DailyGameRoast14803.spokenNames(["Player One", "Sam Lee"])
+        XCTAssertEqual(literalPlayerWord["Player One"], "Player")
+        XCTAssertEqual(literalPlayerWord["Sam Lee"], "Sam")
+
+        let card = DailyGameCard12619(
+            id: "c-player-num",
+            kind: .chance,
+            flavor: "straight",
+            ours: false,
+            topic: "Sports",
+            emoji: "🏀",
+            prompt: "Team wins title",
+            short: "Team title",
+            context: "Season market.",
+            answer: 70,
+            roastHigh: "{n} said {g}%.",
+            roastLow: "{n} said {g}%."
+        )
+        let line = DailyGameRoast14803.renderLine(
+            for: card,
+            cardIndex: 0,
+            players: [
+                DailyGameRoastPlayer14803(name: "Player 3724", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [68]),
+            ]
+        )
+        XCTAssertEqual(line, "Player 3724 said 20%.")
+    }
+
     func testUnknownOrMalformedTokenFailsClosedToNil() {
         XCTAssertNil(
             DailyGameRoast14803.fillLine(

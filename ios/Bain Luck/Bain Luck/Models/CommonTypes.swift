@@ -158,6 +158,12 @@ nonisolated struct CurrentOdds: Decodable, Sendable {
     /// #12616 — optional draw probability when a three-way match-winner reading
     /// carries an explicit draw share (never derived from `1 - home`).
     var drawProbability: Double? = nil
+
+    /// Call 298 (`#15527`): `withhold_live_projected_score` sets both sportsbook
+    /// projected score fields to `null` when live books sit out of the blend.
+    var hasClearedSportsbookScores: Bool {
+        projectedHomeScore == nil && projectedAwayScore == nil
+    }
 }
 
 /// `current_odds.live_projection`, field for field (#2920). The marked
