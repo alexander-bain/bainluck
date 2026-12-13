@@ -329,6 +329,8 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
     // 2. Your group table heading & 3-column points + small counts
     expect(stepTableEl.querySelector("th")?.textContent).toBe("Your group");
     const myRow = stepTableEl.querySelector('[data-testid="step-table-row-me"]')!;
+    expect(myRow.textContent).toContain("You");
+    expect(myRow.textContent).not.toContain("Player 4821");
     expect(myRow.textContent).toContain("4 of 5");
     expect(myRow.textContent).toContain("2 of 5");
     expect(myRow.textContent).toContain(String(myEasyPts));
@@ -503,5 +505,169 @@ describe("#15642 Slice 1 + Call 310 + Call 312 item 1 — Daily results rebuild"
     const publicBoard = host.querySelector('[data-testid="public-board"]')!;
     expect(publicBoard).not.toBeNull();
     expect(publicBoard.querySelector('[data-testid^="public-board-group-tag-"]')).toBeNull();
+  });
+
+  it("Call 313: keeps group winner headline unchanged when the day's board answers, names stranger Player 4821, holds day-rank-slot, and shows first-to-play line", async () => {
+    const pack = makeInventedPack();
+    const me = makePlayer(pack, "You", [3, 3, 3]);
+    const devon = makePlayer(pack, "Devon", [1, 1, 1], 203);
+    const friend = makePlayer(pack, "Player 4821", [5, 5, 5], 202);
+    saveGame({
+      packId: pack.id,
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [{ ...me, entryId: 101 }],
+      link: [],
+      groupCode: "grp1",
+      joinedGroups: ["grp1"],
+      boardNickname: "Player 7711",
+      boardEntryId: 101,
+    });
+
+    let resolveBoard!: (res: Response) => void;
+    const boardPromise = new Promise<Response>((r) => {
+      resolveBoard = r;
+    });
+
+    globalThis.fetch = jest.fn(async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("/api/guess/board")) {
+        return boardPromise;
+      }
+      if (s.includes("/api/guess/groups/grp1")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: pack.id,
+            edition_code: pack.code,
+            group_code: "grp1",
+            entries: [
+              { entry_id: 202, nickname: "Player 4821", points: totalPoints(pack, friend), answers: friend.guesses, step_times: friend.times },
+              { entry_id: 101, nickname: "Player 7711", points: totalPoints(pack, me), answers: me.guesses, step_times: me.times },
+              { entry_id: 203, nickname: "Devon", points: totalPoints(pack, devon), answers: devon.guesses, step_times: devon.times },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={pack} initialGroupCode="grp1" isLegacyPack={false} isToday={true} />);
+    });
+    await waitForCondition(() => (host.querySelector('[data-testid="step-table"]')?.textContent ?? "").includes("Player 4821"));
+
+    // Before day's board answers: friend Player 4821 won your group, and day-rank-slot holds its 44px row.
+    const headlineEl = host.querySelector('[data-testid="winner"]') as HTMLElement;
+    const beforeText = headlineEl.textContent;
+    const beforeHeight = headlineEl.getBoundingClientRect().height;
+    expect(beforeText).toBe("Player 4821 won your group.");
+    const slotEl = host.querySelector('[data-testid="day-rank-slot"]') as HTMLElement;
+    expect(slotEl).not.toBeNull();
+    expect(slotEl.className).toContain("min-h-[44px]");
+    expect(host.querySelector('[data-testid="step-table-row-me"]')?.textContent).toContain("You");
+    expect(host.querySelector('[data-testid="step-table-row-me"]')?.textContent).not.toContain("Player 7711");
+
+    // Resolve day's board with reader as the sole player (or with higher-scoring stranger) -> headline text and height unchanged
+    resolveBoard({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        day: pack.id,
+        edition_code: pack.code,
+        steps: pack.steps.map((st) => ({ name: st.name })),
+        total_count: 1,
+        page: 1,
+        page_size: 20,
+        total_pages: 1,
+        me: {
+          entry_id: 101,
+          rank: 1,
+          nickname: "Player 4821",
+          points: totalPoints(pack, me),
+          step_points: [30, 45, 60],
+          step_labels: ["3 of 5", "3 of 5", "60"],
+          total_time_seconds: 55,
+        },
+        entries: [
+          {
+            entry_id: 101,
+            rank: 1,
+            nickname: "Player 4821",
+            points: totalPoints(pack, me),
+            step_points: [30, 45, 60],
+            step_labels: ["3 of 5", "3 of 5", "60"],
+            total_time_seconds: 55,
+          },
+        ],
+      }),
+    } as unknown as Response);
+
+    await waitForCondition(() => host.querySelector('[data-testid="first-to-play-today"]') !== null);
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe(beforeText);
+    expect((host.querySelector('[data-testid="winner"]') as HTMLElement).getBoundingClientRect().height).toBe(beforeHeight);
+    expect(host.querySelector('[data-testid="first-to-play-today"]')?.textContent).toBe("You are the first to play today.");
+    expect(host.querySelector('[data-testid="everyone-today-link"]')).toBeNull();
+  });
+
+  it("keeps 'You won your group.' even when a stranger on the day's board scored more (Call 313)", async () => {
+    const pack = makeInventedPack();
+    const me = makePlayer(pack, "You", [4, 4, 4]);
+    const sam = makePlayer(pack, "Sam", [1, 1, 1], 203);
+    saveGame({
+      packId: pack.id,
+      phase: "results",
+      index: pack.cards.length - 1,
+      turn: 0,
+      here: [{ ...me, entryId: 101 }, sam],
+      link: [],
+      groupCode: "grp1",
+      joinedGroups: ["grp1"],
+      boardNickname: "Player 4821",
+      boardEntryId: 101,
+    });
+
+    globalThis.fetch = jest.fn(async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes("/api/guess/board")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            day: pack.id,
+            edition_code: pack.code,
+            steps: pack.steps.map((st) => ({ name: st.name })),
+            total_count: 5,
+            page: 1,
+            page_size: 20,
+            total_pages: 1,
+            me: {
+              entry_id: 101,
+              rank: 2,
+              nickname: "Player 4821",
+              points: totalPoints(pack, me),
+              step_points: [40, 60, 80],
+              step_labels: ["4 of 5", "4 of 5", "80"],
+              total_time_seconds: 50,
+            },
+            entries: [
+              { entry_id: 909, rank: 1, nickname: "Cedar Wren", points: 225, step_points: [50, 75, 100], step_labels: ["5 of 5", "5 of 5", "100"], total_time_seconds: 30 },
+              { entry_id: 101, rank: 2, nickname: "Player 4821", points: totalPoints(pack, me), step_points: [40, 60, 80], step_labels: ["4 of 5", "4 of 5", "80"], total_time_seconds: 50 },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as unknown as Response;
+    }) as typeof fetch;
+
+    await act(async () => {
+      root?.render(<ChanceGame pack={pack} initialGroupCode="grp1" isLegacyPack={false} isToday={true} />);
+    });
+    await waitForCondition(() => host.querySelector('[data-testid="everyone-today-link"]') !== null);
+
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You won your group.");
+    expect(host.querySelector('[data-testid="everyone-today-link"]')?.textContent).toBe("2nd of 5 today");
   });
 });

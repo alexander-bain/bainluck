@@ -190,7 +190,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     expect(Boolean(returnCard.compareDocumentPosition(boardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
-  it("keeps 'You win.' when a multi-player game ends with You as the sole winner", async () => {
+  it("keeps 'You won your group.' when a multi-player game ends with You as the sole winner", async () => {
     const me = makePlayerScore("You", "here", 14);
     const friend = makePlayerScore("Maya", "here", 2);
     const baseFetch = globalThis.fetch;
@@ -230,7 +230,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You win.");
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You won your group.");
   });
 
   it("picks the actual invite sender when stored group entries exist and ignores non-invite stored entries", async () => {
@@ -405,6 +405,7 @@ describe("#15050 invite arrival results headline and Back tomorrow placement", (
     const fallbackCtx = host.querySelector('[data-testid="results-board-context"]')?.textContent ?? "";
     expect(fallbackCtx).not.toContain("Cedar Wren");
     expect(fallbackCtx).not.toContain("Devon");
-    expect(host.querySelector('[data-testid="winner"]')?.textContent ?? "").not.toContain("Devon");
+    // Call 313: headline reflects the group winner rather than "Devon beat you" or a stranger on the day's board.
+    expect(host.querySelector('[data-testid="winner"]')?.textContent ?? "").toBe("Devon won your group.");
   });
 });

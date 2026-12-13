@@ -1542,7 +1542,7 @@ function PublicBoardPanel({
                       <div className="flex items-start justify-between gap-1">
                         <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                           <span className="min-w-0 break-words text-xs min-[390px]:text-sm font-bold leading-tight text-text-primary">
-                            {entry.nickname}
+                            {isMine && /^Player\s+\d+$/i.test(entry.nickname.trim()) ? "You" : entry.nickname}
                           </span>
                           {isMine && (
                             <span
@@ -2128,7 +2128,6 @@ export default function ChanceGame({
   const [browserSaved, setBrowserSaved] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const everyoneTodayRef = useRef<HTMLDivElement | null>(null);
-  const nextCardsNote = useMemo(() => hoursUntilNextDailyCards(), []);
 
   const doneCardsCount = game.here[0]?.guesses.filter((g) => g !== null).length ?? 0;
   const liveReturnForecast = useMemo(
@@ -2699,7 +2698,6 @@ export default function ChanceGame({
     const chanceOf = new Map(rows.map((row) => [row.name, row.chance]));
     return standings(pack, board, done).map((s) => {
       const isMeUnnamed = s.entry.from === "here" && s.entry.name === "You" && Boolean(boardNickname);
-      const displayName = isMeUnnamed ? (boardNickname as string) : s.entry.name;
       const resolvedId =
         s.entry.from === "house"
           ? null
@@ -2709,6 +2707,11 @@ export default function ChanceGame({
       const isMine =
         s.entry.from === "here" ||
         (resolvedId !== null && ownEntryIdSet.has(resolvedId));
+      const rawName = isMeUnnamed ? (boardNickname as string) : s.entry.name;
+      const displayName =
+        s.entry.from !== "house" && isMine && (rawName === "You" || /^Player\s+\d+$/i.test(rawName.trim()))
+          ? "You"
+          : rawName;
       const isEarlier = s.entry.from === "link" || s.entry.from === "server";
       const isSender = Boolean(
         isEarlier &&
@@ -4923,22 +4926,26 @@ export default function ChanceGame({
   // ---- results -------------------------------------------------------------
 
   const final = standings(pack, board, total);
-  const winners = final.filter((s) => s.place === 1).map((s) => s.entry.name);
+  const firstPlaceEntries = final.filter((s) => s.place === 1).map((s) => s.entry);
+  const winners = firstPlaceEntries.map((e) => e.name);
+  const isOwnResultEntry = (entry: PlayerEntry): boolean => {
+    if (entry.from === "here") return true;
+    const eid = entry.entryId ?? null;
+    return eid !== null && ownEntryIdSet.has(eid);
+  };
+  const winnerLabels = firstPlaceEntries.map((entry) => {
+    if (entry.from === "house") return entry.name;
+    if (isOwnResultEntry(entry) && (entry.name === "You" || /^Player\s+\d+$/i.test(entry.name.trim()))) {
+      return "You";
+    }
+    return entry.name;
+  });
   const coinPoints = totalPoints(pack, coin);
   const report = togetherReport(pack, people);
   const wins = topicWins(pack, people);
   const byStep = stepWins(pack, people);
   const solo = people.length === 1;
   const me = game.here[0];
-  const localMaxPoints = Math.max(0, ...game.here.map((p) => totalPoints(pack, p)));
-  const boardLeaderAhead =
-    !isLegacyPack &&
-    Boolean(
-      publicBoard &&
-        ((Array.isArray(publicBoard.entries) &&
-          publicBoard.entries.some((entry) => !myEntryIds.has(entry.entry_id) && entry.points >= localMaxPoints)) ||
-          (solo && Boolean(publicBoard.me && publicBoard.me.rank > 1))),
-    );
 
   const { pointSeries, chanceSeries, topPoints } = buildChartData(pack, people, board, total, ownEntryIdSet);
 
@@ -4992,11 +4999,22 @@ export default function ChanceGame({
     }
     return `${totalN} ${totalN === 1 ? "player" : "players"} ${overlapNoun}.`;
   })();
-  const everyoneTodayLinkLabel = readyPublicBoard
-    ? readyPublicBoard.me
-      ? `${formatOrdinal(readyPublicBoard.me.rank)} of ${readyPublicBoard.total_count} ${overlapNoun}`
-      : `See all ${readyPublicBoard.total_count} ${overlapNoun}`
+  const isOnlyPlayerOnDayBoard = Boolean(
+    readyPublicBoard &&
+      readyPublicBoard.total_count === 1 &&
+      (Boolean(readyPublicBoard.me) || dayHumanEntries.some((e) => myEntryIds.has(e.entry_id))),
+  );
+  const firstToPlayLine = isOnlyPlayerOnDayBoard
+    ? isToday
+      ? "You are the first to play today."
+      : `You were the first on ${dayLabel}.`
     : null;
+  const everyoneTodayLinkLabel =
+    readyPublicBoard && !isOnlyPlayerOnDayBoard && readyPublicBoard.total_count > 0
+      ? readyPublicBoard.me
+        ? `${formatOrdinal(readyPublicBoard.me.rank)} of ${readyPublicBoard.total_count} ${overlapNoun}`
+        : `See all ${readyPublicBoard.total_count} ${overlapNoun}`
+      : null;
 
   const message = shareMessage(
     game.here.map((p) => ({ name: p.name, points: totalPoints(pack, p) })),
@@ -5298,24 +5316,12 @@ export default function ChanceGame({
               </div>
             );
           }
-          if (boardLeaderAhead) {
-            return (
-              <div className="text-center">
-                <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
-                  You scored {challengeScore}.
-                </h2>
-                <p className="mt-1 text-sm text-text-primary" data-testid="results-pure-luck-chance">
-                  {pureLuckChanceText}
-                </p>
-              </div>
-            );
-          }
           return (
             <div className="text-center">
-              {winners.includes(COIN_NAME) ? (
+              {firstPlaceEntries.some((e) => e.from === "house") ? (
                 <div className="flex justify-center">
                   <PureLuckFace
-                    pose={winners.length === 1 && winners[0] === COIN_NAME ? "right" : "idle"}
+                    pose={firstPlaceEntries.length === 1 && firstPlaceEntries[0].from === "house" ? "right" : "idle"}
                     size={56}
                   />
                 </div>
@@ -5325,11 +5331,11 @@ export default function ChanceGame({
                 </div>
               )}
               <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
-                {winners.length === 1 && winners[0] === COIN_NAME
+                {firstPlaceEntries.length === 1 && firstPlaceEntries[0].from === "house"
                   ? "Pure Luck wins. Ouch."
-                  : winners.length === 1 && (winners[0] === "You" || /^Player\s+\d+$/i.test(winners[0].trim()))
-                    ? "You win."
-                    : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
+                  : winnerLabels.length === 1
+                    ? `${winnerLabels[0]} won your group.`
+                    : `${joinNames(winnerLabels)} tied for first in your group.`}
               </h2>
               <p className="mt-1 text-sm text-text-primary" data-testid="results-pure-luck-chance">
                 {pureLuckChanceText}
@@ -5340,7 +5346,7 @@ export default function ChanceGame({
 
         {!isLegacyPack && isToday && (
           <p className="text-center text-sm font-semibold text-text-primary" data-testid="daily-next-cards-note">
-            {nextCardsNote}
+            {hoursUntilNextDailyCards()}
           </p>
         )}
 
@@ -5413,35 +5419,40 @@ export default function ChanceGame({
           boardReport={boardReport}
         />
 
-        {fullOverlapRankLine && (
-          <p className="px-1 text-sm font-semibold text-text-primary" data-testid="group-day-rank-line">
-            {fullOverlapRankLine}
-          </p>
-        )}
-        {!fullOverlapRankLine && everyoneTodayLinkLabel && (
-          <div className="px-1">
-            <button
-              type="button"
-              data-testid="everyone-today-link"
-              onClick={() => {
-                trackGuessResultsTap({
-                  guess_day: pack.id,
-                  tap_target: "jump_everyone_today",
-                  has_group: Boolean(groupCode),
-                  is_legacy_pack: isLegacyPack,
-                });
-                setDetailsOpen(true);
-                setTimeout(() => {
-                  const targetEl = everyoneTodayRef.current;
-                  if (targetEl && typeof targetEl.scrollIntoView === "function") {
-                    targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
-                  }
-                }, 40);
-              }}
-              className="inline-flex min-h-[44px] items-center text-sm font-bold text-text-primary underline underline-offset-4 active:opacity-70"
-            >
-              {everyoneTodayLinkLabel}
-            </button>
+        {!isLegacyPack && (
+          <div className="flex min-h-[44px] items-center px-1" data-testid="day-rank-slot">
+            {fullOverlapRankLine ? (
+              <p className="text-sm font-semibold text-text-primary" data-testid="group-day-rank-line">
+                {fullOverlapRankLine}
+              </p>
+            ) : firstToPlayLine ? (
+              <p className="text-sm font-semibold text-text-primary" data-testid="first-to-play-today">
+                {firstToPlayLine}
+              </p>
+            ) : everyoneTodayLinkLabel ? (
+              <button
+                type="button"
+                data-testid="everyone-today-link"
+                onClick={() => {
+                  trackGuessResultsTap({
+                    guess_day: pack.id,
+                    tap_target: "jump_everyone_today",
+                    has_group: Boolean(groupCode),
+                    is_legacy_pack: isLegacyPack,
+                  });
+                  setDetailsOpen(true);
+                  setTimeout(() => {
+                    const targetEl = everyoneTodayRef.current;
+                    if (targetEl && typeof targetEl.scrollIntoView === "function") {
+                      targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }
+                  }, 40);
+                }}
+                className="inline-flex min-h-[44px] items-center text-sm font-bold text-text-primary underline underline-offset-4 active:opacity-70"
+              >
+                {everyoneTodayLinkLabel}
+              </button>
+            ) : null}
           </div>
         )}
 
