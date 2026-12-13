@@ -11858,6 +11858,7 @@ async def _run_number_search(
     formatted_futures: list[dict] = []
     withheld_by_market: dict[int, set[int]] = {}
     shed_ids: list[int] = []
+    selector_counts: dict[str, int] = {}
 
     try:
         remaining = max(0.05, deadline - time.monotonic())
@@ -11901,6 +11902,7 @@ async def _run_number_search(
             intent,
             now=now,
             limit=NUMBER_SEARCH_RESULT_LIMIT * 3,
+            counts_out=selector_counts if debug_timing else None,
         )
         for cand in pre_matches:
             if time.monotonic() >= deadline:
@@ -11977,6 +11979,7 @@ async def _run_number_search(
                 "debug_timing": {
                     "number_search_ms": round((time.perf_counter() - t0) * 1000),
                     "total_ms": round((time.perf_counter() - t0) * 1000),
+                    "selector_counts": selector_counts,
                 }
             }
             if debug_timing

@@ -426,11 +426,20 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                 transport = ASGITransport(app=app)
                 async with AsyncClient(transport=transport, base_url="http://test") as client:
                     # 1. Matching number search returns Search card + number_search metadata.
-                    res = await client.get("/api/events/search", params={"q": "long shots"})
+                    res = await client.get("/api/events/search", params={"q": "long shots", "debug_timing": "true"})
                     assert res.status_code == 200
                     body = res.json()
                     assert "degraded" not in body
                     assert body["number_search"]["pool_limit"] == NUMBER_SEARCH_POOL_LIMIT
+                    assert body["debug_timing"]["selector_counts"] == {
+                        "0_pool": 1,
+                        "1_category_match": 1,
+                        "2_not_excluded": 1,
+                        "3_fresh_legs": 1,
+                        "4_shape_relation": 1,
+                        "5_field_or_yesno_valid": 1,
+                        "6_threshold_match": 1,
+                    }
                     assert len(body["futures"]) == 1
                     assert body["futures"][0]["id"] == 501
                     assert body["futures"][0]["number_search"]["chance_pct"] == 7
