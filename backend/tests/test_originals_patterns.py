@@ -353,3 +353,115 @@ def test_different_day_and_shifted_clock_never_change_elapsed_minutes():
     assert not comparisons(
         [final(1, 5, 4), final(2, 5, 4, start="2026-04-01T06:59:00Z")]
     )
+
+
+def partial_field(total=50):
+    row = dict(
+        ref="m1",
+        id=1,
+        type="market",
+        category="arts",
+        name="Port City Medal",
+        status="open",
+        end="2026-07-01T12:00:00Z",
+        total=total,
+        options=[
+            dict(id=i, name=name)
+            for i, name in enumerate(["Mara Quill", "Theo Dune", "Rae Flint"], 1)
+        ],
+    )
+    members = []
+    for opt in row["options"][:2]:
+        qid = f"Q{opt['id']}"
+        subject = dict(
+            label=opt["name"],
+            role="option",
+            kind="person",
+            qid=qid,
+            facts=[
+                dict(
+                    entity=qid,
+                    property="occupation",
+                    key="Q40",
+                    value="composer",
+                    source=f"https://www.wikidata.org/wiki/{qid}#P106",
+                )
+            ],
+        )
+        members.append((opt, subject))
+    return row, members
+
+
+def counts_only(row, members):
+    engine = Engine(NOW)
+    engine.compare_facts(row, members, unique_title=True)
+    return [
+        r for r in engine.results.values() if r["kind"] == "lineup.common_occupation"
+    ]
+
+
+@pytest.mark.parametrize("total", [3, 50])
+def test_linked_count_declares_visible_and_linked_counts(total):
+    row, linked = partial_field(total)
+    [item] = counts_only(row, linked)
+    assert item["number"] == "2"
+    assert f"3 of {total} choices shown" in item["statement"]
+    assert "of the 2 linked choices" in item["statement"]
+    assert item["detail"]["linked_choices"] == ["Mara Quill", "Theo Dune"]
+    assert item["detail"]["labels"] == item["detail"]["linked_choices"]
+    assert "Rae Flint" not in item["working"]
+    assert screen([item], NOW, None)[0] == []
+    assert not shelves([item], {}, START, set())["search"]
+
+
+@pytest.mark.parametrize("total", [None, 0, 2, False, 3.0, "3"])
+def test_linked_count_requires_known_denominator(total):
+    assert not counts_only(*partial_field(total))
+
+
+def test_scope_holds_duplicated_option_and_preserves_unmatched_names():
+    row, linked = partial_field()
+    third = row["options"][-1]
+    linked.append(
+        (
+            third,
+            dict(qid="Q3", label=third["name"], role="option", kind="person", facts=[]),
+        )
+    )
+    [r] = counts_only(row, linked)
+    assert r["detail"]["linked_count"] == 3 and r["number"] == "2"
+    assert len(r["detail"]["labels"]) == 2
+    assert "Rae Flint" in r["working"].split("Recorded matches")[0]
+    assert "Rae Flint" not in r["working"].split("Recorded matches")[1]
+    third["id"] = 1
+    assert counts_only(row, linked) == []
+
+
+@pytest.mark.parametrize("month", [4, 8, 10])
+def test_month_phrasing_never_reopens_a_held_method(month):
+    from app.utils.originals_engine.contrasts import contrasts
+    from app.utils.originals_engine.finals import show
+
+    engine = Engine(NOW)
+    left = day(1, date(1980, month, 2), "arts")
+    right = day(2, date(1995, month, 2), "tech")
+    contrasts(engine, [left, right], readable, show)
+    [item] = engine.results.values()
+    assert "share a birthday on" in item["statement"]
+    assert screen([item], NOW, None)[0] == []
+
+
+def test_different_slice_sizes_never_disambiguate_the_same_market_name():
+    a, entries = partial_field(15)
+    b = dict(a, id=2, ref="m2", total=50, name="PORT-CITY MEDAL?")
+    links = {
+        x["ref"]: dict(
+            subject=None, options={o["name"]: person for o, person in entries}
+        )
+        for x in (a, b)
+    }
+    assert any(x["kind"] == "lineup.common_occupation" for x in calculate([a], links))
+    for rows in ([a, b], [b, a]):
+        assert not any(
+            x["kind"].startswith("lineup.common_") for x in calculate(rows, links)
+        )

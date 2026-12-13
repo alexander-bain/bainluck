@@ -78,7 +78,7 @@ def _pair(engine, first, second, join, measure, readable, show):
         if left == right:
             return
         statement = (
-            f"{names} share a {day} birthday. How many years apart were they born?"
+            f"{names} share a birthday on {day}. How many years apart were they born?"
         )
         answer = show(abs(left - right))
         unit = "years"
