@@ -471,9 +471,12 @@ describe("#15477 Call 283 — today's URL never names day, earlier finished day 
         host.querySelector('[data-testid="public-row-menu-202"]') !== null,
     );
 
-    const stepTableText = host.querySelector('[data-testid="step-table"]')?.textContent ?? "";
-    expect(stepTableText.match(/Player 4821/g)?.length).toBe(1);
-    expect(stepTableText).not.toMatch(/\bYou\b/);
+    const stepRows = Array.from(host.querySelectorAll('[data-testid="step-table"] tbody tr'));
+    const youNameCells = stepRows.filter((tr) =>
+      Array.from(tr.querySelectorAll("td span")).some((el) => el.textContent?.trim() === "You"),
+    );
+    expect(youNameCells).toHaveLength(1);
+    expect(host.querySelector('[data-testid="step-table"]')?.textContent ?? "").not.toContain("Player 4821");
 
     // Own current (102) and own earlier (101) rows NEVER get row menu / Report or Hide on either board.
     expect(host.querySelector('[data-testid="group-row-menu-101"]')).toBeNull();
