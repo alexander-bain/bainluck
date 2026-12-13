@@ -7481,23 +7481,6 @@
             ]
           },
           {
-            "id": "sm3",
-            "kind": "four",
-            "topic": "Odd stuff",
-            "emoji": "🤖",
-            "extras": [
-              "🧠",
-              "💻"
-            ],
-            "prompt": "Anthropic releases its next Claude Opus model by January 8, 2027",
-            "short": "A new Claude Opus by January 8",
-            "context": "Public release by January 8 decides whether the next Claude Opus model arrives on time.",
-            "source": {
-              "market_id": 62134324,
-              "outcome_name": "January 8"
-            }
-          },
-          {
             "id": "sm4",
             "kind": "leader",
             "topic": "Odd stuff",
