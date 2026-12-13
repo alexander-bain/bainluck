@@ -14,9 +14,18 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 const mockTrackEvent = jest.fn();
+const mockRecordFunnelStep = jest.fn();
 
 jest.mock("@/lib/analytics/core", () => ({
   trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}));
+
+jest.mock("@/lib/funnelCount", () => ({
+  __esModule: true,
+  recordFunnelStep: (...args: unknown[]) => mockRecordFunnelStep(...args),
+  checkAndRecordFunnelReturn: () => undefined,
+  recordGuessFirstDayFact: () => false,
+  flushFunnelCounts: async () => undefined,
 }));
 
 jest.mock("@/hooks", () => ({
@@ -73,6 +82,7 @@ describe("#15642 Slice 3 — Come-back ask, More to play side-by-side, What Bain
     localStorage.clear();
     sessionStorage.clear();
     mockTrackEvent.mockClear();
+    mockRecordFunnelStep.mockClear();
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     saveBetCheckAnswer("no");
 
@@ -258,5 +268,104 @@ describe("#15642 Slice 3 — Come-back ask, More to play side-by-side, What Bain
       "guess_daily_prompt",
       expect.objectContaining({ prompt_topic: "notify_channel", prompt_answer: "app_notification" }),
     );
+  });
+
+  it("hides the come-back ask on the tap day and two days after, then shows it as unanswered on day 3 and restarts on a second No thanks (790: B)", async () => {
+    const fetchMock = jest.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/day/") && url.includes("/board")) {
+        return mockJsonResponse(200, {
+          day: "2024-01-15",
+          entry_count: 1,
+          players: [],
+          score_curve: [],
+        });
+      }
+      return mockJsonResponse(200, { ok: true });
+    });
+    global.fetch = fetchMock as typeof fetch;
+
+    const mountResultsForDay = async (dayId: string, code: string) => {
+      if (root) {
+        await act(async () => {
+          root?.unmount();
+        });
+        root = null;
+      }
+      const dayPack: GamePack = { ...GUESS_PACK, id: dayId, code };
+      const player = emptyEntry(dayPack, "Maya", "here");
+      player.guesses = dayPack.cards.map((c) => fullGuess(c));
+      saveGame({
+        packId: dayPack.id,
+        phase: "results",
+        index: dayPack.cards.length - 1,
+        turn: 0,
+        here: [player],
+        link: [],
+      });
+      await act(async () => {
+        root = createRoot(host);
+        root.render(
+          <ChanceGame pack={dayPack} initialGroupCode={null} isLegacyPack={false} isToday={true} />,
+        );
+      });
+      await flushUi();
+    };
+
+    const recordedTellNoneCalls = () =>
+      mockRecordFunnelStep.mock.calls.filter(([door, step]) => door === "G" && step === "tell_none");
+
+    // Day 0 (2024-01-15): tap "No thanks" -> hides immediately and counts tell_none
+    await mountResultsForDay("2024-01-15", "s3c0");
+    const firstDontBtn = host.querySelector('[data-testid="come-back-no-thanks-button"]') as HTMLButtonElement;
+    expect(firstDontBtn).not.toBeNull();
+    await act(async () => {
+      firstDontBtn.click();
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="come-back-ask-card"]')).toBeNull();
+    expect(recordedTellNoneCalls()).toHaveLength(1);
+    expect(mockTrackEvent).toHaveBeenCalledWith(
+      "guess_daily_prompt",
+      expect.objectContaining({ guess_day: "2024-01-15", prompt_topic: "notify_channel", prompt_answer: "dont" }),
+    );
+
+    // Same day reload (2024-01-15) and two days later (2024-01-17): still hidden
+    await mountResultsForDay("2024-01-15", "s3c0r");
+    expect(host.querySelector('[data-testid="come-back-ask-card"]')).toBeNull();
+
+    await mountResultsForDay("2024-01-17", "s3c2");
+    expect(host.querySelector('[data-testid="come-back-ask-card"]')).toBeNull();
+
+    // Three days later (2024-01-18): shown again as if unanswered
+    await mountResultsForDay("2024-01-18", "s3c3");
+    const resurfacedCard = host.querySelector('[data-testid="come-back-ask-card"]');
+    expect(resurfacedCard).not.toBeNull();
+    expect(resurfacedCard?.getAttribute("data-done")).toBe("no");
+    expect(host.querySelector('[data-testid="come-back-ask-note"]')).toBeNull();
+    const secondDontBtn = host.querySelector('[data-testid="come-back-no-thanks-button"]') as HTMLButtonElement;
+    expect(secondDontBtn).not.toBeNull();
+
+    // Tapping "No thanks" a second time counts tell_none again and starts another 3-day wait
+    await act(async () => {
+      secondDontBtn.click();
+    });
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="come-back-ask-card"]')).toBeNull();
+    expect(recordedTellNoneCalls()).toHaveLength(2);
+    expect(mockTrackEvent).toHaveBeenCalledWith(
+      "guess_daily_prompt",
+      expect.objectContaining({ guess_day: "2024-01-18", prompt_topic: "notify_channel", prompt_answer: "dont" }),
+    );
+
+    // Two days after second tap (2024-01-20): hidden; three days after (2024-01-21): shown again
+    await mountResultsForDay("2024-01-20", "s3c5");
+    expect(host.querySelector('[data-testid="come-back-ask-card"]')).toBeNull();
+
+    await mountResultsForDay("2024-01-21", "s3c6");
+    expect(host.querySelector('[data-testid="come-back-ask-card"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="come-back-get-app-button"]')).not.toBeNull();
   });
 });

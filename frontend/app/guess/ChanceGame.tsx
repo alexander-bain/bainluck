@@ -159,6 +159,8 @@ import {
   NOTIFY_CHANNEL_SPEC,
   dailyCheckInPrompt,
   dailyQuestionForPack,
+  effectiveComeBackAskAnswer,
+  isComeBackAskHiddenForPack,
   loadDailyCheckInState,
   loadNotifyChannelState,
   saveDailyCheckInState,
@@ -2261,9 +2263,15 @@ export default function ChanceGame({
 
   const answerNotifyChannel = useCallback(
     (answerValue: "app_notification" | "email" | "dont") => {
-      if (notifyChannelState.status === "answered") {
-        if (notifyChannelState.answer === "dont") return;
-        if (notifyChannelState.answer === answerValue && notifyChannelState.day === pack.id) return;
+      if (isComeBackAskHiddenForPack(notifyChannelState, pack.id)) return;
+      const effectiveAnswer = effectiveComeBackAskAnswer(notifyChannelState, pack.id);
+      if (
+        effectiveAnswer !== null &&
+        notifyChannelState.status === "answered" &&
+        effectiveAnswer === answerValue &&
+        notifyChannelState.day === pack.id
+      ) {
+        return;
       }
       const alreadyCountedApp =
         notifyChannelState.status === "answered" &&
@@ -2279,7 +2287,7 @@ export default function ChanceGame({
       if (answerValue === "app_notification" && alreadyCountedApp) {
         return;
       }
-      if (notifyChannelState.status === "answered" && notifyChannelState.answer === answerValue) {
+      if (answerValue !== "dont" && effectiveAnswer === answerValue) {
         return;
       }
       const tellStep =
@@ -5571,7 +5579,7 @@ export default function ChanceGame({
                 notifyChannelState.answer === "app_notification" &&
                 notifyChannelState.day === pack.id)
             }
-            notifyAnswer={notifyChannelState.status === "answered" ? notifyChannelState.answer : null}
+            notifyAnswer={effectiveComeBackAskAnswer(notifyChannelState, pack.id)}
             onGetApp={() => {
               handleGetAppTap("results_card");
               answerNotifyChannel("app_notification");

@@ -57,16 +57,20 @@ export const DAILY_CHECK_INS: readonly DailyCheckInSpec[] = [
 const CHECK_IN_SLOT_PREFIX = "bainluck_guess_checkin_v1:";
 const NOTIFY_CHANNEL_ANSWERED_KEY = "bainluck_guess_notify_channel_answered_v1";
 const NOTIFY_CHANNEL_STATE_KEY = "bainluck_guess_notify_channel_state_v1";
+export const COME_BACK_NO_THANKS_HIDE_DAYS = 3;
 const DAY_ID_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 export const NOTIFY_CHANNEL_SPEC: DailyCheckInSpec = DAILY_CHECK_INS[2];
 
-function dayRotationIndex(packId: string): number {
+function parseEpochDay(packId: string): number | null {
   const m = DAY_ID_RE.exec(packId.trim());
-  if (m) {
-    const epochDay = Math.floor(
-      Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86_400_000,
-    );
+  if (!m) return null;
+  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86_400_000);
+}
+
+function dayRotationIndex(packId: string): number {
+  const epochDay = parseEpochDay(packId);
+  if (epochDay !== null) {
     return ((epochDay % DAILY_CHECK_INS.length) + DAILY_CHECK_INS.length) % DAILY_CHECK_INS.length;
   }
   let sum = 0;
@@ -86,11 +90,8 @@ export function dailyCheckInForPack(packId: string): DailyCheckInSpec {
  * only over daily set feedback questions (`length` / `difficulty`).
  */
 export function dailyQuestionForPack(packId: string): DailyCheckInSpec {
-  const m = DAY_ID_RE.exec(packId.trim());
-  if (m) {
-    const epochDay = Math.floor(
-      Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86_400_000,
-    );
+  const epochDay = parseEpochDay(packId);
+  if (epochDay !== null) {
     return DAILY_CHECK_INS[((epochDay % 2) + 2) % 2];
   }
   let sum = 0;
@@ -98,6 +99,31 @@ export function dailyQuestionForPack(packId: string): DailyCheckInSpec {
     sum += packId.charCodeAt(i);
   }
   return DAILY_CHECK_INS[sum % 2];
+}
+
+/**
+ * Ruling 790 (B): "No thanks" hides the come-back ask for the rest of that
+ * day and the next two days; on the third day it shows again as if unanswered.
+ */
+export function isComeBackAskHiddenForPack(state: NotifyChannelState, packId: string): boolean {
+  if (state.status !== "answered" || state.answer !== "dont" || !state.day) {
+    return false;
+  }
+  const dismissedDay = parseEpochDay(state.day);
+  const currentDay = parseEpochDay(packId);
+  if (dismissedDay !== null && currentDay !== null) {
+    const elapsedDays = currentDay - dismissedDay;
+    return elapsedDays >= 0 && elapsedDays < COME_BACK_NO_THANKS_HIDE_DAYS;
+  }
+  return state.day === packId;
+}
+
+export function effectiveComeBackAskAnswer(state: NotifyChannelState, packId: string): string | null {
+  if (state.status !== "answered") return null;
+  if (state.answer === "dont") {
+    return isComeBackAskHiddenForPack(state, packId) ? "dont" : null;
+  }
+  return state.answer;
 }
 
 export function loadNotifyChannelState(): NotifyChannelState {
