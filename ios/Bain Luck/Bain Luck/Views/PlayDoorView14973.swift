@@ -178,7 +178,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                         errorMessage: sharePlayCoordinator.lastErrorMessage,
                         includeInviteShareLink: false
                     ) {
-                        Task { await sharePlayCoordinator.startSharePlay() }
+                        Task { await sharePlayCoordinator.startSharePlay(from: .playDoor) }
                     }
                     .padding(14)
                     .background(DS.cardBg)
@@ -265,8 +265,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         }
         #if os(iOS)
         .sheet(isPresented: Binding(
-            get: { sharePlayEnabled && sharePlayCoordinator.showingSharingSheet },
-            set: { sharePlayCoordinator.showingSharingSheet = $0 }
+            get: { sharePlayEnabled && sharePlayCoordinator.isPresentingSharingSheet(on: .playDoor) },
+            set: { sharePlayCoordinator.setPresentingSharingSheet($0, on: .playDoor) }
         )) {
             GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
         }
