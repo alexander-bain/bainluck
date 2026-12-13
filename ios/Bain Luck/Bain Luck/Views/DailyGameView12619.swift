@@ -3831,6 +3831,11 @@ struct DailyGameTabHost12619: View {
                             playerGivenName: DailyGameChallengeLink639A.givenName(from: authManager.user?.displayName)
                         )
                         : nil,
+                    myStats: authManager.isAuthenticated ? vm.restoredAccountStats15594 : nil,
+                    myStatsLoadFailed: authManager.isAuthenticated && vm.accountStatsLoadFailed15594,
+                    onRetryMyStats: {
+                        await vm.refreshAccountStats15594(force: true)
+                    },
                     isSigningIn: authManager.isSigningIn,
                     authErrorMessage: authManager.error,
                     onClearAuthError: { authManager.error = nil },
@@ -3908,7 +3913,7 @@ struct DailyGameTabHost12619: View {
         }
         .onChange(of: accountSyncController.state) { _, newState in
             if newState == .saved {
-                Task { await reloadIfPacificDayChanged() }
+                Task { await reloadIfPacificDayChanged(forceStatsRefresh: true) }
             }
         }
         .onChange(of: vm.isPlayedToday) { _, played in
@@ -3962,8 +3967,11 @@ struct DailyGameTabHost12619: View {
     }
 
     @MainActor
-    private func reloadIfPacificDayChanged() async {
-        await vm.refreshForPlayDoor(accountUserID: authManager.user.map { String($0.id) })
+    private func reloadIfPacificDayChanged(forceStatsRefresh: Bool = false) async {
+        await vm.refreshForPlayDoor(
+            accountUserID: authManager.user.map { String($0.id) },
+            forceStatsRefresh: forceStatsRefresh
+        )
         vm.flushPendingBackTomorrowIfNeeded(isSignedIn: authManager.isAuthenticated)
         syncFinishedDailyAccountState15290(source: "device")
         await syncBadgeState(playedToday: vm.isPlayedToday)

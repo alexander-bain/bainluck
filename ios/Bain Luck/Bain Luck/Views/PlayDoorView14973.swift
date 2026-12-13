@@ -74,6 +74,9 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     let hasFinishedAnyGame: Bool
     let isSignedIn: Bool
     let returningSummary: PlayDoorWelcomeBackSummary15310?
+    let myStats: DailyGameMyStats15594?
+    let myStatsLoadFailed: Bool
+    let onRetryMyStats: (() async -> Void)?
     let isSigningIn: Bool
     let authErrorMessage: String?
     let onClearAuthError: () -> Void
@@ -94,6 +97,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showQuietSignInSheet = false
     @State private var isReminderBusy15236 = false
+    @State private var isStatsRetryBusy15594 = false
     @State private var showSharePlayShowdown = false
     /// Locked once before the appearance's first frame so a late fetch never shifts this screen.
     @State private var examplesDay = DailyGameBadge625A.pacificDayString()
@@ -106,6 +110,9 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         hasFinishedAnyGame: Bool = false,
         isSignedIn: Bool,
         returningSummary: PlayDoorWelcomeBackSummary15310? = nil,
+        myStats: DailyGameMyStats15594? = nil,
+        myStatsLoadFailed: Bool = false,
+        onRetryMyStats: (() async -> Void)? = nil,
         isSigningIn: Bool = false,
         authErrorMessage: String? = nil,
         onClearAuthError: @escaping () -> Void = {},
@@ -126,6 +133,9 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.hasFinishedAnyGame = hasFinishedAnyGame
         self.isSignedIn = isSignedIn
         self.returningSummary = returningSummary
+        self.myStats = myStats
+        self.myStatsLoadFailed = myStatsLoadFailed
+        self.onRetryMyStats = onRetryMyStats
         self.isSigningIn = isSigningIn
         self.authErrorMessage = authErrorMessage
         self.onClearAuthError = onClearAuthError
@@ -188,6 +198,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                             .stroke(DS.border, lineWidth: 1.5)
                     )
                 }
+
+                dailyStatsSection
 
                 if !isPlayedToday && !isSignedIn && hasFinishedAnyGame {
                     quietSignInButton
@@ -701,6 +713,255 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 .frame(maxWidth: .infinity)
         }
         .background(DS.surface)
+    }
+
+    @ViewBuilder
+    private var dailyStatsSection: some View {
+        if isSignedIn && hasFinishedAnyGame {
+            if let myStats, myStats.available, myStats.daysPlayed > 0 {
+                dailyStatsPopulatedCard(myStats)
+            } else if myStatsLoadFailed || (myStats != nil && myStats?.available == false) {
+                dailyStatsUnavailableCard
+            }
+        }
+    }
+
+    private func dailyStatsPopulatedCard(_ stats: DailyGameMyStats15594) -> some View {
+        let topics = stats.rankedTopics
+        return VStack(alignment: .leading, spacing: 14) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(PlayDoorCopy14973.dailyStatsHeading)
+                        .font(.headline.weight(.black))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Text(PlayDoorCopy14973.dailyStatsDaysPlayedLabel(stats.daysPlayed))
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PlayDoorCopy14973.dailyStatsHeading)
+                        .font(.headline.weight(.black))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(PlayDoorCopy14973.dailyStatsDaysPlayedLabel(stats.daysPlayed))
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 10) {
+                    dailyStatsTile(
+                        label: PlayDoorCopy14973.dailyStatsStreakLabel,
+                        value: PlayDoorCopy14973.dailyStatsStreakDaysValue(stats.currentStreak),
+                        identifier: "playDoor14973.myStats.streak"
+                    )
+                    dailyStatsTile(
+                        label: PlayDoorCopy14973.dailyStatsBestStreakLabel,
+                        value: PlayDoorCopy14973.dailyStatsStreakDaysValue(stats.bestStreak),
+                        identifier: "playDoor14973.myStats.bestStreak"
+                    )
+                    dailyStatsTile(
+                        label: PlayDoorCopy14973.dailyStatsBestScoreLabel,
+                        value: stats.formattedBestScore,
+                        identifier: "playDoor14973.myStats.bestScore"
+                    )
+                    dailyStatsTile(
+                        label: PlayDoorCopy14973.dailyStatsAverageScoreLabel,
+                        value: stats.formattedAverageScore,
+                        identifier: "playDoor14973.myStats.averageScore"
+                    )
+                }
+            } else {
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        dailyStatsTile(
+                            label: PlayDoorCopy14973.dailyStatsStreakLabel,
+                            value: PlayDoorCopy14973.dailyStatsStreakDaysValue(stats.currentStreak),
+                            identifier: "playDoor14973.myStats.streak"
+                        )
+                        dailyStatsTile(
+                            label: PlayDoorCopy14973.dailyStatsBestStreakLabel,
+                            value: PlayDoorCopy14973.dailyStatsStreakDaysValue(stats.bestStreak),
+                            identifier: "playDoor14973.myStats.bestStreak"
+                        )
+                    }
+                    HStack(spacing: 10) {
+                        dailyStatsTile(
+                            label: PlayDoorCopy14973.dailyStatsBestScoreLabel,
+                            value: stats.formattedBestScore,
+                            identifier: "playDoor14973.myStats.bestScore"
+                        )
+                        dailyStatsTile(
+                            label: PlayDoorCopy14973.dailyStatsAverageScoreLabel,
+                            value: stats.formattedAverageScore,
+                            identifier: "playDoor14973.myStats.averageScore"
+                        )
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(PlayDoorCopy14973.dailyStatsTopicsHeading.uppercased())
+                    .font(.caption.weight(.heavy))
+                    .tracking(0.5)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if topics.isEmpty {
+                    Text(PlayDoorCopy14973.dailyStatsTopicsEmptyNote)
+                        .font(.subheadline)
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("playDoor14973.myStats.topicsEmpty")
+                } else {
+                    if stats.isSparseTopicSample {
+                        Text(PlayDoorCopy14973.dailyStatsSparseTopicsNote(daysPlayed: stats.daysPlayed))
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("playDoor14973.myStats.sparseNote")
+                    }
+
+                    VStack(spacing: 8) {
+                        ForEach(topics) { row in
+                            dailyStatsTopicRow(row)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
+        .accessibilityIdentifier("playDoor14973.myStatsCard")
+    }
+
+    private func dailyStatsTile(
+        label: String,
+        value: String,
+        identifier: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label.uppercased())
+                .font(.caption.weight(.heavy))
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(value)
+                .font(.title3.weight(.black).monospacedDigit())
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func dailyStatsTopicRow(_ row: DailyGameMyStats15594.RankedTopic) -> some View {
+        let detail = PlayDoorCopy14973.dailyStatsTopicDetail(
+            percent: row.percent,
+            hits: row.hits,
+            cards: row.cards
+        )
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.topic)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(detail)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(row.topic)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Text(detail)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(DS.border, lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("playDoor14973.myStats.topic.\(row.topic)")
+    }
+
+    private var dailyStatsUnavailableCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(PlayDoorCopy14973.dailyStatsHeading)
+                .font(.headline.weight(.black))
+                .foregroundStyle(DS.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(PlayDoorCopy14973.dailyStatsUnavailableNote)
+                .font(.subheadline)
+                .foregroundStyle(DS.textSecondaryReadable)
+                .fixedSize(horizontal: false, vertical: true)
+            if let onRetryMyStats {
+                Button {
+                    guard !isStatsRetryBusy15594 else { return }
+                    isStatsRetryBusy15594 = true
+                    Task {
+                        defer { isStatsRetryBusy15594 = false }
+                        await onRetryMyStats()
+                    }
+                } label: {
+                    Text(PlayDoorCopy14973.dailyStatsRetryButton)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(DS.textPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(DS.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(DS.border, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(isStatsRetryBusy15594)
+                .accessibilityIdentifier("playDoor14973.myStats.retry")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.cardBg, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(DS.border, lineWidth: 1.5)
+        )
+        .accessibilityIdentifier("playDoor14973.myStatsUnavailable")
     }
 
     private var moreWaysSection: some View {

@@ -2298,6 +2298,23 @@ actor APIClient {
         )
     }
 
+    /// Reads the signed-in player's Pacific-day streak, best score, and topic accuracy (`GET /api/guess/me/stats`, `#15594`).
+    /// Uses default-key decoding so exact topic strings in `accuracy_by_topic` are preserved verbatim.
+    func fetchMyGuessStats15594() async throws -> DailyGameMyStats15594 {
+        let transfer = try await transfer(
+            "/api/guess/me/stats",
+            requestQuery: [:],
+            requiresNetwork: true,
+            freshMarketRead: false,
+            cacheKey: nil
+        )
+        do {
+            return try DailyGameMyStats15594.decode(from: transfer.data)
+        } catch {
+            throw APIError.decodingError(underlying: error)
+        }
+    }
+
     /// Saves a finished Daily game for the signed-in player (`POST /api/guess/me/games`, `#15290`).
     func saveGuessDailyGame15290(
         _ payload: DailyGameSyncSavePayload15290

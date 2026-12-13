@@ -98,6 +98,36 @@ nonisolated enum PlayDoorCopy14973 {
     static let welcomeBackGamesPlayedLabel = "Games played"
     static let welcomeBackDaysInARowLabel = "Days in a row"
 
+    // #15594: signed-in Daily stats (`GET /api/guess/me/stats`) on the Play door.
+    static let dailyStatsHeading = "Your Daily stats"
+    static let dailyStatsStreakLabel = "Streak"
+    static let dailyStatsBestStreakLabel = "Best streak"
+    static let dailyStatsBestScoreLabel = "Best score"
+    static let dailyStatsAverageScoreLabel = "Average"
+    static let dailyStatsTopicsHeading = "What you are good at"
+    static let dailyStatsTopicsEmptyNote = "Play a full day of cards to see accuracy by topic."
+    static let dailyStatsUnavailableNote = "Could not load your saved stats right now."
+    static let dailyStatsRetryButton = "Try again"
+
+    static func dailyStatsDaysPlayedLabel(_ count: Int) -> String {
+        let clamped = max(0, count)
+        return "\(clamped) \(clamped == 1 ? "day" : "days") played"
+    }
+
+    static func dailyStatsStreakDaysValue(_ count: Int) -> String {
+        let clamped = max(0, count)
+        return "\(clamped) \(clamped == 1 ? "day" : "days")"
+    }
+
+    static func dailyStatsSparseTopicsNote(daysPlayed: Int) -> String {
+        let clamped = max(1, daysPlayed)
+        return "Early read from \(clamped) \(clamped == 1 ? "day" : "days") played. More days sharpen each topic."
+    }
+
+    static func dailyStatsTopicDetail(percent: Int, hits: Int, cards: Int) -> String {
+        "\(percent)% (\(hits) of \(cards))"
+    }
+
     static func welcomeBackHeading(givenName: String?) -> String {
         let trimmed = givenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty else { return welcomeBackHeadingPrefix }

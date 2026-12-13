@@ -660,3 +660,111 @@ final class DailyGameAccountSyncController15290: ObservableObject {
         return trimmed
     }
 }
+
+// MARK: - Player Daily Stats (`GET /api/guess/me/stats`, #15594 / #14590)
+
+nonisolated struct DailyGameMyStats15594: Decodable, Equatable, Sendable {
+    struct TopicAccuracy: Decodable, Equatable, Sendable {
+        let hits: Int
+        let cards: Int
+        let earnedPoints: Int
+        let maxPoints: Int
+        let accuracy: Double
+
+        enum CodingKeys: String, CodingKey {
+            case hits, cards, accuracy
+            case earnedPoints = "earned_points"
+            case maxPoints = "max_points"
+        }
+    }
+
+    struct RecentPlay: Decodable, Equatable, Sendable, Identifiable {
+        let day: String
+        let score: Int
+        let correctCount: Int
+
+        var id: String { day }
+
+        enum CodingKeys: String, CodingKey {
+            case day, score
+            case correctCount = "correct_count"
+        }
+    }
+
+    struct RankedTopic: Equatable, Sendable, Identifiable {
+        let topic: String
+        let hits: Int
+        let cards: Int
+        let percent: Int
+        let accuracy: Double
+
+        var id: String { topic }
+    }
+
+    let available: Bool
+    let error: String?
+    let daysPlayed: Int
+    let currentStreak: Int
+    let bestStreak: Int
+    let bestScore: Int?
+    let averageScore: Double?
+    let accuracyByTopic: [String: TopicAccuracy]
+    let recentPlays: [RecentPlay]
+
+    enum CodingKeys: String, CodingKey {
+        case available, error
+        case daysPlayed = "days_played"
+        case currentStreak = "current_streak"
+        case bestStreak = "best_streak"
+        case bestScore = "best_score"
+        case averageScore = "average_score"
+        case accuracyByTopic = "accuracy_by_topic"
+        case recentPlays = "recent_plays"
+    }
+
+    static func decode(from data: Data) throws -> DailyGameMyStats15594 {
+        try JSONDecoder().decode(DailyGameMyStats15594.self, from: data)
+    }
+
+    var rankedTopics: [RankedTopic] {
+        accuracyByTopic
+            .compactMap { topic, stats -> RankedTopic? in
+                guard stats.cards > 0 else { return nil }
+                let clampedAccuracy = min(1.0, max(0.0, stats.accuracy))
+                let pct = Int((clampedAccuracy * 100.0).rounded())
+                return RankedTopic(
+                    topic: topic,
+                    hits: max(0, stats.hits),
+                    cards: stats.cards,
+                    percent: pct,
+                    accuracy: stats.accuracy
+                )
+            }
+            .sorted { lhs, rhs in
+                if rhs.accuracy != lhs.accuracy { return rhs.accuracy < lhs.accuracy }
+                if rhs.cards != lhs.cards { return rhs.cards < lhs.cards }
+                return lhs.topic.localizedCompare(rhs.topic) == .orderedAscending
+            }
+    }
+
+    var totalTopicCards: Int {
+        rankedTopics.reduce(0) { $0 + $1.cards }
+    }
+
+    var isSparseTopicSample: Bool {
+        daysPlayed == 1 || totalTopicCards < 15
+    }
+
+    var formattedBestScore: String {
+        bestScore.map(String.init) ?? "--"
+    }
+
+    var formattedAverageScore: String {
+        guard let averageScore, averageScore.isFinite else { return "--" }
+        let rounded = (averageScore * 10.0).rounded() / 10.0
+        if rounded.truncatingRemainder(dividingBy: 1.0) == 0 {
+            return String(Int(rounded))
+        }
+        return String(format: "%.1f", rounded)
+    }
+}
