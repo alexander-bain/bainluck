@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 import re
 import unicodedata
+from datetime import date
 
 _ROLE = re.compile(
     r"^(?:will\s+)?(?:the\s+)?(.{2,90}?)\s+(?:will\s+)?(?:have|score|record|win|make|advance|play|finish|qualify|reach|attend|retire|be|appear|perform|get|release|announce|run|launch|pass|earn|sign|lead|host|trade|debut|complete|declare|start|hit|close|surpass|resign|rank|visit|drop|out|return|join|retire)\b",
@@ -14,14 +15,12 @@ _BAD = re.compile(
     re.I,
 )
 _ALLOWED = {
-    "birthplace_city": "birth city",
     "birthplace_state": "birth region",
     "birthplace": "birthplace",
     "educated_at": "school",
     "current_team": "team in the record",
     "current_league": "league in the record",
     "league": "league",
-    "headquarters_city": "headquarters city",
     "headquarters_state": "headquarters region",
     "occupation": "occupation",
     "creators": "creator",
@@ -62,6 +61,8 @@ def evidence(entity: dict) -> list[dict]:
                 continue
             attr = field
             if field == "date_of_birth":
+                if v.get("pid") != "P569":
+                    continue
                 if v.get("precision", 0) < 9 or not re.match(
                     r"^\d{4}(?:-|$)", str(label)
                 ):
@@ -73,7 +74,13 @@ def evidence(entity: dict) -> list[dict]:
             ):
                 continue
             if attr == "country" and entity["kind"] == "person":
-                attr = "citizenship"
+                # A citizenship statement need not describe the present. Keep it
+                # off the creative path until the record carries time qualifiers.
+                continue
+            if attr in {"birthplace_state", "headquarters_state"}:
+                # An administrative parent can be a county, district or state.
+                # Use the direct P19 or P159 value on the source entity instead.
+                continue
             key = str(v.get("id") or label)
             out.append(
                 {
@@ -84,13 +91,58 @@ def evidence(entity: dict) -> list[dict]:
                     "via": v.get("via"),
                     "name": entity["label"],
                     "recorded": entity.get("recorded"),
+                    "start": v.get("start"),
                     "source": "https://www.wikidata.org/wiki/" + qid + "#" + v["pid"],
                 }
             )
+            if attr == "birth_year" and v.get("precision") == 11:
+                raw = str(v["value"])
+                try:
+                    stamp = date.fromisoformat(raw)
+                except ValueError:
+                    continue
+                if stamp.isoformat() == raw:
+                    out[-1]["day"] = raw
     return out
 
 
 def _role(title: str, category: str) -> tuple[str, str | None]:
+    if category in {"basketball", "football", "soccer", "hockey", "baseball"}:
+        team = re.match(
+            r"^Will the (.{4,70}?) record [\d.]+[+]? (?:points|wins)\b", title, re.I
+        )
+        if team:
+            return team[1], "team"
+        team = re.match(
+            r"^(?:Will )?(?:the )?(.{4,70}?) (?:win total|be relegated|qualify for|stay up|be promoted|make the playoffs)\b",
+            title,
+            re.I,
+        )
+        if team:
+            return team[1], "team"
+        athlete = re.match(
+            r"^Will (.{4,70}?) (?:start|finish|rank|appear|lead|play|have|score|record|get|be) .{0,60}\b(?:quarterback|receiving|rushing|receptions|touchdowns|passing yards|assists|rebounds|goals)\b",
+            title,
+            re.I,
+        )
+        if athlete:
+            return athlete[1], "person"
+    if category in {"tech", "economics"}:
+        company = re.match(
+            r"^(?:Will )?(?:the )?(.{2,65}?)\s+(?:\((?-i:[A-Z][A-Z.]{0,7})\)|IPO\b|capex\b|headcount\b|gross (?:margin|profit)\b|total revenue\b|announce[sd]? (?:an? )?(?:stock|buyback|merger)\b|default on\b|fail to (?:report|meet)\b)",
+            title,
+            re.I,
+        )
+        if company:
+            return company[1], "organisation"
+    if category in {"politics", "geopolitics", "tech", "entertainment", "legal"}:
+        person = re.match(
+            r"^(?:Will )?(.{4,58}?)\s+(?:publicly\b|drop(?:s)? out\b|leave(?:s)? office\b|resign(?:s)?\b|be impeached\b|announc(?:e|es|ed) (?:as|a run|a bid)\b|receiv(?:e|es) (?:a|the)\b|visit(?:s)?\b|be elected\b)",
+            title,
+            re.I,
+        )
+        if person:
+            return person[1], "person"
     a = _ANCHOR.match(title)
     if a:
         return a[1], "person"
@@ -183,6 +235,29 @@ class Registry:
             return None
         q = compatible[0]
         ent = self.by_id[q]
+        if (
+            ent["kind"] == "person"
+            and row.get("category") in {"legal", "politics", "geopolitics"}
+            and name != norm(ent["label"])
+        ):
+            return None
+        if (
+            role == "option"
+            and ent["kind"] in {"person", "creative_work", "organisation"}
+            and name != norm(ent["label"])
+        ):
+            return None
+        if (
+            role == "option"
+            and ent["kind"] == "person"
+            and row.get("category") in {"legal", "politics", "geopolitics"}
+        ):
+            # A same-name candidate is insufficient evidence for an office.
+            return None
+        if ent["kind"] == "creative_work" and name != norm(ent["label"]):
+            return None
+        if ent.get("link_confidence") != "sure":
+            return None
         sport = {
             "soccer": "association football",
             "basketball": "basketball",
@@ -219,7 +294,12 @@ class Registry:
                 return None
             if ent["kind"] not in {"team", "person"}:
                 return None
-            if role != "event" and not row.get("allow_exact", False):
+            if role != "event" and not (
+                role == "title"
+                and sport
+                and kind in {"team", "person"}
+                and len(name.split()) >= 2
+            ):
                 return None
         return {
             "qid": q,
@@ -248,20 +328,49 @@ class Registry:
         name, kind = _role(row["name"], cat)
         if name:
             hit = self.find(row, name, "title", kind)
-            if hit and hit["basis"] == "screened seed surface":
+            if hit:
                 record["subject"] = hit
         if record["subject"]:
             record["reason"] = "one supported subject"
         elif (
-            re.search(
-                r"\b(?:state house|state senate|house(?: of delegates)? district|senate district)\b",
+            row["category"] == "politics"
+            and not name
+            and not re.match(r"^(?:will|does|can|is)\b", row["name"], re.I)
+            and re.search(
+                r"\b(?:district|house|senate|assembly|parliament|court|governor|mayor|presidential|election)\b.*\b(?:winner|winner of|race|election)\b",
                 row["name"],
                 re.I,
             )
-            and row["category"] == "politics"
+            and len(
+                {
+                    norm(o["name"])
+                    for o in row["options"]
+                    if norm(o["name"]) not in {"", "yes", "no", "other"}
+                }
+            )
+            >= 2
         ):
             record["reason"] = "office contest without a named protagonist"
-        elif len(row["options"]) > 2 and not name:
+        elif not name and (
+            re.match(
+                r"^(?:who (?:will|wins|takes)|which (?:player|team|party|candidate|country|film|company) (?:will|wins|takes))\b",
+                row["name"],
+                re.I,
+            )
+            or re.search(r"\bvs\.?\s+", row["name"], re.I)
+            and not re.match(r"^will\b", row["name"], re.I)
+        ):
+            record["reason"] = "open contest"
+        elif (
+            len(row["options"]) > 2
+            and not name
+            and not re.match(
+                r"^(?:will|when|how|does|what (?:date|price|time|year))\b",
+                row["name"],
+                re.I,
+            )
+            and not any(re.search(r"\d", o["name"]) for o in row["options"])
+        ):
             record["reason"] = "field with multiple options"
         else:
             record["reason"] = "unresolved"

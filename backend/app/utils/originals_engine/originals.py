@@ -13,6 +13,15 @@ from itertools import combinations
 import json
 import re
 from zoneinfo import ZoneInfo
+from .contrasts import contrasts
+from .finals import (
+    unique_fixtures,
+    comparisons,
+    final_groups,
+    result_line,
+    score_unit,
+    amount,
+)
 
 PT = ZoneInfo("America/Los_Angeles")
 MAX_AGE = timedelta(hours=48)
@@ -496,8 +505,10 @@ class Engine:
                         (start, r, i, ids[side])
                     )
         self.relations(matched, "winners")
+        final_groups(self, by_day)
         for (league, day), pool in sorted(by_day.items()):
             self._cohort(day, sorted(pool, key=lambda v: v["ref"]))
+            comparisons(self, day, pool)
         for key, history in teams.items():
             history.sort(key=lambda x: x[0])
             for old, new in zip(history, history[1:]):
@@ -511,16 +522,16 @@ class Engine:
                     continue
                 before = a["scores"][first] - a["scores"][1 - first]
                 after = b["scores"][second] - b["scores"][1 - second]
-                if before == after:
+                if before >= 0 or after <= 0:
                     continue
-                verb = "improve" if after > before else "slip"
+                unit = score_unit(a)
                 self.emit(
-                    "form.margin_change",
-                    f"How much did {name}’s scoring margin {verb} from {when[0]} to {when[1]} PT?",
-                    str(abs(after - before)),
-                    f"From {before} to {after} in the two recorded games",
+                    "turnaround.loss_to_win",
+                    f"{name} lost on {when[0]} and won on {when[1]} PT. By how many {unit} did its margin improve?",
+                    amount(after - before, unit),
+                    f"{result_line(a)}. {result_line(b)}. From {before} to +{after}.",
                     [a, b],
-                    "absolute change in the same team’s signed scoring margin",
+                    "positive improvement from a loss to a win for the same team, winning margin minus negative losing margin",
                     detail={
                         "identity": key[1],
                         "positions": [first, second],
@@ -776,6 +787,7 @@ class Engine:
     ) -> list[dict]:
         if len({r["ref"] for r in rows}) != len(rows):
             raise ValueError("duplicate source reference")
+        rows = unique_fixtures(rows, instant, self.held)
         members = []
         appearances = []
         winners = []
@@ -817,6 +829,7 @@ class Engine:
             self.field(r, record, (prior or {}).get(r["ref"]))
         self.results_by_day(rows, identities)
         self.stakes(rows, identities)
+        contrasts(self, members + appearances, readable, show)
         self.bridges(members + appearances)
         self.discover(members + appearances)
         self.relations(members)

@@ -22,6 +22,7 @@ def nightly(
     start: date,
     reserved: set[int],
     previous: dict | None = None,
+    embargo: dict | None = None,
 ) -> dict:
     at = instant(snapshot["as_of"])
     if not at:
@@ -56,9 +57,24 @@ def nightly(
     if any(date.fromisoformat(day) >= at.astimezone(PT).date() for day in votes):
         raise ValueError("unfinished or future voting day")
     feedback = learn(votes)
-    trays = shelves(pool, feedback, start, reserved)
+    # Block aliases belonging to the reserved record itself. A comparison
+    # does not turn an unrelated opponent or another game into its alias.
+    protected = set()
+    for ref, doc in links.items():
+        if doc["id"] in reserved:
+            protected.add(ref)
+            if doc["subject"]:
+                protected.add("q:" + doc["subject"]["qid"])
+            protected.update("q:" + x["qid"] for x in doc["options"].values())
+    if embargo is not None:
+        if set(embargo) != {"seen", "game"} or not all(
+            isinstance(items, list) and all(type(k) is str and k for k in items)
+            for items in embargo.values()
+        ):
+            raise ValueError("invalid earlier exposure index")
+    trays = shelves(pool, feedback, start, reserved, embargo, protected)
     neutral = (
-        shelves(pool, {}, start, reserved)
+        shelves(pool, {}, start, reserved, embargo, protected)
         if any(k["points"] for k in feedback.values())
         else trays
     )
@@ -128,6 +144,7 @@ def main() -> None:
     for name in ("catalog", "registry", "ratings", "reserved", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--embargo", type=Path)
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     args = parser.parse_args()
     os.umask(0o077)
@@ -144,6 +161,7 @@ def main() -> None:
         args.start,
         set(read(args.reserved)),
         read(args.previous) if args.previous else None,
+        read(args.embargo) if args.embargo else None,
     )
     write_batch(args.output, result)
     print(
