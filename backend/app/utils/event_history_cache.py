@@ -291,7 +291,12 @@ def start_stale_refresh(
         try:
             await refresh_build()
         except Exception as exc:  # noqa: BLE001 — stale copy still serves
-            logger.debug("event_history stale refresh failed key=%s: %s", key, exc)
+            event_id_log = int(key[0]) if key and isinstance(key[0], int) else None
+            logger.debug(
+                "event_history stale refresh failed event_id=%s (%s)",
+                event_id_log,
+                type(exc).__name__,
+            )
         finally:
             _refreshing.discard(key)
 
