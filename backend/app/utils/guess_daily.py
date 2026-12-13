@@ -31,10 +31,15 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import GuessDailyEdition, GuessGroupEntry
+from app.models.models import (
+    GuessDailyEdition,
+    GuessGroupEntry,
+    GuessUserAnswer,
+    GuessUserGame,
+)
 from app.utils.graded_card import rendered_percent as site_rendered_percent
 from app.utils.market_staleness import is_title_implied_stale
 
@@ -2779,6 +2784,24 @@ async def get_or_freeze_daily_edition(
     return edition
 
 
+async def _signed_in_entry_ids_for_day(db: AsyncSession, day_pt: date) -> set[int]:
+    """Return board entry IDs attributed to signed-in games (zero PII)."""
+    try:
+        ids = (
+            await db.scalars(
+                select(GuessUserGame.board_entry_id).where(
+                    GuessUserGame.day_pt == day_pt,
+                    GuessUserGame.board_entry_id.is_not(None),
+                )
+            )
+        ).all()
+    except (OperationalError, ProgrammingError) as exc:
+        if "guess_user_games" in str(exc):
+            return set()
+        raise
+    return {int(eid) for eid in ids if eid is not None}
+
+
 async def build_group_board_payload(
     db: AsyncSession,
     edition: GuessDailyEdition,
@@ -2796,6 +2819,7 @@ async def build_group_board_payload(
             .order_by(GuessGroupEntry.id.asc())
         )
     ).all()
+    signed_in_ids = await _signed_in_entry_ids_for_day(db, edition.day_pt)
     pack = edition.pack_json
     entries_out: list[dict[str, Any]] = []
     for row in rows:
@@ -2810,6 +2834,7 @@ async def build_group_board_payload(
                 "step_points": scored["step_points"],
                 "step_labels": scored["step_labels"],
                 "total_time_seconds": scored["total_time_seconds"],
+                "is_signed_in": int(row.id) in signed_in_ids,
             }
         )
     entries_out.sort(key=lambda e: (-e["points"], e["total_time_seconds"], e["nickname"].casefold()))
@@ -2892,6 +2917,7 @@ async def build_public_board_snapshot(
             .order_by(GuessGroupEntry.id.asc())
         )
     ).all()
+    signed_in_ids = await _signed_in_entry_ids_for_day(db, edition.day_pt)
     pack = edition.pack_json
     entries_out: list[dict[str, Any]] = []
     seen_games: dict[tuple[str, tuple[int, ...]], int] = {}
@@ -2916,6 +2942,7 @@ async def build_public_board_snapshot(
                 "step_points": scored["step_points"],
                 "step_labels": scored["step_labels"],
                 "total_time_seconds": scored["total_time_seconds"],
+                "is_signed_in": int(row.id) in signed_in_ids,
             }
         )
     entries_out.sort(key=lambda e: (-e["points"], e["total_time_seconds"], e["entry_id"]))
@@ -2997,6 +3024,94 @@ async def sweep_expired_guess_data(
         "cutoff_day_pt": None,
         "deleted_entries": 0,
         "deleted_editions": 0,
+    }
+
+
+def summarize_user_game_stats(
+    daily_games: Sequence[GuessUserGame],
+    answers: Sequence[GuessUserAnswer],
+    *,
+    today: Optional[date] = None,
+) -> dict[str, Any]:
+    """Compute Pacific-day Daily streaks, scores, and topic accuracy from existing sync tables."""
+    effective_today = today or today_pt()
+    ordered = sorted(daily_games, key=lambda row: (row.day_pt, int(row.id or 0)))
+    if not ordered:
+        return {
+            "days_played": 0,
+            "current_streak": 0,
+            "best_streak": 0,
+            "best_score": None,
+            "average_score": None,
+            "accuracy_by_topic": {},
+            "recent_plays": [],
+        }
+
+    days_set = {row.day_pt for row in ordered}
+    sorted_days = sorted(days_set)
+
+    best_streak = 0
+    run_len = 0
+    prev_day: Optional[date] = None
+    for d in sorted_days:
+        if prev_day is not None and (d - prev_day).days == 1:
+            run_len += 1
+        else:
+            run_len = 1
+        if run_len > best_streak:
+            best_streak = run_len
+        prev_day = d
+
+    current_streak = 0
+    cursor: Optional[date] = None
+    if effective_today in days_set:
+        cursor = effective_today
+    elif (effective_today - timedelta(days=1)) in days_set:
+        cursor = effective_today - timedelta(days=1)
+    while cursor is not None and cursor in days_set:
+        current_streak += 1
+        cursor = cursor - timedelta(days=1)
+
+    scores = [int(row.score or 0) for row in ordered]
+    best_score = max(scores)
+    avg_score = round(sum(scores) / len(scores), 1)
+
+    topic_totals: dict[str, dict[str, Any]] = {}
+    for ans in answers:
+        topic = str(ans.topic or "Other").strip() or "Other"
+        earned = int(ans.points or 0)
+        max_pts = max(FULL_POINTS, earned)
+        is_hit = bool(ans.is_correct) if ans.is_correct is not None else earned > 0
+        bucket = topic_totals.setdefault(
+            topic,
+            {"hits": 0, "cards": 0, "earned_points": 0, "max_points": 0, "accuracy": 0.0},
+        )
+        bucket["cards"] += 1
+        if is_hit:
+            bucket["hits"] += 1
+        bucket["earned_points"] += earned
+        bucket["max_points"] += max_pts
+    for bucket in topic_totals.values():
+        cards = bucket["cards"]
+        bucket["accuracy"] = round(bucket["hits"] / cards, 4) if cards > 0 else 0.0
+
+    recent_plays = [
+        {
+            "day": row.day_pt.isoformat(),
+            "score": int(row.score or 0),
+            "correct_count": int(row.correct_count or 0),
+        }
+        for row in reversed(ordered[-14:])
+    ]
+
+    return {
+        "days_played": len(days_set),
+        "current_streak": current_streak,
+        "best_streak": best_streak,
+        "best_score": best_score,
+        "average_score": avg_score,
+        "accuracy_by_topic": topic_totals,
+        "recent_plays": recent_plays,
     }
 
 

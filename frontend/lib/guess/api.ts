@@ -27,6 +27,7 @@ export interface GroupBoardEntry {
   step_points: number[];
   step_labels?: string[];
   total_time_seconds: number;
+  is_signed_in?: boolean;
 }
 
 export interface PublicBoardEntry {
@@ -37,6 +38,7 @@ export interface PublicBoardEntry {
   step_points: number[];
   step_labels: string[];
   total_time_seconds: number;
+  is_signed_in?: boolean;
 }
 
 export interface PublicBoardPureLuckRow {
@@ -549,6 +551,44 @@ export function evaluateGroupVisitOnResults(
     ...Object.keys(saved.groupEntries ?? {}),
   ]);
   return { restoreResults: true, needsAddTap: !joined.has(initialGroupCode) };
+}
+
+export interface GuessTopicStats {
+  hits: number;
+  cards: number;
+  earned_points: number;
+  max_points: number;
+  accuracy: number;
+}
+
+export interface GuessUserStatsResponse {
+  available: boolean;
+  error: string | null;
+  days_played: number;
+  current_streak: number;
+  best_streak: number;
+  best_score: number | null;
+  average_score: number | null;
+  accuracy_by_topic: Record<string, GuessTopicStats>;
+  recent_plays: {
+    day: string;
+    score: number;
+    correct_count: number;
+  }[];
+}
+
+export async function fetchMyGuessStats(token: string): Promise<GuessUserStatsResponse> {
+  const res = await fetch(`${API_URL}/api/guess/me/stats`, {
+    cache: "no-store",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!res.ok) {
+    const info = await readErrorInfo(res, "Could not read your /guess stats right now.");
+    throw new GuessApiError(res.status, info.detail, info.reason);
+  }
+  return (await res.json()) as GuessUserStatsResponse;
 }
 
 export interface BoardNameReportPayload {
