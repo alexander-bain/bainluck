@@ -261,3 +261,75 @@ def test_previous_exposure_is_directional_and_disjoint():
             set(),
             embargo={"seen": []},
         )
+
+
+def test_each_winning_side_is_named_before_the_answer():
+    games = [game(1, 3, 4), game(2, 6, 4), game(3, 5, 8), game(4, 22, 4)]
+    rows, _ = play(games)
+    row = next(r for r in rows if r["kind"] == "comparison.one_against_three")
+    assert all(
+        team in row["statement"] for team in ["Rock 1", "Lake 2", "Rock 3", "Lake 4"]
+    )
+    assert "other three" not in row["statement"]
+    assert row["number"] == "12 points"
+
+
+def test_the_gap_names_the_measure_and_uses_exact_singular_units():
+    r = dict(
+        game(8, 1, 0),
+        status="scheduled",
+        start="2026-05-09T20:30:00Z",
+        options=[
+            dict(name=name, at=NOW, state="blend", value=v)
+            for name, v in [("Lake 8", "0.5050"), ("Rock 8", "0.4950")]
+        ],
+    )
+    rows, _ = play([r])
+    assert len(rows) == 1
+    assert "percentage points" in rows[0]["statement"]
+    assert "win chances" in rows[0]["statement"]
+    assert rows[0]["number"] == "1 percentage point"
+
+
+def test_single_year_and_single_occurrence():
+    people = []
+    for i, year in [(1, 1999), (2, 2000)]:
+        r, p = pair(i, str(year), prec=9)
+        p["facts"].append(
+            dict(
+                entity=p["qid"],
+                property="educated_at",
+                key="Q99",
+                value="Quarry College",
+                source="Q99#P69",
+            )
+        )
+        people.append((r, p))
+    engine = Engine(instant(NOW))
+    engine.bridges(people)
+    assert any(r["number"] == "1 year" for r in engine.results.values())
+    rows, _ = play([game(1, 3, 2), game(2, 4, 3), game(3, 6, 1)])
+    mode = next(v for v in rows if v["kind"] == "result.mode_margin")
+    assert "1 time." in mode["working"]
+    assert "1 times" not in mode["working"]
+
+
+def test_team_start_alone_cannot_prove_shared_active_roles():
+    e = person(1, "1996-01-01")
+    e["facts"]["current_team"] = [
+        dict(id="Q11", pid="P54", start="2020-03-12", label="Alder Hawks")
+    ]
+    assert not any(f["property"] == "current_team" for f in evidence(e))
+
+
+def test_a_rare_hidden_count_does_not_displace_a_complete_comparison():
+    from app.utils.originals_engine.originals_shelves import diverse
+
+    rows, _ = play([game(1, 4, 3), game(2, 6, 4), game(3, 8, 5), game(4, 22, 4)])
+    complete = next(x for x in rows if x["kind"] == "comparison.one_against_two")
+    obscure = next(x for x in rows if x["kind"] == "result.home_close")
+    copies = [
+        dict(complete, id=str(i), detail=dict(complete["detail"], focus=f"e{i+100}"))
+        for i in range(250)
+    ]
+    assert diverse(copies + [obscure], {})[-1] == obscure

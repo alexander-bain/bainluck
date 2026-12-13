@@ -18,7 +18,7 @@ _ALLOWED = {
     "birthplace_state": "birth region",
     "birthplace": "birthplace",
     "educated_at": "school",
-    "current_team": "team in the record",
+    # P54 alone lacks a verified role and overlapping dates. Withhold team ties.
     "current_league": "league in the record",
     "league": "league",
     "headquarters_state": "headquarters region",

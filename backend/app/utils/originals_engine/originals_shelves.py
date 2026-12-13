@@ -95,16 +95,20 @@ def rank(r: dict, feedback: dict) -> float:
     if r["detail"].get("people"):
         score += 11
         score += 4 * (len(set(r["detail"]["topics"])) > 1)
-        score += 3 * (
-            r["detail"]["join"] in ("educated_at", "birthplace", "current_team")
-        )
+        score += 3 * (r["detail"]["join"] in ("educated_at", "birthplace"))
         score += 3 * (r["detail"]["join"] == "birthday")
         score += 2 * (int(float(r["detail"]["distance"])) >= 20)
-    if angle in {"comparison", "turnaround"}:
+    if r["kind"] == "comparison.one_against_two" or angle == "turnaround":
         score += 24
-    if angle in {"peer", "catalog", "lineup", "winners", "stakes", "finals"} or (
-        angle == "connection" and not r["detail"].get("people")
-    ):
+    if angle in {
+        "peer",
+        "catalog",
+        "lineup",
+        "winners",
+        "stakes",
+        "finals",
+        "result",
+    } or (angle == "connection" and not r["detail"].get("people")):
         score -= 25
     return score + feedback.get(topic(r), {}).get("points", 0)
 
@@ -116,7 +120,9 @@ def diverse(rows: list[dict], feedback: dict) -> list[dict]:
     weighted = []
     for r in rows:
         story = r["detail"].get("focus") or r["refs"][0]
-        penalty = by_kind[r["kind"]] * 0.32 + by_story[story] * 2
+        # Preserve variety without eventually putting any hidden-field count
+        # ahead of a self-contained question solely because its kind is rare.
+        penalty = min(12, by_kind[r["kind"]] * 0.32) + by_story[story] * 2
         by_kind[r["kind"]] += 1
         by_story[story] += 1
         weighted.append((penalty - rank(r, feedback), r["id"], r))

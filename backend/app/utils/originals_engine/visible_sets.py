@@ -64,7 +64,6 @@ def _births(rows):
             "birthday",
             "educated_at",
             "birthplace",
-            "current_team",
         }:
             continue
         for q, ref in zip(d["people"], d["subject_refs"], strict=True):
@@ -91,8 +90,9 @@ def _births(rows):
                 heading = {
                     "educated_at": "Attended ",
                     "birthplace": "Born in ",
-                    "current_team": "Team listed · ",
-                }[reason] + join["value"]
+                }[
+                    reason
+                ] + join["value"]
             groups[reason, key, heading].setdefault(
                 q, (stamp, birth["name"], ref, row, facts)
             )

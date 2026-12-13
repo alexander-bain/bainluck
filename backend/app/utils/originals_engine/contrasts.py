@@ -11,7 +11,6 @@ import re
 _LINKS = {
     "educated_at": "both attended {value}.",
     "birthplace": "were both born in {value}.",
-    "current_team": "are both listed with {value}.",
     "birth_year": "Both were born in {value}.",
     "height_cm": "are both listed at {value} cm.",
 }
@@ -57,17 +56,8 @@ def _pair(engine, first, second, join, measure, readable, show):
         return
     if join not in {"birthday", "nearby"} and f["key"] != g["key"]:
         return
-    if join in {"educated_at", "birthplace", "current_team"} and not re.fullmatch(
-        r"Q\d+", f["key"]
-    ):
+    if join in {"educated_at", "birthplace"} and not re.fullmatch(r"Q\d+", f["key"]):
         return
-    if join == "current_team":
-        # Team affiliation is not proof that their tenures overlapped.
-        if not all(
-            z.get("start") and z["start"][:10] <= engine.at.date().isoformat()
-            for z in (f, g)
-        ):
-            return
     one = _one(x, measure)
     two = _one(y, measure)
     if not one or not two:
@@ -203,7 +193,6 @@ def contrasts(engine, appearances, readable, show):
         "nearby",
         "educated_at",
         "birthplace",
-        "current_team",
         "height_cm",
         "birth_year",
     ]
@@ -236,7 +225,7 @@ def contrasts(engine, appearances, readable, show):
             pa, pb = _number(_one(a[1], "height_cm")), _number(_one(b[1], "height_cm"))
             measure = (
                 "height_cm"
-                if join in {"birthplace", "educated_at", "current_team"}
+                if join in {"birthplace", "educated_at"}
                 and pa
                 and pb
                 and abs(pa - pb) >= 20

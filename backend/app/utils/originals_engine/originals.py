@@ -21,6 +21,7 @@ from .finals import (
     result_line,
     score_unit,
     amount,
+    show,
 )
 
 PT = ZoneInfo("America/Los_Angeles")
@@ -47,11 +48,6 @@ def instant(v: str | None) -> datetime | None:
     except ValueError:
         return None
     return t if t.utcoffset() is not None else None
-
-
-def show(v: int | Decimal) -> str:
-    n = format(v, "f") if isinstance(v, Decimal) else str(v)
-    return n.rstrip("0").rstrip(".") if "." in n else n
 
 
 def fresh(option: dict, at: datetime) -> Decimal | None:
@@ -106,7 +102,6 @@ def _short(f: dict) -> str:
         "year": "released in",
         "occupation": "occupation",
         "height_cm": "height in cm",
-        "current_team": "team in the record",
         "current_league": "league in the record",
         "educated_at": "school",
         "headquarters_state": "headquarters region",
@@ -242,7 +237,7 @@ class Engine:
                 self.emit(
                     "movement." + sign,
                     f"{name} · How big was the {sign} for {o['name']} since {before['at']}?",
-                    show(abs(p - was)) + " points",
+                    amount(abs(p - was), "points"),
                     f"{show(was)}% to {show(p)}% at {o['at']}",
                     [r],
                     "absolute difference of the same dated choice in percentage points",
@@ -274,8 +269,8 @@ class Engine:
             date = close.astimezone(PT).date()
             self.emit(
                 "matchup.gap",
-                f"{date} PT · How far apart are {one['name']} and {two['name']}?",
-                show(a - b) + " points",
+                f"{date} PT · How many percentage points separate the win chances of {one['name']} and {two['name']}?",
+                amount(a - b, "percentage points"),
                 f"{show(a)}% minus {show(b)}%",
                 [r],
                 "difference between two reported chances",
@@ -551,9 +546,7 @@ class Engine:
         totals = [sum(r["scores"]) for r in pool]
         margins = [abs(a - b) for a, b in (r["scores"] for r in pool)]
         winners = [r["winner"] for r in pool]
-        unit = {"soccer": "goals", "hockey": "goals", "baseball": "runs"}.get(
-            pool[0]["category"], "points"
-        )
+        unit = score_unit(pool[0])
         one_score = {
             "soccer": 1,
             "hockey": 1,
@@ -622,7 +615,7 @@ class Engine:
                     "result.mode_" + what,
                     f"{base} · Which {what} appeared most often?",
                     str(value),
-                    f"{times} finishes shared it. The next value appeared {frequent[1][1]} times.",
+                    f"{times} finishes shared it. The next value appeared {amount(frequent[1][1], 'times')}.",
                     pool,
                     "unique mode of combined scores or absolute margins",
                     detail=meta,
@@ -692,7 +685,7 @@ class Engine:
                         "total_distance",
                         f"How far {way} the median of the other {peers} {league} finals was this total?",
                         show(abs(target - totals[i])),
-                        f"{totals[i]} {unit} against a median of {show(target)}.",
+                        f"{amount(totals[i],unit)} against a median of {show(target)}.",
                         "absolute distance from the median of the other recorded totals",
                     )
             if margins[i] > 0:
@@ -882,7 +875,7 @@ class Engine:
                 self.emit(
                     f"bridge.{attr}.{field}",
                     f"{_short(a[3])} · How far apart are {a[1]} and {b[1]} in {desc}?",
-                    f"{show(b[0]-a[0])} {unit}",
+                    amount(b[0] - a[0], unit),
                     f"{b[1]} {show(b[0])} minus {a[1]} {show(a[0])}",
                     [a[2], b[2]],
                     "two entities in distinct records sharing a sourced fact, subtract recorded values in the same unit",
@@ -945,12 +938,12 @@ class Engine:
                 continue
             victories = [r["ref"] for r, i in finished if r["verdicts"][i] == "Won"]
             day = instant(future["start"]).astimezone(PT).date().isoformat()
-            action = f"A win would bring this recorded set to {len(victories)+1} wins."
+            action = f"A win would bring this recorded set to {amount(len(victories)+1, 'wins')}."
             self.emit(
                 "stakes.win_count",
                 f"{future['sides'][idx]} vs {opponent} on {day} PT · What win count would a victory give {future['sides'][idx]} across these games?",
                 str(len(victories) + 1),
-                f"{len(victories)} wins in {len(finished)} recorded finals, plus one.",
+                f"{amount(len(victories), 'wins')} in {amount(len(finished), 'recorded finals')}, plus one.",
                 [future] + [r for r, i in finished],
                 "count settled wins for the same team and add exactly one conditional win",
                 why=action,
@@ -1003,7 +996,6 @@ class Engine:
                     "educated_at": "schools",
                     "birth_year": "birth years",
                     "birthplace_state": "birth regions",
-                    "current_team": "teams in the record",
                     "current_league": "leagues in the record",
                     "birthplace_city": "birth cities",
                     "citizenship": "countries of citizenship",

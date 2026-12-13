@@ -3,6 +3,7 @@
 from __future__ import annotations
 from collections import defaultdict
 from datetime import timezone
+from decimal import Decimal
 import re
 
 
@@ -44,8 +45,13 @@ def score_unit(row):
     }.get(row["category"], "points")
 
 
-def amount(n, unit):
-    return str(n) + " " + (unit[:-1] if n == 1 else unit)
+def show(v: int | Decimal) -> str:
+    n = format(v, "f") if isinstance(v, Decimal) else str(v)
+    return n.rstrip("0").rstrip(".") if "." in n else n
+
+
+def amount(n: int | Decimal, unit: str) -> str:
+    return show(n) + " " + (unit[:-1] if n == 1 else unit)
 
 
 def comparisons(engine, day, fixtures):
@@ -98,7 +104,11 @@ def comparisons(engine, day, fixtures):
         or len({s.casefold() for r in close + [high] for s in r["sides"]}) < 8
     ):
         return
-    title = f"{day} PT · By how many {unit} did {side}’s winning margin beat the other three margins combined?"
+    others = [r["sides"][int(r["scores"][1] > r["scores"][0])] for r in close]
+    title = (
+        f"{day} PT · By how many {unit} did {side}’s winning margin exceed "
+        f"the combined winning margins of {others[0]}, {others[1]} and {others[2]}?"
+    )
     engine.emit(
         "comparison.one_against_three",
         title,
