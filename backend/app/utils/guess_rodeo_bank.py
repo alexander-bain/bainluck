@@ -339,6 +339,8 @@ def build_rodeo_feedback_context(
 
     skipped_kinds: set[tuple[str, str]] = set()
     skipped_subjects: set[tuple[str, str]] = set()
+    skipped_buckets: list[dict[str, Any]] = []
+    bucket_stats: dict[tuple[str, str, str], dict[str, int]] = {}
     lines_by_topic: dict[str, list[str]] = {}
 
     for (topic_low, dim, label_low), acc in sorted(
@@ -346,11 +348,27 @@ def build_rodeo_feedback_context(
         key=lambda kv: (kv[1]["topic"], -(kv[1]["up"] + kv[1]["down"]), kv[0][1], kv[1]["label"]),
     ):
         total = acc["up"] + acc["down"]
+        bucket_stats[(topic_low, dim, label_low)] = {
+            "up": acc["up"],
+            "down": acc["down"],
+            "total": total,
+        }
         if total >= min_skip_ratings and acc["down"] > acc["up"]:
             if dim == "kind":
                 skipped_kinds.add((topic_low, label_low))
             elif dim == "subject":
                 skipped_subjects.add((topic_low, label_low))
+            skipped_buckets.append(
+                {
+                    "topic": acc["topic"],
+                    "dimension": dim,
+                    "label": acc["label"],
+                    "up": acc["up"],
+                    "down": acc["down"],
+                    "total": total,
+                    "down_share": round(acc["down"] / total, 4) if total > 0 else 0.0,
+                }
+            )
 
         signals: list[str] = []
         if acc["boring"] > 0:
@@ -361,7 +379,7 @@ def build_rodeo_feedback_context(
             signals.append(f"confusing={acc['confusing']}")
         if acc["hard"] > 0:
             signals.append(f"too_hard={acc['hard']}")
-        if acc["up"] > acc["down"]:
+        if total >= min_skip_ratings and acc["up"] > acc["down"]:
             signals.append(f"liked={acc['up']}/{total}")
         elif total >= min_skip_ratings and acc["down"] > acc["up"]:
             signals.append(f"disliked={acc['down']}/{total}")
@@ -384,8 +402,10 @@ def build_rodeo_feedback_context(
         ):
             if t_acc[k] > 0:
                 signals.append(f"{label}={t_acc[k]}")
-        if t_acc["up"] > t_acc["down"]:
+        if total >= min_skip_ratings and t_acc["up"] > t_acc["down"]:
             signals.append(f"liked={t_acc['up']}/{total}")
+        elif total >= min_skip_ratings and t_acc["down"] > t_acc["up"]:
+            signals.append(f"disliked={t_acc['down']}/{total}")
         if signals:
             lines_by_topic.setdefault(t_disp, []).append(
                 f"topic ratings ({', '.join(signals)})"
@@ -400,7 +420,57 @@ def build_rodeo_feedback_context(
         "prompt_list": "\n".join(summary_lines[:16]),
         "skipped_kinds": skipped_kinds,
         "skipped_subjects": skipped_subjects,
+        "skipped_buckets": skipped_buckets,
+        "bucket_stats": bucket_stats,
     }
+
+
+def _matched_skipped_bucket_keys(
+    *,
+    topic: str,
+    tags: Mapping[str, Any],
+    feedback_ctx: Mapping[str, Any],
+) -> list[tuple[str, str, str]]:
+    topic_low = str(topic or "").strip().lower()
+    kind_low = str(tags.get("archetype") or "").strip().lower()
+    subject_low = str(tags.get("subtopic") or "").strip().lower()
+    matched: list[tuple[str, str, str]] = []
+    if kind_low and (topic_low, kind_low) in (feedback_ctx.get("skipped_kinds") or ()):
+        matched.append((topic_low, "kind", kind_low))
+    if subject_low and (topic_low, subject_low) in (feedback_ctx.get("skipped_subjects") or ()):
+        matched.append((topic_low, "subject", subject_low))
+    return matched
+
+
+def _candidate_down_share_key(
+    *,
+    topic: str,
+    tags: Mapping[str, Any],
+    feedback_ctx: Mapping[str, Any],
+) -> tuple[float, float]:
+    """Return (max_bucket_down_share, combined_down_share) for least-disliked ordering."""
+    bucket_stats = feedback_ctx.get("bucket_stats") or {}
+    topic_low = str(topic or "").strip().lower()
+    shares: list[float] = []
+    sum_down = 0
+    sum_total = 0
+    for dim, raw_label in (
+        ("kind", tags.get("archetype")),
+        ("subject", tags.get("subtopic")),
+    ):
+        label_low = str(raw_label or "").strip().lower()
+        if not label_low:
+            continue
+        st = bucket_stats.get((topic_low, dim, label_low))
+        if st and int(st.get("total") or 0) > 0:
+            d = int(st["down"])
+            t = int(st["total"])
+            shares.append(d / t)
+            sum_down += d
+            sum_total += t
+    max_share = max(shares) if shares else 0.0
+    combined_share = (sum_down / sum_total) if sum_total > 0 else 0.0
+    return (max_share, combined_share)
 
 
 def _is_passed_over_by_feedback(
@@ -409,14 +479,13 @@ def _is_passed_over_by_feedback(
     tags: Mapping[str, Any],
     feedback_ctx: Mapping[str, Any],
 ) -> bool:
-    topic_low = str(topic or "").strip().lower()
-    kind_low = str(tags.get("archetype") or "").strip().lower()
-    subject_low = str(tags.get("subtopic") or "").strip().lower()
-    if kind_low and (topic_low, kind_low) in (feedback_ctx.get("skipped_kinds") or ()):
-        return True
-    if subject_low and (topic_low, subject_low) in (feedback_ctx.get("skipped_subjects") or ()):
-        return True
-    return False
+    return bool(
+        _matched_skipped_bucket_keys(
+            topic=topic,
+            tags=tags,
+            feedback_ctx=feedback_ctx,
+        )
+    )
 
 
 async def _upsert_proposed_card(
@@ -1011,6 +1080,8 @@ async def refresh_guess_rodeo_cards_bank(
     now_utc: Optional[datetime] = None,
     client: Any = None,
     max_per_topic: int = RODEO_MAX_PER_TOPIC,
+    min_per_topic: int = RODEO_MIN_PER_TOPIC,
+    min_live_cards: int = RODEO_MIN_LIVE_CARDS,
     max_new_cards: int = RODEO_MAX_NEW_CARDS_PER_RUN,
     market_scan_limit: int = 1500,
     wall_budget_s: float = RODEO_REFRESH_WALL_BUDGET_S,
@@ -1306,6 +1377,29 @@ async def refresh_guess_rodeo_cards_bank(
         owner_rating_rows,
     )
     feedback_passed_over_count = 0
+    feedback_passed_over_by_topic: dict[str, int] = {t: 0 for t in RODEO_TOPICS}
+    feedback_taken_back_by_topic: dict[str, int] = {t: 0 for t in RODEO_TOPICS}
+    feedback_skipped_candidate_counts: dict[tuple[str, str, str], int] = {}
+    feedback_fallback_seq = 0
+
+    def _record_passed_over_candidate(cand: dict[str, Any]) -> None:
+        nonlocal feedback_passed_over_count, feedback_fallback_seq
+        c_topic = cand["topic"]
+        c_tags = cand["tags"]
+        feedback_passed_over_count += 1
+        feedback_passed_over_by_topic[c_topic] += 1
+        for bucket_key in _matched_skipped_bucket_keys(
+            topic=c_topic, tags=c_tags, feedback_ctx=feedback_ctx
+        ):
+            feedback_skipped_candidate_counts[bucket_key] = (
+                feedback_skipped_candidate_counts.get(bucket_key, 0) + 1
+            )
+        cand["_down_share_key"] = _candidate_down_share_key(
+            topic=c_topic, tags=c_tags, feedback_ctx=feedback_ctx
+        )
+        cand["_fb_seq"] = feedback_fallback_seq
+        feedback_fallback_seq += 1
+        feedback_fallback_by_topic[c_topic].append(cand)
     for row in owner_good_rows:
         market = markets_by_id.get(int(row.market_id))
         if market is None:
@@ -1528,11 +1622,11 @@ async def refresh_guess_rodeo_cards_bank(
                     >= max_per_topic
                 ):
                     continue
-                if _is_passed_over_by_feedback(
+                matched_buckets = _matched_skipped_bucket_keys(
                     topic=topic, tags=tags, feedback_ctx=feedback_ctx
-                ):
-                    feedback_passed_over_count += 1
-                    feedback_fallback_by_topic[topic].append(
+                )
+                if matched_buckets:
+                    _record_passed_over_candidate(
                         {
                             "existing_id": int(existing.id),
                             "market": market,
@@ -1577,8 +1671,7 @@ async def refresh_guess_rodeo_cards_bank(
         if _is_passed_over_by_feedback(
             topic=topic, tags=tags, feedback_ctx=feedback_ctx
         ):
-            feedback_passed_over_count += 1
-            feedback_fallback_by_topic[topic].append(
+            _record_passed_over_candidate(
                 {
                     "market": market,
                     "event": event,
@@ -1612,30 +1705,73 @@ async def refresh_guess_rodeo_cards_bank(
             }
         )
 
+    def _try_take_back_fallback(cand: dict[str, Any], floor_reason: str) -> bool:
+        nonlocal feedback_passed_over_count
+        fb_topic = cand["topic"]
+        fb_group = (cand["market"].group_id or "").strip()
+        fb_canonical = (
+            getattr(cand["market"], "canonical_market_key", None) or ""
+        ).strip()
+        if (fb_group and fb_group in seen_groups) or (
+            fb_canonical and fb_canonical in seen_canonical_keys
+        ):
+            return False
+        if fb_group:
+            seen_groups.add(fb_group)
+        if fb_canonical:
+            seen_canonical_keys.add(fb_canonical)
+        new_by_topic[fb_topic].append(cand)
+        feedback_taken_back_by_topic[fb_topic] += 1
+        feedback_passed_over_count = max(0, feedback_passed_over_count - 1)
+        logger.warning(
+            "Rodeo picker feedback floor top-up (%s) for topic=%s market_id=%s down_share=%s",
+            floor_reason,
+            fb_topic,
+            cand["market_id"],
+            cand.get("_down_share_key"),
+        )
+        return True
+
+    topic_floor = min(min_per_topic, max_per_topic)
+    taken_fallback_ids: set[int] = set()
     for fb_topic in RODEO_TOPICS:
-        if _kept_existing_count(fb_topic) == 0 and not new_by_topic[fb_topic]:
-            for cand in feedback_fallback_by_topic[fb_topic]:
-                if len(new_by_topic[fb_topic]) >= max_per_topic:
-                    break
-                fb_group = (cand["market"].group_id or "").strip()
-                fb_canonical = (
-                    getattr(cand["market"], "canonical_market_key", None) or ""
-                ).strip()
-                if (fb_group and fb_group in seen_groups) or (
-                    fb_canonical and fb_canonical in seen_canonical_keys
-                ):
-                    continue
-                if fb_group:
-                    seen_groups.add(fb_group)
-                if fb_canonical:
-                    seen_canonical_keys.add(fb_canonical)
-                new_by_topic[fb_topic].append(cand)
-                feedback_passed_over_count = max(0, feedback_passed_over_count - 1)
-                logger.warning(
-                    "Rodeo picker feedback fallback activated for topic=%s market_id=%s",
-                    fb_topic,
-                    cand["market_id"],
-                )
+        sorted_cands = sorted(
+            feedback_fallback_by_topic[fb_topic],
+            key=lambda c: (c["_down_share_key"], c["_fb_seq"]),
+        )
+        for cand in sorted_cands:
+            if (
+                _kept_existing_count(fb_topic) + _new_slot_candidates_count(fb_topic)
+                >= topic_floor
+            ):
+                break
+            if _try_take_back_fallback(cand, f"topic_floor:{topic_floor}"):
+                taken_fallback_ids.add(id(cand))
+
+    deck_floor = min(min_live_cards, max_per_topic * len(RODEO_TOPICS))
+    planned_deck_total = sum(
+        _kept_existing_count(t) + _new_slot_candidates_count(t) for t in RODEO_TOPICS
+    )
+    if planned_deck_total < deck_floor:
+        remaining_fallbacks = [
+            cand
+            for t in RODEO_TOPICS
+            for cand in feedback_fallback_by_topic[t]
+            if id(cand) not in taken_fallback_ids
+        ]
+        remaining_fallbacks.sort(key=lambda c: (c["_down_share_key"], c["_fb_seq"]))
+        for cand in remaining_fallbacks:
+            if planned_deck_total >= deck_floor:
+                break
+            fb_topic = cand["topic"]
+            if (
+                _kept_existing_count(fb_topic) + _new_slot_candidates_count(fb_topic)
+                >= max_per_topic
+            ):
+                continue
+            if _try_take_back_fallback(cand, f"deck_floor:{deck_floor}"):
+                taken_fallback_ids.add(id(cand))
+                planned_deck_total += 1
 
     missing_deactivated_mids = sorted(
         {
@@ -1934,6 +2070,21 @@ async def refresh_guess_rodeo_cards_bank(
         terminal = "complete"
         reason = "ok"
 
+    feedback_skipped_buckets = [
+        {
+            **entry,
+            "candidates_passed_over": feedback_skipped_candidate_counts.get(
+                (
+                    entry["topic"].lower(),
+                    entry["dimension"],
+                    entry["label"].lower(),
+                ),
+                0,
+            ),
+        }
+        for entry in (feedback_ctx.get("skipped_buckets") or ())
+    ]
+
     return {
         "terminal": terminal,
         "reason": reason,
@@ -1949,6 +2100,9 @@ async def refresh_guess_rodeo_cards_bank(
         "cards_deactivated_by_reason": deactivated_by_reason,
         "thumbs_down_retired_ids": sorted(thumbs_down_retired_this_run),
         "feedback_passed_over_count": feedback_passed_over_count,
+        "feedback_passed_over_by_topic": feedback_passed_over_by_topic,
+        "feedback_taken_back_by_topic": feedback_taken_back_by_topic,
+        "feedback_skipped_buckets": feedback_skipped_buckets,
         "llm_calls": llm_calls,
         "llm_rejected": llm_rejected,
         "llm_skipped": llm_skipped,
