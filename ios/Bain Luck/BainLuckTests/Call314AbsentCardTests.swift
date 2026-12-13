@@ -241,10 +241,13 @@ final class Call314AbsentCardTests: XCTestCase {
         )
         vm.openingEditionEnabled = false
 
+        let loadReturnedBeforePriceCards = expectation(description: "load() returns without waiting for price-cards")
         let loadTask = Task {
-            await DiscoverView.loadForInitialAppearance(vm)
+            let outcome = await DiscoverView.loadForInitialAppearance(vm)
+            loadReturnedBeforePriceCards.fulfill()
+            return outcome
         }
-        await fulfillment(of: [reachedPriceCards], timeout: 2.0)
+        await fulfillment(of: [reachedPriceCards, loadReturnedBeforePriceCards], timeout: 2.0)
 
         XCTAssertEqual(
             priceClient.calls.first?.marketIds,
@@ -257,13 +260,18 @@ final class Call314AbsentCardTests: XCTestCase {
             "#11984 seat must stay at index 0 while price-cards answers"
         )
         let inFlightProbs = vm.items.first?.futures?.topOutcomes?.compactMap(\.probability) ?? []
-        XCTAssertTrue(
-            inFlightProbs.isEmpty,
-            "Card must stop showing live 60% chance the moment /api/feed answers without it"
+        XCTAssertEqual(
+            inFlightProbs.first ?? -1,
+            0.60,
+            accuracy: 0.001,
+            "While ask is in flight, card must stay as painted instead of blanking twice"
         )
 
         priceGate.release()
         _ = await loadTask.value
+        for _ in 0..<20 where vm.items.first?.futures?.resolved != true {
+            try await Task.sleep(for: .milliseconds(25))
+        }
 
         XCTAssertEqual(vm.items.map(\.futures?.id), [59249431, 7001, 7002], "#11984 seat preserved after settlement")
         XCTAssertEqual(
@@ -332,6 +340,9 @@ final class Call314AbsentCardTests: XCTestCase {
         vm.openingEditionEnabled = false
 
         _ = await DiscoverView.loadForInitialAppearance(vm)
+        for _ in 0..<20 where vm.items.first?.futures?.isProbabilityWithheld != true {
+            try await Task.sleep(for: .milliseconds(25))
+        }
 
         XCTAssertEqual(
             priceClient.calls.map(\.marketIds),
@@ -400,6 +411,9 @@ final class Call314AbsentCardTests: XCTestCase {
         vm.openingEditionEnabled = false
 
         _ = await DiscoverView.loadForInitialAppearance(vm)
+        for _ in 0..<20 where vm.items.first?.futures?.isProbabilityWithheld != true {
+            try await Task.sleep(for: .milliseconds(25))
+        }
 
         XCTAssertEqual(
             priceClient.calls.map(\.marketIds),
@@ -417,6 +431,168 @@ final class Call314AbsentCardTests: XCTestCase {
         XCTAssertFalse(ocr.contains("%"), "No-answer card must show no percentage, got: \(ocr)")
         XCTAssertFalse(ocr.contains("chance"), "No-answer card must never show chance, got: \(ocr)")
         #endif
+    }
+
+    // MARK: - Case 4: Call 320 Amendments
+
+    func testAbsentOpenMarketUpdatedAnswerKeepsCardPricedWithFreshNumberCall320() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-12-13T18:29:00Z")!
+        let cachedDeck = try makeFeedResponse(
+            itemsJSON: [
+                rawOpenAbsentMarketJSON(prob: 0.60),
+                rawOpenFuturesJSON(id: 7001, name: "Harbor Rate Cut?", prob: 0.42),
+            ],
+            edition: "ed-cached"
+        )
+        let freshFeed = try makeFeedResponse(
+            itemsJSON: [
+                rawOpenFuturesJSON(id: 7002, name: "North Cup Finals?", prob: 0.55),
+                rawOpenFuturesJSON(id: 7001, name: "Harbor Rate Cut?", prob: 0.43),
+            ],
+            edition: "ed-fresh"
+        )
+        let freshOpenItem = try decodeItem(rawOpenAbsentMarketJSON(prob: 0.74))
+        let priceClient = ScriptedPriceClient { _, _ in
+            DiscoverPriceCards(
+                items: [freshOpenItem],
+                dispositions: ["futures-59249431": "updated"],
+                builtAt: 1_800_000_020
+            )
+        }
+
+        let vm = DiscoverViewModel(
+            client: ScriptedFeedClient([freshFeed]),
+            priceClient: priceClient,
+            lastGood: MemoryLastGoodReader(cachedDeck, storedAt: now.addingTimeInterval(-120)),
+            telemetry: nil
+        )
+        vm.openingEditionEnabled = false
+
+        _ = await DiscoverView.loadForInitialAppearance(vm)
+        for _ in 0..<20 where abs((vm.items.first?.futures?.topOutcomes?.first?.probability ?? 0) - 0.74) > 0.001 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        XCTAssertEqual(vm.items.map(\.futures?.id), [59249431, 7001, 7002])
+        let updated = try XCTUnwrap(vm.items.first?.futures)
+        XCTAssertFalse(updated.isProbabilityWithheld, "Open updated answer must never withhold the card")
+        XCTAssertEqual(updated.topOutcomes?.first?.probability ?? 0, 0.74, accuracy: 0.001)
+    }
+
+    func testThreePageDeckReconciledAgainstPageZeroWithholdsNothingAndAsksScreenPlus50Call320() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-12-13T18:29:00Z")!
+        let paintedJSON: [String] = (0..<65).map { idx in
+            rawOpenFuturesJSON(id: 8100 + idx, name: "Harbor Series \(idx)?", prob: 0.50)
+        }
+        let cachedDeck = try makeFeedResponse(itemsJSON: paintedJSON, edition: "ed-3pages")
+        let pageZeroJSON: [String] = (0..<5).map { idx in
+            rawOpenFuturesJSON(id: 8200 + idx, name: "Fresh Topic \(idx)?", prob: 0.52)
+        }
+        let freshFeed = try makeFeedResponse(itemsJSON: pageZeroJSON, edition: "ed-page0")
+
+        let preUpdatedByID: [Int: FeedItem] = Dictionary(
+            uniqueKeysWithValues: try (0..<65).map { idx in
+                let mid = 8100 + idx
+                return (mid, try decodeItem(rawOpenFuturesJSON(id: mid, name: "Harbor Series \(idx)?", prob: 0.64)))
+            }
+        )
+        let priceClient = ScriptedPriceClient { _, marketIds in
+            let updatedItems = marketIds.compactMap { preUpdatedByID[$0] }
+            let dispositions = Dictionary(uniqueKeysWithValues: marketIds.map { ("futures-\($0)", "updated") })
+            return DiscoverPriceCards(items: updatedItems, dispositions: dispositions, builtAt: 1_800_000_050)
+        }
+
+        let vm = DiscoverViewModel(
+            client: ScriptedFeedClient([freshFeed]),
+            priceClient: priceClient,
+            lastGood: MemoryLastGoodReader(cachedDeck, storedAt: now.addingTimeInterval(-60)),
+            telemetry: nil
+        )
+        vm.openingEditionEnabled = false
+        let seedItem0 = try decodeItem(paintedJSON[0])
+        vm.setPriceCardsVisible(owner: "cell-0", cards: [seedItem0], visible: true)
+
+        _ = await DiscoverView.loadForInitialAppearance(vm)
+        for _ in 0..<25 where priceClient.calls.isEmpty {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await Task.sleep(for: .milliseconds(80))
+
+        let immediateAsked = Set(priceClient.calls.flatMap(\.marketIds))
+        XCTAssertTrue(immediateAsked.contains(8100))
+        XCTAssertTrue(immediateAsked.contains(8150))
+        XCTAssertFalse(immediateAsked.contains(8164), "Cards past on-screen + 50 must wait until scrolled into view")
+
+        let withheldAny = vm.items.compactMap(\.futures).filter(\.isProbabilityWithheld)
+        XCTAssertTrue(withheldAny.isEmpty, "Three-page deck reconciled against page 0 must withhold nothing that updates")
+        let tailCardBeforeScroll = try XCTUnwrap(vm.items.first { $0.futures?.id == 8164 })
+        XCTAssertEqual(tailCardBeforeScroll.futures?.topOutcomes?.first?.probability ?? 0, 0.50, accuracy: 0.001)
+
+        vm.setPriceCardsVisible(owner: "cell-64", cards: [tailCardBeforeScroll], visible: true)
+        for _ in 0..<25 where (vm.items.first { $0.futures?.id == 8164 }?.futures?.topOutcomes?.first?.probability ?? 0) < 0.60 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let tailCardAfterScroll = try XCTUnwrap(vm.items.first { $0.futures?.id == 8164 }?.futures)
+        XCTAssertEqual(tailCardAfterScroll.topOutcomes?.first?.probability ?? 0, 0.64, accuracy: 0.001)
+    }
+
+    func testTimedOutAbsentAskWithholdsThenRetriesOnPriceTickAndSettlesCall320() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-12-13T18:29:00Z")!
+        let cachedDeck = try makeFeedResponse(
+            itemsJSON: [
+                rawOpenAbsentMarketJSON(prob: 0.60),
+                rawOpenFuturesJSON(id: 7001, name: "Harbor Rate Cut?", prob: 0.42),
+            ],
+            edition: "ed-cached"
+        )
+        let freshFeed = try makeFeedResponse(
+            itemsJSON: [
+                rawOpenFuturesJSON(id: 7002, name: "North Cup Finals?", prob: 0.55),
+                rawOpenFuturesJSON(id: 7001, name: "Harbor Rate Cut?", prob: 0.43),
+            ],
+            edition: "ed-fresh"
+        )
+        let settledItem = try decodeItem(rawSettledMarketJSON())
+
+        let priceClient = ScriptedPriceClient([
+            { _, _ in
+                try await Task.sleep(for: .milliseconds(250))
+                return DiscoverPriceCards(items: [], dispositions: [:], builtAt: 1_800_000_000)
+            },
+            { _, _ in
+                DiscoverPriceCards(
+                    items: [settledItem],
+                    dispositions: ["futures-59249431": "updated"],
+                    builtAt: 1_800_000_060
+                )
+            },
+        ])
+
+        let vm = DiscoverViewModel(
+            client: ScriptedFeedClient([freshFeed]),
+            priceClient: priceClient,
+            lastGood: MemoryLastGoodReader(cachedDeck, storedAt: now.addingTimeInterval(-120)),
+            telemetry: nil,
+            priceTickInterval: 0.08,
+            absentPriceTimeout: 0.05
+        )
+        vm.openingEditionEnabled = false
+
+        _ = await DiscoverView.loadForInitialAppearance(vm)
+        for _ in 0..<25 where vm.items.first?.futures?.isProbabilityWithheld != true {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(vm.items.first?.futures?.isProbabilityWithheld, true, "Timed-out ask must withhold after deadline")
+
+        vm.setPriceDeliveryActive(true)
+        for _ in 0..<30 where vm.items.first?.futures?.resolved != true {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        vm.setPriceDeliveryActive(false)
+        let settled = try XCTUnwrap(vm.items.first?.futures)
+        XCTAssertEqual(settled.resolved, true)
+        XCTAssertEqual(settled.winner, "Harbor Comets")
+        XCTAssertGreaterThanOrEqual(priceClient.calls.count, 2, "Timed-out ask must retry on price tick")
     }
 
     #if DEBUG && canImport(UIKit)
@@ -475,6 +651,9 @@ final class Call314AbsentCardTests: XCTestCase {
         )
         vm.openingEditionEnabled = false
         _ = await DiscoverView.loadForInitialAppearance(vm)
+        for _ in 0..<20 where vm.items.first(where: { $0.futures?.id == cachedItem.futures?.id })?.futures?.isProbabilityWithheld != true {
+            try await Task.sleep(for: .milliseconds(25))
+        }
         return try XCTUnwrap(vm.items.first(where: { $0.futures?.id == cachedItem.futures?.id })?.futures)
     }
 

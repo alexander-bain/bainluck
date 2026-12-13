@@ -327,22 +327,25 @@ nonisolated enum DiscoverPriceRefresh {
         }
     }
 
-    /// Call 314 Part 2: applies an immediate `/api/feed/price-cards` check for painted cards absent
-    /// from `/api/feed`. A settled answer replaces the card in its seat with settled language;
-    /// any other answer keeps the number withheld (`probabilityWithheld == true`).
-    static func applyAbsentSettlement(
+    /// Call 314 Part 2 / Call 320: applies a `/api/feed/price-cards` answer for painted cards
+    /// omitted from `/api/feed`. Settled answers adopt settled language; `updated` open markets
+    /// adopt the fresh open card in its seat; `withheld`/`refused`/`unresolved`/`missing`
+    /// withhold the number (`probabilityWithheld == true`).
+    static func applyAbsentResolution(
         _ response: DiscoverPriceCards,
         queriedMarketIDs: Set<Int>,
         to painted: [FeedItem],
         accepted: inout [String: FeedItem],
         epochs: inout [String: Double],
         fences: inout [String: MarketFence]
-    ) -> [FeedItem] {
-        guard !queriedMarketIDs.isEmpty else { return painted }
+    ) -> (items: [FeedItem], resolvedIDs: Set<Int>, terminallyWithheldIDs: Set<Int>) {
+        guard !queriedMarketIDs.isEmpty else { return (painted, [], []) }
         let byMarketId = Dictionary(
             response.items.compactMap { item in item.futures.map { ($0.id, item) } },
             uniquingKeysWith: { first, _ in first }
         )
+        var resolvedIDs = Set<Int>()
+        var terminallyWithheldIDs = Set<Int>()
         func replace(_ item: FeedItem) -> FeedItem {
             if let bundle = item.bundle {
                 return item.withBundle(bundle.withItems(bundle.items.map(replace)))
@@ -355,34 +358,40 @@ nonisolated enum DiscoverPriceRefresh {
             let refusedDisposition = disposition == "refused" || disposition == "unresolved" || disposition == "missing" || disposition == "withheld"
             if !refusedDisposition,
                let freshItem = byMarketId[oldMarket.id],
-               let freshMarket = freshItem.futures,
-               marketIsResolved(freshMarket) {
-                var cleanMarket = freshMarket
+               var cleanMarket = freshItem.futures {
                 cleanMarket.probabilityWithheld = false
-                let settled = FeedItem(
-                    type: item.type,
-                    score: item.score,
-                    reason: freshItem.reason,
-                    headline: freshItem.headline,
-                    contextSummary: freshItem.contextSummary,
-                    event: item.event,
-                    futures: cleanMarket,
-                    tournament: item.tournament,
-                    concept: item.concept,
-                    bundle: item.bundle,
-                    personalized: item.personalized,
-                    baseScore: item.baseScore,
-                    multiplier: item.multiplier,
-                    personalizationReasons: item.personalizationReasons
-                )
-                accepted[key] = settled
-                if response.builtAt.isFinite {
-                    epochs[key] = max(epochs[key] ?? -.infinity, response.builtAt)
+                if marketIsResolved(cleanMarket) || disposition == "updated" {
+                    let adopted = FeedItem(
+                        type: item.type,
+                        score: item.score,
+                        reason: freshItem.reason,
+                        headline: freshItem.headline,
+                        contextSummary: freshItem.contextSummary,
+                        event: item.event,
+                        futures: cleanMarket,
+                        tournament: item.tournament,
+                        concept: item.concept,
+                        bundle: item.bundle,
+                        personalized: item.personalized,
+                        baseScore: item.baseScore,
+                        multiplier: item.multiplier,
+                        personalizationReasons: item.personalizationReasons
+                    )
+                    accepted[key] = adopted
+                    if response.builtAt.isFinite {
+                        epochs[key] = max(epochs[key] ?? -.infinity, response.builtAt)
+                    }
+                    if marketIsResolved(cleanMarket) {
+                        fences[key] = nil
+                    } else {
+                        let priorFence = oldMarket.probabilityWithheld == true ? nil : fences[key]
+                        fences[key] = retainingFence(adopted, over: item, previous: priorFence)
+                    }
+                    resolvedIDs.insert(oldMarket.id)
+                    return adopted
                 }
-                fences[key] = nil
-                return settled
             }
-            // Any other answer keeps the number withheld and never goes back to showing a chance.
+            // Any withheld/refused/unresolved/missing answer withholds the number and stops polling it.
             let withheld = FeedItem(
                 type: item.type,
                 score: item.score,
@@ -400,9 +409,10 @@ nonisolated enum DiscoverPriceRefresh {
                 personalizationReasons: item.personalizationReasons
             )
             accepted[key] = withheld
+            terminallyWithheldIDs.insert(oldMarket.id)
             return withheld
         }
-        return painted.map(replace)
+        return (painted.map(replace), resolvedIDs, terminallyWithheldIDs)
     }
 }
 
