@@ -1,4 +1,6 @@
 /** @jest-environment jsdom */
+import { readFileSync } from "fs";
+import { join } from "path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -13,6 +15,7 @@ import {
   _resetFunnelQueueForTest,
   checkAndRecordFunnelReturn,
   flushFunnelCounts,
+  FUNNEL_STEPS,
   inferWebFunnelDoor,
   recordFirstFollowOnce,
   recordFunnelStep,
@@ -493,5 +496,16 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
     await flushFunnelCounts();
     expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBe("1");
     expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(false);
+  });
+
+  it("matches every step in backend/app/routes/funnel.py FUNNEL_STEPS with zero drift", () => {
+    const backendPath = join(__dirname, "..", "..", "..", "backend", "app", "routes", "funnel.py");
+    const src = readFileSync(backendPath, "utf8");
+    const match = src.match(/FUNNEL_STEPS\s*:\s*Tuple\[str,\s*\.\.\.\]\s*=\s*\(([\s\S]*?)\)/);
+    expect(match).not.toBeNull();
+    const backendSteps = Array.from(match![1].matchAll(/"([^"]+)"/g), (m) => m[1]);
+    expect(backendSteps.length).toBeGreaterThan(20);
+    expect(new Set(FUNNEL_STEPS)).toEqual(new Set(backendSteps));
+    expect(FUNNEL_STEPS.length).toBe(backendSteps.length);
   });
 });
