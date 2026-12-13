@@ -450,3 +450,25 @@ def test_fill_the_week_before_giving_one_day_spares():
     assert all(
         len(d["primary"]) == 1 and not d["spares"] for d in result["game"].values()
     )
+
+
+def test_conflicting_answers_hidden_across_case_spacing_and_punctuation():
+    engine = Engine(instant(AT))
+    for n, prompt in enumerate(
+        [
+            "Port Cup · How many won?",
+            "PORT cup - how many won?",
+            "Port   Cup how many WON?",
+        ],
+        1,
+    ):
+        engine.emit("fact", prompt, str(n), "Verified wins", [field()], "count")
+    assert not engine.results
+    assert engine.held["ambiguous question"] == 1
+
+
+def test_equivalent_question_only_counts_once_when_answers_agree():
+    engine = Engine(instant(AT))
+    for prompt in ["Lake Trophy · How many won?", "Lake trophy, how many won?"]:
+        engine.emit("fact", prompt, "4", "Four winners", [field()], "count")
+    assert len(engine.results) == 1

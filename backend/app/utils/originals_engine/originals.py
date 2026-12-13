@@ -144,16 +144,19 @@ class Engine:
             self.held["missing attribution"] += 1
             return
         ident = digest([kind, question, refs])[:22]
-        if question in self.ambiguous:
+        # Search and assistive readers can collapse case and punctuation.
+        # Withhold conflicting readings rather than picking one by input order.
+        key = " ".join(re.findall(r"[^\W_]+", question.casefold()))
+        if not key or key in self.ambiguous:
             return
-        if question in self.seen:
-            first = self.seen[question]
+        if key in self.seen:
+            first = self.seen[key]
             if self.results[first]["number"] != number:
-                self.ambiguous.add(question)
+                self.ambiguous.add(key)
                 del self.results[first]
                 self.held["ambiguous question"] += 1
             return
-        self.seen[question] = ident
+        self.seen[key] = ident
         by_ref = {r["ref"]: r for r in inputs}
         stamps = {
             k: (
