@@ -237,6 +237,39 @@ describe("#12288 Slice 6 — Website parity, error states, and non-repeating fir
     expect(partialHtml).not.toContain("AFC North Champion");
   });
 
+  it("15580: renders dated candidates past their window as dates-passed rather than an error alert", () => {
+    const expiredEntry: MachineryPreviewEntry = {
+      slug: "machinery-nba-cup-final-2026",
+      status: "expired",
+      error: null,
+      error_code: "dates_passed",
+      message: "The dates for this grouping have passed (window ended 2026-12-12).",
+      valid_from: "2026-12-09T00:00:00-08:00",
+      valid_until: "2026-12-12T00:00:00-08:00",
+      definition: {
+        slug: "machinery-nba-cup-final-2026",
+        name: "NBA Cup Final",
+        category: "basketball",
+        kicker: "NBA CUP",
+        footer: "",
+      },
+      feed_item: null,
+      container: null,
+      diversity_report: null,
+    };
+
+    const expiredHtml = renderToStaticMarkup(
+      <PreviewGroupingColumn entry={expiredEntry} viewport="390" onRetry={() => {}} />,
+    );
+    expect(expiredHtml).toContain('data-testid="machinery-expired-machinery-nba-cup-final-2026"');
+    expect(expiredHtml).toContain("Dates passed");
+    expect(expiredHtml).toContain("The dates for this grouping have passed (window ended 2026-12-12).");
+    expect(expiredHtml).not.toContain('role="alert"');
+    expect(expiredHtml).not.toContain("machinery-error-");
+    expect(expiredHtml).not.toContain("Try again");
+    expect(expiredHtml).not.toContain("Couldn&#x27;t load");
+  });
+
   it("2d: aligns sibling outcome names with an invisible spacer when some rows lack art, renders flush left when none have art, and never prints monogram letters", () => {
     const mixedArtBlock: MachineryVisualBlock = {
       form_id: "sibling_fields_grid",

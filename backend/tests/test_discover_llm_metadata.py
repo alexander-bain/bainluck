@@ -210,3 +210,160 @@ def test_enrich_discover_llm_metadata_uses_scalar_snapshot_not_orm_attrs():
     # no live ORM attribute access on the loop var (would lazy-load post-rollback)
     for attr in ("market.market_metadata", "market.name", "market.id", "market.llm_sport_category"):
         assert attr not in src, f"ORM attr access {attr} reintroduces the #963 greenlet bug"
+
+
+@pytest.mark.asyncio
+async def test_enrich_discover_llm_metadata_prioritizes_discover_served_markets(monkeypatch):
+    """#14875 guard: a market served on Discover lacking a fresh profile is enriched
+    ahead of an unserved high-volume market (and NULL categories are not dropped).
+    """
+    import json
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from app.services import llm
+    from app.tasks import enrich_markets
+
+    served_low_vol = SimpleNamespace(
+        id=202,
+        market_metadata=None,
+        name="Served first-page market",
+        llm_sport_category=None,
+        category="entertainment",
+        source="kalshi",
+        volume_24h=1_200,
+        resolution_date=None,
+        updated_at=datetime(2026, 5, 17, tzinfo=timezone.utc),
+        market_tier=2,
+        status="open",
+    )
+    unserved_high_vol = SimpleNamespace(
+        id=101,
+        market_metadata=None,
+        name="Unserved high-volume market",
+        llm_sport_category="politics",
+        category="politics",
+        source="polymarket",
+        volume_24h=9_000_000,
+        resolution_date=None,
+        updated_at=datetime(2026, 5, 17, tzinfo=timezone.utc),
+        market_tier=1,
+        status="open",
+    )
+    served_fresh = SimpleNamespace(
+        id=303,
+        market_metadata={
+            DISCOVER_LLM_METADATA_KEY: {
+                "schema_version": DISCOVER_LLM_SCHEMA_VERSION,
+                "generated_at": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(),
+            }
+        },
+        name="Already fresh served market",
+        llm_sport_category="politics",
+        category="politics",
+        source="kalshi",
+        volume_24h=5_000_000,
+        resolution_date=None,
+        updated_at=datetime(2026, 5, 17, tzinfo=timezone.utc),
+        market_tier=1,
+        status="open",
+    )
+
+    executed_stmts: list = []
+    updated_market_ids: list[int] = []
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def scalars(self):
+            return SimpleNamespace(all=lambda: list(self._rows))
+
+        def all(self):
+            return list(self._rows)
+
+    class _FakeSession:
+        def __init__(self):
+            self._select_step = 0
+
+        async def execute(self, stmt):
+            executed_stmts.append(stmt)
+            sql_text = str(stmt)
+            if sql_text.lstrip().upper().startswith("UPDATE"):
+                params = stmt.compile().params
+                for k, v in params.items():
+                    if k.startswith("id"):
+                        updated_market_ids.append(int(v))
+                return _Result([])
+            self._select_step += 1
+            if self._select_step == 1:
+                # Served query returns fresh-rank-1 + unprofiled-rank-2 out of score order;
+                # enrich_discover_llm_metadata must re-order by _score_futures rank.
+                return _Result([served_low_vol, served_fresh])
+            if self._select_step == 2:
+                # Backlog query has unserved_high_vol first.
+                return _Result([unserved_high_vol])
+            return _Result([])
+
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+    @asynccontextmanager
+    async def _fake_session_ctx():
+        yield _FakeSession()
+
+    async def _fake_score_futures(_db, _now, **_kwargs):
+        return [
+            {"type": "futures", "score": 95, "data": {"id": served_fresh.id}},
+            {"type": "futures", "score": 90, "data": {"id": served_low_vol.id}},
+        ]
+
+    llm_prompts: list[str] = []
+
+    def _fake_complete_chat_detailed(_kind, _client, **kwargs):
+        llm_prompts.append(kwargs["messages"][0]["content"])
+        return SimpleNamespace(
+            model="gpt-test",
+            response=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(
+                                {
+                                    "topic": "entertainment",
+                                    "subtopic": "awards",
+                                    "entities": ["Oscars"],
+                                    "archetype": "event_tied",
+                                    "audience_scope": "broad",
+                                    "salience_score": 4,
+                                    "junk_flags": [],
+                                    "comparison_axes": ["culture"],
+                                    "why_interesting": "Major entertainment race.",
+                                }
+                            )
+                        )
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+            ),
+        )
+
+    monkeypatch.setattr(llm, "_get_client", lambda: object())
+    monkeypatch.setattr(enrich_markets, "get_task_session", _fake_session_ctx)
+    monkeypatch.setattr("app.routes.feed._score_futures", _fake_score_futures)
+    monkeypatch.setattr(enrich_markets, "complete_chat_detailed", _fake_complete_chat_detailed)
+
+    stats = await enrich_discover_llm_metadata(limit=1)
+
+    assert stats["generated"] == 1
+    assert stats["skipped_fresh"] == 1
+    assert stats["terminal"] == "complete"
+    assert updated_market_ids == [served_low_vol.id]
+    assert len(llm_prompts) == 1
+    assert served_low_vol.name in llm_prompts[0]
+    assert unserved_high_vol.name not in llm_prompts[0]
+    served_sql = str(executed_stmts[0])
+    assert "llm_sport_category IS NULL" in served_sql

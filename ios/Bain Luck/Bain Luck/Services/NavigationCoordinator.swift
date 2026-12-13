@@ -86,6 +86,8 @@ final class NavigationCoordinator: ObservableObject {
         dayPT: DailyGameBadge625A.pacificDayString()
     )
     @Published var activeDailyGameGroupCode: String?
+    @Published var linkedEarlierBoard: DailyGameGroupBoardLogic12619.EarlierBoard?
+    @Published var playDoorPath: [PlayDoorRoute14973] = []
     @Published var showBugReport = false
     @Published var liveGameTitle: String = "Bain Luck"
 
@@ -484,12 +486,30 @@ final class NavigationCoordinator: ObservableObject {
 
         case "guess":
             // #12619 Piece 6: route shared `/guess` / `bainluck://guess` group
-            // links inside the app to the Play tab when the switch is on (`#14725`).
-            // Board standings use the loaded game's own day rather than a link `day`.
+            // links inside the app to the Play tab when the switch is on (`#14725`),
+            // and route `/guess/showdown/r/<roundCode>` (#15350) when invoked.
             // Note: `apple-app-site-association` is intentionally left untouched.
             guard dailyGameEnabledForTabRouting else { return false }
+            if pathComponents.count >= 2 && pathComponents[1] == "showdown" {
+                linkedEarlierBoard = nil
+                activeDailyGameGroupCode = nil
+                if let roundCode = ShowdownLinkURL15350.roundCode(from: url) {
+                    playDoorPath = [.showdownLink(roundCode: roundCode)]
+                } else {
+                    playDoorPath = [.showdown]
+                }
+                pendingRoute = nil
+                selectedTab = .play
+                return true
+            }
             let rawGroup = queryItems?.first(where: { $0.name == "group" })?.value
-            activeDailyGameGroupCode = DailyGameGroupBoardLogic12619.isValidGroupCode(rawGroup) ? rawGroup : nil
+            let day = queryItems?.first(where: { $0.name == "day" })?.value
+            linkedEarlierBoard = DailyGameGroupBoardLogic12619.earlierBoard(
+                for: rawGroup, day: day, currentDay: DailyGameBadge625A.pacificDayString()
+            )
+            activeDailyGameGroupCode = linkedEarlierBoard == nil &&
+                DailyGameGroupBoardLogic12619.isValidGroupCode(rawGroup) ? rawGroup : nil
+            playDoorPath = rawGroup == nil && pathComponents.count == 1 ? [.daily] : []
             pendingRoute = nil
             selectedTab = .play
             return true

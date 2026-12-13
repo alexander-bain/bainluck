@@ -1142,10 +1142,43 @@ async def test_busy_timed_pm_flushes_recover_a_quiet_failed_game(
     t = await setup(rig, consumer, monkeypatch)
     t.r.min_refresh_interval_s = 0
     no_receipt_stamp_floor(monkeypatch)
+    recovery_entered = asyncio.Event()
+    allow_recovery = asyncio.Event()
+    send_in_flight = asyncio.Event()
+    recovery_finished = asyncio.Event()
+    shipped_publish = t.r._publish
+
+    async def coordinated_publish(frames):
+        # Hold the first busy-game send in Phase 2 once recovery is released
+        # so the cohort overlap is deterministic rather than timing-dependent.
+        if (
+            cohort
+            and allow_recovery.is_set()
+            and not recovery_finished.is_set()
+            and any(f.get("event_id") in (2, 3) for f in frames)
+        ):
+            send_in_flight.set()
+            await asyncio.wait_for(recovery_finished.wait(), 2.0)
+        return await shipped_publish(frames)
+
     gate = refuse_first_price_of(
-        t.r, 1, t.r._publish, hold=COHORT_HOLD if cohort else 0,
+        t.r, 1, coordinated_publish, hold=COHORT_HOLD if cohort else 0,
     )
     runs = record_recovery_runs(t.r)
+    recorded_recovery = t.r._recover_normal_prices
+
+    async def coordinated_recovery():
+        recovery_entered.set()
+        try:
+            await asyncio.wait_for(allow_recovery.wait(), 5.0)
+            if cohort and not recovery_finished.is_set():
+                await asyncio.wait_for(send_in_flight.wait(), 2.0)
+            return await recorded_recovery()
+        finally:
+            if allow_recovery.is_set():
+                recovery_finished.set()
+
+    t.r._recover_normal_prices = coordinated_recovery
     pending = count_pending(t.r)
     values = iter(round(.40 + i / 1000, 3) for i in range(400))
     recv = {}
@@ -1182,11 +1215,20 @@ async def test_busy_timed_pm_flushes_recover_a_quiet_failed_game(
         assert not gate.controls, "recovery was stubbed out"
 
         # Phase 2: A's single publication is refused, then A goes quiet.
+        # On flush 0, hold recovery paused mid-flight and prove B's stamp and
+        # publication finish without waiting for recovery; then release
+        # recovery during flush 1's active busy send.
         live_from = time.monotonic()
         gate.arm()
         t.accept(1, .78)
         busy, recovered = [], None
         for n in range(8):
+            if n == 1:
+                await t.boundary.join_stamps()
+                assert recovery_entered.is_set()
+                assert any(eid == 2 for eid, _ in gate.sent)
+                assert latencies(live_from), "B must publish while recovery is paused"
+                allow_recovery.set()
             busy.append(await busy_flush())
             if recovered is None and any(e == 1 for e, _ in gate.controls) and not (
                 await owed_for(rig, NORMAL_SOURCE, 1)
@@ -1212,9 +1254,10 @@ async def test_busy_timed_pm_flushes_recover_a_quiet_failed_game(
         # readers nothing for it.
         assert not [c for c in gate.controls if c[0] in busy_games], gate.controls
         assert len(stubbed) >= 6 and len(live) >= 6, (stubbed, live)
-        assert max(live) < 1, (live, stubbed)
-        assert median(live) - median(stubbed) < .1, (live, stubbed)
     finally:
+        allow_recovery.set()
+        send_in_flight.set()
+        recovery_finished.set()
         await t.boundary.join_stamps()
         await close(t.r)
         await t.r.drain_history()

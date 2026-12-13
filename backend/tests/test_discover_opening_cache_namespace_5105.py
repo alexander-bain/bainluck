@@ -6,9 +6,9 @@ response entry and the shared whole-deck base — therefore take an opt-in
 ``opening_seating`` discriminator. This file pins the contract the future route
 wiring will rely on:
 
-* ``False`` (the default, and what every caller passes today) hashes the
-  byte-identical legacy key — pinned as literals computed on ``ca8362c6e8``
-  BEFORE the parameter existed, so "unchanged" is measured, not self-consistent.
+* ``False`` (the default) leaves the response and page-base keys unseated.
+  The anonymous response and base literals are from before the switch.
+  The signed-in and session fixtures pin the private SHA-256 keys.
 * ``True`` separates the response key, the base key AND the edition policy
   fingerprint together, for every principal and every category/collections
   shape, while staying under the prefixes ``invalidate_feed_response_cache``
@@ -45,11 +45,11 @@ from app.utils.feed_editions import (
 _APP = pathlib.Path(feed_cache.__file__).resolve().parents[1]
 
 # ---------------------------------------------------------------------------
-# A. Legacy keys are byte-identical — literals from the pre-change tree
+# A. Unseated keys are pinned to literals
 # ---------------------------------------------------------------------------
 
-#: (kwargs, key) computed on ca8362c6e8 before ``opening_seating`` existed.
-_LEGACY_RESPONSE = [
+# The anonymous literal comes from ca8362c6e8. Private keys use SHA-256.
+_UNSEATED_RESPONSE = [
     (dict(limit=50, offset=0, event_pct=0.15), "feed_cache:9a5e7d22943a58feb0a5932ad9d84fee"),
     (
         dict(
@@ -62,7 +62,7 @@ _LEGACY_RESPONSE = [
             mode="discover",
             event_pct=0.15,
         ),
-        "feed_cache:882531e58990a1100276f36ad3b126fd",
+        "feed_cache:f4b2e2a69533ff2d3db2c28c78bf3e6efec5e319daf783fe598134e9addd7a56",
     ),
     (
         dict(
@@ -73,7 +73,7 @@ _LEGACY_RESPONSE = [
             tags='["sport:basketball"]',
             mode="sports",
         ),
-        "feed_cache:06e22020e75a15484d4c379cd64e8db3",
+        "feed_cache:ba4272c55c349c9a8519d4e1d4c9852c38ab733a89e3aca3accbe8e37fc1746c",
     ),
 ]
 
@@ -90,8 +90,8 @@ _LEGACY_BASE = [
 ]
 
 
-@pytest.mark.parametrize("kwargs,expected", _LEGACY_RESPONSE)
-def test_a_legacy_response_key_is_the_literal_it_was_before(kwargs, expected):
+@pytest.mark.parametrize("kwargs,expected", _UNSEATED_RESPONSE)
+def test_an_unseated_response_key_matches_its_literal(kwargs, expected):
     assert feed_response_cache_key(**kwargs) == expected
     assert feed_response_cache_key(**kwargs, opening_seating=False) == expected
 

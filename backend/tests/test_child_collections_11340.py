@@ -70,7 +70,7 @@ def test_midterms_children_links_closest_races_when_at_least_three_open() -> Non
     assert child["destination"] == {
         "kind": "container",
         "slug": "roundup-closest-races",
-        "web": "/collections/roundup-closest-races",
+        "web": "/containers/roundup-closest-races",
         "api": "/api/containers/roundup-closest-races",
     }
 
@@ -115,7 +115,7 @@ def test_closest_races_definition_declares_midterms_parent_and_composes_parent_l
         "destination": {
             "kind": "container",
             "slug": "midterms-2026",
-            "web": "/collections/midterms-2026",
+            "web": "/containers/midterms-2026",
             "api": "/api/containers/midterms-2026",
         },
     }

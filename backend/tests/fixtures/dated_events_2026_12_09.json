@@ -1,0 +1,6025 @@
+{
+  "read_date_pt": "2026-12-09",
+  "market_reads": {
+    "59249431": {
+      "url": "https://api.bainluck.com/api/futures/59249431",
+      "read_utc": "2026-12-09T18:32:52.299214+00:00",
+      "http": 200,
+      "market": {
+        "id": 59249431,
+        "name": "NBA: 2026 NBA Cup Winner",
+        "source": "polymarket",
+        "external_id": "877683",
+        "group_id": "polymarket:877683",
+        "sport": "basketball_nba",
+        "status": "open",
+        "canonical_market_key": "basketball:NBA:championship:2025-26",
+        "resolution_date": "2027-01-01T04:59:00+00:00",
+        "prices_withheld": 22,
+        "outcome_count": 30,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcome_prices_are_independent": true,
+        "outcomes": [
+          {
+            "id": 220348445,
+            "name": "San Antonio Spurs",
+            "probability": 0.595,
+            "last_updated": "2026-12-09T18:19:06.699021+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220278814,
+            "name": "Boston Celtics",
+            "probability": 0.4,
+            "last_updated": "2026-12-09T18:23:11.716317+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348459,
+            "name": "Golden State Warriors",
+            "probability": null,
+            "last_updated": "2026-11-28T05:10:57.048639+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348468,
+            "name": "Orlando Magic",
+            "probability": null,
+            "last_updated": "2026-11-28T03:52:37.982022+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348467,
+            "name": "New Orleans Pelicans",
+            "probability": null,
+            "last_updated": "2026-11-20T22:12:38.763667+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348454,
+            "name": "Brooklyn Nets",
+            "probability": null,
+            "last_updated": "2026-11-28T03:52:37.982022+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348452,
+            "name": "Toronto Raptors",
+            "probability": null,
+            "last_updated": "2026-11-28T05:10:57.048639+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348465,
+            "name": "Miami Heat",
+            "probability": null,
+            "last_updated": "2026-11-28T04:19:52.422893+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348472,
+            "name": "Utah Jazz",
+            "probability": null,
+            "last_updated": "2026-11-21T06:19:11.509333+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348444,
+            "name": "Oklahoma City Thunder",
+            "probability": null,
+            "last_updated": "2026-11-26T07:21:33.826249+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348455,
+            "name": "Charlotte Hornets",
+            "probability": null,
+            "last_updated": "2026-11-20T22:12:38.763667+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348461,
+            "name": "Indiana Pacers",
+            "probability": null,
+            "last_updated": "2026-11-28T03:52:37.982022+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348447,
+            "name": "New York Knicks",
+            "probability": null,
+            "last_updated": "2026-11-28T03:52:37.982022+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348462,
+            "name": "Los Angeles Clippers",
+            "probability": null,
+            "last_updated": "2026-11-26T07:21:33.826249+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348456,
+            "name": "Chicago Bulls",
+            "probability": null,
+            "last_updated": "2026-11-26T07:21:33.826249+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348469,
+            "name": "Phoenix Suns",
+            "probability": null,
+            "last_updated": "2026-11-26T06:04:53.884789+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348473,
+            "name": "Washington Wizards",
+            "probability": null,
+            "last_updated": "2026-11-25T21:38:53.336446+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348463,
+            "name": "Los Angeles Lakers",
+            "probability": null,
+            "last_updated": "2026-11-28T06:02:19.177279+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348460,
+            "name": "Houston Rockets",
+            "probability": null,
+            "last_updated": "2026-11-25T07:25:02.516059+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348457,
+            "name": "Dallas Mavericks",
+            "probability": 0.0,
+            "last_updated": "2026-12-05T07:19:08.456156+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348446,
+            "name": "Philadelphia 76ers",
+            "probability": 0.0,
+            "last_updated": "2026-12-05T04:01:24.199046+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348464,
+            "name": "Memphis Grizzlies",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T06:18:20.973049+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348458,
+            "name": "Denver Nuggets",
+            "probability": null,
+            "last_updated": "2026-11-28T05:10:57.048639+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348466,
+            "name": "Milwaukee Bucks",
+            "probability": null,
+            "last_updated": "2026-11-20T12:26:36.846635+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348449,
+            "name": "Minnesota Timberwolves",
+            "probability": null,
+            "last_updated": "2026-11-28T06:02:19.177279+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348450,
+            "name": "Cleveland Cavaliers",
+            "probability": null,
+            "last_updated": "2026-11-28T03:52:37.982022+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348453,
+            "name": "Atlanta Hawks",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T03:50:20.758219+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348471,
+            "name": "Sacramento Kings",
+            "probability": null,
+            "last_updated": "2026-11-21T06:19:11.509333+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348451,
+            "name": "Detroit Pistons",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T04:58:10.301017+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 220348470,
+            "name": "Portland Trail Blazers",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T05:27:09.308318+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "68948379": {
+      "url": "https://api.bainluck.com/api/futures/68948379",
+      "read_utc": "2026-12-09T18:33:03.592773+00:00",
+      "http": 200,
+      "market": {
+        "id": 68948379,
+        "name": "NBA: 2026 NBA Cup MVP",
+        "source": "polymarket",
+        "external_id": "1308956",
+        "group_id": "polymarket:1308956",
+        "sport": "basketball_nba",
+        "status": "open",
+        "canonical_market_key": "basketball:NBA:mvp:2025-26",
+        "resolution_date": "2026-12-12T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 30,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 261309326,
+            "name": "Victor Wembanyama",
+            "probability": 0.49448124,
+            "last_updated": "2026-12-09T18:27:12.236097+00:00",
+            "is_winner": null,
+            "rendered_percent": 49
+          },
+          {
+            "id": 261309327,
+            "name": "Jayson Tatum",
+            "probability": 0.30463576,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 31
+          },
+          {
+            "id": 261309304,
+            "name": "Joel Embiid",
+            "probability": 0.03355408,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 3
+          },
+          {
+            "id": 261309322,
+            "name": "Kawhi Leonard",
+            "probability": 0.02913907,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 3
+          },
+          {
+            "id": 260507405,
+            "name": "Stephon Castle",
+            "probability": 0.02604857,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 3
+          },
+          {
+            "id": 261309320,
+            "name": "Dylan Harper",
+            "probability": 0.02075055,
+            "last_updated": "2026-12-09T16:57:58.275323+00:00",
+            "is_winner": null,
+            "rendered_percent": 2
+          },
+          {
+            "id": 260507409,
+            "name": "James Harden",
+            "probability": 0.01677704,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 2
+          },
+          {
+            "id": 261309319,
+            "name": "Josh Giddey",
+            "probability": 0.01589404,
+            "last_updated": "2026-12-09T17:37:02.710122+00:00",
+            "is_winner": null,
+            "rendered_percent": 2
+          },
+          {
+            "id": 261309314,
+            "name": "Domantas Sabonis",
+            "probability": 0.01236203,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 1
+          },
+          {
+            "id": 260507399,
+            "name": "LeBron James",
+            "probability": 0.01147903,
+            "last_updated": "2026-12-09T18:18:50.934950+00:00",
+            "is_winner": null,
+            "rendered_percent": 1
+          },
+          {
+            "id": 261309321,
+            "name": "Donovan Mitchell",
+            "probability": 0.00927152,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 1
+          },
+          {
+            "id": 260507407,
+            "name": "Anthony Davis",
+            "probability": 0.00618102,
+            "last_updated": "2026-12-09T18:18:50.934950+00:00",
+            "is_winner": null,
+            "rendered_percent": 1
+          },
+          {
+            "id": 260507403,
+            "name": "Jaylen Brown",
+            "probability": 0.00485651,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 1
+          },
+          {
+            "id": 261309323,
+            "name": "Jalen Williams",
+            "probability": 0.00441501,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 261309303,
+            "name": "Tyrese Maxey",
+            "probability": 0.00220751,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 260507410,
+            "name": "Karl-Anthony Towns",
+            "probability": 0.000883,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 260507398,
+            "name": "Stephen Curry",
+            "probability": 0.000883,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 260507400,
+            "name": "Tyrese Haliburton",
+            "probability": 0.000883,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 261309317,
+            "name": "Trae Young",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 261309318,
+            "name": "Paolo Banchero",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 260507401,
+            "name": "Kevin Durant",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 261309324,
+            "name": "Nikola Jokic",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 261309325,
+            "name": "Shai Gilgeous-Alexander",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 261309306,
+            "name": "Luka Doncic",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 260507402,
+            "name": "Jalen Brunson",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 261309328,
+            "name": "Anthony Edwards",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 260507404,
+            "name": "LaMelo Ball",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 260507408,
+            "name": "Jalen Johnson",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 261309329,
+            "name": "Cade Cunningham",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          },
+          {
+            "id": 260507406,
+            "name": "Giannis Antetokounmpo",
+            "probability": 0.0004415,
+            "last_updated": "2026-12-09T16:26:27.643359+00:00",
+            "is_winner": null,
+            "rendered_percent": 0
+          }
+        ]
+      }
+    },
+    "189": {
+      "url": "https://api.bainluck.com/api/futures/189",
+      "read_utc": "2026-12-09T18:33:14.682531+00:00",
+      "http": 200,
+      "market": {
+        "id": 189,
+        "name": "Heisman Trophy Winner",
+        "source": "kalshi",
+        "external_id": "KXHEISMAN-27",
+        "group_id": "kalshi:KXHEISMAN-27",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:heisman:2027",
+        "resolution_date": "2027-01-01T15:00:00+00:00",
+        "prices_withheld": 2,
+        "outcome_count": 50,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcome_prices_are_independent": true,
+        "outcomes": [
+          {
+            "id": 1122,
+            "name": "Jeremiah Smith",
+            "probability": 0.955,
+            "last_updated": "2026-12-09T18:21:44.583002+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 44158724,
+            "name": "Josh Hoover",
+            "probability": null,
+            "last_updated": "2026-06-09T08:47:04.116991+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 225957969,
+            "name": "Devon Dampier",
+            "probability": 0.045,
+            "last_updated": "2026-12-09T18:33:05.238363+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 268431,
+            "name": "Darian Mensah",
+            "probability": null,
+            "last_updated": "2026-12-09T18:22:10.469042+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 225957953,
+            "name": "Bear Bachmeier",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 254476162,
+            "name": "Conner Weigman",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1131,
+            "name": "Ahmad Hardy",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 254476161,
+            "name": "Anthony Colandrea",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1118,
+            "name": "Malachi Toney",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1127,
+            "name": "Drew Mestemaker",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 225957952,
+            "name": "Faizon Brandon",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 225957967,
+            "name": "Kamario Taylor",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1115,
+            "name": "Brendan Sorsby",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 44158720,
+            "name": "Byrum Brown",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1130,
+            "name": "Arch Manning",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 225957968,
+            "name": "CJ Bailey",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1128,
+            "name": "CJ Carr",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 254476120,
+            "name": "Jesse Legree",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1126,
+            "name": "Gunner Stockton",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1119,
+            "name": "Marcel Reed",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1114,
+            "name": "Bryce Underwood",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1125,
+            "name": "Jayden Maiava",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1123,
+            "name": "Julian Sayin",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1116,
+            "name": "Demond Williams Jr.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 219780938,
+            "name": "Jadan Baugh",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 44158721,
+            "name": "John Mateer",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1121,
+            "name": "Kewan Lacy",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 236777026,
+            "name": "Dylan Raiola",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1124,
+            "name": "Jaron-Keawe Sagapolutele",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1113,
+            "name": "Dante Moore",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 206770503,
+            "name": "Kevin Jennings",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1112,
+            "name": "Josh Hoover",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1129,
+            "name": "Bo Jackson",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 206770515,
+            "name": "Austin Mack",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 227648426,
+            "name": "Mason Heintschel",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 254476160,
+            "name": "Charlie Becker",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1120,
+            "name": "LaNorris Sellers",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 226713364,
+            "name": "Lincoln Kienholz",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 225957970,
+            "name": "Colin Simmons",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 254476158,
+            "name": "Nico Iamaleava",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 1117,
+            "name": "Trinidad Chambliss",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 44158722,
+            "name": "Sam Leavitt",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 254476163,
+            "name": "Michael Hawkins Jr.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 235719786,
+            "name": "Wayne Knight",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 44158723,
+            "name": "Rocco Becht",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 254476157,
+            "name": "Austin Simmons",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 215426723,
+            "name": "Will Hammond",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 225957971,
+            "name": "William “Pop” Watson III",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 254476159,
+            "name": "Aaron Philo",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 44158719,
+            "name": "Keelon Russell",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T12:39:31.502393+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "57792807": {
+      "url": "https://api.bainluck.com/api/futures/57792807",
+      "read_utc": "2026-12-09T18:33:25.729539+00:00",
+      "http": 200,
+      "market": {
+        "id": 57792807,
+        "name": "NCAA Football: 2026 Heisman Award Winner",
+        "source": "polymarket",
+        "external_id": "778992",
+        "group_id": "polymarket:778992",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:heisman:2026",
+        "resolution_date": "2026-12-27T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 32,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 214514702,
+            "name": "Jeremiah Smith",
+            "probability": 0.99373368,
+            "last_updated": "2026-12-09T18:30:11.751700+00:00",
+            "is_winner": false,
+            "rendered_percent": 99
+          },
+          {
+            "id": 214514696,
+            "name": "Darian Mensah",
+            "probability": 0.00626632,
+            "last_updated": "2026-12-09T17:19:34.593882+00:00",
+            "is_winner": false,
+            "rendered_percent": 1
+          },
+          {
+            "id": 214514721,
+            "name": "Brendan Sorsby",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514699,
+            "name": "Dante Moore",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514714,
+            "name": "Kevin Jennings",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514713,
+            "name": "Jaron-Keawe Sagapolutele",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514706,
+            "name": "Sam Leavitt",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514719,
+            "name": "Austin Mack",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514720,
+            "name": "Bo Jackson",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514708,
+            "name": "Malachi Toney",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514717,
+            "name": "Will Hammond",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514722,
+            "name": "Kewan Lacy",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514718,
+            "name": "Ahmad Hardy",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514709,
+            "name": "Byrum Brown",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514694,
+            "name": "CJ Carr",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514695,
+            "name": "Arch Manning",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514715,
+            "name": "LaNorris Sellers",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514712,
+            "name": "Demond Williams Jr.",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514716,
+            "name": "Rocco Becht",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514701,
+            "name": "John Mateer",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514703,
+            "name": "Marcel Reed",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514710,
+            "name": "Bryce Underwood",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514700,
+            "name": "Josh Hoover",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514705,
+            "name": "Jayden Maiava",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 246590343,
+            "name": "Jesse Legree",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T10:50:52.309153+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 246590340,
+            "name": "Kamario Taylor",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T10:50:52.309153+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 246590337,
+            "name": "Jadan Baugh",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T10:50:52.309153+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514707,
+            "name": "Keelon Russell",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514704,
+            "name": "Gunner Stockton",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514698,
+            "name": "Trinidad Chambliss",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514697,
+            "name": "Julian Sayin",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 214514711,
+            "name": "Drew Mestemaker",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:27:58.748330+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          }
+        ]
+      }
+    },
+    "58015866": {
+      "url": "https://api.bainluck.com/api/futures/58015866",
+      "read_utc": "2026-12-09T18:33:36.799373+00:00",
+      "http": 200,
+      "market": {
+        "id": 58015866,
+        "name": "Conference of Heisman Trophy Winner",
+        "source": "kalshi",
+        "external_id": "KXHEISMANSPECIAL-26CONF",
+        "group_id": "kalshi:KXHEISMANSPECIAL-26CONF",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:heisman:2027",
+        "resolution_date": "2027-01-07T15:00:00+00:00",
+        "prices_withheld": 3,
+        "outcome_count": 5,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 215399064,
+            "name": "Big Ten",
+            "probability": 0.95024876,
+            "last_updated": "2026-12-09T18:29:03.251978+00:00",
+            "is_winner": false,
+            "rendered_percent": 95
+          },
+          {
+            "id": 215399067,
+            "name": "Big 12",
+            "probability": 0.04975124,
+            "last_updated": "2026-12-09T18:20:28.258696+00:00",
+            "is_winner": false,
+            "rendered_percent": 5
+          },
+          {
+            "id": 215399065,
+            "name": "Independent/Any other conference",
+            "probability": null,
+            "last_updated": "2026-12-07T14:50:19.085556+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 215399063,
+            "name": "SEC",
+            "probability": null,
+            "last_updated": "2026-12-09T17:00:14.667837+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 215399066,
+            "name": "ACC",
+            "probability": null,
+            "last_updated": "2026-12-09T17:00:13.447035+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "58420259": {
+      "url": "https://api.bainluck.com/api/futures/58420259",
+      "read_utc": "2026-12-09T18:33:47.692900+00:00",
+      "http": 200,
+      "market": {
+        "id": 58420259,
+        "name": "NCAA Football: Conference of Heisman Winner",
+        "source": "polymarket",
+        "external_id": "801462",
+        "group_id": "polymarket:801462",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:heisman:2026",
+        "resolution_date": "2026-12-27T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 11,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcome_prices_are_independent": true,
+        "outcomes": [
+          {
+            "id": 216718414,
+            "name": "Big Ten",
+            "probability": 0.946,
+            "last_updated": "2026-12-09T18:23:08.777455+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 216718415,
+            "name": "Big 12",
+            "probability": 0.0435,
+            "last_updated": "2026-12-09T18:23:08.777455+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 216718416,
+            "name": "ACC",
+            "probability": 0.01,
+            "last_updated": "2026-12-09T17:22:31.100014+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 216718420,
+            "name": "Mountain West",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:28:13.950653+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 216718418,
+            "name": "Conference USA",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:28:13.950653+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 216718413,
+            "name": "SEC",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:42:41.009950+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 216718421,
+            "name": "Pac-12",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:28:13.950653+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 216718423,
+            "name": "FBS Independents",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:28:13.950653+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 216718419,
+            "name": "MAC",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:28:13.950653+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 216718417,
+            "name": "American",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:42:41.009950+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 216718422,
+            "name": "Sun Belt",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:28:13.950653+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "58015867": {
+      "url": "https://api.bainluck.com/api/futures/58015867",
+      "read_utc": "2026-12-09T18:33:58.698547+00:00",
+      "http": 200,
+      "market": {
+        "id": 58015867,
+        "name": "Class of Heisman Trophy Winner",
+        "source": "kalshi",
+        "external_id": "KXHEISMANSPECIAL-26CLASS",
+        "group_id": "kalshi:KXHEISMANSPECIAL-26CLASS",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:heisman:2027",
+        "resolution_date": "2027-01-07T15:00:00+00:00",
+        "prices_withheld": 2,
+        "outcome_count": 4,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 215399068,
+            "name": "Junior",
+            "probability": 0.95024876,
+            "last_updated": "2026-12-09T18:21:24.309739+00:00",
+            "is_winner": false,
+            "rendered_percent": 95
+          },
+          {
+            "id": 215399069,
+            "name": "Senior/Graduate",
+            "probability": 0.04975124,
+            "last_updated": "2026-12-09T18:30:46.264172+00:00",
+            "is_winner": false,
+            "rendered_percent": 5
+          },
+          {
+            "id": 215399070,
+            "name": "Sophomore",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:38.019295+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 215399071,
+            "name": "Freshman",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:38.019295+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "58290462": {
+      "url": "https://api.bainluck.com/api/futures/58290462",
+      "read_utc": "2026-12-09T18:34:09.634491+00:00",
+      "http": 200,
+      "market": {
+        "id": 58290462,
+        "name": "NCAA Football: Class of Heisman Winner",
+        "source": "polymarket",
+        "external_id": "796722",
+        "group_id": "polymarket:796722",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:heisman:",
+        "resolution_date": null,
+        "prices_withheld": 0,
+        "outcome_count": 4,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 216293944,
+            "name": "Junior",
+            "probability": 0.95072175,
+            "last_updated": "2026-12-09T18:23:07.855525+00:00",
+            "is_winner": false,
+            "rendered_percent": 95
+          },
+          {
+            "id": 216293942,
+            "name": "Senior/Graduate",
+            "probability": 0.04927825,
+            "last_updated": "2026-12-09T18:30:11.750637+00:00",
+            "is_winner": false,
+            "rendered_percent": 5
+          },
+          {
+            "id": 216293945,
+            "name": "Freshman",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:28:01.115335+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 216293943,
+            "name": "Sophomore",
+            "probability": 0.0,
+            "last_updated": "2026-12-08T01:28:01.115335+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          }
+        ]
+      }
+    },
+    "73269437": {
+      "url": "https://api.bainluck.com/api/futures/73269437",
+      "read_utc": "2026-12-09T18:34:20.734640+00:00",
+      "http": 200,
+      "market": {
+        "id": 73269437,
+        "name": "Will the 2026 Heisman Trophy winner be unanimous?",
+        "source": "kalshi",
+        "external_id": "KXHEISMANSPECIAL-26UNANIMOUS",
+        "group_id": "kalshi:KXHEISMANSPECIAL-26UNANIMOUS",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:heisman:2026",
+        "resolution_date": "2027-01-07T15:00:00+00:00",
+        "prices_withheld": 1,
+        "outcome_count": 1,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 278365239,
+            "name": "Yes",
+            "probability": null,
+            "last_updated": "2026-12-09T17:53:50.645493+00:00",
+            "is_winner": null
+          }
+        ]
+      }
+    },
+    "65677910": {
+      "url": "https://api.bainluck.com/api/futures/65677910",
+      "read_utc": "2026-12-09T18:34:57.951167+00:00",
+      "http": 200,
+      "market": {
+        "id": 65677910,
+        "name": "NBA: Team to reach 2026 NBA Cup Championship Game",
+        "source": "polymarket",
+        "external_id": "1183325",
+        "group_id": "polymarket:1183325",
+        "sport": "basketball_nba",
+        "status": "resolved",
+        "canonical_market_key": "basketball:NBA:championship:2025-26",
+        "resolution_date": "2026-12-24T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 30,
+        "container_of_event_id": null,
+        "mutually_exclusive": false,
+        "outcomes": [
+          {
+            "id": 275231819,
+            "name": "San Antonio Spurs",
+            "probability": 1.0,
+            "last_updated": "2026-12-09T06:27:29.814735+00:00",
+            "is_winner": true
+          },
+          {
+            "id": 263815205,
+            "name": "Boston Celtics",
+            "probability": 1.0,
+            "last_updated": "2026-12-09T06:27:29.814735+00:00",
+            "is_winner": true
+          },
+          {
+            "id": 257671713,
+            "name": "Utah Jazz",
+            "probability": 0.0,
+            "last_updated": "2026-11-21T06:33:37.889447+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671708,
+            "name": "Miami Heat",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T05:10:37.766727+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671720,
+            "name": "New Orleans Pelicans",
+            "probability": 0.0,
+            "last_updated": "2026-11-21T06:33:37.889447+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671719,
+            "name": "Milwaukee Bucks",
+            "probability": 0.0,
+            "last_updated": "2026-11-21T06:33:37.889447+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671722,
+            "name": "Sacramento Kings",
+            "probability": 0.0,
+            "last_updated": "2026-11-21T06:33:37.889447+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 263815209,
+            "name": "Minnesota Timberwolves",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T06:12:28.278161+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671701,
+            "name": "Cleveland Cavaliers",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T04:59:34.694181+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671704,
+            "name": "Houston Rockets",
+            "probability": 0.0,
+            "last_updated": "2026-11-13T22:50:59.080804+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671703,
+            "name": "Golden State Warriors",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T06:12:28.278161+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671711,
+            "name": "Portland Trail Blazers",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T05:28:43.544416+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671702,
+            "name": "Dallas Mavericks",
+            "probability": 0.0,
+            "last_updated": "2026-12-05T06:27:51.002766+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671709,
+            "name": "New York Knicks",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T04:49:18.400802+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671712,
+            "name": "Toronto Raptors",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T05:23:36.004657+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671716,
+            "name": "Charlotte Hornets",
+            "probability": 0.0,
+            "last_updated": "2026-11-21T06:33:37.889447+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 264751452,
+            "name": "Oklahoma City Thunder",
+            "probability": 0.0,
+            "last_updated": "2026-11-26T06:56:47.603907+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671706,
+            "name": "Los Angeles Lakers",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T06:12:28.278161+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 263815207,
+            "name": "Denver Nuggets",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T06:12:28.278161+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 256824205,
+            "name": "Brooklyn Nets",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T05:03:45.120249+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671710,
+            "name": "Orlando Magic",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T05:05:43.258535+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671705,
+            "name": "Indiana Pacers",
+            "probability": 0.0,
+            "last_updated": "2026-11-28T04:49:08.388995+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671721,
+            "name": "Phoenix Suns",
+            "probability": 0.0,
+            "last_updated": "2026-11-26T04:28:46.934559+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671714,
+            "name": "Washington Wizards",
+            "probability": 0.0,
+            "last_updated": "2026-11-24T20:03:51.413168+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671717,
+            "name": "Chicago Bulls",
+            "probability": 0.0,
+            "last_updated": "2026-11-26T06:09:46.088281+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671718,
+            "name": "Los Angeles Clippers",
+            "probability": 0.0,
+            "last_updated": "2026-11-26T06:09:46.088281+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 275231817,
+            "name": "Philadelphia 76ers",
+            "probability": 0.0,
+            "last_updated": "2026-12-05T02:53:18.111861+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 263815206,
+            "name": "Detroit Pistons",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T04:17:35.519156+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671707,
+            "name": "Memphis Grizzlies",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T06:27:29.814735+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 257671700,
+            "name": "Atlanta Hawks",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T03:00:12.536116+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "68697824": {
+      "url": "https://api.bainluck.com/api/futures/68697824",
+      "read_utc": "2026-12-09T18:35:09.078780+00:00",
+      "http": 200,
+      "market": {
+        "id": 68697824,
+        "name": "Will the Atlanta Hawks reach the 2026 NBA Cup Championship game?",
+        "source": "polymarket",
+        "external_id": "0x3c03cbd0b2e8124122b09039d6ba85c8366e19b441eeb861f90bf2e78d13c49b",
+        "group_id": "polymarket:1183325",
+        "sport": "basketball_nba",
+        "status": "resolved",
+        "canonical_market_key": null,
+        "resolution_date": "2026-12-24T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 257671655,
+            "name": "No",
+            "probability": 1.0,
+            "last_updated": "2026-12-09T03:00:12.536116+00:00",
+            "is_winner": true
+          },
+          {
+            "id": 257671654,
+            "name": "Yes",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T03:00:12.536116+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "68697835": {
+      "url": "https://api.bainluck.com/api/futures/68697835",
+      "read_utc": "2026-12-09T18:35:19.992111+00:00",
+      "http": 200,
+      "market": {
+        "id": 68697835,
+        "name": "Will the Memphis Grizzlies reach the 2026 NBA Cup Championship game?",
+        "source": "polymarket",
+        "external_id": "0xfa6cc507e83ac287e00fc313e394e9531204ef78a4a3aaa5e71b6bfb812b8200",
+        "group_id": "polymarket:1183325",
+        "sport": "basketball_nba",
+        "status": "resolved",
+        "canonical_market_key": null,
+        "resolution_date": "2026-12-24T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 257671677,
+            "name": "No",
+            "probability": 1.0,
+            "last_updated": "2026-12-09T06:27:29.814735+00:00",
+            "is_winner": true
+          },
+          {
+            "id": 257671676,
+            "name": "Yes",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T06:27:29.814735+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "70159083": {
+      "url": "https://api.bainluck.com/api/futures/70159083",
+      "read_utc": "2026-12-09T18:35:30.892142+00:00",
+      "http": 200,
+      "market": {
+        "id": 70159083,
+        "name": "Will the Boston Celtics reach the 2026 NBA Cup Championship game?",
+        "source": "polymarket",
+        "external_id": "0xb85e03f29479e42d5e42d2316f517363dc36d310e77f949966fcb5dd7f1b1a81",
+        "group_id": "polymarket:1183325",
+        "sport": "basketball_nba",
+        "status": "resolved",
+        "canonical_market_key": null,
+        "resolution_date": "2026-12-24T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 263815163,
+            "name": "Yes",
+            "probability": 1.0,
+            "last_updated": "2026-12-09T06:27:29.814735+00:00",
+            "is_winner": true
+          },
+          {
+            "id": 263815164,
+            "name": "No",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T06:27:29.814735+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "73076905": {
+      "url": "https://api.bainluck.com/api/futures/73076905",
+      "read_utc": "2026-12-09T18:35:41.809692+00:00",
+      "http": 200,
+      "market": {
+        "id": 73076905,
+        "name": "Will the San Antonio Spurs reach the 2026 NBA Cup Championship game?",
+        "source": "polymarket",
+        "external_id": "0xb0a48144dc6c2d88b1b57768976669c90a8a758e3c126bba3a8b24e6f89c05f1",
+        "group_id": "polymarket:1183325",
+        "sport": "basketball_nba",
+        "status": "resolved",
+        "canonical_market_key": null,
+        "resolution_date": "2026-12-24T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 277455659,
+            "name": "Yes",
+            "probability": 1.0,
+            "last_updated": "2026-12-09T06:27:29.814735+00:00",
+            "is_winner": true
+          },
+          {
+            "id": 277455660,
+            "name": "No",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T06:27:29.814735+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "52755851": {
+      "url": "https://api.bainluck.com/api/futures/52755851",
+      "read_utc": "2026-12-09T18:35:52.696793+00:00",
+      "http": 200,
+      "market": {
+        "id": 52755851,
+        "name": "College Football Playoff Quarterfinals Qualifiers",
+        "source": "kalshi",
+        "external_id": "KXNCAAFQF-27",
+        "group_id": "kalshi:KXNCAAFQF-27",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:championship:2027",
+        "resolution_date": "2027-01-31T15:00:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 51,
+        "container_of_event_id": null,
+        "mutually_exclusive": false,
+        "outcome_prices_are_independent": true,
+        "outcomes": [
+          {
+            "id": 206765701,
+            "name": "Utah",
+            "probability": 1.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": true
+          },
+          {
+            "id": 198633979,
+            "name": "Notre Dame",
+            "probability": 1.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": true
+          },
+          {
+            "id": 210870623,
+            "name": "Georgia",
+            "probability": 1.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": true
+          },
+          {
+            "id": 210870618,
+            "name": "Texas",
+            "probability": 0.905,
+            "last_updated": "2026-12-09T18:35:22.445711+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633981,
+            "name": "Miami (FL)",
+            "probability": 0.685,
+            "last_updated": "2026-12-09T18:09:12.377330+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870626,
+            "name": "Tennessee",
+            "probability": 0.645,
+            "last_updated": "2026-12-09T18:32:31.324292+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870637,
+            "name": "BYU",
+            "probability": 0.525,
+            "last_updated": "2026-12-09T18:32:28.730363+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870616,
+            "name": "Indiana",
+            "probability": 0.475,
+            "last_updated": "2026-12-09T17:59:00.413211+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870638,
+            "name": "Iowa",
+            "probability": 0.355,
+            "last_updated": "2026-12-09T18:09:12.377330+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633980,
+            "name": "Texas Tech",
+            "probability": 0.305,
+            "last_updated": "2026-12-09T18:32:31.324292+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870640,
+            "name": "Kansas St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870648,
+            "name": "Arizona",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 215421491,
+            "name": "North Carolina St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870646,
+            "name": "Vanderbilt",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870645,
+            "name": "Houston",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870654,
+            "name": "Illinois",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870644,
+            "name": "Virginia",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870631,
+            "name": "Penn St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 215421500,
+            "name": "Kentucky",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633982,
+            "name": "Oregon",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 215421487,
+            "name": "Miami (OH)",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633977,
+            "name": "Ohio St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870635,
+            "name": "Auburn",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870622,
+            "name": "Alabama",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870652,
+            "name": "Florida St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870621,
+            "name": "Ole Miss",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870636,
+            "name": "South Carolina",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870653,
+            "name": "Georgia Tech",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870627,
+            "name": "Florida",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870650,
+            "name": "California",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870632,
+            "name": "SMU",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870649,
+            "name": "Baylor",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 215421485,
+            "name": "James Madison",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633978,
+            "name": "Texas A&M",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870628,
+            "name": "LSU",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870633,
+            "name": "Louisville",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870629,
+            "name": "USC",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870642,
+            "name": "Washington",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870630,
+            "name": "Clemson",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870634,
+            "name": "Missouri",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870641,
+            "name": "TCU",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870625,
+            "name": "Michigan",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 215421470,
+            "name": "North Texas",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870655,
+            "name": "Oklahoma St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870656,
+            "name": "Arkansas",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870624,
+            "name": "Oklahoma",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870639,
+            "name": "Pittsburgh",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870647,
+            "name": "Virginia Tech",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 210870651,
+            "name": "Arizona St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 215421468,
+            "name": "Tulane",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 263825857,
+            "name": "UCLA",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:14.389709+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "52755817": {
+      "url": "https://api.bainluck.com/api/futures/52755817",
+      "read_utc": "2026-12-09T18:40:42.237459+00:00",
+      "http": 200,
+      "market": {
+        "id": 52755817,
+        "name": "2026 Pro Basketball Cup Champion",
+        "source": "kalshi",
+        "external_id": "KXNBACUP-26",
+        "group_id": "kalshi:KXNBACUP-26",
+        "sport": "basketball_nba",
+        "status": "open",
+        "canonical_market_key": "basketball::championship:2026",
+        "resolution_date": "2027-02-14T15:00:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 30,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 198633610,
+            "name": "San Antonio",
+            "probability": 0.58706468,
+            "last_updated": "2026-12-09T18:40:12.463109+00:00",
+            "is_winner": false,
+            "rendered_percent": 59
+          },
+          {
+            "id": 198633608,
+            "name": "Boston",
+            "probability": 0.41293532,
+            "last_updated": "2026-12-09T18:34:15.388908+00:00",
+            "is_winner": false,
+            "rendered_percent": 41
+          },
+          {
+            "id": 198633615,
+            "name": "Denver",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633614,
+            "name": "Dallas",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869353,
+            "name": "Sacramento",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633605,
+            "name": "Utah",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633612,
+            "name": "Charlotte",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633616,
+            "name": "Detroit",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869345,
+            "name": "Houston",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869346,
+            "name": "Los Angeles Clippers",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869348,
+            "name": "Milwaukee",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869349,
+            "name": "New Orleans",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633622,
+            "name": "Philadelphia",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869352,
+            "name": "Portland",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633620,
+            "name": "Washington",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869343,
+            "name": "Brooklyn",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633617,
+            "name": "Golden State",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869368,
+            "name": "Indiana",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633611,
+            "name": "Oklahoma City",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869350,
+            "name": "Orlando",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869351,
+            "name": "Phoenix",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633609,
+            "name": "Miami",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633618,
+            "name": "Minnesota",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869344,
+            "name": "Chicago",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633613,
+            "name": "Cleveland",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633621,
+            "name": "New York",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633619,
+            "name": "Toronto",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633606,
+            "name": "Los Angeles Lakers",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 198633607,
+            "name": "Atlanta",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 210869347,
+            "name": "Memphis",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          }
+        ]
+      }
+    },
+    "60629719": {
+      "url": "https://api.bainluck.com/api/futures/60629719",
+      "read_utc": "2026-12-09T18:40:53.287450+00:00",
+      "http": 200,
+      "market": {
+        "id": 60629719,
+        "name": "Pro Basketball Cup Tournament MVP Winner",
+        "source": "kalshi",
+        "external_id": "KXNBACUPMVP-27",
+        "group_id": "kalshi:KXNBACUPMVP-27",
+        "sport": "basketball_nba",
+        "status": "open",
+        "canonical_market_key": "basketball::mvp:2027",
+        "resolution_date": "2027-02-18T15:00:00+00:00",
+        "prices_withheld": 72,
+        "outcome_count": 75,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 226832594,
+            "name": "Victor Wembanyama",
+            "probability": 0.56,
+            "last_updated": "2026-12-09T18:40:23.454406+00:00",
+            "is_winner": null,
+            "rendered_percent": 56
+          },
+          {
+            "id": 226832596,
+            "name": "Jayson Tatum",
+            "probability": 0.41,
+            "last_updated": "2026-12-09T18:01:49.443430+00:00",
+            "is_winner": null,
+            "rendered_percent": 41
+          },
+          {
+            "id": 226832655,
+            "name": "Dylan Harper",
+            "probability": 0.025,
+            "last_updated": "2026-12-09T18:36:01.321923+00:00",
+            "is_winner": null,
+            "rendered_percent": 2
+          },
+          {
+            "id": 226832595,
+            "name": "Cade Cunningham",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.346412+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832598,
+            "name": "Luka Dončić",
+            "probability": null,
+            "last_updated": "2026-12-09T15:38:29.764389+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832619,
+            "name": "Derrick White",
+            "probability": null,
+            "last_updated": "2026-12-09T17:43:04.841644+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832634,
+            "name": "Amen Thompson",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.346412+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832608,
+            "name": "Stephen Curry",
+            "probability": null,
+            "last_updated": "2026-12-09T15:38:07.669660+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832603,
+            "name": "Tyrese Maxey",
+            "probability": null,
+            "last_updated": "2026-12-09T17:03:38.955193+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832599,
+            "name": "Jalen Brunson",
+            "probability": null,
+            "last_updated": "2026-12-09T15:38:43.665094+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832612,
+            "name": "Jalen Johnson",
+            "probability": null,
+            "last_updated": "2026-12-09T17:00:12.574880+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832597,
+            "name": "Nikola Jokić",
+            "probability": null,
+            "last_updated": "2026-12-09T15:38:16.590068+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832626,
+            "name": "Paul George",
+            "probability": null,
+            "last_updated": "2026-12-09T17:43:04.841644+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832656,
+            "name": "Nickeil Alexander-Walker",
+            "probability": null,
+            "last_updated": "2026-12-09T17:00:12.574880+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832601,
+            "name": "Jaylen Brown",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832610,
+            "name": "Scottie Barnes",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832604,
+            "name": "Stephon Castle",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832647,
+            "name": "Ja Morant",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832643,
+            "name": "Franz Wagner",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832632,
+            "name": "Damian Lillard",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832629,
+            "name": "Immanuel Quickley",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832637,
+            "name": "Brandon Miller",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832638,
+            "name": "Kyrie Irving",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832642,
+            "name": "Kawhi Leonard",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832658,
+            "name": "Mikal Bridges",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832659,
+            "name": "AJ Dybantsa",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832648,
+            "name": "Anthony Davis",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832622,
+            "name": "Pascal Siakam",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832657,
+            "name": "Coby White",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832620,
+            "name": "Jalen Duren",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832651,
+            "name": "Ajay Mitchell",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832609,
+            "name": "James Harden",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832652,
+            "name": "Lauri Markkanen",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832664,
+            "name": "Domantas Sabonis",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832621,
+            "name": "Payton Pritchard",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832646,
+            "name": "VJ Edgecombe",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832627,
+            "name": "Chet Holmgren",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832662,
+            "name": "Ivica Zubac",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832618,
+            "name": "Kevin Durant",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832645,
+            "name": "Josh Hart",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832633,
+            "name": "Jamal Murray",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832644,
+            "name": "Desmond Bane",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832614,
+            "name": "LaMelo Ball",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832617,
+            "name": "Tyrese Haliburton",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832615,
+            "name": "Jalen Williams",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832625,
+            "name": "Devin Booker",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832666,
+            "name": "Zion Williamson",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832639,
+            "name": "Austin Reaves",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832631,
+            "name": "Bam Adebayo",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832593,
+            "name": "Shai Gilgeous-Alexander",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832606,
+            "name": "Donovan Mitchell",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832611,
+            "name": "LeBron James",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832654,
+            "name": "Trae Young",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832653,
+            "name": "Devin Vassell",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832650,
+            "name": "Keyonte George",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832665,
+            "name": "Darius Garland",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832607,
+            "name": "De'Aaron Fox",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832623,
+            "name": "Paolo Banchero",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832649,
+            "name": "OG Anunoby",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832660,
+            "name": "Josh Giddey",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832628,
+            "name": "RJ Barrett",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832640,
+            "name": "Kon Knueppel",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832630,
+            "name": "Deni Avdija",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832600,
+            "name": "Giannis Antetokounmpo",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832641,
+            "name": "Cooper Flagg",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832624,
+            "name": "Alperen Sengun",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832661,
+            "name": "Kristaps Porziņģis",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832663,
+            "name": "Brandin Podziemski",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832636,
+            "name": "Evan Mobley",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832616,
+            "name": "Brandon Ingram",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832602,
+            "name": "Anthony Edwards",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832667,
+            "name": "Jaren Jackson Jr.",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832613,
+            "name": "Karl-Anthony Towns",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832635,
+            "name": "Andrew Nembhard",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 226832605,
+            "name": "Joel Embiid",
+            "probability": null,
+            "last_updated": "2026-12-09T14:54:26.348121+00:00",
+            "is_winner": null
+          }
+        ]
+      }
+    },
+    "65536420": {
+      "url": "https://api.bainluck.com/api/futures/65536420",
+      "read_utc": "2026-12-09T18:41:04.426566+00:00",
+      "http": 200,
+      "market": {
+        "id": 65536420,
+        "name": "Pro Basketball Cup All-Tournament Team Selections",
+        "source": "kalshi",
+        "external_id": "KXNBACUP1STTEAM-26",
+        "group_id": "kalshi:KXNBACUP1STTEAM-26",
+        "sport": "basketball_nba",
+        "status": "open",
+        "canonical_market_key": "basketball::championship:2026",
+        "resolution_date": "2026-12-31T15:00:00+00:00",
+        "prices_withheld": 85,
+        "outcome_count": 85,
+        "container_of_event_id": null,
+        "mutually_exclusive": false,
+        "outcomes": [
+          {
+            "id": 246320124,
+            "name": "Victor Wembanyama",
+            "probability": null,
+            "last_updated": "2026-12-09T05:26:52.131580+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320173,
+            "name": "Deni Avdija",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:52.572576+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320151,
+            "name": "Paolo Banchero",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:40.478251+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320160,
+            "name": "Cooper Flagg",
+            "probability": null,
+            "last_updated": "2026-12-09T02:31:53.257074+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320127,
+            "name": "Luka Dončić",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:41.274525+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320130,
+            "name": "Nikola Jokić",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:41.274525+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320135,
+            "name": "Tyrese Maxey",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:39.501161+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320158,
+            "name": "Austin Reaves",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:56.365200+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320171,
+            "name": "Paul George",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:40.478251+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320170,
+            "name": "Alperen Sengun",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:56.365200+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320139,
+            "name": "Chet Holmgren",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:52.572576+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320179,
+            "name": "Kyrie Irving",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:44.393925+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320159,
+            "name": "Kon Knueppel",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:44.393925+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320153,
+            "name": "Tyrese Haliburton",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:39.501161+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320128,
+            "name": "Anthony Edwards",
+            "probability": null,
+            "last_updated": "2026-12-09T01:22:13.554759+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320164,
+            "name": "Dylan Harper",
+            "probability": null,
+            "last_updated": "2026-12-09T04:00:31.741919+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320129,
+            "name": "Kawhi Leonard",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:44.393925+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320152,
+            "name": "Franz Wagner",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:49.388610+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320123,
+            "name": "Shai Gilgeous-Alexander",
+            "probability": null,
+            "last_updated": "2026-12-09T03:39:44.522935+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320148,
+            "name": "Stephen Curry",
+            "probability": null,
+            "last_updated": "2026-12-09T18:33:23.514152+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320134,
+            "name": "Jalen Williams",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:45.421265+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320132,
+            "name": "Jaylen Brown",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:48.286994+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320177,
+            "name": "Payton Pritchard",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:40.330277+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320140,
+            "name": "Jalen Johnson",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:46.327916+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320163,
+            "name": "Devin Vassell",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:50.332333+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320137,
+            "name": "Donovan Mitchell",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:51.287828+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320181,
+            "name": "Anthony Davis",
+            "probability": null,
+            "last_updated": "2026-12-09T18:04:00.194838+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320162,
+            "name": "OG Anunoby",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:41.140657+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320126,
+            "name": "Jayson Tatum",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:45.243005+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320155,
+            "name": "Amen Thompson",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:56.257789+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320136,
+            "name": "De'Aaron Fox",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:51.287828+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320125,
+            "name": "Cade Cunningham",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:55.157324+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320207,
+            "name": "Ausar Thompson",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:56.257789+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320174,
+            "name": "Bam Adebayo",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:56.257789+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320143,
+            "name": "LaMelo Ball",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:42.268742+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320131,
+            "name": "Jalen Brunson",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:47.211181+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320133,
+            "name": "Giannis Antetokounmpo",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:49.232171+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320190,
+            "name": "Mikal Bridges",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:41.140657+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320146,
+            "name": "Jamal Murray",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:45.243005+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320192,
+            "name": "Josh Giddey",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:46.327916+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320189,
+            "name": "VJ Edgecombe",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:38.186261+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320172,
+            "name": "RJ Barrett",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:39.368771+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320176,
+            "name": "Derrick White",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:49.232171+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320154,
+            "name": "Immanuel Quickley",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:49.232171+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320138,
+            "name": "Kevin Durant",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:44.252637+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320149,
+            "name": "LeBron James",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:41.140657+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320184,
+            "name": "Lauri Markkanen",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:41.140657+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320182,
+            "name": "Keyonte George",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:44.252637+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320167,
+            "name": "Jalen Green",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:46.327916+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320168,
+            "name": "James Harden",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:46.327916+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320196,
+            "name": "Domantas Sabonis",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:50.332333+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320197,
+            "name": "Darius Garland",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:51.287828+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320169,
+            "name": "Scottie Barnes",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:39.368771+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320142,
+            "name": "Joel Embiid",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:46.327916+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320188,
+            "name": "Josh Hart",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:46.327916+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320202,
+            "name": "Tyler Herro",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:39.368771+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320165,
+            "name": "Coby White",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:52.346338+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320194,
+            "name": "Ivica Zubac",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:49.232171+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320203,
+            "name": "Zach LaVine",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:38.186261+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320198,
+            "name": "Zion Williamson",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:38.186261+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320185,
+            "name": "Trae Young",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:39.368771+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320144,
+            "name": "Jalen Duren",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:47.211181+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320150,
+            "name": "Pascal Siakam",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:40.330277+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320205,
+            "name": "Michael Porter Jr.",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:41.140657+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320186,
+            "name": "Nickeil Alexander-Walker",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:41.140657+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320193,
+            "name": "Kristaps Porziņģis",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:43.320683+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320141,
+            "name": "Karl-Anthony Towns",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:43.320683+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320161,
+            "name": "Ja Morant",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:45.243005+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320206,
+            "name": "Julius Randle",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:45.243005+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320166,
+            "name": "Jaren Jackson Jr.",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:46.327916+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320157,
+            "name": "Evan Mobley",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:49.232171+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320201,
+            "name": "Darryn Peterson",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:51.287828+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320178,
+            "name": "Brandon Miller",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:55.157324+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320195,
+            "name": "Brandin Podziemski",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:55.157324+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320199,
+            "name": "Cameron Boozer",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:55.157324+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320204,
+            "name": "Aaron Gordon",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:56.257789+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320183,
+            "name": "Ajay Mitchell",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:56.257789+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320156,
+            "name": "Andrew Nembhard",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:56.257789+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320187,
+            "name": "Brandon Ingram",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:56.257789+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320191,
+            "name": "AJ Dybantsa",
+            "probability": null,
+            "last_updated": "2026-12-09T18:04:00.194838+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320200,
+            "name": "Caleb Wilson",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:52.346338+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320145,
+            "name": "Devin Booker",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:51.287828+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320180,
+            "name": "Desmond Bane",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:52.346338+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320147,
+            "name": "Stephon Castle",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:39.368771+00:00",
+            "is_winner": null
+          },
+          {
+            "id": 246320175,
+            "name": "Damian Lillard",
+            "probability": null,
+            "last_updated": "2026-12-09T18:03:51.287828+00:00",
+            "is_winner": null
+          }
+        ]
+      }
+    },
+    "58426786": {
+      "url": "https://api.bainluck.com/api/futures/58426786",
+      "read_utc": "2026-12-09T18:42:01.797140+00:00",
+      "http": 200,
+      "market": {
+        "id": 58426786,
+        "name": "Will Indiana make College Football Playoff Quarterfinals?",
+        "source": "polymarket",
+        "external_id": "0x8a73d444df5127d19db33711eb9ccf8fbef208b1609014b494754fed67b94a3f",
+        "group_id": "polymarket:801879",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": null,
+        "resolution_date": "2027-01-14T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 216752802,
+            "name": "No",
+            "probability": 0.53,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 53
+          },
+          {
+            "id": 216752801,
+            "name": "Yes",
+            "probability": 0.47,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 47
+          }
+        ]
+      }
+    },
+    "58426795": {
+      "url": "https://api.bainluck.com/api/futures/58426795",
+      "read_utc": "2026-12-09T18:42:12.698599+00:00",
+      "http": 200,
+      "market": {
+        "id": 58426795,
+        "name": "Will BYU make College Football Playoff Quarterfinals?",
+        "source": "polymarket",
+        "external_id": "0xfd6c0ed770f969853b3029716f8a2595b96495072fec894ba3be4debfb3a7f69",
+        "group_id": "polymarket:801879",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": null,
+        "resolution_date": "2027-01-14T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 216752819,
+            "name": "Yes",
+            "probability": 0.52,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 52
+          },
+          {
+            "id": 216752820,
+            "name": "No",
+            "probability": 0.48,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 48
+          }
+        ]
+      }
+    },
+    "58426803": {
+      "url": "https://api.bainluck.com/api/futures/58426803",
+      "read_utc": "2026-12-09T18:42:23.576205+00:00",
+      "http": 200,
+      "market": {
+        "id": 58426803,
+        "name": "Will Iowa make College Football Playoff Quarterfinals?",
+        "source": "polymarket",
+        "external_id": "0x90476fa19983de2f17d1b3c2b6a330336cb39c8918cb081170015bdfe2804e1f",
+        "group_id": "polymarket:801879",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": null,
+        "resolution_date": "2027-01-14T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 216752836,
+            "name": "No",
+            "probability": 0.65,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 65
+          },
+          {
+            "id": 216752835,
+            "name": "Yes",
+            "probability": 0.35,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 35
+          }
+        ]
+      }
+    },
+    "58426823": {
+      "url": "https://api.bainluck.com/api/futures/58426823",
+      "read_utc": "2026-12-09T18:42:34.506787+00:00",
+      "http": 200,
+      "market": {
+        "id": 58426823,
+        "name": "Will Tennessee make College Football Playoff Quarterfinals?",
+        "source": "polymarket",
+        "external_id": "0xfa7f02072ac34c27be4ec400c4e731e76ba5fee303e3648d85aa88c169661e6c",
+        "group_id": "polymarket:801879",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": null,
+        "resolution_date": "2027-01-14T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 216752875,
+            "name": "Yes",
+            "probability": 0.635,
+            "last_updated": "2026-12-09T17:53:40.787295+00:00",
+            "is_winner": false,
+            "rendered_percent": 63
+          },
+          {
+            "id": 216752876,
+            "name": "No",
+            "probability": 0.365,
+            "last_updated": "2026-12-09T17:53:40.787295+00:00",
+            "is_winner": false,
+            "rendered_percent": 37
+          }
+        ]
+      }
+    },
+    "58426787": {
+      "url": "https://api.bainluck.com/api/futures/58426787",
+      "read_utc": "2026-12-09T18:42:45.412797+00:00",
+      "http": 200,
+      "market": {
+        "id": 58426787,
+        "name": "Will Texas make College Football Playoff Quarterfinals?",
+        "source": "polymarket",
+        "external_id": "0x6fefb3b2976f7d6651538bbb10ba2d012549a44f9929a2bb5b31be046909db44",
+        "group_id": "polymarket:801879",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": null,
+        "resolution_date": "2027-01-14T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 216752803,
+            "name": "Yes",
+            "probability": 0.906,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 91
+          },
+          {
+            "id": 216752804,
+            "name": "No",
+            "probability": 0.094,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 9
+          }
+        ]
+      }
+    },
+    "58426824": {
+      "url": "https://api.bainluck.com/api/futures/58426824",
+      "read_utc": "2026-12-09T18:42:56.269245+00:00",
+      "http": 200,
+      "market": {
+        "id": 58426824,
+        "name": "Will Texas Tech make College Football Playoff Quarterfinals?",
+        "source": "polymarket",
+        "external_id": "0xd570d33c5929124294fe89a730a1e329662736070ef77ad9221213c63c9eed63",
+        "group_id": "polymarket:801879",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": null,
+        "resolution_date": "2027-01-14T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 216752878,
+            "name": "No",
+            "probability": 0.695,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 70
+          },
+          {
+            "id": 216752877,
+            "name": "Yes",
+            "probability": 0.305,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 30
+          }
+        ]
+      }
+    },
+    "58426808": {
+      "url": "https://api.bainluck.com/api/futures/58426808",
+      "read_utc": "2026-12-09T18:43:07.141926+00:00",
+      "http": 200,
+      "market": {
+        "id": 58426808,
+        "name": "Will Miami (FL) make College Football Playoff Quarterfinals?",
+        "source": "polymarket",
+        "external_id": "0x5452ebc3e6b23cb7f639da5515ae3f141553d9797418d11382cfd76f90da3209",
+        "group_id": "polymarket:801879",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:game_prop:",
+        "resolution_date": "2027-01-14T04:59:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 2,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 216752845,
+            "name": "Yes",
+            "probability": 0.685,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 68
+          },
+          {
+            "id": 216752846,
+            "name": "No",
+            "probability": 0.315,
+            "last_updated": "2026-12-09T17:20:02.315262+00:00",
+            "is_winner": false,
+            "rendered_percent": 32
+          }
+        ]
+      }
+    },
+    "59699645": {
+      "url": "https://api.bainluck.com/api/futures/59699645",
+      "read_utc": "2026-12-09T18:51:03.698696+00:00",
+      "http": 200,
+      "market": {
+        "id": 59699645,
+        "name": "Heisman Trophy Winner to win National Championship",
+        "source": "kalshi",
+        "external_id": "KXHEISMANSPECIAL-26CHAMP",
+        "group_id": "kalshi:KXHEISMANSPECIAL-26CHAMP",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:heisman:2027",
+        "resolution_date": "2027-02-07T15:00:00+00:00",
+        "prices_withheld": 1,
+        "outcome_count": 1,
+        "container_of_event_id": null,
+        "mutually_exclusive": false,
+        "outcomes": [
+          {
+            "id": 222335947,
+            "name": "Yes",
+            "probability": null,
+            "last_updated": "2026-12-09T17:01:51.056236+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "181": {
+      "url": "https://api.bainluck.com/api/futures/181",
+      "read_utc": "2026-12-09T18:51:14.609973+00:00",
+      "http": 200,
+      "market": {
+        "id": 181,
+        "name": "College Football National Championship Winner",
+        "source": "kalshi",
+        "external_id": "KXNCAAF-27",
+        "group_id": "kalshi:KXNCAAF-27",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:championship:2027",
+        "resolution_date": "2027-02-23T04:00:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 53,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcomes": [
+          {
+            "id": 973,
+            "name": "Georgia",
+            "probability": 0.42583732,
+            "last_updated": "2026-12-09T18:50:31.449707+00:00",
+            "is_winner": false,
+            "rendered_percent": 43
+          },
+          {
+            "id": 988,
+            "name": "Notre Dame",
+            "probability": 0.19617225,
+            "last_updated": "2026-12-09T18:50:11.208489+00:00",
+            "is_winner": false,
+            "rendered_percent": 20
+          },
+          {
+            "id": 977,
+            "name": "Texas",
+            "probability": 0.09090909,
+            "last_updated": "2026-12-09T18:49:48.300033+00:00",
+            "is_winner": false,
+            "rendered_percent": 9
+          },
+          {
+            "id": 994,
+            "name": "Miami (FL)",
+            "probability": 0.07177033,
+            "last_updated": "2026-12-09T18:39:49.880855+00:00",
+            "is_winner": false,
+            "rendered_percent": 7
+          },
+          {
+            "id": 254415681,
+            "name": "Wake Forest",
+            "probability": 0.06220096,
+            "last_updated": "2026-12-09T18:50:59.600664+00:00",
+            "is_winner": null,
+            "rendered_percent": 6
+          },
+          {
+            "id": 969,
+            "name": "Utah",
+            "probability": 0.05263158,
+            "last_updated": "2026-12-09T18:51:06.546439+00:00",
+            "is_winner": false,
+            "rendered_percent": 5
+          },
+          {
+            "id": 978,
+            "name": "Tennessee",
+            "probability": 0.03349282,
+            "last_updated": "2026-12-09T18:50:11.208489+00:00",
+            "is_winner": false,
+            "rendered_percent": 3
+          },
+          {
+            "id": 1000,
+            "name": "Indiana",
+            "probability": 0.02392344,
+            "last_updated": "2026-12-09T18:50:12.412312+00:00",
+            "is_winner": false,
+            "rendered_percent": 2
+          },
+          {
+            "id": 999,
+            "name": "Iowa",
+            "probability": 0.01435407,
+            "last_updated": "2026-12-09T18:50:11.208489+00:00",
+            "is_winner": false,
+            "rendered_percent": 2
+          },
+          {
+            "id": 1008,
+            "name": "BYU",
+            "probability": 0.01435407,
+            "last_updated": "2026-12-09T18:50:11.208489+00:00",
+            "is_winner": false,
+            "rendered_percent": 2
+          },
+          {
+            "id": 976,
+            "name": "Texas Tech",
+            "probability": 0.01435407,
+            "last_updated": "2026-12-09T18:50:11.208489+00:00",
+            "is_winner": false,
+            "rendered_percent": 1
+          },
+          {
+            "id": 1014,
+            "name": "Alabama",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 966,
+            "name": "Virginia Tech",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1007,
+            "name": "California",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 990,
+            "name": "Miami (OH)",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 992,
+            "name": "Ole Miss",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1003,
+            "name": "Georgia Tech",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 987,
+            "name": "Oklahoma",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1004,
+            "name": "Florida St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 993,
+            "name": "Michigan",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 997,
+            "name": "Kansas St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1009,
+            "name": "Baylor",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1011,
+            "name": "Arizona St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 998,
+            "name": "James Madison",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 975,
+            "name": "Tulane",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1012,
+            "name": "Arkansas",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 986,
+            "name": "Oklahoma St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 979,
+            "name": "TCU",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1006,
+            "name": "Clemson",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1001,
+            "name": "Illinois",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 982,
+            "name": "Penn St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 971,
+            "name": "North Texas",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 974,
+            "name": "Texas A&M",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 995,
+            "name": "LSU",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1013,
+            "name": "Arizona",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 991,
+            "name": "Missouri",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 254415640,
+            "name": "UCLA",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 972,
+            "name": "Kentucky",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1002,
+            "name": "Houston",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 989,
+            "name": "North Carolina St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 235955303,
+            "name": "Mississippi St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1005,
+            "name": "Florida",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 965,
+            "name": "Washington",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 996,
+            "name": "Louisville",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 1010,
+            "name": "Auburn",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 984,
+            "name": "Ohio St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 985,
+            "name": "Oregon",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 970,
+            "name": "USC",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 968,
+            "name": "Virginia",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 967,
+            "name": "Vanderbilt",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 980,
+            "name": "SMU",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 981,
+            "name": "South Carolina",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          },
+          {
+            "id": 983,
+            "name": "Pittsburgh",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false,
+            "rendered_percent": 0
+          }
+        ]
+      }
+    },
+    "9962834": {
+      "url": "https://api.bainluck.com/api/futures/9962834",
+      "read_utc": "2026-12-09T18:51:26.017440+00:00",
+      "http": 200,
+      "market": {
+        "id": 9962834,
+        "name": "NCAA Football: 2027 National Champion",
+        "source": "polymarket",
+        "external_id": "357914",
+        "group_id": "polymarket:357914",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football::championship:2027",
+        "resolution_date": "2027-02-09T04:59:00+00:00",
+        "prices_withheld": 67,
+        "outcome_count": 90,
+        "container_of_event_id": null,
+        "mutually_exclusive": true,
+        "outcome_prices_are_independent": true,
+        "outcomes": [
+          {
+            "id": 55309446,
+            "name": "Georgia Bulldogs",
+            "probability": 0.444,
+            "last_updated": "2026-12-09T16:27:00.430977+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309444,
+            "name": "Notre Dame Fighting Irish",
+            "probability": 0.205,
+            "last_updated": "2026-12-09T16:17:01.720287+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309438,
+            "name": "Texas Longhorns",
+            "probability": 0.0985,
+            "last_updated": "2026-12-09T17:13:17.154905+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309450,
+            "name": "Miami Hurricanes",
+            "probability": 0.0755,
+            "last_updated": "2026-12-09T16:17:01.720287+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796170,
+            "name": "Utah Utes",
+            "probability": 0.0535,
+            "last_updated": "2026-12-09T18:50:27.893748+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796216,
+            "name": "Wake Forest Demon Deacons",
+            "probability": 0.0425,
+            "last_updated": "2026-12-09T16:17:01.720287+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309445,
+            "name": "Indiana Hoosiers",
+            "probability": 0.0315,
+            "last_updated": "2026-12-09T18:26:14.095149+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796172,
+            "name": "Tennessee Volunteers",
+            "probability": 0.023,
+            "last_updated": "2026-12-09T18:50:27.893748+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309447,
+            "name": "Texas Tech Red Raiders",
+            "probability": 0.017,
+            "last_updated": "2026-12-09T16:17:01.720287+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796217,
+            "name": "Iowa Hawkeyes",
+            "probability": 0.016,
+            "last_updated": "2026-12-09T16:17:01.720287+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796241,
+            "name": "Boise State Broncos",
+            "probability": 0.005,
+            "last_updated": "2026-12-09T16:17:01.720287+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796240,
+            "name": "BYU Cougars",
+            "probability": 0.005,
+            "last_updated": "2026-12-09T16:17:01.720287+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796227,
+            "name": "Team AH",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796228,
+            "name": "Team AJ",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796177,
+            "name": "Team AO",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796262,
+            "name": "Team CN",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796256,
+            "name": "Team BG",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309440,
+            "name": "Texas A&M Aggies",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309441,
+            "name": "Mississippi Rebels",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796188,
+            "name": "Team BU",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796189,
+            "name": "Team BX",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796187,
+            "name": "Team BP",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796192,
+            "name": "Team CI",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796199,
+            "name": "Team AA",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796190,
+            "name": "Team CD",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796191,
+            "name": "Team CG",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796259,
+            "name": "Team CA",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796236,
+            "name": "Team BW",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796237,
+            "name": "Team BZ",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796179,
+            "name": "Team AU",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796223,
+            "name": "Team AB",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796225,
+            "name": "Team AD",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796184,
+            "name": "Team BI",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796185,
+            "name": "Team BK",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796207,
+            "name": "Team BL",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796238,
+            "name": "Team CL",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796248,
+            "name": "Team AG",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796250,
+            "name": "Team AK",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796251,
+            "name": "Team AM",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796253,
+            "name": "Team AS",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796254,
+            "name": "Team BB",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796249,
+            "name": "Team AI",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796193,
+            "name": "Team CM",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796252,
+            "name": "Team AQ",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796201,
+            "name": "Team AV",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796202,
+            "name": "Team AW",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796181,
+            "name": "Team AY",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796182,
+            "name": "Team BA",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796234,
+            "name": "Team BR",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796178,
+            "name": "Team AP",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796230,
+            "name": "Team AN",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796186,
+            "name": "Team BM",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796206,
+            "name": "Team BJ",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796226,
+            "name": "Team AF",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796176,
+            "name": "Team AE",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796224,
+            "name": "Team AC",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796203,
+            "name": "Team AZ",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796261,
+            "name": "Team CK",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796204,
+            "name": "Team BC",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796232,
+            "name": "Team BF",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796255,
+            "name": "Team BE",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796257,
+            "name": "Team BN",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796258,
+            "name": "Team BY",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796200,
+            "name": "Team AT",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796183,
+            "name": "Team BD",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796210,
+            "name": "Team BV",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796180,
+            "name": "Team AX",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796205,
+            "name": "Team BH",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796208,
+            "name": "Team BO",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796212,
+            "name": "Team CE",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796211,
+            "name": "Team CC",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796213,
+            "name": "Team CF",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796215,
+            "name": "Team CJ",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796214,
+            "name": "Team CH",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796229,
+            "name": "Team AL",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796231,
+            "name": "Team AR",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796233,
+            "name": "Team BQ",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796235,
+            "name": "Team BS",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796239,
+            "name": "Other",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796209,
+            "name": "Team BT",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796260,
+            "name": "Team CB",
+            "probability": null,
+            "last_updated": "2026-05-12T16:17:42.122198+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309453,
+            "name": "Florida Gators",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309442,
+            "name": "Michigan Wolverines",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309449,
+            "name": "Oklahoma Sooners",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 69796171,
+            "name": "UCLA Bruins",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309439,
+            "name": "Oregon Ducks",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309443,
+            "name": "Ohio State Buckeyes",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309448,
+            "name": "Alabama Crimson Tide",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309451,
+            "name": "LSU Tigers",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 55309452,
+            "name": "USC Trojans",
+            "probability": 0.0,
+            "last_updated": "2026-12-06T19:31:49.857290+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    },
+    "52755818": {
+      "url": "https://api.bainluck.com/api/futures/52755818",
+      "read_utc": "2026-12-09T18:51:37.497789+00:00",
+      "http": 200,
+      "market": {
+        "id": 52755818,
+        "name": "College Football Playoff Semifinals Qualifiers",
+        "source": "kalshi",
+        "external_id": "KXNCAAFSF-27",
+        "group_id": "kalshi:KXNCAAFSF-27",
+        "sport": "americanfootball_ncaaf",
+        "status": "open",
+        "canonical_market_key": "football:NCAAF:championship:2027",
+        "resolution_date": "2027-02-07T15:00:00+00:00",
+        "prices_withheld": 0,
+        "outcome_count": 50,
+        "container_of_event_id": null,
+        "mutually_exclusive": false,
+        "outcome_prices_are_independent": true,
+        "outcomes": [
+          {
+            "id": 198633628,
+            "name": "Georgia",
+            "probability": 0.845,
+            "last_updated": "2026-12-09T18:51:20.028964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633624,
+            "name": "Notre Dame",
+            "probability": 0.705,
+            "last_updated": "2026-12-09T18:50:05.830230+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633627,
+            "name": "Texas",
+            "probability": 0.555,
+            "last_updated": "2026-12-09T18:35:51.537082+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633633,
+            "name": "Utah",
+            "probability": 0.435,
+            "last_updated": "2026-12-09T18:35:51.537082+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633623,
+            "name": "Miami (FL)",
+            "probability": 0.415,
+            "last_updated": "2026-12-09T18:35:51.537082+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633632,
+            "name": "Tennessee",
+            "probability": 0.205,
+            "last_updated": "2026-12-09T18:49:56.299349+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633665,
+            "name": "Texas Tech",
+            "probability": 0.155,
+            "last_updated": "2026-12-09T18:50:28.293566+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633667,
+            "name": "Indiana",
+            "probability": 0.105,
+            "last_updated": "2026-12-09T18:49:45.478301+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633639,
+            "name": "Iowa",
+            "probability": 0.105,
+            "last_updated": "2026-12-09T18:47:25.485624+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633637,
+            "name": "BYU",
+            "probability": 0.065,
+            "last_updated": "2026-12-09T18:49:45.478301+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633672,
+            "name": "South Carolina",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633657,
+            "name": "Arizona St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633636,
+            "name": "Florida",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633635,
+            "name": "Missouri",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633664,
+            "name": "Miami (OH)",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633658,
+            "name": "Oklahoma St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633656,
+            "name": "Virginia Tech",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633655,
+            "name": "TCU",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633659,
+            "name": "Houston",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633644,
+            "name": "Louisville",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633649,
+            "name": "Pittsburgh",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633662,
+            "name": "Tulane",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633643,
+            "name": "SMU",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633653,
+            "name": "California",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633648,
+            "name": "Georgia Tech",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633634,
+            "name": "Auburn",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633651,
+            "name": "Baylor",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633654,
+            "name": "Illinois",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633670,
+            "name": "Ole Miss",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633646,
+            "name": "Arizona",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633638,
+            "name": "Washington",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633645,
+            "name": "Florida St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633652,
+            "name": "Kentucky",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633650,
+            "name": "Kansas St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633671,
+            "name": "Penn St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633625,
+            "name": "Ohio St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633660,
+            "name": "North Carolina St.",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633641,
+            "name": "Clemson",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633642,
+            "name": "Vanderbilt",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633631,
+            "name": "Michigan",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633640,
+            "name": "Virginia",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633647,
+            "name": "Arkansas",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633661,
+            "name": "North Texas",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633626,
+            "name": "Oregon",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633668,
+            "name": "LSU",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633629,
+            "name": "Texas A&M",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633630,
+            "name": "Alabama",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633666,
+            "name": "Oklahoma",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633669,
+            "name": "USC",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          },
+          {
+            "id": 198633663,
+            "name": "James Madison",
+            "probability": 0.0,
+            "last_updated": "2026-12-09T15:40:09.687964+00:00",
+            "is_winner": false
+          }
+        ]
+      }
+    }
+  },
+  "games": {
+    "15359544": {
+      "url": "https://api.bainluck.com/api/events?sport=americanfootball_ncaaf&days=11&limit=100",
+      "read_utc": "2026-12-09T18:36:04.035670+00:00",
+      "http": 200,
+      "game": {
+        "id": 15359544,
+        "sport": "americanfootball_ncaaf",
+        "status": "scheduled",
+        "commence_time": "2026-12-18T16:00:00+00:00",
+        "home_team": "Florida Atlantic Owls",
+        "away_team": "UConn Huskies",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.4207,
+        "hero_probability_away": 0.5793,
+        "hero_probability_source": "blend",
+        "espn_id": "401874405"
+      }
+    },
+    "15359452": {
+      "url": "https://api.bainluck.com/api/events?sport=americanfootball_ncaaf&days=11&limit=100",
+      "read_utc": "2026-12-09T18:36:04.035670+00:00",
+      "http": 200,
+      "game": {
+        "id": 15359452,
+        "sport": "americanfootball_ncaaf",
+        "status": "scheduled",
+        "commence_time": "2026-12-18T19:30:00+00:00",
+        "home_team": "Alabama Crimson Tide",
+        "away_team": "Cincinnati Bearcats",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.8043,
+        "hero_probability_away": 0.1957,
+        "hero_probability_source": "blend",
+        "espn_id": "401874406"
+      }
+    },
+    "15359392": {
+      "url": "https://api.bainluck.com/api/events/15359392",
+      "read_utc": "2026-12-09T18:37:10.179423+00:00",
+      "http": 200,
+      "game": {
+        "id": 15359392,
+        "sport": "americanfootball_ncaaf",
+        "status": "scheduled",
+        "commence_time": "2026-12-19T01:00:00+00:00",
+        "home_team": "BYU Cougars",
+        "away_team": "Indiana Hoosiers",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.5346,
+        "hero_probability_away": 0.4654,
+        "hero_probability_source": "blend",
+        "hero_probability_observed_at": "2026-12-09T17:42:17.209381+00:00",
+        "espn_id": "401874295",
+        "current_odds": {
+          "away_rendered_percent": 47,
+          "home_rendered_percent": 53
+        }
+      }
+    },
+    "15359350": {
+      "url": "https://api.bainluck.com/api/events/15359350",
+      "read_utc": "2026-12-09T18:37:21.105300+00:00",
+      "http": 200,
+      "game": {
+        "id": 15359350,
+        "sport": "americanfootball_ncaaf",
+        "status": "scheduled",
+        "commence_time": "2026-12-19T17:00:00+00:00",
+        "home_team": "Tennessee Volunteers",
+        "away_team": "Iowa Hawkeyes",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.6387,
+        "hero_probability_away": 0.3613,
+        "hero_probability_source": "blend",
+        "hero_probability_observed_at": "2026-12-09T17:42:17.251037+00:00",
+        "espn_id": "401874296",
+        "current_odds": {
+          "away_rendered_percent": 36,
+          "home_rendered_percent": 64
+        }
+      }
+    },
+    "15359351": {
+      "url": "https://api.bainluck.com/api/events/15359351",
+      "read_utc": "2026-12-09T18:37:32.018797+00:00",
+      "http": 200,
+      "game": {
+        "id": 15359351,
+        "sport": "americanfootball_ncaaf",
+        "status": "scheduled",
+        "commence_time": "2026-12-19T20:30:00+00:00",
+        "home_team": "Texas Longhorns",
+        "away_team": "Boise State Broncos",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.8998,
+        "hero_probability_away": 0.1002,
+        "hero_probability_source": "blend",
+        "hero_probability_observed_at": "2026-12-09T17:42:17.287111+00:00",
+        "espn_id": "401874297",
+        "current_odds": {
+          "away_rendered_percent": 10,
+          "home_rendered_percent": 90
+        }
+      }
+    },
+    "15359393": {
+      "url": "https://api.bainluck.com/api/events/15359393",
+      "read_utc": "2026-12-09T18:37:42.885223+00:00",
+      "http": 200,
+      "game": {
+        "id": 15359393,
+        "sport": "americanfootball_ncaaf",
+        "status": "scheduled",
+        "commence_time": "2026-12-20T00:30:00+00:00",
+        "home_team": "Miami Hurricanes",
+        "away_team": "Texas Tech Red Raiders",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.6947,
+        "hero_probability_away": 0.3053,
+        "hero_probability_source": "blend",
+        "hero_probability_observed_at": "2026-12-09T17:42:17.331716+00:00",
+        "espn_id": "401874298",
+        "current_odds": {
+          "away_rendered_percent": 31,
+          "home_rendered_percent": 69
+        }
+      }
+    },
+    "15360441": {
+      "url": "https://api.bainluck.com/api/events/15360441",
+      "read_utc": "2026-12-09T18:37:53.746171+00:00",
+      "http": 200,
+      "game": {
+        "id": 15360441,
+        "sport": "basketball_nba",
+        "status": "scheduled",
+        "commence_time": "2026-12-12T01:00:00+00:00",
+        "home_team": "Boston Celtics",
+        "away_team": "San Antonio Spurs",
+        "home_score": null,
+        "away_score": null,
+        "hero_probability": 0.4255,
+        "hero_probability_away": 0.5745,
+        "hero_probability_source": "blend",
+        "hero_probability_observed_at": "2026-12-09T18:22:23.612903+00:00",
+        "espn_id": "401909456",
+        "current_odds": {
+          "away_rendered_percent": 57,
+          "home_rendered_percent": 43
+        }
+      }
+    }
+  },
+  "discovery": [
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=NBA+Cup&limit=200",
+      "read_utc": "2026-12-09T18:34:31.598635+00:00",
+      "http": 200,
+      "total": 2
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=Heisman&limit=200",
+      "read_utc": "2026-12-09T18:34:46.882767+00:00",
+      "http": 200,
+      "total": 8
+    },
+    {
+      "url": "https://api.bainluck.com/api/events?sport=americanfootball_ncaaf&days=11&limit=100",
+      "read_utc": "2026-12-09T18:36:04.035670+00:00",
+      "http": 200
+    },
+    {
+      "url": "https://api.bainluck.com/api/events?sport=basketball_nba&days=3&limit=80",
+      "read_utc": "2026-12-09T18:36:15.506099+00:00",
+      "http": 200
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=basketball+cup&limit=200",
+      "read_utc": "2026-12-09T18:39:50.918245+00:00",
+      "http": 200,
+      "total": 3
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=in-season+tournament&limit=200",
+      "read_utc": "2026-12-09T18:40:08.416164+00:00",
+      "http": 200,
+      "total": 0
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=College+Football+Playoff+Quarterfinals&limit=200",
+      "read_utc": "2026-12-09T18:40:19.482305+00:00",
+      "http": 200,
+      "total": 8
+    },
+    {
+      "url": "https://api.bainluck.com/api/feed?limit=40&category=football&include_events=false",
+      "read_utc": "2026-12-09T18:40:30.718580+00:00",
+      "http": 200
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=All-Tournament+Team&limit=200",
+      "read_utc": "2026-12-09T18:41:16.878526+00:00",
+      "http": 200,
+      "total": 1
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=College+Football+Playoff+First+Round&limit=200",
+      "read_utc": "2026-12-09T18:41:28.056345+00:00",
+      "http": 200,
+      "total": 0
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=College+Football+Playoff+Opening+Round&limit=200",
+      "read_utc": "2026-12-09T18:41:40.031639+00:00",
+      "http": 200,
+      "total": 0
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=first+round+game&limit=200",
+      "read_utc": "2026-12-09T18:41:50.914449+00:00",
+      "http": 200,
+      "total": 0
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=Boise+State+make+College+Football+Playoff+Quarterfinals&limit=200",
+      "read_utc": "2026-12-09T18:43:18.033324+00:00",
+      "http": 200,
+      "total": 0
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=BYU&limit=200",
+      "read_utc": "2026-12-09T18:47:26.757051+00:00",
+      "http": 200,
+      "total": 6
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=Boise+State&limit=200",
+      "read_utc": "2026-12-09T18:47:39.234479+00:00",
+      "http": 200,
+      "total": 1
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=Iowa+at&limit=200",
+      "read_utc": "2026-12-09T18:47:50.277110+00:00",
+      "http": 200,
+      "total": 0
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=Texas+Tech+at&limit=200",
+      "read_utc": "2026-12-09T18:48:01.267035+00:00",
+      "http": 200,
+      "total": 0
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=Spurs+at&limit=200",
+      "read_utc": "2026-12-09T18:48:12.416480+00:00",
+      "http": 200,
+      "total": 0
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=pro+basketball+in-season&limit=200",
+      "read_utc": "2026-12-09T18:48:23.369868+00:00",
+      "http": 200,
+      "total": 0
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=college+football+award&limit=200",
+      "read_utc": "2026-12-09T18:48:34.523408+00:00",
+      "http": 200,
+      "total": 0
+    },
+    {
+      "url": "https://api.bainluck.com/api/futures/browse?q=2026+Heisman&limit=200",
+      "read_utc": "2026-12-09T18:48:45.587830+00:00",
+      "http": 200,
+      "total": 2
+    },
+    {
+      "url": "https://api.bainluck.com/api/leagues/americanfootball_ncaaf",
+      "read_utc": "2026-12-09T18:51:48.951092+00:00",
+      "http": 200
+    }
+  ],
+  "request_order": [
+    {
+      "path": "/api/futures/59249431",
+      "started_utc": "2026-12-09T18:32:52.299214+00:00",
+      "finished_utc": "2026-12-09T18:32:52.990678+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/68948379",
+      "started_utc": "2026-12-09T18:33:03.592773+00:00",
+      "finished_utc": "2026-12-09T18:33:04.080191+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/189",
+      "started_utc": "2026-12-09T18:33:14.682531+00:00",
+      "finished_utc": "2026-12-09T18:33:15.128418+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/57792807",
+      "started_utc": "2026-12-09T18:33:25.729539+00:00",
+      "finished_utc": "2026-12-09T18:33:26.194167+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58015866",
+      "started_utc": "2026-12-09T18:33:36.799373+00:00",
+      "finished_utc": "2026-12-09T18:33:37.087812+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58420259",
+      "started_utc": "2026-12-09T18:33:47.692900+00:00",
+      "finished_utc": "2026-12-09T18:33:48.093473+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58015867",
+      "started_utc": "2026-12-09T18:33:58.698547+00:00",
+      "finished_utc": "2026-12-09T18:33:59.029418+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58290462",
+      "started_utc": "2026-12-09T18:34:09.634491+00:00",
+      "finished_utc": "2026-12-09T18:34:10.134221+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/73269437",
+      "started_utc": "2026-12-09T18:34:20.734640+00:00",
+      "finished_utc": "2026-12-09T18:34:20.993537+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=NBA+Cup&limit=200",
+      "started_utc": "2026-12-09T18:34:31.598635+00:00",
+      "finished_utc": "2026-12-09T18:34:36.277695+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=Heisman&limit=200",
+      "started_utc": "2026-12-09T18:34:46.882767+00:00",
+      "finished_utc": "2026-12-09T18:34:47.348442+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/65677910",
+      "started_utc": "2026-12-09T18:34:57.951167+00:00",
+      "finished_utc": "2026-12-09T18:34:58.477986+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/68697824",
+      "started_utc": "2026-12-09T18:35:09.078780+00:00",
+      "finished_utc": "2026-12-09T18:35:09.386993+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/68697835",
+      "started_utc": "2026-12-09T18:35:19.992111+00:00",
+      "finished_utc": "2026-12-09T18:35:20.289408+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/70159083",
+      "started_utc": "2026-12-09T18:35:30.892142+00:00",
+      "finished_utc": "2026-12-09T18:35:31.207521+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/73076905",
+      "started_utc": "2026-12-09T18:35:41.809692+00:00",
+      "finished_utc": "2026-12-09T18:35:42.091653+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/52755851",
+      "started_utc": "2026-12-09T18:35:52.696793+00:00",
+      "finished_utc": "2026-12-09T18:35:53.433944+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/events?sport=americanfootball_ncaaf&days=11&limit=100",
+      "started_utc": "2026-12-09T18:36:04.035670+00:00",
+      "finished_utc": "2026-12-09T18:36:04.901026+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/events?sport=basketball_nba&days=3&limit=80",
+      "started_utc": "2026-12-09T18:36:15.506099+00:00",
+      "finished_utc": "2026-12-09T18:36:16.046178+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/events/15359392",
+      "started_utc": "2026-12-09T18:37:10.179423+00:00",
+      "finished_utc": "2026-12-09T18:37:10.504975+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/events/15359350",
+      "started_utc": "2026-12-09T18:37:21.105300+00:00",
+      "finished_utc": "2026-12-09T18:37:21.413716+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/events/15359351",
+      "started_utc": "2026-12-09T18:37:32.018797+00:00",
+      "finished_utc": "2026-12-09T18:37:32.283613+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/events/15359393",
+      "started_utc": "2026-12-09T18:37:42.885223+00:00",
+      "finished_utc": "2026-12-09T18:37:43.141098+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/events/15360441",
+      "started_utc": "2026-12-09T18:37:53.746171+00:00",
+      "finished_utc": "2026-12-09T18:37:54.068398+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=basketball+cup&limit=200",
+      "started_utc": "2026-12-09T18:39:50.918245+00:00",
+      "finished_utc": "2026-12-09T18:39:57.813777+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=in-season+tournament&limit=200",
+      "started_utc": "2026-12-09T18:40:08.416164+00:00",
+      "finished_utc": "2026-12-09T18:40:08.877230+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=College+Football+Playoff+Quarterfinals&limit=200",
+      "started_utc": "2026-12-09T18:40:19.482305+00:00",
+      "finished_utc": "2026-12-09T18:40:20.113458+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/feed?limit=40&category=football&include_events=false",
+      "started_utc": "2026-12-09T18:40:30.718580+00:00",
+      "finished_utc": "2026-12-09T18:40:31.636603+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/52755817",
+      "started_utc": "2026-12-09T18:40:42.237459+00:00",
+      "finished_utc": "2026-12-09T18:40:42.677309+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/60629719",
+      "started_utc": "2026-12-09T18:40:53.287450+00:00",
+      "finished_utc": "2026-12-09T18:40:53.821163+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/65536420",
+      "started_utc": "2026-12-09T18:41:04.426566+00:00",
+      "finished_utc": "2026-12-09T18:41:06.268448+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=All-Tournament+Team&limit=200",
+      "started_utc": "2026-12-09T18:41:16.878526+00:00",
+      "finished_utc": "2026-12-09T18:41:17.446260+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=College+Football+Playoff+First+Round&limit=200",
+      "started_utc": "2026-12-09T18:41:28.056345+00:00",
+      "finished_utc": "2026-12-09T18:41:29.425750+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=College+Football+Playoff+Opening+Round&limit=200",
+      "started_utc": "2026-12-09T18:41:40.031639+00:00",
+      "finished_utc": "2026-12-09T18:41:40.312272+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=first+round+game&limit=200",
+      "started_utc": "2026-12-09T18:41:50.914449+00:00",
+      "finished_utc": "2026-12-09T18:41:51.193907+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58426786",
+      "started_utc": "2026-12-09T18:42:01.797140+00:00",
+      "finished_utc": "2026-12-09T18:42:02.088526+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58426795",
+      "started_utc": "2026-12-09T18:42:12.698599+00:00",
+      "finished_utc": "2026-12-09T18:42:12.966132+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58426803",
+      "started_utc": "2026-12-09T18:42:23.576205+00:00",
+      "finished_utc": "2026-12-09T18:42:23.897452+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58426823",
+      "started_utc": "2026-12-09T18:42:34.506787+00:00",
+      "finished_utc": "2026-12-09T18:42:34.805215+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58426787",
+      "started_utc": "2026-12-09T18:42:45.412797+00:00",
+      "finished_utc": "2026-12-09T18:42:45.659124+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58426824",
+      "started_utc": "2026-12-09T18:42:56.269245+00:00",
+      "finished_utc": "2026-12-09T18:42:56.531838+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/58426808",
+      "started_utc": "2026-12-09T18:43:07.141926+00:00",
+      "finished_utc": "2026-12-09T18:43:07.424626+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=Boise+State+make+College+Football+Playoff+Quarterfinals&limit=200",
+      "started_utc": "2026-12-09T18:43:18.033324+00:00",
+      "finished_utc": "2026-12-09T18:43:18.475908+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=BYU&limit=200",
+      "started_utc": "2026-12-09T18:47:26.757051+00:00",
+      "finished_utc": "2026-12-09T18:47:28.632308+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=Boise+State&limit=200",
+      "started_utc": "2026-12-09T18:47:39.234479+00:00",
+      "finished_utc": "2026-12-09T18:47:39.675604+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=Iowa+at&limit=200",
+      "started_utc": "2026-12-09T18:47:50.277110+00:00",
+      "finished_utc": "2026-12-09T18:47:50.666570+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=Texas+Tech+at&limit=200",
+      "started_utc": "2026-12-09T18:48:01.267035+00:00",
+      "finished_utc": "2026-12-09T18:48:01.815624+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=Spurs+at&limit=200",
+      "started_utc": "2026-12-09T18:48:12.416480+00:00",
+      "finished_utc": "2026-12-09T18:48:12.764794+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=pro+basketball+in-season&limit=200",
+      "started_utc": "2026-12-09T18:48:23.369868+00:00",
+      "finished_utc": "2026-12-09T18:48:23.918325+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=college+football+award&limit=200",
+      "started_utc": "2026-12-09T18:48:34.523408+00:00",
+      "finished_utc": "2026-12-09T18:48:34.984324+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/browse?q=2026+Heisman&limit=200",
+      "started_utc": "2026-12-09T18:48:45.587830+00:00",
+      "finished_utc": "2026-12-09T18:48:46.429067+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/59699645",
+      "started_utc": "2026-12-09T18:51:03.698696+00:00",
+      "finished_utc": "2026-12-09T18:51:04.008094+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/181",
+      "started_utc": "2026-12-09T18:51:14.609973+00:00",
+      "finished_utc": "2026-12-09T18:51:15.414290+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/9962834",
+      "started_utc": "2026-12-09T18:51:26.017440+00:00",
+      "finished_utc": "2026-12-09T18:51:26.895594+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/futures/52755818",
+      "started_utc": "2026-12-09T18:51:37.497789+00:00",
+      "finished_utc": "2026-12-09T18:51:38.349382+00:00",
+      "http": 200
+    },
+    {
+      "path": "/api/leagues/americanfootball_ncaaf",
+      "started_utc": "2026-12-09T18:51:48.951092+00:00",
+      "finished_utc": "2026-12-09T18:51:51.160607+00:00",
+      "http": 200
+    }
+  ]
+}

@@ -211,7 +211,14 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
         width: CGFloat = 390,
         height: CGFloat = 844
     ) -> (UIWindow, TraitContainer14341) {
-        let uiSize: UIContentSizeCategory = dynamicTypeSize == .xxxLarge ? .extraExtraExtraLarge : .large
+        let uiSize: UIContentSizeCategory
+        if dynamicTypeSize.isAccessibilitySize {
+            uiSize = .accessibilityExtraExtraExtraLarge
+        } else if dynamicTypeSize == .xxxLarge {
+            uiSize = .extraExtraExtraLarge
+        } else {
+            uiSize = .large
+        }
         let styled = rootView
             .frame(width: width, height: height, alignment: .topLeading)
             .background(Color(UIColor.systemGroupedBackground))
@@ -220,6 +227,7 @@ final class DiscoverAndSportsRetryBannerHoldStill14341Tests: XCTestCase {
             .environment(\.dynamicTypeSize, dynamicTypeSize)
 
         let host = hostForMeasurement(styled, at: dynamicTypeSize)
+        host.safeAreaRegions = []
         let traits = UITraitCollection(traitsFrom: [
             UITraitCollection(horizontalSizeClass: .compact),
             UITraitCollection(userInterfaceStyle: .light),

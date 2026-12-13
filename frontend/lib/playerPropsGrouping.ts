@@ -639,6 +639,31 @@ export function groupPlayerPropsWithCoverage(
   return { ...result, representedScriptKeys };
 }
 
+/**
+ * #15366 Row 2 — Count the prop rungs that `groupPlayerProps` emits.
+ *
+ * A ladder emits every rung (`rungs.length`); a 1–2 rung "line" emits one rung.
+ * Because both Over and inverted-Under rows of a two-sided market fold onto the
+ * same rung (`commitPlayerPropRow`), each two-sided prop counts once and an
+ * Under-only prop also counts once.
+ */
+export function countDrawnPlayerPropRungs(
+  players: readonly PlayerData[],
+): number {
+  let total = 0;
+  for (const player of players) {
+    for (const stat of player.stats) {
+      total += stat.shape === "ladder" ? (stat.rungs?.length ?? 0) : 1;
+    }
+  }
+  return total;
+}
+
+/** Convenience wrapper counting the rungs drawn for a raw `GameMarketsResponse` slice. */
+export function countDrawnPlayerProps(input: GroupPlayerPropsInput): number {
+  return countDrawnPlayerPropRungs(groupPlayerProps(input).players);
+}
+
 function groupPlayerPropsTraced(
   input: GroupPlayerPropsInput,
   representedOut: Set<string> | null,

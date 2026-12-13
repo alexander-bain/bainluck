@@ -2660,6 +2660,7 @@ async def get_or_build(
     max_age_s: Optional[float] = None,
     reuse_sink: Optional[list] = None,
     clock: Optional[Callable[[], float]] = None,
+    publish_if: Optional[Callable[[Any], bool]] = None,
 ) -> Any:
     """Return the shared artifact for `(namespace, key)`, building it if needed.
 
@@ -2675,6 +2676,9 @@ async def get_or_build(
     the namespace's own TTL. Defaults to the ambient `bind_max_shared_age`
     bound, which is `None` — the namespace TTL — for every caller that has not
     asked for a narrower one.
+
+    A caller may use `publish_if` to serve a usable partial build to this
+    request while keeping both shared tiers reserved for complete builds.
     """
     _clock = clock or time.monotonic
     _ttl = shared_build_ttl_s(namespace) if ttl_s is None else ttl_s
@@ -2784,6 +2788,10 @@ async def get_or_build(
 
         _stats["builds"] += 1
         built = await builder()
+
+        if publish_if is not None and not publish_if(built):
+            _stats["refused"] += 1
+            return built
 
         try:
             # LAT-P274: the count this walk has always taken and always discarded.

@@ -563,3 +563,145 @@ def test_post_ci_alarm_steps_cannot_be_blocked_by_other_helpers():
     assert "github.event.workflow_run.conclusion != 'success'" in conc_group
     assert "format('red-{0}', github.event.workflow_run.id)" in conc_group
     assert "&& 'master'" in conc_group
+
+
+def test_bug_report_triage_roster_target_guard_and_line_format(tmp_path):
+    """Automatic bug-report triage uses current roster, targets open <=2400 #15141, and posts actionable lines."""
+    import json
+    import shutil
+    import subprocess
+
+    assert NOW_LINES_ISSUE_FILE.read_text(encoding="utf-8").strip() == "15141"
+    triage_wf = yaml.safe_load(TRIAGE_WORKFLOW.read_text(encoding="utf-8"))
+    prompt = triage_wf["jobs"]["triage"]["steps"][1]["with"]["prompt"]
+    script = triage_wf["jobs"]["triage"]["steps"][-1]["with"]["script"]
+
+    expected_lanes = ("builder-c", "builder-f", "speed", "atlas", "builder-e")
+    for lane_id in expected_lanes:
+        assert lane_id in prompt
+        assert f"'{lane_id}'" in script
+    assert "builder-b" not in prompt
+    assert "builder-b" not in script
+
+    node = shutil.which("node")
+    assert node, "node binary required to validate bug-report-triage script"
+
+    gh_dir = tmp_path / ".github"
+    gh_dir.mkdir(parents=True)
+    (gh_dir / "now-lines-issue.txt").write_text("14725\n", encoding="utf-8")
+    sample_dir = tmp_path / "backend" / "app" / "services"
+    sample_dir.mkdir(parents=True)
+    (sample_dir / "notifications_helper.py").write_text(
+        "\n".join(f"line = {idx}" for idx in range(1, 25)) + "\n",
+        encoding="utf-8",
+    )
+
+    def _run_triage_script(*, target_state: str, target_comments: int, triage_output: str):
+        harness = f"""
+const os = require('os');
+process.env.TRIAGE_OUTPUT = {json.dumps(triage_output)};
+const posted = [];
+const addedLabels = [];
+const warnings = [];
+const github = {{
+  rest: {{
+    issues: {{
+      getLabel: async () => ({{ data: {{}} }}),
+      createLabel: async () => ({{ data: {{}} }}),
+      addLabels: async (args) => {{ addedLabels.push(args); }},
+      get: async ({{ issue_number }}) => ({{
+        data: {{ number: issue_number, state: {json.dumps(target_state)}, comments: {target_comments} }},
+      }}),
+      createComment: async (args) => {{ posted.push(args); }},
+    }},
+  }},
+}};
+const context = {{
+  repo: {{ owner: 'alexander-bain', repo: 'bainluck' }},
+  payload: {{ issue: {{ number: 15999, title: '[Bug Report] Sample feedback' }} }},
+}};
+const core = {{
+  warning: (msg) => warnings.push(String(msg)),
+}};
+(async () => {{
+  await (async () => {{
+{script}
+  }})();
+  console.log(JSON.stringify({{ posted, addedLabels, warnings }}));
+}})().catch((err) => {{
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+}});
+"""
+        return subprocess.run(
+            [node, "-e", harness],
+            cwd=str(tmp_path),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    valid_triage = json.dumps(
+        {
+            "owner": "builder-f",
+            "reason_code": "apple-platform",
+            "references": ["backend/app/services/notifications_helper.py:10-20"],
+        }
+    )
+
+    # 1. Closed target issue fails loudly.
+    closed_res = _run_triage_script(target_state="closed", target_comments=100, triage_output=valid_triage)
+    assert closed_res.returncode != 0
+    assert "closed" in closed_res.stderr
+
+    # 2. Target issue with > 2400 comments fails loudly.
+    full_res = _run_triage_script(target_state="open", target_comments=2401, triage_output=valid_triage)
+    assert full_res.returncode != 0
+    assert "2401" in full_res.stderr
+
+    # 3. Open target issue <= 2400 comments composes issue comment, labels owner, and posts NOW-lines line.
+    ok_res = _run_triage_script(target_state="open", target_comments=2400, triage_output=valid_triage)
+    assert ok_res.returncode == 0, ok_res.stderr
+    payload = json.loads(ok_res.stdout.strip().splitlines()[-1])
+    assert payload["addedLabels"] == [
+        {"owner": "alexander-bain", "repo": "bainluck", "issue_number": 15999, "labels": ["owner:builder-f"]}
+    ]
+    assert payload["posted"] == [
+        {
+            "owner": "alexander-bain",
+            "repo": "bainluck",
+            "issue_number": 15999,
+            "body": (
+                "**Triage (automatic, read-only).**\n"
+                "- Owner: `builder-f` (Builder F)\n"
+                "- Reason: `apple-platform` — Apple platform surface (widget, Live Activity, Watch, Siri, Mac, or notifications)\n"
+                "- References: `backend/app/services/notifications_helper.py:10-20`"
+            ),
+        },
+        {
+            "owner": "alexander-bain",
+            "repo": "bainluck",
+            "issue_number": 14725,
+            "body": (
+                "**Builder F: the owner's report #15999 is yours** (automatic triage, `apple-platform`): "
+                "Apple platform surface (widget, Live Activity, Watch, Siri, Mac, or notifications). "
+                "Start now; Fable confirms or corrects the lane within the hour."
+            ),
+        },
+    ]
+
+    # 4. Retired lane (builder-b) is ignored without labelling or posting.
+    retired_triage = json.dumps(
+        {
+            "owner": "builder-b",
+            "reason_code": "app-screen",
+            "references": ["backend/app/services/notifications_helper.py:10"],
+        }
+    )
+    retired_res = _run_triage_script(target_state="open", target_comments=100, triage_output=retired_triage)
+    assert retired_res.returncode == 0, retired_res.stderr
+    retired_payload = json.loads(retired_res.stdout.strip().splitlines()[-1])
+    assert retired_payload["addedLabels"] == []
+    assert retired_payload["posted"] == []
+    assert retired_payload["warnings"]

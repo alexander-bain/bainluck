@@ -28,6 +28,7 @@ from app.utils.candidate_editorial_copy import (
     short_team_name,
 )
 from app.utils.container_presentation import MEMBER_EVENT, event_destination
+from app.utils.lopsided_group_guard import repair_lopsided_group
 from app.utils.roundup_containers import (
     RoundupMembers,
     RoundupProducer,
@@ -347,7 +348,21 @@ def select_team_active_streaks(
             [("insufficient_priced_streaks", len(deduped), int(min_members))]
         )
 
-    shown = deduped[: max(2, int(max_card_rows))]
+    max_rows = max(2, int(max_card_rows))
+    repaired_streaks, repaired_hit = repair_lopsided_group(
+        deduped[:max_rows],
+        fallback_pool=deduped[max_rows:],
+        traits=("league",),
+        min_members=max(2, int(min_members)),
+        target_count=max_rows,
+        id_fn=lambda c: c.event_id,
+    )
+    if repaired_streaks is None:
+        assert repaired_hit is not None
+        return RoundupRefusal(
+            [("lopsided_group_unrepairable", repaired_hit.trait, repaired_hit.key)]
+        )
+    shown = repaired_streaks
     lead = shown[0]
     next_target = lead.streak_length + 1
     lead_pct = int(round(lead.survival_probability * 100))
@@ -356,9 +371,10 @@ def select_team_active_streaks(
     lead_short = short_team_name(lead.team, lead.sport)
     vuln_short = short_team_name(most_vulnerable.team, most_vulnerable.sport)
     count_w = number_word(len(shown), capitalize=True)
+    league_scope = f" {repaired_hit.display_name}" if repaired_hit is not None else ""
 
     if target_kind == "W":
-        card_title = _assert_clean_copy(f"{count_w} winning streaks on the line")
+        card_title = _assert_clean_copy(f"{count_w}{league_scope} winning streaks on the line")
         if most_vulnerable.event_id != lead.event_id:
             context_line = _assert_clean_copy(
                 f"The {lead_short} have won {lead.streak_length} straight and are {lead_pct}% "
@@ -373,7 +389,7 @@ def select_team_active_streaks(
                 f"to make it {next_target}. The {runner_short} are at {runner_pct}%."
             )
     else:
-        card_title = _assert_clean_copy(f"{count_w} losing streaks on the line")
+        card_title = _assert_clean_copy(f"{count_w}{league_scope} losing streaks on the line")
         context_line = _assert_clean_copy(
             f"The {lead_short} have lost {lead.streak_length} straight and are {lead_pct}% "
             f"to drop another. The {vuln_short} are at {vuln_pct}%."

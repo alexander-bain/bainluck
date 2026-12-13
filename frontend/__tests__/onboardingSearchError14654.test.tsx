@@ -9,8 +9,8 @@ jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), prefetch: jest.fn() }),
 }));
 
-jest.mock("@/components/AuthProvider", () => ({
-  useAuthContext: () => ({
+jest.mock("@/components/AuthProvider", () => {
+  const authValue = {
     user: { uid: "u1", email: "a@b.com", displayName: "Tester" },
     isAuthenticated: true,
     isLoading: false,
@@ -20,8 +20,12 @@ jest.mock("@/components/AuthProvider", () => ({
     signInWithApple: jest.fn(async () => {}),
     signOut: jest.fn(async () => {}),
     getToken: jest.fn(async () => "tok"),
-  }),
-}));
+  };
+  return {
+    useAuthContext: () => authValue,
+    useOptionalAuthContext: () => authValue,
+  };
+});
 
 jest.mock("@/hooks", () => ({
   usePageTracking: jest.fn(),
@@ -35,6 +39,8 @@ jest.mock("@/lib/api", () => ({
   searchTeamsByLocation: (...args: unknown[]) => mockSearchTeamsByLocation(...args),
   searchTeams: (...args: unknown[]) => mockSearchTeams(...args),
   submitOnboarding: jest.fn(async () => ({})),
+  addFavorite: jest.fn(async () => undefined),
+  removeFavorite: jest.fn(async () => undefined),
 }));
 
 import OnboardingPage from "@/app/onboarding/page";

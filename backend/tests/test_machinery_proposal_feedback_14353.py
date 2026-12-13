@@ -143,6 +143,71 @@ def test_compute_keep_rate_by_day_uses_latest_verdict_per_day_and_group():
     assert summary["latest_by_grouping"]["roundup:machinery-a"]["label"] == "keep"
 
 
+def test_compute_keep_rate_counts_each_distinct_grouping_once_across_days():
+    rows = [
+        # Groupings a and b judged on Dec 3; grouping a re-answered Keep->Kill on Dec 4
+        # and grouping b re-answered Keep->Keep on Dec 4. Distinct total must be 3, not 5.
+        {
+            "grouping_id": "roundup:machinery-a",
+            "label": "keep",
+            "review_day": "2026-12-03",
+            "title": "Group A",
+            "member_ids": [1, 2],
+            "member_names": ["M1", "M2"],
+            "created_at": "2026-12-03T18:00:00Z",
+        },
+        {
+            "grouping_id": "roundup:machinery-b",
+            "label": "keep",
+            "review_day": "2026-12-03",
+            "title": "Group B",
+            "member_ids": [3],
+            "member_names": ["M3"],
+            "created_at": "2026-12-03T18:05:00Z",
+        },
+        {
+            "grouping_id": "roundup:machinery-a",
+            "label": "kill",
+            "why": "Changed scope",
+            "review_day": "2026-12-04",
+            "title": "Group A v2",
+            "member_ids": [1, 2, 4],
+            "member_names": ["M1", "M2", "M4"],
+            "created_at": "2026-12-04T18:00:00Z",
+        },
+        {
+            "grouping_id": "roundup:machinery-b",
+            "label": "keep",
+            "review_day": "2026-12-04",
+            "title": "Group B",
+            "member_ids": [3],
+            "member_names": ["M3"],
+            "created_at": "2026-12-04T18:05:00Z",
+        },
+        {
+            "grouping_id": "roundup:machinery-c",
+            "label": "keep",
+            "review_day": "2026-12-04",
+            "title": "Group C",
+            "member_ids": [5],
+            "member_names": ["M5"],
+            "created_at": "2026-12-04T18:10:00Z",
+        },
+    ]
+    summary = compute_keep_rate_by_day(rows)
+    assert summary["by_day"] == [
+        {"day": "2026-12-04", "keep": 2, "kill": 1, "total": 3, "keep_rate": 0.6667},
+        {"day": "2026-12-03", "keep": 2, "kill": 0, "total": 2, "keep_rate": 1.0},
+    ]
+    assert summary["overall"] == {"keep": 2, "kill": 1, "total": 3, "keep_rate": 0.6667}
+    latest_a = summary["latest_by_grouping"]["roundup:machinery-a"]
+    assert latest_a["label"] == "kill"
+    assert latest_a["review_day"] == "2026-12-04"
+    assert latest_a["title"] == "Group A v2"
+    assert latest_a["member_ids"] == [1, 2, 4]
+    assert latest_a["member_names"] == ["M1", "M2", "M4"]
+
+
 def test_machinery_proposal_routes_auth_validation_and_persistence(monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "test-admin-secret-14353")
     monkeypatch.setattr(mpf_module, "datetime", _FrozenDateTime)
@@ -243,6 +308,40 @@ def test_machinery_proposal_routes_auth_validation_and_persistence(monkeypatch):
             "total": 2,
             "keep_rate": 0.5,
         }
+        assert "roundup:machinery-fed-and-macro" in payload["latest_verdicts"]
+        assert payload["latest_verdicts"]["roundup:machinery-fed-and-macro"]["member_ids"] == [
+            501,
+            502,
+        ]
+        assert payload["latest_verdicts"]["roundup:machinery-fed-and-macro"]["title"] == "Fed & Macro"
+
+        # Call 198: on a later day (2026-12-05), today_verdicts is empty while
+        # latest_verdicts still remembers the prior day's answer with title and members.
+        class _LaterDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                fixed = datetime(2026, 12, 5, 20, 0, 0, tzinfo=timezone.utc)
+                return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
+
+        monkeypatch.setattr(mpf_module, "datetime", _LaterDateTime)
+        next_day_listing = client.get(
+            "/api/admin/ranking-judgments/machinery-proposals", headers=headers
+        )
+        assert next_day_listing.status_code == 200
+        nd_payload = next_day_listing.json()
+        assert nd_payload["today"] == "2026-12-05"
+        assert nd_payload["today_verdicts"] == {}
+        assert set(nd_payload["latest_verdicts"]) == {
+            "roundup:machinery-fed-and-macro",
+            "roundup:machinery-odd-mix",
+        }
+        remembered = nd_payload["latest_verdicts"]["roundup:machinery-fed-and-macro"]
+        assert remembered["label"] == "keep"
+        assert remembered["why"] == "Tight topic and clear framing"
+        assert remembered["review_day"] == "2026-12-02"
+        assert remembered["title"] == "Fed & Macro"
+        assert remembered["member_ids"] == [501, 502]
+        assert remembered["member_names"] == ["Fed cut March?", "CPI above 3%?"]
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(prior)

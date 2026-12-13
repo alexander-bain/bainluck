@@ -355,10 +355,14 @@ def _should_enqueue_bug_fixed_email(
     final_status: Optional[str],
     final_resolution_summary: Optional[str],
     notification_sent_at: Optional[datetime],
+    previous_resolution_summary: Optional[str] = None,
 ) -> bool:
     return (
         final_status in _BUG_FIXED_EMAIL_STATUSES
-        and previous_status not in _BUG_FIXED_EMAIL_STATUSES
+        and (
+            previous_status not in _BUG_FIXED_EMAIL_STATUSES
+            or not _has_resolution_summary(previous_resolution_summary)
+        )
         and _has_resolution_summary(final_resolution_summary)
         and notification_sent_at is None
     )
@@ -2063,7 +2067,7 @@ async def update_bug_report(
 
     notification_state = None
     if values:
-        if status in _BUG_FIXED_EMAIL_STATUSES:
+        if status in _BUG_FIXED_EMAIL_STATUSES or resolution_summary is not None:
             current_result = await db.execute(
                 select(
                     BugReport.status,
@@ -2083,6 +2087,9 @@ async def update_bug_report(
         await db.commit()
 
         if notification_state is not None:
+            final_status = (
+                status if status is not None else notification_state.status
+            )
             final_resolution_summary = (
                 resolution_summary
                 if resolution_summary is not None
@@ -2090,7 +2097,8 @@ async def update_bug_report(
             )
             if _should_enqueue_bug_fixed_email(
                 previous_status=notification_state.status,
-                final_status=status,
+                final_status=final_status,
+                previous_resolution_summary=notification_state.resolution_summary,
                 final_resolution_summary=final_resolution_summary,
                 notification_sent_at=notification_state.notification_sent_at,
             ):

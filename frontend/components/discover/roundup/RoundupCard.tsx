@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { PriceAgeMark } from "@/components/event/PriceAgeMark";
+import { publicContainerSlug } from "@/lib/collections";
 import AwardCategoryPairedCard from "@/components/discover/forms/AwardCategoryPairedCard";
 import {
   MachineryDiscoverCard,
@@ -10,6 +11,7 @@ import {
   machineryCardOpenLabel,
 } from "@/components/collections/MachinerySectionRenderer";
 import { buildRoundupCardModel, compactStripDateLabel } from "@/lib/discover/roundupCard";
+import { verifiedFilmPosterUrl } from "@/lib/discover/filmPosterArt";
 import type { FeedItem, FeedRoundupContract, FeedThemeCollectionRef } from "@/lib/types";
 import { BundleActionBar } from "../BundleActionBar";
 import {
@@ -151,7 +153,7 @@ export function RoundupCard({
               positionIndex={positionIndex}
               sharePath={destination?.href ?? null}
               shareContentType="collection"
-              shareItemId={collectionRef?.slug || canonicalSetId}
+              shareItemId={publicContainerSlug(collectionRef?.slug || canonicalSetId)}
               isSingleComparison={Boolean(destination?.shortName)}
               onDismiss={onDismiss}
             />
@@ -161,9 +163,9 @@ export function RoundupCard({
     );
   }
 
-  // #12288 Direction 223 / Decision 224: topic-free container machinery visual Discover card.
+  // #12288 Direction 223 / Decision 224 & #15398 leader_bars: topic-free container machinery visual Discover card.
   // Checked before legacy `buildRoundupCardModel` so empty legacy `footer` never drops the card.
-  if (isMachinerySlice1Enabled() && contract?.machinery_card) {
+  if ((isMachinerySlice1Enabled() || contract?.machinery_card?.form_id === "leader_bars") && contract?.machinery_card) {
     return (
       <div data-testid="roundup-card-slot">
         {renderProposalBadge()}
@@ -180,7 +182,7 @@ export function RoundupCard({
               positionIndex={positionIndex}
               sharePath={destination?.href ?? null}
               shareContentType="collection"
-              shareItemId={collectionRef?.slug || canonicalSetId}
+              shareItemId={publicContainerSlug(collectionRef?.slug || canonicalSetId)}
               isSingleComparison={Boolean(destination?.shortName)}
               onDismiss={onDismiss}
             />
@@ -254,9 +256,12 @@ export function RoundupCard({
         </div>
       ) : (
         <div className="grid gap-[14px]" data-testid="roundup-rows">
-          {model.rows.map((row) => (
-            <RoundupRow key={row.marketId} row={row} nowMs={now} />
-          ))}
+          {(() => {
+            const anyPoster = model.rows.some((r) => Boolean(verifiedFilmPosterUrl(r.posterArt)));
+            return model.rows.map((row) => (
+              <RoundupRow key={row.marketId} row={row} nowMs={now} reservePosterSlot={anyPoster} />
+            ));
+          })()}
         </div>
       )}
       {model.countLine ? (
@@ -313,7 +318,7 @@ export function RoundupCard({
           positionIndex={positionIndex}
           sharePath={destination?.href ?? null}
           shareContentType="collection"
-          shareItemId={collectionRef?.slug || canonicalSetId}
+          shareItemId={publicContainerSlug(collectionRef?.slug || canonicalSetId)}
           isSingleComparison={Boolean(destination?.shortName)}
           onDismiss={onDismiss}
         />

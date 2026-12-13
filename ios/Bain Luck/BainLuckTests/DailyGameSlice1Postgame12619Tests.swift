@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
-import Vision
 #endif
 import XCTest
 @testable import Bain_Luck
@@ -221,6 +220,21 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
         XCTAssertEqual(restored.backTomorrowChoice, .maybe)
     }
 
+    func testSecondDaysResultCannotRecordAnotherFirstSessionPrediction() throws {
+        let suite = "ReturnPrompt.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil })
+        let edition = try decodeEdition()
+        tracker.recordPlayedToday(dayPT: "2026-12-02")
+        let vm = DailyGameViewModel12619(
+            tracker: tracker, anonymousBackTomorrowRecorder: { _ in }, runClockLoop: false
+        )
+        vm.seedForTesting(edition, phase: .finished)
+        vm.selectBackTomorrow(.yes)
+        XCTAssertNil(vm.backTomorrowChoice, "A second-day finish cannot start a fresh return forecast")
+    }
+
     func testZeroCoinsCurrencyCopyAndFeatureSwitchFailsClosed() throws {
         XCTAssertFalse(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": false]))
         XCTAssertTrue(ReleaseSurfaces.isDailyGameEnabled(infoDictionary: ["BLDailyGameEnabled": true]))
@@ -385,13 +399,26 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
         return Slice1Harness(host: host, window: window, bounds: bounds)
     }
 
-    private func ocrStrings(_ image: UIImage) throws -> [String] {
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        let cg = try XCTUnwrap(image.cgImage)
-        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    func testNewResultBoardOpensAtTodaysLeadersAfterPagingYesterday() async throws {
+        let edition = try decodeEdition()
+        let today = try XCTUnwrap(edition.day)
+        let todaysPage = expectation(description: "Fetched the new result board")
+        todaysPage.assertForOverFulfill = false
+        let board = DailyGamePublicBoardViewModel12619 { day, page, _, _ in
+            if day == today {
+                XCTAssertEqual(page, 1, "A new day starts at the leaders")
+                todaysPage.fulfill()
+            }
+            return .init(day: day ?? "", editionCode: "fixture", totalCount: 40,
+                         page: page, pageSize: 20, totalPages: 2, entries: [])
+        }
+        await board.load(day: "2026-12-02", page: 2)
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        vm.seedForTesting(edition, startAtIndex: 14, answers: completeAnswers, phase: .finished,
+                          isPracticeReplay: true)
+        let h = mountHarness(DailyGameView12619(vm: vm, publicBoardVM: board))
+        defer { h.tearDown() }
+        await fulfillment(of: [todaysPage], timeout: 8)
     }
 
     private func renderOutDir() -> URL? {
@@ -406,6 +433,30 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
         return url
     }
 
+    func testReturningAccountChecksForItsGradeBeforeAnotherGame() async throws {
+        let suite = "FirstReturn.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tracker = DailyGameReturnPing12619(defaults: defaults, endpointURLProvider: { nil })
+        tracker.recordPlayedToday(dayPT: "2026-12-02")
+        let vm = DailyGameViewModel12619(tracker: tracker, runClockLoop: false)
+        vm.seedForTesting(try decodeEdition(), phase: .playingCard, betCheckCompletedOnDevice: true)
+        ProductionNetworkBlockerURLProtocol15087.resetRecordedBlockedRequests()
+        let h = mountHarness(
+            DailyGameView12619(vm: vm, isSignedIn: true, accountUserId: "fixture-account")
+        )
+        defer { h.tearDown() }
+        let checkedForGrade = NSPredicate { _, _ in
+            ProductionNetworkBlockerURLProtocol15087.recordedBlockedRequests.contains {
+                $0.method == "GET" && URL(string: $0.urlString)?.path == "/api/guess/return-forecast"
+            }
+        }
+        await fulfillment(of: [XCTNSPredicateExpectation(predicate: checkedForGrade, object: nil)], timeout: 5)
+        XCTAssertFalse(ProductionNetworkBlockerURLProtocol15087.recordedBlockedRequests.contains {
+            $0.method == "POST" && URL(string: $0.urlString)?.path == "/api/guess/return-forecast/activity"
+        }, "A grade that could not load must stay available for another visit")
+    }
+
     func testCaptures390ptLightPostResultScreensAndAX5Layout() async throws {
         let edition = try decodeEdition(returnForecastLine: "", includeFollowTargets: true)
         let outDir = renderOutDir()
@@ -413,6 +464,15 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
         if let firstTarget = edition.pack.cards.first?.followTargets.first?.toFollowedSubject() {
             _ = followManager.toggle(firstTarget)
         }
+
+        let emptyGroup = DailyGameGroupBoardResponse12619(day: "2026-12-03", editionCode: "4M", groupCode: "slice1test", entries: [])
+        let emptyPublic = DailyGamePublicBoardResponse12619(day: "2026-12-03", editionCode: "4M", totalCount: 0, page: 1, pageSize: 20, totalPages: 1, entries: [], me: nil)
+        let makeGroupVM = { DailyGameGroupBoardViewModel12619(loader: { _, _ in emptyGroup }, submitter: { _, _ in emptyGroup }) }
+        let makePublicVM = { DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in emptyPublic }) }
+        let suiteName = "DailyGameSlice1.Board.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
         // 1: Default Light 390pt — Result + Back tomorrow? + Challenge first (no server forecast)
         do {
@@ -422,15 +482,22 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 startAtIndex: 14,
                 answers: completeAnswers,
                 phase: .finished,
-                backTomorrowChoice: .yes,
+                backTomorrowChoice: .maybe,
                 postResultAsk: .challenge
             )
             let h = mountHarness(
-                NavigationStack { DailyGameView12619(vm: vm) }
-                    .environment(\.followManager295A, followManager)
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        groupBoardVM: makeGroupVM(),
+                        groupStore: DailyGameGroupStore12619(defaults: defaults),
+                        publicBoardVM: makePublicVM()
+                    )
+                }
+                .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             let joined = ocr.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Today's Result"), "Missing result headline: \(ocr)")
             XCTAssertTrue(joined.contains("Back tomorrow?"), "Missing 627:A Back tomorrow?: \(ocr)")
@@ -452,15 +519,22 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 startAtIndex: 14,
                 answers: completeAnswers,
                 phase: .finished,
-                backTomorrowChoice: .yes,
+                backTomorrowChoice: .maybe,
                 postResultAsk: .follows
             )
             let h = mountHarness(
-                NavigationStack { DailyGameView12619(vm: vm) }
-                    .environment(\.followManager295A, followManager)
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        groupBoardVM: makeGroupVM(),
+                        groupStore: DailyGameGroupStore12619(defaults: defaults),
+                        publicBoardVM: makePublicVM()
+                    )
+                }
+                .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             let joined = ocr.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Follow what you picked"), "Missing follow bridge heading: \(ocr)")
             XCTAssertTrue(joined.contains("Sharks playoffs"), "Missing target 1: \(ocr)")
@@ -479,15 +553,22 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 startAtIndex: 14,
                 answers: completeAnswers,
                 phase: .finished,
-                backTomorrowChoice: .yes,
+                backTomorrowChoice: .maybe,
                 postResultAsk: .reminder
             )
             let h = mountHarness(
-                NavigationStack { DailyGameView12619(vm: vm) }
-                    .environment(\.followManager295A, followManager)
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        groupBoardVM: makeGroupVM(),
+                        groupStore: DailyGameGroupStore12619(defaults: defaults),
+                        publicBoardVM: makePublicVM()
+                    )
+                }
+                .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             let joined = ocr.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Play again tomorrow"), "Missing reminder heading: \(ocr)")
             let spaced = ocr.joined(separator: " ")
@@ -509,15 +590,23 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 startAtIndex: 14,
                 answers: completeAnswers,
                 phase: .finished,
-                backTomorrowChoice: .yes,
+                backTomorrowChoice: .maybe,
                 postResultAsk: .account
             )
             let h = mountHarness(
-                NavigationStack { DailyGameView12619(vm: vm, isSignedIn: false) }
-                    .environment(\.followManager295A, followManager)
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        isSignedIn: false,
+                        groupBoardVM: makeGroupVM(),
+                        groupStore: DailyGameGroupStore12619(defaults: defaults),
+                        publicBoardVM: makePublicVM()
+                    )
+                }
+                .environment(\.followManager295A, followManager)
             )
             let img = h.snapshot()
-            let ocr = try ocrStrings(img)
+            let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             let joined = ocr.joined(separator: " | ")
             XCTAssertTrue(joined.contains("Chance you're back tomorrow: 68%"), "Missing server forecast text: \(ocr)")
             XCTAssertTrue(joined.contains("Save your score"), "Missing account heading: \(ocr)")
@@ -538,8 +627,15 @@ final class DailyGameSlice1Postgame12619Tests: XCTestCase {
                 postResultAsk: .challenge
             )
             let h = mountHarness(
-                NavigationStack { DailyGameView12619(vm: vm) }
-                    .environment(\.followManager295A, followManager),
+                NavigationStack {
+                    DailyGameView12619(
+                        vm: vm,
+                        groupBoardVM: makeGroupVM(),
+                        groupStore: DailyGameGroupStore12619(defaults: defaults),
+                        publicBoardVM: makePublicVM()
+                    )
+                }
+                .environment(\.followManager295A, followManager),
                 dynamicType: .accessibility5,
                 width: 390,
                 height: 2100

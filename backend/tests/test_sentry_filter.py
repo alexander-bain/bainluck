@@ -629,11 +629,11 @@ class TestFormationIsParsedNotAssumed:
         assert len(STEADY_TYPES) == 6
 
     def test_prefork_children_each_hold_their_own_throttle_table(self):
-        assert sdk_processes(FORMATION["worker-realtime"]) == 5  # parent + 4
+        assert sdk_processes(FORMATION["worker-realtime"]) == 4  # parent + 3
         assert sdk_processes(FORMATION["worker-background"]) == 3
         assert sdk_processes(FORMATION["worker-heavy"]) == 3
         assert sdk_processes(FORMATION["web"]) == 1
-        assert STEADY_SDK_PROCESSES == 14
+        assert STEADY_SDK_PROCESSES == 13
 
     def test_release_is_excluded_as_transient(self):
         assert "release" in FORMATION and "release" not in STEADY_TYPES
@@ -695,8 +695,8 @@ class TestFleetVolumeCeiling:
         margin is the one THERE, not the one here.
         """
         result = replay(census, "process")
-        assert result["sent"] == 1_090
-        assert round(result["per_day"], 1) == 136.2
+        assert result["sent"] == 1_010
+        assert round(result["per_day"], 1) == 126.2
         assert result["per_day"] < DAILY_BUDGET, (
             "the worst-case fleet/day ceiling must fit the quota"
         )
@@ -735,7 +735,7 @@ class TestBudgetSurvivesItsNegativeControls:
         budget; the reserve is now paid for up front instead of discovered.
         """
         reserve = novel_signature_reserve(BACKSTOP_PER_WINDOW, 1)
-        assert reserve == BACKSTOP_PER_WINDOW * MAX_WORKER_CONCURRENCY == 4
+        assert reserve == BACKSTOP_PER_WINDOW * MAX_WORKER_CONCURRENCY == 3
         assert self._priced(census, 1) < DAILY_BUDGET
 
     def test_control_two_the_watchdog_cooldown_fails_open(self, census):
@@ -925,7 +925,7 @@ class TestBudgetSurvivesItsNegativeControls:
         # predecessor replay's 10 synthetic one-transaction-per-class rows.
         assert len({(r["exc_type"], r["culprit"], r["transaction"]) for r in rows}) == 176
         assert _processes_for({"culprit": "", "transaction": "app.tasks.poll_odds",
-                               "logger": ""}, "process") == 4
+                               "logger": ""}, "process") == 3
         assert _processes_for({"culprit": "billiard.pool in mark_as_worker_lost",
                                "transaction": "", "logger": ""}, "process") == 1
 

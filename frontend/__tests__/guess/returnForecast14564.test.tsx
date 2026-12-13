@@ -25,9 +25,11 @@ import ChanceGame from "@/app/guess/ChanceGame";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { GUESS_PACK } from "@/lib/guess/pack";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
+import * as returnForecastLib from "@/lib/guess/returnForecast";
 import {
   TOO_FEW_PLAYERS_LINE,
   evaluateReturnForecast,
+  markLocalReturnGradeShown,
   resolveLocalReturnStage,
   type ObservedReturnBasis,
 } from "@/lib/guess/returnForecast";
@@ -189,6 +191,172 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
     jest.useRealTimers();
   });
 
+  it("leaves today's return forecast untouched when yesterday's result is opened", async () => {
+    installFetchMock("first_return");
+    const yesterday = { ...DAILY_PACK, id: "2026-12-03" };
+    const savedForecast = JSON.stringify({ firstDay: yesterday.id, pct: 38, gradedDay: null });
+    localStorage.setItem("guess-return-forecast-v1", savedForecast);
+    saveGame({
+      packId: yesterday.id,
+      phase: "results",
+      index: yesterday.cards.length - 1,
+      turn: 0,
+      here: [emptyEntry(yesterday, "You", "here")],
+      link: [],
+    });
+    await act(async () => {
+      root?.render(<ChanceGame pack={yesterday} isToday={false} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="results"]')).not.toBeNull();
+    expect((globalThis.fetch as jest.Mock).mock.calls.some(([url]) => String(url).includes("/return-forecast"))).toBe(
+      false,
+    );
+    expect(localStorage.getItem("guess-return-forecast-v1")).toBe(savedForecast);
+    expect(host.querySelector('[data-testid="return-settlement"], [data-testid="return-forecast-card"]')).toBeNull();
+  });
+
+  it("shows the signed-in player's return grade after another browser player has already been graded", async () => {
+    localStorage.setItem(
+      "guess-return-forecast-v1",
+      JSON.stringify({
+        firstDay: "2026-11-01",
+        pct: 50,
+        gradedDay: "2026-11-02",
+      }),
+    );
+    installFetchMock("first_return");
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="return-settlement"]')?.textContent).toContain(
+      "We said 38%. You came back.",
+    );
+  });
+
+  it("does not send grade_shown while the tab is hidden and sends it once when visible for account first_return", async () => {
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    let visibility: DocumentVisibilityState = "hidden";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+    const activitySpy = jest
+      .spyOn(returnForecastLib, "recordReturnForecastPlayActivity")
+      .mockResolvedValue(undefined);
+    try {
+      installFetchMock("first_return");
+      await act(async () => {
+        root?.render(<ChanceGame pack={DAILY_PACK} />);
+      });
+      await flushUi();
+      expect(host.querySelector('[data-testid="return-settlement"]')?.textContent).toContain(
+        "We said 38%. You came back.",
+      );
+      const gradeShownCalls = () =>
+        activitySpy.mock.calls.filter(([day, stage]) => day === DAILY_PACK.id && stage === "grade_shown");
+      expect(gradeShownCalls()).toHaveLength(0);
+
+      visibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flushUi();
+      expect(gradeShownCalls()).toHaveLength(1);
+
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flushUi();
+      expect(gradeShownCalls()).toHaveLength(1);
+    } finally {
+      activitySpy.mockRestore();
+      if (originalVisibility) {
+        Object.defineProperty(document, "visibilityState", originalVisibility);
+      } else {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+    }
+  });
+
+  it("repeats the percentage shown on day one at both ends of the scale", () => {
+    for (const pct of [0, 100]) {
+      localStorage.clear();
+      resolveLocalReturnStage("2026-12-03", pct);
+      expect(resolveLocalReturnStage("2026-12-04", null).line).toBe(`We said ${pct}%. You came back.`);
+    }
+  });
+
+  it("keeps the return line until a player reaches a screen that shows it", async () => {
+    installFetchMock("first_session");
+    resolveLocalReturnStage("2026-12-03", 38);
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} autoStartFromDoor />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="card"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="return-settlement"]')).toBeNull();
+
+    await act(async () => {
+      root?.unmount();
+    });
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="return-settlement"]')?.textContent).toBe("We said 38%. You came back.");
+    expect(resolveLocalReturnStage(DAILY_PACK.id, null).stage).toBe("done");
+  });
+
+  it("names the saved edition on its share button and score comparison", async () => {
+    jest.setSystemTime(new Date("2026-12-05T20:00:00Z"));
+    installFetchMock();
+    const other = globalThis.fetch;
+    globalThis.fetch = jest.fn(async (input, init) => {
+      if (!String(input).includes("/api/guess/board")) return other(input, init);
+      return mockJsonResponse(200, {
+        day: DAILY_PACK.id,
+        edition_code: DAILY_PACK.code,
+        steps: [],
+        total_count: 0,
+        page: 1,
+        page_size: 20,
+        total_pages: 1,
+        entries: [],
+        me: null,
+        score_curve: { source: "random_games", random_counts: { "0": 10 }, player_counts: {} },
+      });
+    });
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} isToday={false} />);
+    });
+    await flushUi();
+    expect(host.querySelector('[data-testid="home-send-game"] summary')?.textContent).toBe("Send Dec 4's game");
+
+    await act(async () => {
+      root?.unmount();
+    });
+    root = createRoot(host);
+    const you = { ...emptyEntry(DAILY_PACK, "You", "here"), guesses: DAILY_PACK.cards.map(fullGuess) };
+    saveGame({
+      packId: DAILY_PACK.id,
+      phase: "results",
+      index: you.guesses.length - 1,
+      turn: 0,
+      here: [you],
+      link: [],
+    });
+    await act(async () => {
+      root?.render(<ChanceGame pack={DAILY_PACK} isToday={false} />);
+    });
+    await flushUi();
+    const headline = host.querySelector('[data-testid="score-curve-headline"]')?.textContent;
+    expect(headline).toContain("Dec 4's game");
+    expect(headline).not.toContain("today");
+  });
+
   it("uses only observed 28-day Door G rates (>=100), prints no percentage below 100, and grades once", () => {
     const emptyCfg = {
       mode: "session" as const,
@@ -249,6 +417,7 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
       stage: "first_return",
       line: "We said 38%. You came back.",
     });
+    markLocalReturnGradeShown("2026-12-04");
     expect(resolveLocalReturnStage("2026-12-05", 24)).toEqual({ stage: "done", line: null });
 
     // Skipped day prints "You sat that one out." then stops appearing.
@@ -258,6 +427,7 @@ describe("#14564 Call 134 — first-session return forecast and once-only first-
       stage: "first_return",
       line: "We said 38%. You sat that one out.",
     });
+    markLocalReturnGradeShown("2026-12-04");
     expect(resolveLocalReturnStage("2026-12-04", 24)).toEqual({ stage: "done", line: null });
     // Browser that already holds an earlier day's game starts as "done" immediately.
     localStorage.clear();

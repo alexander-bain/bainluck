@@ -74,34 +74,11 @@ from app.utils.feed_cache import (
 #: never breached.
 _SESSION_ID = "returning-install-uuid-4013"
 
-# 🔴 THE TWO KEYS ARE FROZEN LITERALS, NOT `feed_response_cache_key(...)` CALLS,
-# AND THAT IS DELIBERATE — it is the one thing in this file that is not the
-# obvious spelling.
-#
-# The sibling LAT-P089 suite derives them by calling the key function with
-# `user_id=` / `session_id=`. Doing the same here made CodeQL raise
-# `py/weak-sensitive-data-hashing` at HIGH — "sensitive data (id) is used in a
-# hashing algorithm (MD5) that is insecure" — against `utils/feed_cache.py`,
-# because a fresh call site passing an id-named argument into the MD5 key
-# derivation reads as a new taint path. Standing notice 32 refuses any sha whose
-# CodeQL check-run carries a high-severity alert, so a test that recomputed the
-# key could not be merged.
-#
-# The finding is a false positive in substance: the hash derives a Redis cache
-# key from a request shape, authenticates nothing, and a collision costs a wrong
-# cache entry rather than a broken secret. But suppressing a HIGH security alert
-# or dismissing it in the repo's security tab to land a feed fix is not this
-# lane's call to make, and annotating the hash with `usedforsecurity=False` does
-# NOT clear this particular rule (measured — the rule tracks tainted data into
-# the hash, not the algorithm flag). Not importing the function is the change
-# that costs nothing and touches nobody else's file.
-#
-# The literals cannot rot silently: `test_the_route_still_uses_these_exact_keys`
-# below asks the ROUTE what key it publishes under and fails on any drift. That
-# is a stronger check than recomputation, which would have agreed with the route
-# even if both moved together.
+# Keep both literals fixed. The route test below checks the published keys
+# independently of the key builder. The shared literal pins pre-warm
+# compatibility while the private literal pins the SHA-256 session key.
 SHARED_KEY = "feed_cache:2e0423972493e5a8bdff9d3307bed1c7"
-PRIVATE_KEY = "feed_cache:1f1b827af3024099499f5b2810977971"
+PRIVATE_KEY = "feed_cache:d6e7dc9a7908f7be6e275032b8bb56f6ae85ca8e23b43becb889f3e63e216b04"
 
 
 def _live_payload(built_at, *, total=3):
@@ -684,9 +661,8 @@ class TestTheCohortThatBreachedIsTheOneWithAPrivateKey:
         test above quietly stopped seeding the key under test. Driving a real
         request and reading the key it publishes under cannot agree wrongly.
 
-        A failure here is not necessarily a bug — someone may have changed the
-        cache key shape on purpose. It means: re-freeze these two literals, and
-        check that the change was meant to cold-start the feed response cache.
+        If a key changes on purpose, update its literal and check which readers
+        will get a cold response cache.
         """
 
         def _response_keys(redis):

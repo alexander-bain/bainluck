@@ -1819,29 +1819,8 @@ def generate_event_reason(
     if "starting_soon" in reasons or "awaiting_start" in reasons:
         return "Starting soon"
 
-    # ── Tag-based context (LLM enrichment) ─────────────────────────
-    # These add a story angle when no odds-based reason was found.
-    tags = set(event_tags or [])
-    _TAG_REASONS: list[tuple[str, str]] = [
-        ("narrative:historic_rivalry", "Historic rivalry"),
-        ("narrative:rivalry", "Rivalry game"),
-        ("stakes:elimination", "Elimination game"),
-        ("stakes:clinch", "Clinch scenario"),
-        ("stakes:title_defense", "Title defense"),
-        ("narrative:cinderella", "Cinderella story"),
-        ("narrative:revenge_game", "Revenge game"),
-        ("narrative:rematch", "Postseason rematch"),
-        ("narrative:farewell_tour", "Farewell tour"),
-        ("narrative:comeback", "Comeback story"),
-        ("stakes:record_chase", "Record chase"),
-        ("stakes:must_win", "Must-win game"),
-        ("audience:national_interest", "National interest"),
-        ("narrative:david_vs_goliath", "David vs. Goliath"),
-    ]
-    for tag, label in _TAG_REASONS:
-        if tag in tags:
-            return label
-
+    # Call 236 (#15185): AI-assigned taxonomy tags never synthesize a note under a game
+    # card; ranking/scoring in feed_scoring.py still reads event_tags separately.
     # Fallback — the card shows teams and odds, no need for text
     return ""
 

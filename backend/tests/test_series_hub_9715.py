@@ -437,7 +437,7 @@ class TestThreeFamilySeriesContextAndBaselineRules:
         )
         assert ctx["inventory_status"] == "complete"
         assert ctx["series_hub_slug"] == MLB_2026_ALWC_BOS_NYY_SLUG
-        assert ctx["series_hub_href"] == f"/collections/{MLB_2026_ALWC_BOS_NYY_SLUG}"
+        assert ctx["series_hub_href"] == f"/containers/{MLB_2026_ALWC_BOS_NYY_SLUG}"
         assert ctx["series_score_summary"] == "Red Sox vs Yankees: AL Wild Card Series"
         assert ctx["families_present"] == [
             FAMILY_SERIES_WINNER,

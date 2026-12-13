@@ -693,3 +693,121 @@ class TestApplyPath:
             "event_id": 15182559,
             "completed_at": datetime(2026, 5, 3, 3, 0, tzinfo=UTC),
         }]
+
+
+class TestSwappedOrientationSpecimen14918:
+    """#14918: same fixture listed home/away swapped vs ESPN is LINK_PROVEN
+    with ESPN's scores oriented to our home/away slots, never inverted.
+    """
+
+    def test_guadalajara_monterrey_swapped_link_is_proven_not_drifted(self):
+        from scripts.repair_event_final_scores import (
+            LINK_PROVEN,
+            ESPN_ID_DRIFTED,
+            classify_espn_link,
+        )
+
+        game = _espn_game(
+            "401931999",
+            "Monterrey",
+            "Guadalajara",
+            0,
+            0,
+            datetime(2026, 5, 4, 3, 0, tzinfo=UTC),
+        )
+        verdict, target, reason = classify_espn_link(
+            espn_id="401931999",
+            commence_time=datetime(2026, 5, 4, 3, 0, tzinfo=UTC),
+            game_date=date(2026, 5, 3),
+            home_team_name="Guadalajara",
+            away_team_name="Monterrey",
+            board=[game],
+            sport_key="soccer_mexico_ligamx",
+        )
+        assert verdict == LINK_PROVEN, reason
+        assert target is game
+
+        # Unrelated fixture on the same slate still classifies as ESPN_ID_DRIFTED.
+        other = _espn_game(
+            "401932000",
+            "Club America",
+            "Cruz Azul",
+            1,
+            1,
+            datetime(2026, 5, 4, 3, 0, tzinfo=UTC),
+        )
+        bad_verdict, bad_target, _ = classify_espn_link(
+            espn_id="401932000",
+            commence_time=datetime(2026, 5, 4, 3, 0, tzinfo=UTC),
+            game_date=date(2026, 5, 3),
+            home_team_name="Guadalajara",
+            away_team_name="Monterrey",
+            board=[other],
+            sport_key="soccer_mexico_ligamx",
+        )
+        assert bad_verdict == ESPN_ID_DRIFTED
+        assert bad_target is None
+
+    @pytest.mark.asyncio
+    async def test_swapped_non_draw_orients_espn_score_and_never_inverts_winner(self):
+        from scripts import repair_event_final_scores as mod
+
+        day = date(2026, 5, 3)
+        when = datetime(2026, 5, 4, 3, 0, tzinfo=UTC)
+        local_groups = [SimpleNamespace(sport_key="soccer_mexico_ligamx", game_date=day, n=2)]
+        local_events = [
+            # Frozen 0-0; swapped ESPN game says Monterrey (home) 1 - Guadalajara (away) 2,
+            # so Guadalajara (our home) won 2-1.
+            SimpleNamespace(
+                event_id=15356648,
+                espn_id="401931999",
+                sport_key="soccer_mexico_ligamx",
+                ev_status="completed",
+                home_team_name="Guadalajara",
+                away_team_name="Monterrey",
+                home_score=0,
+                away_score=0,
+                commence_time=when,
+                completed_at=datetime(2026, 5, 4, 5, 0, tzinfo=UTC),
+                game_date=day,
+            ),
+            # Already carries oriented 2-1: must report 0 defects.
+            SimpleNamespace(
+                event_id=15356649,
+                espn_id="401931998",
+                sport_key="soccer_mexico_ligamx",
+                ev_status="completed",
+                home_team_name="Guadalajara",
+                away_team_name="Monterrey",
+                home_score=2,
+                away_score=1,
+                commence_time=when,
+                completed_at=datetime(2026, 5, 4, 5, 0, tzinfo=UTC),
+                game_date=day,
+            ),
+        ]
+        local_boards = {
+            ("soccer_mexico_ligamx", "20260503"): [
+                _espn_game("401931999", "Monterrey", "Guadalajara", 1, 2, when),
+                _espn_game("401931998", "Monterrey", "Guadalajara", 1, 2, when),
+            ],
+        }
+        svc = SimpleNamespace(
+            get_scoreboard=AsyncMock(
+                side_effect=lambda sport_key, d: list(local_boards.get((sport_key, d), []))
+            )
+        )
+        s = _RecordingSession()
+        with (
+            patch.object(mod, "repair", wraps=mod.repair),
+            patch("tests.test_repair_event_final_scores._GROUPS", local_groups),
+            patch("tests.test_repair_event_final_scores._EVENTS", local_events),
+            patch("app.services.espn_api.get_espn_service", return_value=svc),
+        ):
+            res = await mod.repair(s, apply=True, limit=1)
+
+        assert res["espn_id_drifted"] == 0
+        assert res["score_defects"] == 1
+        assert s.score_writes == [
+            {"event_id": 15356648, "home_score": 2, "away_score": 1},
+        ]

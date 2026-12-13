@@ -49,6 +49,7 @@
 #   --allow-stale-tree                 build anyway from a tree that is behind master or dirty
 #   --internal-only                    allow BL_DAILY_GAME_ENABLED != NO for internal TestFlight only (refused for --validate)
 #   --owner-line-game-release 1.1.0    allow BL_DAILY_GAME_ENABLED != NO for App Store 1.1 (version string 1.1.0) only (owner's own line)
+#   --macos-only                       skip the iOS half and run only the macOS companion from the same tree/commit
 #
 # CREDENTIALS (upload/validate only; never committed, never printed)
 #   ASC_KEY_ID     App Store Connect API key id       (e.g. ABCD123456)
@@ -104,6 +105,11 @@ ARCHIVE_DERIVED_DATA="${NATIVE_UPLOAD_DERIVED_DATA:-$LOG_DIR/BainLuck-appstore-d
 ARCHIVE_LOG="$LOG_DIR/native-upload-archive.txt"
 EXPORT_LOG="$LOG_DIR/native-upload-export.txt"
 DELIVER_LOG="$LOG_DIR/native-upload-deliver.txt"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MAC_UPLOAD_SCRIPT="${NATIVE_MAC_UPLOAD_SCRIPT:-$SCRIPT_DIR/native-mac-upload.sh}"
+MAC_EXPORT_OPTIONS="${NATIVE_MAC_EXPORT_OPTIONS:-$REPO_ROOT/ios/ExportOptions-MacAppStore.plist}"
+MAC_ARCHIVE="${NATIVE_MAC_UPLOAD_ARCHIVE:-/tmp/BainLuck-macos-appstore.xcarchive}"
+MAC_EXPORT_DIR="${NATIVE_MAC_UPLOAD_EXPORT_DIR:-/tmp/BainLuck-macos-appstore-export}"
 SCHEME="${NATIVE_UPLOAD_SCHEME:-Bain Luck}"
 APP_BUNDLE_ID="com.bainluck.Bain-Luck"
 WIDGET_BUNDLE_ID="com.bainluck.Bain-Luck.BainLuckWidget"
@@ -116,6 +122,7 @@ MODE=""
 BUILD_NUMBER=""
 REUSE_ARCHIVE=0
 INTERNAL_ONLY=0
+MACOS_ONLY=0
 OWNER_LINE_GAME_RELEASE=""
 OWNER_LINE_GAME_RELEASE_SET=0
 OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION="1.1.0"
@@ -131,6 +138,7 @@ while [ $# -gt 0 ]; do
     --reuse-archive)       REUSE_ARCHIVE=1 ;;
     --allow-stale-tree)    ALLOW_STALE_TREE=1 ;;
     --internal-only)       INTERNAL_ONLY=1 ;;
+    --macos-only)          MACOS_ONLY=1 ;;
     --owner-line-game-release)
       OWNER_LINE_GAME_RELEASE_SET=1
       if [ $# -lt 2 ]; then
@@ -265,6 +273,19 @@ if [ -n "$BUILD_NUMBER" ]; then
   note "build   : $EFFECTIVE_BUILD (--build)"
 else
   note "build   : $EFFECTIVE_BUILD (highest in the project file — a guess)"
+fi
+PROJECT_MARKETING_VERSION=$(/usr/bin/grep -m1 -o 'MARKETING_VERSION = [^;]*' "$PBXPROJ" 2>/dev/null \
+  | /usr/bin/sed 's/^MARKETING_VERSION = //' | tr -d '"' | tr -d ' ')
+PROJECT_MARKETING_VERSION=${PROJECT_MARKETING_VERSION:-?}
+EFFECTIVE_MARKETING_VERSION="${OWNER_LINE_GAME_RELEASE:-$PROJECT_MARKETING_VERSION}"
+if [ -z "$EFFECTIVE_MARKETING_VERSION" ]; then
+  EFFECTIVE_MARKETING_VERSION="?"
+fi
+note "version : $EFFECTIVE_MARKETING_VERSION ($EFFECTIVE_BUILD)"
+if [ "$MACOS_ONLY" = "1" ]; then
+  note "targets : macOS only (--macos-only)"
+else
+  note "targets : iOS then macOS (Call 201)"
 fi
 
 # Signing identity. `security find-identity` lists an identity per line; the
@@ -609,23 +630,89 @@ esac
 echo
 echo "PREFLIGHT: PASS"
 
+run_macos_half() {
+  local mac_ver="$EFFECTIVE_MARKETING_VERSION"
+  if [ -n "${i_ver:-}" ] && [ "${i_ver:-}" != "?" ]; then
+    mac_ver="$i_ver"
+  elif [ -n "${a_ver:-}" ] && [ "${a_ver:-}" != "?" ]; then
+    mac_ver="$a_ver"
+  fi
+  if [ ! -f "$MAC_UPLOAD_SCRIPT" ]; then
+    echo
+    if [ "$MACOS_ONLY" = "1" ]; then
+      echo "FAIL: macOS half failed — companion script not found at $MAC_UPLOAD_SCRIPT." >&2
+    else
+      echo "FAIL: macOS half failed — companion script not found at $MAC_UPLOAD_SCRIPT (iOS --$MODE already succeeded and stands)." >&2
+    fi
+    return 1
+  fi
+  local mac_args=(
+    "--$MODE"
+    --repo "$REPO_ROOT"
+    --build "$EFFECTIVE_BUILD"
+  )
+  if [ -n "$mac_ver" ] && [ "$mac_ver" != "?" ]; then
+    mac_args+=(--marketing-version "$mac_ver")
+  fi
+  if [ "$ALLOW_STALE_TREE" = "1" ]; then
+    mac_args+=(--allow-stale-tree)
+  fi
+  if [ "$REUSE_ARCHIVE" = "1" ]; then
+    mac_args+=(--reuse-archive)
+  fi
+  step "running macOS companion (--$MODE, ${TREE_SHA:-non-git}, ${mac_ver:-?} ($EFFECTIVE_BUILD))"
+  if [ -n "${SPM_STORE:-}" ]; then
+    BAINLUCK_SPM_STORE="$SPM_STORE" bash "$MAC_UPLOAD_SCRIPT" "${mac_args[@]}"
+  else
+    bash "$MAC_UPLOAD_SCRIPT" "${mac_args[@]}"
+  fi
+  local mac_rc=$?
+  if [ "$mac_rc" -ne 0 ]; then
+    echo
+    if [ "$MACOS_ONLY" = "1" ]; then
+      echo "FAIL: macOS half failed during --$MODE (exit $mac_rc)." >&2
+    elif [ "$MODE" = "upload" ]; then
+      echo "FAIL: macOS half failed (exit $mac_rc); iOS upload for build $EFFECTIVE_BUILD already succeeded and stands." >&2
+    else
+      echo "FAIL: macOS half failed during --$MODE (exit $mac_rc); iOS half already succeeded." >&2
+    fi
+    return "$mac_rc"
+  fi
+  return 0
+}
+
 if [ "$MODE" = "dry-run" ]; then
   echo
-  echo "would run, in order:"
-  if [ -n "$SPM_STORE" ] && [ -d "$SPM_STORE" ]; then
-    echo "  mkdir -p '$ARCHIVE_DERIVED_DATA' && ln -sfn '$SPM_STORE' '$ARCHIVE_DERIVED_DATA/SourcePackages'"
+  echo "would run, in order (repo=$REPO_ROOT commit=${TREE_SHA:-non-git} version=$EFFECTIVE_MARKETING_VERSION build=$EFFECTIVE_BUILD):"
+  if [ "$MACOS_ONLY" != "1" ]; then
+    if [ -n "$SPM_STORE" ] && [ -d "$SPM_STORE" ]; then
+      echo "  mkdir -p '$ARCHIVE_DERIVED_DATA' && ln -sfn '$SPM_STORE' '$ARCHIVE_DERIVED_DATA/SourcePackages'"
+    fi
+    echo "  # 1. iOS ($EFFECTIVE_MARKETING_VERSION ($EFFECTIVE_BUILD) @ ${TREE_SHA:-non-git})"
+    echo "  xcodebuild -project '$PROJECT' -scheme '$SCHEME' \\"
+    echo "    -destination 'generic/platform=iOS' -archivePath '$ARCHIVE' \\"
+    echo "    -disableAutomaticPackageResolution ${SPM_FLAGS[*]+${SPM_FLAGS[*]}} \\"
+    echo "    CURRENT_PROJECT_VERSION=$EFFECTIVE_BUILD \\"
+    echo "    OTHER_SWIFT_FLAGS='\$(inherited) -Xfrontend -disable-sandbox' archive"
+    echo "  xcodebuild -exportArchive -archivePath '$ARCHIVE' \\"
+    echo "    -exportOptionsPlist '$EXPORT_OPTIONS' -exportPath '$EXPORT_DIR'"
+    echo "  xcrun altool --upload-app -f '$EXPORT_DIR/<app>.ipa' -t ios \\"
+    echo "    --apiKey \"\$ASC_KEY_ID\" --apiIssuer \"\$ASC_ISSUER_ID\" --output-format json"
+    echo "  # 2. macOS ($EFFECTIVE_MARKETING_VERSION ($EFFECTIVE_BUILD) @ ${TREE_SHA:-non-git})"
+  else
+    echo "  # macOS only ($EFFECTIVE_MARKETING_VERSION ($EFFECTIVE_BUILD) @ ${TREE_SHA:-non-git})"
   fi
-  echo "  xcodebuild -project '<repo>/ios/Bain Luck/Bain Luck.xcodeproj' -scheme '$SCHEME' \\"
-  echo "    -destination 'generic/platform=iOS' -archivePath '$ARCHIVE' \\"
-  echo "    -disableAutomaticPackageResolution ${SPM_FLAGS[*]+${SPM_FLAGS[*]}} \\"
-  echo "    CURRENT_PROJECT_VERSION=$EFFECTIVE_BUILD \\"
-  echo "    OTHER_SWIFT_FLAGS='\$(inherited) -Xfrontend -disable-sandbox' archive"
-  echo "  xcodebuild -exportArchive -archivePath '$ARCHIVE' \\"
-  echo "    -exportOptionsPlist '$EXPORT_OPTIONS' -exportPath '$EXPORT_DIR'"
-  echo "  xcrun altool --upload-app -f '$EXPORT_DIR/<app>.ipa' -t ios \\"
-  echo "    --apiKey \"\$ASC_KEY_ID\" --apiIssuer \"\$ASC_ISSUER_ID\" --output-format json"
+  echo "  bash '$MAC_UPLOAD_SCRIPT' --upload --repo '$REPO_ROOT' --build '$EFFECTIVE_BUILD'${EFFECTIVE_MARKETING_VERSION:+ --marketing-version '$EFFECTIVE_MARKETING_VERSION'}"
+  echo "    -> xcodebuild -project '$PROJECT' -scheme '$SCHEME' -destination 'generic/platform=macOS' -archivePath '$MAC_ARCHIVE' CURRENT_PROJECT_VERSION=$EFFECTIVE_BUILD MARKETING_VERSION=$EFFECTIVE_MARKETING_VERSION archive"
+  echo "    -> xcodebuild -exportArchive -archivePath '$MAC_ARCHIVE' -exportOptionsPlist '$MAC_EXPORT_OPTIONS' -exportPath '$MAC_EXPORT_DIR'"
+  echo "    -> xcrun altool --upload-app -f '$MAC_EXPORT_DIR/Bain Luck.pkg' -t osx --apiKey \"\$ASC_KEY_ID\" --apiIssuer \"\$ASC_ISSUER_ID\" --output-format json"
   echo
   echo "DRY RUN: PASS  (no build ran)"
+  exit 0
+fi
+
+if [ "$MACOS_ONLY" = "1" ]; then
+  run_macos_half || exit $?
   exit 0
 fi
 
@@ -753,7 +840,10 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 echo "ARCHIVE: PASS"
-[ "$MODE" = "archive" ] && exit 0
+if [ "$MODE" = "archive" ]; then
+  run_macos_half || exit $?
+  exit 0
+fi
 
 # ─── EXPORT ───────────────────────────────────────────────────────────────────
 step "exporting App Store .ipa; log: $EXPORT_LOG"
@@ -843,8 +933,9 @@ echo "EXPORT: PASS"
 echo "  $IPA"
 
 if [ "$MODE" = "export" ]; then
+  run_macos_half || exit $?
   echo
-  echo "Stopped before delivery, as asked. To send this exact file:"
+  echo "Stopped before delivery, as asked. To send these exact files:"
   echo "  tools/native-upload.sh --upload --reuse-archive --build $EFFECTIVE_BUILD"
   exit 0
 fi
@@ -1006,6 +1097,7 @@ if [ -n "$PROXY_HOST" ] && [ -x "$ITMS" ]; then
       note "should list it with processingState VALID."
     fi
     note "log: $DELIVER_LOG"
+    run_macos_half || exit $?
     exit 0
   fi
   echo "FAIL: iTMSTransporter did not report a successful $ITMS_MODE — read $DELIVER_LOG."
@@ -1062,4 +1154,5 @@ else
   note "Processing takes ~10 minutes before it appears in TestFlight."
 fi
 note "log: $DELIVER_LOG"
+run_macos_half || exit $?
 exit 0

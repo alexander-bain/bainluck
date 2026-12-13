@@ -515,27 +515,12 @@ nonisolated enum FirstRunSubjectArt364A {
         if let logo = cleanHTTPS(suggestion.logoUrl) {
             return logo
         }
-        let nameLower = suggestion.name.lowercased()
-        if let teamLogo = subjectArt["team:\(nameLower)"] {
-            return teamLogo
+        // Only team rows may borrow a matched team logo from the feed snapshot;
+        // non-team topics use their own logoUrl or fall back to their SF Symbol (#14350).
+        guard suggestion.sportKey != nil || suggestion.teamId != nil else {
+            return nil
         }
-        let kindLower = suggestion.sportOrCategoryLabel.lowercased()
-        if nameLower.contains("oscar") || kindLower == "awards" {
-            return subjectArt["awards"] ?? subjectArt["entertainment"]
-        }
-        if nameLower.contains("inflation") || nameLower.contains("fed") || kindLower == "economy" {
-            return subjectArt["economy"] ?? subjectArt["economics"]
-        }
-        if nameLower == "ai" || kindLower == "tech" {
-            return subjectArt["ai"] ?? subjectArt["tech"]
-        }
-        if kindLower == "weather" || nameLower.contains("weather") {
-            return subjectArt["weather"]
-        }
-        if let aff = suggestion.affinityCategory?.lowercased(), let url = subjectArt[aff] {
-            return url
-        }
-        return nil
+        return subjectArt["team:\(suggestion.name.lowercased())"]
     }
 
     static func attachingPictures(
@@ -674,8 +659,39 @@ nonisolated enum FirstRunChecklistExtractor364A {
         favoredAccentHex: String?,
         deltaPoints: Int?,
         deltaWindow: String?,
-        startTimeText: String?
+        startTimeText: String?,
+        timingWord: String,
+        timingBadge: String
     )
+
+    static func timingLabels(
+        for event: FeedEventData,
+        now: Date,
+        calendar: Calendar = .current
+    ) -> (inlineWord: String, badgeText: String) {
+        let statusLower = (event.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let start = parseDate(event.commenceTime)
+        if statusLower == "live" || statusLower == "in_progress" || (start.map { $0 <= now } ?? false) {
+            return ("now", "Live")
+        }
+        guard let start else {
+            return ("tonight", "Tonight")
+        }
+        if calendar.isDate(start, inSameDayAs: now) {
+            let hour = calendar.component(.hour, from: start)
+            return hour < 17 ? ("today", "Today") : ("tonight", "Tonight")
+        }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)),
+           calendar.isDate(start, inSameDayAs: tomorrow) {
+            return ("tomorrow", "Tomorrow")
+        }
+        let weekdayFormatter = DateFormatter()
+        weekdayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        weekdayFormatter.timeZone = calendar.timeZone
+        weekdayFormatter.dateFormat = "EEEE"
+        let weekday = weekdayFormatter.string(from: start)
+        return (weekday, weekday)
+    }
 
     private static let startTimeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -715,7 +731,8 @@ nonisolated enum FirstRunChecklistExtractor364A {
     private static func rankedGamesWithin24h(
         from feedItems: [FeedItem],
         previousSnapshot: [String: Double],
-        now: Date
+        now: Date,
+        calendar: Calendar = .current
     ) -> [RankedGameEntry] {
         let earliest = now.addingTimeInterval(-4 * 3600)
         let cutoff24h = now.addingTimeInterval(24 * 3600)
@@ -769,6 +786,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
             let startLabel: String? = (statusLower == "live" || statusLower == "in_progress")
                 ? nil
                 : startTimeFormatter.string(from: start)
+            let timing = timingLabels(for: ev, now: now, calendar: calendar)
             list.append((
                 isMajorLeague: prio <= 3,
                 isWithin24h: start <= cutoff24h,
@@ -782,7 +800,9 @@ nonisolated enum FirstRunChecklistExtractor364A {
                 favoredAccentHex: art.accentHex,
                 deltaPoints: deltaPts,
                 deltaWindow: deltaWindow,
-                startTimeText: startLabel
+                startTimeText: startLabel,
+                timingWord: timing.inlineWord,
+                timingBadge: timing.badgeText
             ))
         }
 
@@ -812,12 +832,13 @@ nonisolated enum FirstRunChecklistExtractor364A {
     static func buildContent(
         from feedItems: [FeedItem],
         defaults: UserDefaults = .standard,
-        now: Date = Date()
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) -> FirstRunChecklistContent364A {
         let previousSnapshot = MyStuffVisitLedger295A.loadPreviousSnapshot(defaults: defaults)
         let subjectArt = FirstRunSubjectArt364A.extractSubjectArt(from: feedItems)
         let sets = extractDiscoverSets(from: feedItems, limit: 5, now: now)
-        let rankedGames = rankedGamesWithin24h(from: feedItems, previousSnapshot: previousSnapshot, now: now)
+        let rankedGames = rankedGamesWithin24h(from: feedItems, previousSnapshot: previousSnapshot, now: now, calendar: calendar)
         let lookupExamples = extractLookupExamples(
             from: feedItems,
             rankedGames: rankedGames,
@@ -825,7 +846,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
             subjectArt: subjectArt,
             now: now
         )
-        let tonight = extractStartWithTonight(from: feedItems, rankedGames: rankedGames, previousSnapshot: previousSnapshot, subjectArt: subjectArt, now: now)
+        let tonight = extractStartWithTonight(from: feedItems, rankedGames: rankedGames, previousSnapshot: previousSnapshot, subjectArt: subjectArt, now: now, calendar: calendar)
 
         var previews: [FirstRunChecklistRowID364A: FirstRunChecklistRowPreview364A] = [:]
 
@@ -834,7 +855,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
         if let firstGame = rankedGames.first {
             usedGameEventIds.insert(firstGame.event.id)
             previews[.lookUp] = FirstRunChecklistRowPreview364A(
-                subtitle: "No account needed \u{00B7} \(firstGame.favoredTeam) tonight \(firstGame.pct)%",
+                subtitle: "No account needed \u{00B7} \(firstGame.favoredTeam) \(firstGame.timingWord) \(firstGame.pct)%",
                 percentText: nil,
                 imageUrl: firstGame.favoredLogoUrl,
                 sfSymbol: FirstRunCard212A.sfSymbol(forCategory: DiscoverCategory.token(forSport: firstGame.event.sport), isSports: true),
@@ -854,7 +875,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
         if let secondGame = rankedGames.first(where: { !usedGameEventIds.contains($0.event.id) }) ?? rankedGames.first {
             usedGameEventIds.insert(secondGame.event.id)
             previews[.follow] = FirstRunChecklistRowPreview364A(
-                subtitle: "\(secondGame.favoredTeam) tonight \(secondGame.pct)% \u{00B7} teams & topics",
+                subtitle: "\(secondGame.favoredTeam) \(secondGame.timingWord) \(secondGame.pct)% \u{00B7} teams & topics",
                 percentText: nil,
                 imageUrl: secondGame.favoredLogoUrl,
                 sfSymbol: FirstRunCard212A.sfSymbol(forCategory: DiscoverCategory.token(forSport: secondGame.event.sport), isSports: true),
@@ -895,7 +916,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
             ?? rankedGames.first {
             usedGameEventIds.insert(thirdGame.event.id)
             previews[.alerts] = FirstRunChecklistRowPreview364A(
-                subtitle: "\(thirdGame.favoredTeam) tonight \(thirdGame.pct)% \u{00B7} alerts",
+                subtitle: "\(thirdGame.favoredTeam) \(thirdGame.timingWord) \(thirdGame.pct)% \u{00B7} alerts",
                 percentText: nil,
                 imageUrl: thirdGame.favoredLogoUrl,
                 sfSymbol: "bell.badge.fill",
@@ -1016,11 +1037,12 @@ nonisolated enum FirstRunChecklistExtractor364A {
 
     static func extractLookupExamples(
         from feedItems: [FeedItem],
-        now: Date = Date()
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) -> [FirstRunLookupExample364A] {
         let subjectArt = FirstRunSubjectArt364A.extractSubjectArt(from: feedItems)
         let sets = extractDiscoverSets(from: feedItems, limit: 5, now: now)
-        let games = rankedGamesWithin24h(from: feedItems, previousSnapshot: [:], now: now)
+        let games = rankedGamesWithin24h(from: feedItems, previousSnapshot: [:], now: now, calendar: calendar)
         return extractLookupExamples(
             from: feedItems,
             rankedGames: games,
@@ -1044,8 +1066,8 @@ nonisolated enum FirstRunChecklistExtractor364A {
             out.append(FirstRunLookupExample364A(
                 id: "lookup-game-\(g.event.id)",
                 kind: .game,
-                badgeText: "Tonight",
-                title: "\(g.favoredTeam) tonight",
+                badgeText: g.timingBadge,
+                title: "\(g.favoredTeam) \(g.timingWord)",
                 query: g.favoredTeam,
                 percent: g.pct,
                 imageUrl: g.favoredLogoUrl,
@@ -1151,7 +1173,7 @@ nonisolated enum FirstRunChecklistExtractor364A {
                 title: conciseChipTitle(for: chosenAward.fut.name, outcomeName: chosenAward.outcomeName, kind: .award),
                 query: lower.contains("oscar") ? "Oscars" : (chosenAward.outcomeName ?? chosenAward.fut.name),
                 percent: chosenAward.pct,
-                imageUrl: FirstRunSubjectArt364A.cleanHTTPS(chosenAward.img) ?? subjectArt["awards"] ?? subjectArt["entertainment"],
+                imageUrl: FirstRunSubjectArt364A.cleanHTTPS(chosenAward.img),
                 sfSymbol: "trophy.fill",
                 route: .futuresDetail(id: chosenAward.fut.id)
             ))
@@ -1186,12 +1208,13 @@ nonisolated enum FirstRunChecklistExtractor364A {
     static func extractStartWithTonight(
         from feedItems: [FeedItem],
         defaults: UserDefaults = .standard,
-        now: Date = Date()
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) -> [FirstRunTonightCard364A] {
         let previousSnapshot = MyStuffVisitLedger295A.loadPreviousSnapshot(defaults: defaults)
         let subjectArt = FirstRunSubjectArt364A.extractSubjectArt(from: feedItems)
-        let games = rankedGamesWithin24h(from: feedItems, previousSnapshot: previousSnapshot, now: now)
-        return extractStartWithTonight(from: feedItems, rankedGames: games, previousSnapshot: previousSnapshot, subjectArt: subjectArt, now: now)
+        let games = rankedGamesWithin24h(from: feedItems, previousSnapshot: previousSnapshot, now: now, calendar: calendar)
+        return extractStartWithTonight(from: feedItems, rankedGames: games, previousSnapshot: previousSnapshot, subjectArt: subjectArt, now: now, calendar: calendar)
     }
 
     private static func extractStartWithTonight(
@@ -1199,12 +1222,13 @@ nonisolated enum FirstRunChecklistExtractor364A {
         rankedGames: [RankedGameEntry],
         previousSnapshot: [String: Double],
         subjectArt: [String: String],
-        now: Date
+        now: Date,
+        calendar: Calendar = .current
     ) -> [FirstRunTonightCard364A] {
         var cards: [FirstRunTonightCard364A] = []
         var usedEventIds: Set<Int> = []
 
-        // 1. Biggest game on tonight
+        // 1. Biggest game
         if let topGame = rankedGames.first {
             usedEventIds.insert(topGame.event.id)
             let league = sportDisplayName(for: topGame.event.sport)

@@ -45,6 +45,7 @@ class DigestCandidate:
     volume_24h: float | None = None
     category: str | None = None
     dedup_key: str | None = None  # canonical_market_key / group_id / falls back to name
+    resolution_date: datetime | None = None
 
 
 @dataclass
@@ -75,7 +76,9 @@ def is_stale_dated_bucket(
     ("… in May 2026") slips through the query with a future ``resolution_date``
     and must be caught here by title inference.
     """
-    return is_title_implied_stale(candidate.name, candidate.category, now)
+    return is_title_implied_stale(
+        candidate.name, candidate.category, now, resolution_date=candidate.resolution_date
+    )
 
 
 def select_digest_candidates(

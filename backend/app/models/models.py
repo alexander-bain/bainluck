@@ -679,6 +679,27 @@ class User(Base):
         JSONB, nullable=True
     )
 
+    # #15370 (749: A): Sign in with Apple grant & retryable deletion state.
+    # NULL apple_linked means the legacy login did not record its provider.
+    apple_linked: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    apple_subject: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # One encrypted refresh grant per Apple client (native app or Services ID).
+    apple_grants: Mapped[Optional[dict]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=True
+    )
+    deletion_retry_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_users_pending_deletion",
+            "deletion_retry_at",
+            postgresql_where=text("deletion_retry_at IS NOT NULL"),
+            sqlite_where=text("deletion_retry_at IS NOT NULL"),
+        ),
+    )
+
     # Relationships
     favorites: Mapped[list["UserFavorite"]] = relationship(back_populates="user")
     preferences: Mapped[Optional["UserPreference"]] = relationship(
@@ -3998,6 +4019,265 @@ class GuessGroupEntry(Base):
     )
 
 
+class GuessUserGame(Base):
+    """Signed-in player's finished or uploaded game summary across Daily, Rodeo, and Showdown (#15024, Building on #14590).
+
+    Separated from `guess_group_entries` (optional `board_entry_id` SET NULL)
+    so group/public board rows remain strictly zero-PII and zero guest rows are
+    stored here.
+    """
+
+    __tablename__ = "guess_user_games"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    game_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    day_pt: Mapped[date] = mapped_column(Date, nullable=False)
+    client_game_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    edition_code: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    board_entry_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("guess_group_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    score: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    correct_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cards_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    avg_miss: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    step_times: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    meta_json: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    completed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        server_default=func.now(),
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_guess_user_games_user_day_daily",
+            "user_id",
+            "day_pt",
+            unique=True,
+            postgresql_where=text("game_kind = 'daily'"),
+            sqlite_where=text("game_kind = 'daily'"),
+        ),
+        Index(
+            "uq_guess_user_games_user_kind_client_id",
+            "user_id",
+            "game_kind",
+            "client_game_id",
+            unique=True,
+            postgresql_where=text("client_game_id IS NOT NULL"),
+            sqlite_where=text("client_game_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_guess_user_games_user_kind_completed",
+            "user_id",
+            "game_kind",
+            "completed_at",
+        ),
+        Index(
+            "ix_guess_user_games_board_entry_id",
+            "board_entry_id",
+            postgresql_where=text("board_entry_id IS NOT NULL"),
+            sqlite_where=text("board_entry_id IS NOT NULL"),
+        ),
+    )
+
+
+class GuessUserAnswer(Base):
+    """Per-card signed-in answer across Daily, Rodeo, and Showdown (#15024 4a & 3b).
+
+    Captures the market/outcome, the world's number at play time (`answer_value`),
+    and the Content Understanding `categories_snapshot` at that moment so user
+    acumen and Rodeo handicap never drift if markets settle or re-tag later.
+    """
+
+    __tablename__ = "guess_user_answers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    game_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("guess_user_games.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    game_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    day_pt: Mapped[date] = mapped_column(Date, nullable=False)
+    card_index: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    card_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    card_kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    market_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    outcome_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    topic: Mapped[str] = mapped_column(String(40), nullable=False)
+    categories_snapshot: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=list,
+        server_default=text("'[]'"),
+    )
+    guess_value: Mapped[int] = mapped_column(Integer, nullable=False)
+    answer_value: Mapped[int] = mapped_column(Integer, nullable=False)
+    abs_error: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    signed_bias: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    is_correct: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    points: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    answered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        server_default=func.now(),
+    )
+
+    __table_args__ = (
+        UniqueConstraint("game_id", "card_index", name="uq_guess_user_answers_game_card"),
+        Index(
+            "ix_guess_user_answers_user_kind_answered",
+            "user_id",
+            "game_kind",
+            "answered_at",
+        ),
+        Index("ix_guess_user_answers_user_answered", "user_id", "answered_at"),
+        Index(
+            "ix_guess_user_answers_market_id",
+            "market_id",
+            postgresql_where=text("market_id IS NOT NULL"),
+            sqlite_where=text("market_id IS NOT NULL"),
+        ),
+    )
+
+
+class GuessShowdownRound(Base):
+    """Link-shared Showdown 10-card round (#15350, Call 272, 745: A).
+
+    Freezes the 10 dealt cards with their answers and Pure Luck's 10 draws at
+    round creation (`expires_at` = +7d play window; `last_submitted_at` drives
+    30d post-last-entry retention). Zero PII — no user, IP, device, or plaintext
+    token columns.
+    """
+
+    __tablename__ = "guess_showdown_rounds"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    round_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    parent_round_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("guess_showdown_rounds.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    create_key_hash: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True
+    )
+    cards_json: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    luck_guesses: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        server_default=func.now(),
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    last_submitted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        Index("uq_guess_showdown_rounds_round_code", "round_code", unique=True),
+        Index(
+            "uq_guess_showdown_rounds_parent_round_id",
+            "parent_round_id",
+            unique=True,
+            postgresql_where=text("parent_round_id IS NOT NULL"),
+            sqlite_where=text("parent_round_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_guess_showdown_rounds_create_key_hash",
+            "create_key_hash",
+            unique=True,
+            postgresql_where=text("create_key_hash IS NOT NULL"),
+            sqlite_where=text("create_key_hash IS NOT NULL"),
+        ),
+        Index("ix_guess_showdown_rounds_expires_at", "expires_at"),
+        Index(
+            "ix_guess_showdown_rounds_last_submitted_at",
+            "last_submitted_at",
+            postgresql_where=text("last_submitted_at IS NOT NULL"),
+            sqlite_where=text("last_submitted_at IS NOT NULL"),
+        ),
+    )
+
+
+class GuessShowdownSeat(Base):
+    """One submitted player seat (1..6) inside a link-shared Showdown round (#15350, Call 272).
+
+    Stores ONLY `(round_id, seat_number, nickname, guesses_json, token_hash,
+    submitted_at)` — zero PII and strictly redacted before a caller's own ten
+    guesses are recorded.
+    """
+
+    __tablename__ = "guess_showdown_seats"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    round_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("guess_showdown_rounds.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    seat_number: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    nickname: Mapped[str] = mapped_column(String(12), nullable=False)
+    guesses_json: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    submitted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        server_default=func.now(),
+    )
+    hidden_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "round_id", "seat_number", name="uq_guess_showdown_seats_round_seat"
+        ),
+        UniqueConstraint(
+            "round_id", "token_hash", name="uq_guess_showdown_seats_round_token"
+        ),
+        CheckConstraint(
+            "seat_number >= 1 AND seat_number <= 6",
+            name="ck_guess_showdown_seats_seat_number_range",
+        ),
+    )
+
+
 class GuessCardRating(Base):
     """Aggregate per-card and per-roast player rating counters (#14482 Part 2, #14495, 588: A).
 
@@ -4013,6 +4293,21 @@ class GuessCardRating(Base):
     card_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     card_up: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     card_down: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    down_unknown_subject: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    down_too_obvious: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    down_too_hard: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    down_confusing: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    down_not_interesting: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
     roast_no: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     roast_okay: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     roast_good: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
@@ -4040,6 +4335,7 @@ class GuessCardUserRating(Base):
     card_id: Mapped[str] = mapped_column(String(80), nullable=False)
     target: Mapped[str] = mapped_column(String(16), nullable=False)
     vote: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -4164,6 +4460,105 @@ class GuessReturnCount(Base):
     __table_args__ = (
         CheckConstraint("day_n >= 0", name="ck_guess_return_counts_day_n_nonneg"),
         CheckConstraint("count >= 0", name="ck_guess_return_counts_count_nonneg"),
+    )
+
+
+def _default_rodeo_card_key(context) -> Optional[str]:
+    """Derive a default single-outcome key so existing writers stay valid."""
+    params = context.get_current_parameters() or {}
+    if (
+        params.get("card_kind", "single_outcome") == "single_outcome"
+        and params.get("market_id") is not None
+        and params.get("outcome_id") is not None
+    ):
+        return f"single:{params['market_id']}:{params['outcome_id']}"
+    return None
+
+
+class GuessRodeoCard(Base):
+    """Curated Rodeo card entry backed by an open market or event (#14919, 671: A).
+
+    Stores ONLY market/event/outcome identity, card kind, formula, immutable statement
+    wording, topic/tags, active flag, and curation version — never stored probabilities
+    or player/device/IP columns.
+    """
+
+    __tablename__ = "guess_rodeo_cards"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    card_kind: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="single_outcome",
+        server_default=text("'single_outcome'"),
+    )
+    market_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("futures_markets.id", ondelete="CASCADE"), nullable=True
+    )
+    outcome_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("futures_outcomes.id", ondelete="CASCADE"), nullable=True
+    )
+    event_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("events.id", ondelete="CASCADE"), nullable=True
+    )
+    formula: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    card_key: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True, default=_default_rodeo_card_key
+    )
+    prompt: Mapped[str] = mapped_column(String(120), nullable=False)
+    sub: Mapped[str] = mapped_column(
+        String(200), nullable=False, default="", server_default=text("''")
+    )
+    topic: Mapped[str] = mapped_column(String(32), nullable=False)
+    tags: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        onupdate=func.now(),
+        server_default=func.now(),
+    )
+
+    __table_args__ = (
+        UniqueConstraint("card_key", name="uq_guess_rodeo_cards_card_key"),
+        Index(
+            "uq_guess_rodeo_cards_single_market_outcome",
+            "market_id",
+            "outcome_id",
+            unique=True,
+            postgresql_where=text("card_kind = 'single_outcome'"),
+            sqlite_where=text("card_kind = 'single_outcome'"),
+        ),
+        CheckConstraint(
+            "market_id IS NOT NULL OR event_id IS NOT NULL",
+            name="ck_guess_rodeo_cards_target",
+        ),
+        Index("ix_guess_rodeo_cards_active_topic", "active", "topic"),
+        Index("ix_guess_rodeo_cards_market_id", "market_id"),
+        Index("ix_guess_rodeo_cards_event_id", "event_id"),
+        Index("ix_guess_rodeo_cards_active_kind", "active", "card_kind"),
     )
 
 

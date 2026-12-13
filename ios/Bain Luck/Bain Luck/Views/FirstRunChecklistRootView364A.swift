@@ -119,9 +119,10 @@ final class FirstRunChecklistCoordinatorVM364A: ObservableObject {
     @Published private(set) var content: FirstRunChecklistContent364A
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var loadFailed: Bool = false
+    @Published private(set) var loadedFeedItems: [FeedItem] = []
 
     private let discoverLoader: FeedLoader
-    private let sportsLoader: FeedLoader
+    private let sportsLoader: FeedLoader?
     private let defaults: UserDefaults
     private var didLoad = false
 
@@ -140,11 +141,11 @@ final class FirstRunChecklistCoordinatorVM364A: ObservableObject {
             subjectArtByCategory: [:]
         )
         self.discoverLoader = discoverLoader ?? {
-            try await APIClient.shared.fetchFeed(limit: 40, cacheTTL: 0).items
+            try await APIClient.shared.fetchFeed(limit: 40, cacheTTL: 60).items
         }
-        self.sportsLoader = sportsLoader ?? {
-            try await APIClient.shared.fetchFeed(limit: 40, mode: "sports", cacheTTL: 0).items
-        }
+        self.sportsLoader = sportsLoader ?? (discoverLoader == nil ? {
+            try await APIClient.shared.fetchFeed(limit: 40, mode: "sports", cacheTTL: 60).items
+        } : nil)
     }
 
     func loadIfNeeded(force: Bool = false) async {
@@ -155,17 +156,22 @@ final class FirstRunChecklistCoordinatorVM364A: ObservableObject {
         isLoading = content.discoverSets.isEmpty
         loadFailed = false
 
-        let discFetch = discoverLoader
-        let sportsFetch = sportsLoader
-        async let discTask: Result<[FeedItem], Error> = {
-            do { return .success(try await discFetch()) }
-            catch { return .failure(error) }
-        }()
-        async let sportsTask: Result<[FeedItem], Error> = {
-            do { return .success(try await sportsFetch()) }
-            catch { return .failure(error) }
-        }()
-        let (discResult, sportsResult) = await (discTask, sportsTask)
+        let discResult: Result<[FeedItem], Error>
+        do {
+            discResult = .success(try await discoverLoader())
+        } catch {
+            discResult = .failure(error)
+        }
+        let sportsResult: Result<[FeedItem], Error>?
+        if let sportsLoader {
+            do {
+                sportsResult = .success(try await sportsLoader())
+            } catch {
+                sportsResult = .failure(error)
+            }
+        } else {
+            sportsResult = nil
+        }
 
         var succeeded = false
         var combined: [FeedItem] = []
@@ -186,6 +192,7 @@ final class FirstRunChecklistCoordinatorVM364A: ObservableObject {
             return
         }
 
+        loadedFeedItems = combined
         guard !combined.isEmpty else {
             isLoading = false
             loadFailed = false
@@ -195,6 +202,17 @@ final class FirstRunChecklistCoordinatorVM364A: ObservableObject {
         content = FirstRunChecklistExtractor364A.buildContent(from: combined, defaults: defaults)
         isLoading = false
         loadFailed = false
+    }
+}
+
+private struct ChecklistCompleteActionKey14351: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var checklistComplete14351: (() -> Void)? {
+        get { self[ChecklistCompleteActionKey14351.self] }
+        set { self[ChecklistCompleteActionKey14351.self] = newValue }
     }
 }
 
@@ -278,6 +296,7 @@ private struct FirstRunChecklistRootBody364A: View {
     let onComplete: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.checklistComplete14351) private var checklistComplete
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var pinManager: PinManager
 
@@ -301,6 +320,7 @@ private struct FirstRunChecklistRootBody364A: View {
                     FirstRunChecklistView364A(
                         content: coordinatorVM.content,
                         state: storeBinding,
+                        entryPoint: entryPoint,
                         onSkipOrFinish: finishAndDismiss,
                         onOpenRow: openStep(_:)
                     )
@@ -339,9 +359,9 @@ private struct FirstRunChecklistRootBody364A: View {
                     path = [.step(initialStep)]
                 }
             }
-            async let loadContent: Void = coordinatorVM.loadIfNeeded()
-            async let loadFollow: Void = followVM.loadLivePairsIfNeeded()
-            _ = await (loadContent, loadFollow)
+            await coordinatorVM.loadIfNeeded()
+            let sharedFeed = coordinatorVM.loadedFeedItems
+            await followVM.loadLivePairsIfNeeded(prefetchedItems: sharedFeed.isEmpty ? nil : sharedFeed)
         }
         .onChange(of: checklistStore.state.completedRows) { _, newRows in
             telemetryTracker.syncCompletedRows(newRows)
@@ -504,6 +524,7 @@ private struct FirstRunChecklistRootBody364A: View {
             path.removeLast()
         } else {
             onComplete()
+            checklistComplete?()
             dismiss()
         }
     }
@@ -538,6 +559,7 @@ private struct FirstRunChecklistRootBody364A: View {
                     followedSubjects: followManager.subjects
                 )
                 onComplete()
+                checklistComplete?()
                 dismiss()
             }
         )

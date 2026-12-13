@@ -313,7 +313,7 @@ describe("#10340 page wiring", () => {
 
   it("the rail, the All-N fold and its dashboard are unchanged", () => {
     expect(page).toContain("<PropDivergenceRail\n              playerProps={gameMarkets.player_props}\n              status={event.status}");
-    expect(page).toContain('All {countOf(gameMarkets.player_props.length, "prop", "props")}');
+    expect(page).toContain('All {countOf(headingPropsCount, "prop", "props")}');
     expect(page).toContain("<PlayerPropsDashboard\n                data={gameMarkets}");
   });
 });

@@ -81,6 +81,9 @@ def test_new_and_legacy_names_are_counted_visibly(tmp_path):
     shutil.copytree(source / "backend/tests/evals", tmp_path / "backend/tests/evals")
     shutil.copytree(source / "backend/tests/fixtures", tmp_path / "backend/tests/fixtures")
     shutil.copy2(source / "backend/tests/test_mutation_guard.py", tmp_path / "backend/tests/test_mutation_guard.py")
+    ratings_file = tmp_path / "backend/data/guess/owner_card_ratings.json"
+    ratings_file.parent.mkdir(parents=True)
+    ratings_file.write_text('{"rows": []}\n', encoding="utf-8")
     evals = tmp_path / scoreboard.EVALS
     (evals / "unregistered_canary.py").write_text("# unregistered\n")
     (evals / "legacy_canary.py").write_text("# reviewed legacy\n")

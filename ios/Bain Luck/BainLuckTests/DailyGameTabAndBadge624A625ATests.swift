@@ -159,7 +159,7 @@ final class DailyGameTabAndBadge624A625ATests: XCTestCase {
             contentsOf: repoRoot.appendingPathComponent("ios/Bain Luck/Bain Luck/Views/MainTabView.swift"),
             encoding: .utf8
         )
-        XCTAssertTrue(mainTabSource.contains("Label(\"Play\", systemImage: \"percent\")"))
+        XCTAssertTrue(mainTabSource.contains("Label(\"Play\", systemImage: \"target\")"))
         XCTAssertFalse(mainTabSource.contains("systemImage: \"dice\""))
     }
 }

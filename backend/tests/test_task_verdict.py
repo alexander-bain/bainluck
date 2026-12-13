@@ -608,10 +608,17 @@ class TestEnforcementScope:
             # #14564 / 606: A: nightly /guess return forecast and morning grade.
             "compute_guess_return_forecast",
             "grade_guess_return_forecast",
+            # #14919 / 671: A: Stage 2 Rodeo cards bank refresh.
+            "refresh_guess_rodeo_cards",
             # #14183 5(a): live-feed 30s republisher (`_prewarm_live_feed_shapes_task_result`).
             "prewarm_live_feed_shapes",
             # #14875: Discover LLM metadata enrichment.
             "enrich_discover_llm",
+            # #15370: bounded retry sweep for deferred provider deletions.
+            "retry_provider_account_deletions",
+            # #15445 items 2 & 3: surface missed 90% publication coverage and zero-row Discover label evals.
+            "probability_publication_coverage",
+            "discover_label_eval_snapshot",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

@@ -39,7 +39,7 @@ export const GUESS_FIRST_RESULT_EVENT = 'bainluck:guess-first-result';
  * Identified telemetry (GA4) remains off while undecided.
  */
 export function isSharedSetLandingPath(pathname: string | null | undefined): boolean {
-  return typeof pathname === 'string' && /^\/collections\/[^/]+/.test(pathname);
+  return typeof pathname === 'string' && /^\/(?:containers|collections)\/[^/]+/.test(pathname);
 }
 
 /**
@@ -48,6 +48,26 @@ export function isSharedSetLandingPath(pathname: string | null | undefined): boo
  */
 export function isGuessLandingPath(pathname: string | null | undefined): boolean {
   return pathname === '/guess' || (typeof pathname === 'string' && pathname.startsWith('/guess/'));
+}
+
+/**
+ * Ruling 279: A + Decision 613: A — navigating between two `/guess` routes
+ * (e.g. `/guess/start` -> `/guess`) is still the game's first-run arrival and
+ * keeps the deferred consent banner held until the player's first result.
+ * Leaving for any other route (or arriving on a shared set and opening any
+ * second page) releases the deferred banner.
+ */
+export function shouldReleaseDeferredBannerOnRouteChange(
+  initialPathname: string | null | undefined,
+  nextPathname: string | null | undefined,
+): boolean {
+  if (!initialPathname || !nextPathname || initialPathname === nextPathname) {
+    return false;
+  }
+  if (isGuessLandingPath(initialPathname) && isGuessLandingPath(nextPathname)) {
+    return false;
+  }
+  return true;
 }
 
 export interface ConsentBannerSchedulerDeps {

@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -83,17 +82,20 @@ final class DailyGameDisabledLockInContrastTests: XCTestCase {
                 }
             }
 
-            let observations = try recognizeObservations(in: cgImage)
-            let strings = observations.map(\.text)
-            let joined = strings.joined(separator: " | ")
-
-            let lockInObs = observations.first { $0.text.localizedCaseInsensitiveContains("Lock in") }
+            let axStrings = DailyGameAXTreeCall227.strings(in: host)
+            let lockInEl = DailyGameAXTreeCall227.element(identifiedBy: "dailyGame.lockIn", in: host)
+                ?? DailyGameAXTreeCall227.element(in: host) { $0.localizedCaseInsensitiveContains("Lock in") }
+            let lockInFrameInWindow: CGRect? = lockInEl.map { window.convert($0.accessibilityFrame, from: nil) }
             if tag != "before" {
-                let obs = try XCTUnwrap(
-                    lockInObs,
-                    "Expected OCR to read 'Lock in' on disabled button at \(cfg.label); saw: \(joined)"
+                XCTAssertTrue(
+                    axStrings.contains { $0.localizedCaseInsensitiveContains("Lock in") },
+                    "Expected accessibility tree to expose 'Lock in' on disabled button at \(cfg.label); saw: \(axStrings)"
                 )
-                let ratio = try Self.contrastRatio(in: cgImage, box: obs.boundingBox)
+                let frame = try XCTUnwrap(
+                    lockInFrameInWindow,
+                    "Expected Lock in accessibility element frame at \(cfg.label)"
+                )
+                let ratio = try Self.contrastRatio(in: cgImage, buttonFrameInWindow: frame, windowBounds: window.bounds)
                 XCTAssertGreaterThanOrEqual(
                     ratio,
                     4.5,
@@ -140,35 +142,19 @@ final class DailyGameDisabledLockInContrastTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private struct TextObservation {
-        let text: String
-        let boundingBox: CGRect
-    }
-
-    private func recognizeObservations(in image: CGImage) throws -> [TextObservation] {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        try handler.perform([request])
-        return (request.results ?? []).compactMap { obs in
-            guard let top = obs.topCandidates(1).first else { return nil }
-            return TextObservation(text: top.string, boundingBox: obs.boundingBox)
-        }
-    }
-
-    /// Samples foreground/background luminance in a padded crop around the OCR normalized box
-    /// (Vision origin is bottom-left) and returns WCAG contrast ratio.
-    private static func contrastRatio(in cgImage: CGImage, box: CGRect) throws -> Double {
+    /// Samples foreground/background luminance inside the button frame interior
+    /// (inset by 4pt on each side, zero outer padding) and returns WCAG contrast ratio.
+    private static func contrastRatio(in cgImage: CGImage, buttonFrameInWindow: CGRect, windowBounds: CGRect) throws -> Double {
         let w = CGFloat(cgImage.width)
         let h = CGFloat(cgImage.height)
-        let padX = max(16.0, box.width * w * 0.4)
-        let padY = max(12.0, box.height * h * 0.6)
+        let scaleX = w / max(1, windowBounds.width)
+        let scaleY = h / max(1, windowBounds.height)
+        let insetFrame = buttonFrameInWindow.insetBy(dx: min(4, buttonFrameInWindow.width * 0.1), dy: min(4, buttonFrameInWindow.height * 0.1))
         let rect = CGRect(
-            x: max(0, box.minX * w - padX),
-            y: max(0, (1.0 - box.maxY) * h - padY),
-            width: min(w, box.width * w + padX * 2),
-            height: min(h, box.height * h + padY * 2)
+            x: max(0, insetFrame.minX * scaleX),
+            y: max(0, insetFrame.minY * scaleY),
+            width: max(1, min(w - max(0, insetFrame.minX * scaleX), insetFrame.width * scaleX)),
+            height: max(1, min(h - max(0, insetFrame.minY * scaleY), insetFrame.height * scaleY))
         ).integral
 
         let cropped = try XCTUnwrap(cgImage.cropping(to: rect))
@@ -200,8 +186,8 @@ final class DailyGameDisabledLockInContrastTests: XCTestCase {
         }
         luminances.sort()
         guard !luminances.isEmpty else { return 1.0 }
-        // Darkest 2% captures glyph stroke ink; 75th percentile captures interior button fill.
-        let inkIdx = max(0, Int(Double(luminances.count - 1) * 0.02))
+        // Darkest 0.2% captures glyph stroke ink inside the full-width button interior; 75th percentile captures fill.
+        let inkIdx = max(0, Int(Double(luminances.count - 1) * 0.002))
         let fillIdx = max(0, Int(Double(luminances.count - 1) * 0.75))
         let dark = luminances[inkIdx]
         let light = luminances[fillIdx]

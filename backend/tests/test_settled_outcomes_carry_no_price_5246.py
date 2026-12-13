@@ -241,6 +241,9 @@ LIVE_KALSHI_SETTLEMENT_WRITERS = {
         # rows. It grades through `graded_columns`, so the literal
         # `api_settlement` never appears in it and the old scan was blind to it.
         "_poll_kalshi_markets",
+        # #15343: additive option sync grades through `graded_columns` and
+        # writes `settled_price_values` via the same path as `_poll_kalshi_markets`.
+        "_sync_added_options_for_event",
     },
     # Mounted admin endpoint, reachable by anyone holding the admin secret. It
     # runs the settled-events scan inline for one series, bypassing Celery.

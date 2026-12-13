@@ -91,19 +91,22 @@ function render(markets: LeagueMarket[]) {
   );
 }
 
-describe("retrofit 3 — one row per binary, and the row is YES", () => {
-  test("a NO-first binary prints the YES number as its answer", () => {
+describe("Decision 659 — one row per binary, and the row prints both outcomes", () => {
+  test("a NO-first binary prints both Yes 5% and No 95% beside their names", () => {
     const html = render([NO_FIRST]);
-    // 5% is the chance the Athletics clinch. 95% is the chance they do not, and
-    // it was the first line of the old two-row card.
+    expect(html).toContain("Yes");
     expect(html).toContain("5%");
-    expect(html).not.toContain("95%");
+    expect(html).toContain("No");
+    expect(html).toContain("95%");
   });
 
-  test("the complement is not printed anywhere — that IS the ruling", () => {
+  test("both outcomes render with fitted rounding that sums cleanly", () => {
     const html = render([YES_FIRST]);
-    expect(html).toContain("93%"); // 0.925 → the Yes side
-    expect(html).not.toContain("8%"); // 0.075 → the No side, gone
+    expect(html).toContain("Yes");
+    expect(html).toContain("93%");
+    expect(html).toContain("No");
+    expect(html).toContain("7%");
+    expect(html).not.toContain("8%");
   });
 
   test("the question is stated once per binary, not twice", () => {
@@ -112,8 +115,8 @@ describe("retrofit 3 — one row per binary, and the row is YES", () => {
     expect(rows).toHaveLength(2);
   });
 
-  test("the yes/no block says what the column means, so a row can be one line", () => {
-    expect(render([NO_FIRST])).toContain("chance of yes");
+  test("the yes/no block drops the single-side chance of yes header", () => {
+    expect(render([NO_FIRST])).not.toContain("chance of yes");
   });
 
   test("binaries do NOT render through the multi-row prop card", () => {

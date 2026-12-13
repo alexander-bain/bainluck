@@ -72,7 +72,7 @@ describe("#13261 row 2: collection shared_link_open (181-C consent-gated) & set-
     expect(h.sharedCalls()).toHaveLength(1);
     expect(h.sharedCalls()[0][2]).toMatchObject({
       content_type: "collection",
-      item_id: "machinery-fed-and-macro",
+      item_id: "fed-and-macro",
       source: "twitter",
       medium: "social",
       campaign: "fed_week",

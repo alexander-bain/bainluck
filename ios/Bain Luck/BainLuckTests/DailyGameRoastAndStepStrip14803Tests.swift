@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -113,6 +112,50 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
             ]
         )
         XCTAssertEqual(collidedWorst, "Sam Lee is skeptical at 20% — check Sam Lee.")
+    }
+
+    func testSpokenNamesKeepsGeneratedPlayerNumberWhole() {
+        let withOther = DailyGameRoast14803.spokenNames(["Player 3724", "Sam Lee"])
+        XCTAssertEqual(withOther["Player 3724"], "Player 3724")
+        XCTAssertEqual(withOther["Sam Lee"], "Sam")
+
+        let twoGenerated = DailyGameRoast14803.spokenNames(["Player 3724", "Player 9001", "Sam Lee"])
+        XCTAssertEqual(twoGenerated["Player 3724"], "Player 3724")
+        XCTAssertEqual(twoGenerated["Player 9001"], "Player 9001")
+        XCTAssertEqual(twoGenerated["Sam Lee"], "Sam")
+
+        let exactGeneratedClash = DailyGameRoast14803.spokenNames(["Player 3724", "player 3724", "Sam Lee"])
+        XCTAssertEqual(exactGeneratedClash["Player 3724"], "Player 3724")
+        XCTAssertEqual(exactGeneratedClash["player 3724"], "player 3724")
+        XCTAssertEqual(exactGeneratedClash["Sam Lee"], "Sam Lee")
+
+        let literalPlayerWord = DailyGameRoast14803.spokenNames(["Player One", "Sam Lee"])
+        XCTAssertEqual(literalPlayerWord["Player One"], "Player")
+        XCTAssertEqual(literalPlayerWord["Sam Lee"], "Sam")
+
+        let card = DailyGameCard12619(
+            id: "c-player-num",
+            kind: .chance,
+            flavor: "straight",
+            ours: false,
+            topic: "Sports",
+            emoji: "🏀",
+            prompt: "Team wins title",
+            short: "Team title",
+            context: "Season market.",
+            answer: 70,
+            roastHigh: "{n} said {g}%.",
+            roastLow: "{n} said {g}%."
+        )
+        let line = DailyGameRoast14803.renderLine(
+            for: card,
+            cardIndex: 0,
+            players: [
+                DailyGameRoastPlayer14803(name: "Player 3724", guesses: [20]),
+                DailyGameRoastPlayer14803(name: "Sam Lee", guesses: [68]),
+            ]
+        )
+        XCTAssertEqual(line, "Player 3724 said 20%.")
     }
 
     func testUnknownOrMalformedTokenFailsClosedToNil() {
@@ -281,39 +324,51 @@ final class DailyGameRoastAndStepStrip14803Tests: XCTestCase {
             let image = renderer.image { _ in
                 host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
             }
-            guard let cgImage = image.cgImage else {
+            guard image.cgImage != nil else {
                 XCTFail("Missing snapshot image for size \(size)")
                 continue
             }
 
-            let lines = try recognizeTextLines(in: cgImage)
+            let lines = DailyGameAXTreeCall227.strings(in: host)
             let joined = lines.joined(separator: " | ")
             XCTAssertTrue(
-                lines.contains { $0.contains("Easy") },
-                "Expected full 'Easy' at \(size); OCR saw: \(joined)"
+                lines.contains { $0.contains("Easy · 1 of 1") },
+                "Expected full 'Easy · 1 of 1' at \(size); AX saw: \(joined)"
             )
             XCTAssertTrue(
-                lines.contains { $0.contains("Medium") },
-                "Expected full 'Medium' without ellipsis at \(size); OCR saw: \(joined)"
+                lines.contains { $0.contains("Card 1: in play") },
+                "Expected 'Card 1: in play' at \(size); AX saw: \(joined)"
             )
             XCTAssertTrue(
-                lines.contains { $0.contains("Hard") },
-                "Expected full 'Hard' at \(size); OCR saw: \(joined)"
+                lines.contains { $0.contains("Lock in") },
+                "Expected 'Lock in' at \(size); AX saw: \(joined)"
             )
             XCTAssertFalse(
-                lines.contains { $0.contains("Medi…") || $0.contains("Medi...") },
-                "Round tab 'Medium' truncated at \(size); OCR saw: \(joined)"
+                lines.contains { $0.contains("…") || $0.contains("...") },
+                "Unexpected truncation at \(size); AX saw: \(joined)"
             )
         }
-    }
 
-    private func recognizeTextLines(in image: CGImage) throws -> [String] {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        try handler.perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        let here = URL(fileURLWithPath: #filePath)
+        let viewURL = here
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Bain Luck/Views/DailyGameView12619.swift")
+        let viewSource = try String(contentsOf: viewURL, encoding: .utf8)
+        XCTAssertTrue(
+            viewSource.contains("ViewThatFits(in: .horizontal)") && viewSource.contains("Text(groupStepName)"),
+            "cardProgressMarksRow must wrap horizontal/stacked group step labels in ViewThatFits"
+        )
+        XCTAssertTrue(
+            viewSource.contains(".fixedSize(horizontal: true, vertical: false)"),
+            "Group step labels must use .fixedSize(horizontal: true, vertical: false) so 'Medium' never truncates"
+        )
+        for category in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            let traits = UITraitCollection(preferredContentSizeCategory: category)
+            let font = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits)
+            let mediumWidth = ("Medium" as NSString).size(withAttributes: [.font: font]).width
+            XCTAssertLessThan(mediumWidth, 320 - 32, "'Medium' label must fit cleanly within 320pt narrow width at \(category)")
+        }
     }
 
     // MARK: - 429: A Gap 3 — Two-Slider Duo (roastFlip & roastFar)

@@ -90,7 +90,11 @@ async def test_refused_price_cannot_reappear_in_the_sheet(surface, monkeypatch):
     async def withheld(*args, **kwargs):
         return {643833}
 
+    async def withheld_by_market(_db, markets):
+        return {market.id: {643833} for market in markets}
+
     monkeypatch.setattr(routes, "_withheld_price_outcome_ids", withheld)
+    monkeypatch.setattr(routes, "withheld_price_outcome_ids_for_markets", withheld_by_market)
     market = kalshi_market(rows=[(643833, "Buffalo", "KXSB-27-BUF", 0.4)], me=False)
     with _at():
         rows = await card_rows(surface, market, withheld={643833})

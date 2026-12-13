@@ -112,6 +112,48 @@ it("draws the fresh floor on the first visit after the cache ages out", async ()
   }
 });
 
+it("reads an expired publication again on the first visit when its cache check is a minute old", async () => {
+  const visitAt = "2026-11-30T19:42:19Z";
+  const clock = jest.spyOn(Date, "now").mockReturnValue(Date.parse(visitAt));
+  const cached = {
+    data: { ...snapshot, generated_at: "2026-11-30T19:27:12Z", read_expires_at: "2026-11-30T19:42:12Z" },
+    checkedAt: Date.parse("2026-11-30T19:40:49Z"),
+  };
+  const fresh = { ...snapshot, generated_at: "2026-11-30T19:40:38Z" };
+  const fetcher = jest.fn().mockResolvedValue({ ...response, json: async () => fresh });
+  const read = createFactoryReader(fetcher, () => async () => cached);
+
+  try {
+    const [firstVisit, secondVisit] = await Promise.all([read(), read()]);
+    expect(firstVisit).toMatchObject({ data: fresh, readFailed: false });
+    expect(secondVisit).toEqual(firstVisit);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const html = renderToStaticMarkup(<FactoryFloor {...firstVisit} renderedAt={visitAt} />);
+    expect(html).toContain('data-reader="current"');
+    expect(html).toContain("11:40 AM");
+    expect(html).not.toContain("11:27 AM");
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("reuses a quiet publication that was just checked again", async () => {
+  const visitAt = "2026-11-18T16:14:00.000Z";
+  const clock = jest.spyOn(Date, "now").mockReturnValue(Date.parse(visitAt));
+  const cached = { data: snapshot, checkedAt: Date.parse("2026-11-18T16:12:30Z") };
+  const fetcher = jest.fn().mockResolvedValue(response);
+  const read = createFactoryReader(fetcher, () => async () => cached);
+
+  try {
+    expect(await read()).toMatchObject({ data: snapshot, readAt: visitAt, readFailed: false });
+    clock.mockReturnValue(Date.parse("2026-11-18T16:14:30Z"));
+    expect(await read()).toMatchObject({ data: snapshot, readAt: visitAt, readFailed: false });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it("keeps the newer publication when a cache result was checked later", async () => {
   const published = { ...snapshot, generated_at: "2026-11-30T19:40:38Z" };
   const firstReadAt = "2026-11-30T19:41:00.000Z";

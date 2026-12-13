@@ -33,6 +33,7 @@ import {
   GUESS_FIRST_RESULT_EVENT,
   isGuessLandingPath,
   isSharedSetLandingPath,
+  shouldReleaseDeferredBannerOnRouteChange,
   startConsentBannerScheduler,
 } from '@/lib/analytics/consentBanner';
 
@@ -180,11 +181,15 @@ export function AnalyticsProvider({ children }: AnalyticsProviderProps) {
     };
   }, []);
 
-  // Ruling 279: A (#13103): if a visitor arrived on a shared set and opens a
-  // second page without scrolling first, release the deferred consent banner.
+  // Ruling 279: A (#13103) + Decision 613: A: if a visitor arrived on a shared
+  // set and opens a second page without scrolling first, release the deferred
+  // consent banner. Moving from `/guess/start` -> `/guess` keeps it held until
+  // the first result; leaving `/guess/*` to a non-game page releases it.
   useEffect(() => {
-    if (!pathname || !initialPathnameRef.current) return;
-    if (pathname !== initialPathnameRef.current && releaseDeferredBannerRef.current) {
+    if (!shouldReleaseDeferredBannerOnRouteChange(initialPathnameRef.current, pathname)) {
+      return;
+    }
+    if (releaseDeferredBannerRef.current) {
       const release = releaseDeferredBannerRef.current;
       releaseDeferredBannerRef.current = null;
       release();

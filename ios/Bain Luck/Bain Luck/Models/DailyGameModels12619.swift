@@ -10,6 +10,7 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
     let editionCode: String
     let frozenAt: String?
     let returnForecastPercent: Int?
+    let betCheckYesPct: Int?
     let pack: DailyGamePack12619
 
     enum CodingKeys: String, CodingKey {
@@ -19,6 +20,7 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
         case editionCode = "edition_code"
         case frozenAt = "frozen_at"
         case returnForecastPercent = "return_forecast_percent"
+        case betCheckYesPct = "bet_check_yes_pct"
         case pack
     }
 
@@ -29,6 +31,7 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
         editionCode: String,
         frozenAt: String?,
         returnForecastPercent: Int? = nil,
+        betCheckYesPct: Int? = nil,
         pack: DailyGamePack12619
     ) {
         self.day = day
@@ -37,6 +40,7 @@ nonisolated struct DailyGameEdition12619: Decodable, Sendable {
         self.editionCode = editionCode
         self.frozenAt = frozenAt
         self.returnForecastPercent = returnForecastPercent
+        self.betCheckYesPct = betCheckYesPct
         self.pack = pack
     }
 }
@@ -117,8 +121,31 @@ nonisolated struct DailyGamePack12619: Decodable, Sendable {
     let perRound: Int
     let steps: [DailyGameStepInfo12619]
     let coinTaps: [Int?]?
+    let coinSliders: [Int?]?
     let topics: [String]
     let cards: [DailyGameCard12619]
+
+    init(
+        id: String,
+        code: String,
+        asOf: String,
+        perRound: Int,
+        steps: [DailyGameStepInfo12619],
+        coinTaps: [Int?]? = nil,
+        coinSliders: [Int?]? = nil,
+        topics: [String],
+        cards: [DailyGameCard12619]
+    ) {
+        self.id = id
+        self.code = code
+        self.asOf = asOf
+        self.perRound = perRound
+        self.steps = steps
+        self.coinTaps = coinTaps
+        self.coinSliders = coinSliders
+        self.topics = topics
+        self.cards = cards
+    }
 }
 
 nonisolated struct DailyGameStepInfo12619: Decodable, Sendable, Hashable {
@@ -302,6 +329,8 @@ enum DailyGameScoring12619 {
     static let duoBase = 101
     /// `570: A` — per-card countdown seconds with zero speed bonus.
     static let cardTimeLimitSeconds = 30
+    /// Same per-answer reporting cap as the web game and /api/guess.
+    static let maxReportedSecondsPerCard = 120
     /// `570: A` — finishing the 5 Easy cards marks `"played today"`.
     static let easyPlayedTodayThreshold = 5
 
@@ -433,30 +462,58 @@ enum DailyGameScoring12619 {
         completedCardCount >= easyPlayedTodayThreshold
     }
 
-    static func stepScoreLabel(pack: DailyGamePack12619, stepIndex: Int, answers: [Int?]) -> String {
+    /// Call 207: mirrors `cardMarkOutcome` in `frontend/app/guess/ChanceGame.tsx`
+    /// (tap cards require full points; slider cards require at least half of max points).
+    static func isCardMarkRight(_ card: DailyGameCard12619, guess: Int?) -> Bool {
+        guard let guess else { return false }
+        let pts = pointsFor(card, guess: guess)
+        let max = fullPoints(card)
+        return isTap(card) ? (pts == max) : (pts * 2 >= max)
+    }
+
+    static func stepScoreParts(
+        pack: DailyGamePack12619,
+        stepIndex: Int,
+        answers: [Int?]
+    ) -> (scoreText: String, points: Int, maxPoints: Int, isTapStep: Bool) {
         let perRound = max(1, pack.perRound)
         let start = stepIndex * perRound
         let end = min(pack.cards.count, start + perRound)
-        guard start < end else { return DailyGameCopy12619.stepScorePoints(0) }
+        guard start < end else { return ("0 pts", 0, 0, false) }
         let stepCards = Array(pack.cards[start..<end])
-        if stepCards.allSatisfy(isTap) {
-            var right = 0
-            for (offset, card) in stepCards.enumerated() {
-                let idx = start + offset
-                let guess = idx < answers.count ? answers[idx] : nil
-                if pointsFor(card, guess: guess) == fullPoints(card) {
-                    right += 1
-                }
-            }
-            return DailyGameCopy12619.tapScoreRatio(correct: right, total: stepCards.count)
-        }
+        let isTapStep = stepCards.allSatisfy(isTap)
+        var right = 0
         var total = 0
+        var maxPts = 0
         for (offset, card) in stepCards.enumerated() {
             let idx = start + offset
             let guess = idx < answers.count ? answers[idx] : nil
-            total += pointsFor(card, guess: guess)
+            let pts = pointsFor(card, guess: guess)
+            let full = fullPoints(card)
+            total += pts
+            maxPts += full
+            if pts == full {
+                right += 1
+            }
         }
-        return DailyGameCopy12619.stepScorePoints(total)
+        let text = isTapStep
+            ? DailyGameCopy12619.tapScoreRatio(correct: right, total: stepCards.count)
+            : "\(total) of \(maxPts) points"
+        return (text, total, maxPts, isTapStep)
+    }
+
+    static func packMaxPoints(_ pack: DailyGamePack12619) -> Int {
+        guard !pack.steps.isEmpty else {
+            return pack.cards.reduce(0) { $0 + fullPoints($1) }
+        }
+        return pack.steps.indices.reduce(0) { sum, stepIndex in
+            sum + stepScoreParts(pack: pack, stepIndex: stepIndex, answers: []).maxPoints
+        }
+    }
+
+    static func stepScoreLabel(pack: DailyGamePack12619, stepIndex: Int, answers: [Int?]) -> String {
+        let parts = stepScoreParts(pack: pack, stepIndex: stepIndex, answers: answers)
+        return parts.isTapStep ? parts.scoreText : DailyGameCopy12619.stepScorePoints(parts.points)
     }
 
     static func answerSummaryText(for card: DailyGameCard12619) -> String {
@@ -465,24 +522,24 @@ enum DailyGameScoring12619 {
         case .side:
             let pct = card.answer ?? 0
             let side = correct == 1 ? DailyGameCopy12619.sideAboveLabel : DailyGameCopy12619.sideBelowLabel
-            return "\(side) (\(pct)%)"
+            return "\(side) (\(pct)% chance)"
         case .versus, .leader:
             if card.tapOptions.indices.contains(correct) {
                 let opt = card.tapOptions[correct]
-                return "\(opt.short ?? opt.label) (\(opt.percent)%)"
+                return "\(opt.short ?? opt.label) (\(opt.percent)% chance)"
             }
             return "—"
         case .four:
-            return "\(card.answer ?? 0)%"
+            return "\(card.answer ?? 0)% chance"
         case .chance:
-            return "\(card.answer ?? 0)%"
+            return "\(card.answer ?? 0)% chance"
         case .count:
             return "\(card.answer ?? 0)"
         case .duo:
             guard card.parts.count >= 2 else { return "—" }
             let a = card.parts[0].answer ?? card.parts[0].percent ?? 0
             let b = card.parts[1].answer ?? card.parts[1].percent ?? 0
-            return "\(a)% / \(b)%"
+            return "\(a)% chance / \(b)% chance"
         }
     }
 

@@ -6,7 +6,6 @@ import UIKit
 #if canImport(AppKit)
 import AppKit
 #endif
-import Vision
 import XCTest
 @testable import Bain_Luck
 
@@ -71,19 +70,6 @@ final class DailyGameIPadMacSidebar14822A2Tests: XCTestCase {
         return url
     }
 
-    private func ocrStrings(cgImage: CGImage) throws -> [String] {
-        let req = VNRecognizeTextRequest()
-        #if os(macOS)
-        req.recognitionLevel = .fast
-        req.usesCPUOnly = true
-        #else
-        req.recognitionLevel = .accurate
-        #endif
-        req.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([req])
-        return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-    }
-
     // MARK: - iPad Full-Width Sidebar Render (OS = iOS)
 
     #if os(iOS)
@@ -143,8 +129,7 @@ final class DailyGameIPadMacSidebar14822A2Tests: XCTestCase {
             try png.write(to: outDir.appendingPathComponent("a2-ipad-sidebar-play-browse.png"))
         }
 
-        let cg = try XCTUnwrap(image.cgImage)
-        let lines = try ocrStrings(cgImage: cg)
+        let lines = DailyGameAXTreeCall227.strings(in: host)
         let joined = lines.joined(separator: " | ")
         XCTAssertTrue(lines.contains { $0.contains("Play") }, "Missing 'Play' in iPad full-width sidebar: \(joined)")
         XCTAssertTrue(lines.contains { $0.contains("Browse") }, "Missing 'Browse' in iPad full-width sidebar: \(joined)")
@@ -216,28 +201,51 @@ final class DailyGameIPadMacSidebar14822A2Tests: XCTestCase {
             }
         }
 
-        let cg = try XCTUnwrap(rep.cgImage)
-        var lines: [String] = []
-        do {
-            lines = try ocrStrings(cgImage: cg)
-        } catch {
-            // Fallback when macOS App Sandbox blocks ANE/E5RT text recognition models:
-            // inspect every NSTextField and accessibility label rendered inside the window.
-            func collectLabels(_ view: NSView) -> [String] {
-                var out: [String] = []
-                if let tf = view as? NSTextField, !tf.stringValue.isEmpty {
+        _ = try XCTUnwrap(rep.cgImage)
+        func collectMacLabels(_ root: NSView) -> [String] {
+            var queue: [AnyObject] = [root]
+            var visited: Set<ObjectIdentifier> = [ObjectIdentifier(root)]
+            var out: [String] = []
+            while !queue.isEmpty {
+                let current = queue.removeFirst()
+                if let tf = current as? NSTextField, !tf.stringValue.isEmpty {
                     out.append(tf.stringValue)
                 }
-                if let label = view.accessibilityLabel(), !label.isEmpty {
-                    out.append(label)
+                if let btn = current as? NSButton, !btn.title.isEmpty {
+                    out.append(btn.title)
                 }
-                for sub in view.subviews {
-                    out.append(contentsOf: collectLabels(sub))
+                if let nsView = current as? NSView {
+                    if let label = nsView.accessibilityLabel(), !label.isEmpty {
+                        out.append(label)
+                    }
+                    if let val = nsView.accessibilityValue() as? String, !val.isEmpty {
+                        out.append(val)
+                    }
+                    for sub in nsView.subviews where visited.insert(ObjectIdentifier(sub)).inserted {
+                        queue.append(sub)
+                    }
+                    if let children = nsView.accessibilityChildren() {
+                        for child in children where visited.insert(ObjectIdentifier(child as AnyObject)).inserted {
+                            queue.append(child as AnyObject)
+                        }
+                    }
+                } else if let axEl = current as? NSAccessibilityElement {
+                    if let label = axEl.accessibilityLabel(), !label.isEmpty {
+                        out.append(label)
+                    }
+                    if let val = axEl.accessibilityValue() as? String, !val.isEmpty {
+                        out.append(val)
+                    }
+                    if let children = axEl.accessibilityChildren() {
+                        for child in children where visited.insert(ObjectIdentifier(child as AnyObject)).inserted {
+                            queue.append(child as AnyObject)
+                        }
+                    }
                 }
-                return out
             }
-            lines = collectLabels(view)
+            return out
         }
+        let lines = collectMacLabels(view)
         let joined = lines.joined(separator: " | ")
         XCTAssertTrue(lines.contains { $0.contains("Play") }, "Missing 'Play' in Mac sidebar: \(joined)")
         XCTAssertTrue(lines.contains { $0.contains("Browse") }, "Missing 'Browse' in Mac sidebar: \(joined)")

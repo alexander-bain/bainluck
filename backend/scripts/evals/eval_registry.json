@@ -572,6 +572,11 @@
           "target": "search_truth_closure_contract"
         }
       ]
+    },
+    {
+      "domain": "guess-card-quality",
+      "canonical": "guess_card_quality",
+      "members": []
     }
   ],
   "legacy": []

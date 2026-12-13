@@ -24,6 +24,19 @@ nonisolated struct MyStuffMarketItem295A: Identifiable, Sendable {
     let changePoints: Int?
     let movementNote: String?
     let sourceMark: SourceMark?
+    var isTeamSubject: Bool = false
+    var twoOutcomeRows: [TwoOutcomePairDisplay15205.Row] = []
+
+    /// Draw a team crest on a My Stuff market row only when the row has an explicit crest URL
+    /// or represents a team with a known crest (#14350 — never draw fake team initials for non-team rows).
+    var showsTeamLogo: Bool {
+        if let trimmed = logoUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            return true
+        }
+        guard isTeamSubject else { return false }
+        let candidate = subjectName ?? outcomeLabel
+        return espnTeamLogoURL(for: candidate) != nil
+    }
 }
 
 nonisolated struct MyStuffMovedEntry295A: Identifiable, Sendable {
@@ -619,7 +632,9 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                         probability: rawMarket.probability,
                         changePoints: move.points,
                         movementNote: move.text,
-                        sourceMark: rawMarket.sourceMark
+                        sourceMark: rawMarket.sourceMark,
+                        isTeamSubject: rawMarket.isTeamSubject,
+                        twoOutcomeRows: rawMarket.twoOutcomeRows
                     )
                 }
                 appendMarket(item)
@@ -645,6 +660,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                           let top = (f.matchedOutcomes?.first.map { ($0.name, $0.probability, $0.movement) })
                             ?? (f.topOutcomes?.first.map { ($0.name, $0.probability, $0.movement) }),
                           let prob = top.1 {
+                    let twoPair = TwoOutcomePairDisplay15205.pair(for: f)?.rows ?? []
                     let key = "\(f.id):\(top.0.lowercased())"
                     let prior = priorSnapshot["market:\(key)"]
                     let move = prior != nil
@@ -662,7 +678,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                             probability: prob,
                             changePoints: move?.points,
                             movementNote: move?.text,
-                            sourceMark: f.sourceMark
+                            sourceMark: f.sourceMark,
+                            twoOutcomeRows: twoPair
                         )
                     )
                 }
@@ -688,7 +705,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                             probability: prob,
                             changePoints: move?.points,
                             movementNote: move?.text,
-                            sourceMark: item.sourceMark
+                            sourceMark: item.sourceMark,
+                            isTeamSubject: item.matchedTeam != nil
                         )
                     )
                 }
@@ -1577,13 +1595,14 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                             marketId: champMarketId,
                             marketTitle: "\(grid.name) · \(mover.column.replacingOccurrences(of: "_", with: " ").capitalized)",
                             outcomeLabel: mover.name,
-                            subjectName: grid.name,
+                            subjectName: mover.name,
                             logoUrl: mover.logoUrl,
                             primaryColor: mover.primaryColor,
                             probability: prob,
                             changePoints: move.points,
                             movementNote: move.text,
-                            sourceMark: nil
+                            sourceMark: nil,
+                            isTeamSubject: true
                         )
                     )
                 }
@@ -1650,7 +1669,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                         probability: prob,
                         changePoints: nil,
                         movementNote: nil,
-                        sourceMark: entry.sourceMark
+                        sourceMark: entry.sourceMark,
+                        isTeamSubject: true
                     )
                 )
             }
@@ -1668,7 +1688,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                         probability: prob,
                         changePoints: nil,
                         movementNote: nil,
-                        sourceMark: f.sourceMark
+                        sourceMark: f.sourceMark,
+                        isTeamSubject: true
                     )
                 )
             }
@@ -1706,6 +1727,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                             pack.events.append((ev, false))
                         case .question(let feed, _):
                             guard let top = feed.topOutcomes?.first, let prob = top.probability else { continue }
+                            let twoPair = TwoOutcomePairDisplay15205.pair(for: feed)?.rows ?? []
                             let move = top.movement.flatMap {
                                 MyStuffVisitLedger295A.formatPointMove(deltaProbability: $0, timeframe: .last24Hours)
                             }
@@ -1721,7 +1743,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                                     probability: prob,
                                     changePoints: move?.points,
                                     movementNote: move?.text,
-                                    sourceMark: top.sourceMark ?? feed.sourceMark
+                                    sourceMark: top.sourceMark ?? feed.sourceMark,
+                                    twoOutcomeRows: twoPair
                                 )
                             )
                         case .unsupported:
@@ -1778,6 +1801,7 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                     let activeOutcomes = detail.outcomes.filter { ($0.probability ?? 0) > 0 && $0.isOut != true }
                     let lead = detail.leadOutcomeId.flatMap { leadId in activeOutcomes.first(where: { $0.id == leadId }) } ?? activeOutcomes.first
                     if let lead, let prob = lead.probability {
+                        let twoPair = TwoOutcomePairDisplay15205.pair(for: detail)?.rows ?? []
                         let move = lead.probabilityChange24h.flatMap {
                             MyStuffVisitLedger295A.formatPointMove(deltaProbability: $0, timeframe: .last24Hours)
                         }
@@ -1788,12 +1812,14 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                                 marketTitle: cleanMarketTitle(detail.name),
                                 outcomeLabel: lead.name,
                                 subjectName: subject.name,
-                                logoUrl: subject.logoUrl ?? detail.imageUrl,
+                                logoUrl: subject.logoUrl,
                                 primaryColor: subject.primaryColor,
                                 probability: prob,
                                 changePoints: move?.points,
                                 movementNote: move?.text,
-                                sourceMark: nil
+                                sourceMark: nil,
+                                isTeamSubject: false,
+                                twoOutcomeRows: twoPair
                             )
                         )
                     }
@@ -1812,6 +1838,20 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                     guard market.status != "resolved",
                           let top = market.topOutcomes?.first,
                           let prob = top.probability, prob > 0 else { continue }
+                    let twoPair: [TwoOutcomePairDisplay15205.Row] = {
+                        guard market.relatedGameListing == nil,
+                              !SettledQuote.isSettled(market.status),
+                              let outcomes = market.topOutcomes,
+                              outcomes.count == 2 else {
+                            return []
+                        }
+                        return TwoOutcomePairDisplay15205.pair(
+                            outcomes: outcomes.map {
+                                (id: String($0.id), name: $0.name, probability: $0.probability, renderedPercent: $0.renderedPercent, sourceMark: nil)
+                            },
+                            declaredCount: market.outcomeCount
+                        )?.rows ?? []
+                    }()
                     pack.markets.append(
                         MyStuffMarketItem295A(
                             id: "\(market.id):\(top.name.lowercased())",
@@ -1824,7 +1864,8 @@ final class MyStuffLandingViewModel295A: ObservableObject {
                             probability: prob,
                             changePoints: nil,
                             movementNote: nil,
-                            sourceMark: nil
+                            sourceMark: nil,
+                            twoOutcomeRows: twoPair
                         )
                     )
                 }

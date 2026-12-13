@@ -1,0 +1,27 @@
+{
+  "data": [
+    {
+      "condition_id": "0xabababababababababababababababababababababababababababababababab",
+      "token_id": "11111111111111111111111111111111111111111111111111111111111111111111111111111",
+      "outcome": "Yes",
+      "outcome_index": 0,
+      "side": "SELL",
+      "price": 0.41,
+      "size": 0.59,
+      "timestamp": 1790000004,
+      "transaction_hash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "condition_id": "0xabababababababababababababababababababababababababababababababab",
+      "token_id": "22222222222222222222222222222222222222222222222222222222222222222222222222222",
+      "outcome": "No",
+      "outcome_index": 1,
+      "side": "BUY",
+      "price": 0.5899999933,
+      "size": 8.904762,
+      "timestamp": 1790000002,
+      "transaction_hash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "pagination": { "limit": 2, "offset": 0, "has_more": true, "next_cursor": "<opaque string, 176 characters>" }
+}

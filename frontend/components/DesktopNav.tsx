@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import usePacificDay from "@/hooks/usePacificGuessDay";
 import { usePathname } from "next/navigation";
 import { useAnalyticsContext } from "@/components/Analytics";
 import BainLuckMark from "@/components/BainLuckMark";
@@ -14,10 +15,11 @@ import { useState, useRef, useEffect } from "react";
 
 export default function DesktopNav() {
   const pathname = usePathname();
+  const day = usePacificDay();
   const { track } = useAnalyticsContext();
   const [browseOpen, setBrowseOpen] = useState(false);
   const [showPlayDot, setShowPlayDot] = useState(false);
-  const [playHref, setPlayHref] = useState("/guess");
+  const [playHref, setPlayHref] = useState("/guess/start");
   const browseRef = useRef<HTMLDivElement>(null);
   const browseButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -43,7 +45,7 @@ export default function DesktopNav() {
       window.removeEventListener(GUESS_STORAGE_CHANGED_EVENT, syncPlayState);
       window.removeEventListener("storage", syncPlayState);
     };
-  }, [pathname]);
+  }, [pathname, day]);
 
   useEffect(() => {
     if (!browseOpen) return;
@@ -67,6 +69,8 @@ export default function DesktopNav() {
     return () => document.removeEventListener("mousedown", handleClick);
   }, []);
 
+  const effectivePlayHref = pathname === "/guess" ? "/guess/start" : playHref;
+
   const tabs = [
     {
       label: "Discover",
@@ -80,7 +84,7 @@ export default function DesktopNav() {
     },
     {
       label: "Play",
-      href: playHref,
+      href: effectivePlayHref,
       isPlay: true,
       isActive: pathname === "/guess" || Boolean(pathname?.startsWith("/guess/")),
     },

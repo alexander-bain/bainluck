@@ -2257,7 +2257,30 @@ def free_background_slots(
 #: `soft_time_limit=150` / `time_limit=180` / `expires=1800`, 120s budget,
 #: single-flight guarded, `skip_warm=True`). Census over assembled
 #: `beat_schedule`: `explicit 122 implicit 37 total 159`.
-BACKGROUND_BEAT_COUNT = 159
+#: RE-DERIVED at atlas/14919-guess-rodeo-bank (#14919, #14931):
+#: 159 -> 160, explicit 122 -> 123, fall-through UNMOVED at 37
+#: (`refresh-guess-rodeo-cards` `crontab(minute=20, hour="*/2")` on `background`,
+#: `soft_time_limit=120` / `time_limit=180`, 90s loop wall budget, `<= 40` new
+#: card LLM calls/run, `SoftTimeLimitExceeded` exits cleanly as `partial`).
+#: Census over assembled `beat_schedule`: `explicit 123 implicit 37 total 160`.
+#: RE-DERIVED at atlas/15080-bug-fixed-email (#15080):
+#: 160 -> 161, explicit 123 -> 124, fall-through UNMOVED at 37
+#: (`sync-resolved-bug-reports-and-notify` `crontab(minute="*/30")` on `background`,
+#: bounded `<= 50` row scan and `<= 10` emails/run with `2026-12-08T00:00:00Z` cutoff).
+#: RE-DERIVED at speed/684a-weekly-model-check (#15015, Decision 684: A item 6):
+#: 161 -> 162, explicit 124 -> 125, fall-through UNMOVED at 37
+#: (`check-strongest-model-updates-weekly` weekly Monday 15:15 UTC on `background`,
+#: `soft_time_limit=120` / `time_limit=180`, 1 paginated `models.list()` + Postgres/GitHub dedup).
+#: RE-DERIVED at speed/15228-bet-check-yes-pct (#15228, Decision 725: D):
+#: 162 -> 163, explicit 125 -> 126, fall-through UNMOVED at 37
+#: (`refresh-guess-bet-check-yes-pct` `crontab(minute="4,19,34,49")` on `background`,
+#: single SUM/GROUP BY aggregate on `funnel_step_counters` + Redis write/delete).
+#: RE-DERIVED at atlas/provider-account-deletion-15370 (#15370 Row 2):
+#: 163 -> 164, explicit 126 -> 127, fall-through UNMOVED at 37
+#: (`retry-provider-account-deletions` `crontab(minute="2,7,12,17,22,27,47,52,57")`
+#: on `background`, bounded <= 25 pending-deletion rows per sweep).
+#: Census over assembled `beat_schedule`: `explicit 127 implicit 37 total 164`.
+BACKGROUND_BEAT_COUNT = 164
 #: 🔴 RE-DERIVED at lane1/282 (2026-09-13, #5896): 122 → **123**, explicit
 #: 79 → **80**, fall-through UNMOVED at 43. One beat added,
 #: `soccer-ghost-twin-sweep` (`crontab(minute="9,49")`) with an EXPLICIT

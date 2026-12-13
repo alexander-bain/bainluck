@@ -487,5 +487,5 @@ class TestTheRefusedValueLeavesTheDivisor:
             for o in _detail(_market(board), {1, 2})["outcomes"]
         }
         assert after[1] is None and after[2] is None
-        assert after[3] == pytest.approx(0.80), "withheld field: 0.80 is not 0.80/1.30"
-        assert after[4] == pytest.approx(0.50), "withheld field: 0.50 is not 0.50/1.30"
+        assert after[3] == pytest.approx(0.80 / 1.30), "Call 299: > 100% survivors cap to 100%"
+        assert after[4] == pytest.approx(0.50 / 1.30), "Call 299: > 100% survivors cap to 100%"

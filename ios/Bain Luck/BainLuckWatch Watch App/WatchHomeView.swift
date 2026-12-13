@@ -156,14 +156,43 @@ struct WatchHomeView: View {
             }
             .frame(height: 4)
 
-            HStack {
-                Text("\(split.leftAbbr) \(split.leftPct)")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(split.rightPct) \(split.rightAbbr)")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
+            if split.showsMarketPercents,
+               let leftText = split.leftPercentText,
+               let rightText = split.rightPercentText {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(split.leftAbbr)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Text(leftText)
+                            .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(split.rightAbbr)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Text(rightText)
+                            .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+            } else {
+                HStack {
+                    Text("\(split.leftAbbr) \(split.leftPct)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(split.rightPct) \(split.rightAbbr)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }

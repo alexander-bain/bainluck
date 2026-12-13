@@ -4140,7 +4140,9 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
             logger.info(
                 "Kalshi WS: %d updates, %d flushes, %d settlements, %d errors, "
                 "%d msgs | blend stamped=%d no_reading=%d throttled=%d errors=%d "
-                "lock_skipped=%d unobserved=%d stale=%d | %s deferred=%d "
+                "lock_skipped=%d unobserved=%d stale=%d "
+                "publish_errors=%d publish_not_sent=%d publish_keep_failed=%d "
+                "publish_unanswered=%d | %s deferred=%d "
                 "preempted=%d beside=%d fenced=%d live=%d book=%d quotes=%d "
                 "resnapshots=%d quote_priority=%d probe_refused=%d "
                 "bundled_refused=%d parked=%d history_points=%d "
@@ -4156,6 +4158,11 @@ async def _run_kalshi_ws_consumer(*, sessions, prices):
                 blend.get("unobserved_skipped", 0),
                 # #8910: readings refused as older than the stored observation.
                 blend.get("stale_readings_refused", 0),
+                # #15441: committed-frame publish failures and their three kinds.
+                blend.get("publish_errors", 0),
+                blend.get("publish_errors_not_sent", 0),
+                blend.get("publish_errors_keep_failed", 0),
+                blend.get("publish_errors_unanswered", 0),
                 # #10090: this minute's flush phases, then cumulative deferrals.
                 flush_timings.line(), stats["budget_deferred"],
                 stats["live_preempted"], stats["live_beside"], stats["stamp_fenced"],

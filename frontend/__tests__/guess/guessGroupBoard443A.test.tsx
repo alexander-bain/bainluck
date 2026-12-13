@@ -4,7 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import ChanceGame from "@/app/guess/ChanceGame";
-import GuessPage from "@/app/guess/page";
+import GuessPage from "@/app/guess/GuessPageClient";
 import { ALL_COPY_BANS, findBannedCopy, visibleTextFromHtml } from "@/lib/copyBans";
 import {
   evaluateGroupVisitOnResults,
@@ -174,7 +174,7 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
     expect(formatDayLabel("2026-11-26")).toBe("Nov 26");
   });
 
-  it("renders explicit board-error, earlier-day, expired-day, and 503 fallback banners within copy bans", () => {
+  it("renders explicit board-error, earlier-day and expired-day banners within copy bans", () => {
     const errHtml = renderToStaticMarkup(
       <ChanceGame pack={GUESS_PACK} initialGroupCode="ab12cd34ef" initialGroupError="Board read timed out" />,
     );
@@ -188,22 +188,22 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
         isLegacyPack
         earlierDayNotice="You are viewing Nov 26's cards and board."
         expiredDayNotice="That day's cards and board are not available. Here are today's cards."
-        fallbackNotice="Today's live cards could not be reached, so you are playing the built-in set."
-        onRetryLive={() => {}}
       />,
     );
     expect(noticesHtml).toContain('data-testid="earlier-day-banner"');
-    expect(noticesHtml).toContain('href="/guess"');
+    // The bare URL sends a returning browser with no save for today to the start page.
+    expect(noticesHtml).toContain('href="/guess?from=start"');
     expect(noticesHtml).toContain('data-testid="expired-day-banner"');
-    expect(noticesHtml).toContain('data-testid="fallback-edition-banner"');
-    expect(noticesHtml).toContain('data-testid="retry-live-button"');
 
     const RULED_BET_SENTENCES = [
       "Nothing to bet, nothing to buy. Just a fun quiz.",
+      "Nothing to bet, nothing to buy.",
       "Quick one: can you bet on anything here?",
       "Quick one before you start: can you bet on anything here?",
       "Nope. Nothing to bet, nothing to buy.",
       "Right. Nothing to bet, nothing to buy.",
+      "Nope: nothing to bet, nothing to buy. You just guess.",
+      "Right: nothing to bet, nothing to buy. You just guess.",
     ] as const;
 
     for (const html of [errHtml, noticesHtml]) {

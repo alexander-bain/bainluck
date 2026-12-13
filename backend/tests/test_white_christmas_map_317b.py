@@ -203,7 +203,7 @@ async def test_who_gets_engaged_ring_candidate_b_wired_with_source_and_licence()
     assert defn["stage"] == "public"
     assert (
         defn["rule"]["card_image_url"]
-        == "https://api.bainluck.com/api/containers/machinery-who-gets-engaged/card-art.jpg"
+        == "https://api.bainluck.com/api/containers/who-gets-engaged/card-art.jpg"
     )
     assert defn["rule"]["card_image_license"] == "CC0 1.0 Public Domain"
     assert (

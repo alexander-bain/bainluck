@@ -76,7 +76,7 @@ describe("the settled card never speaks in the present tense", () => {
     // against a null caption would pass for the wrong reason.
     const copy = copyFor(SPECIMEN, "resolved");
 
-    expect(copy.featuredName).toBe("77° or above");
+    expect(copy.featuredName).toBe("82° or above");
     expect(copy.settledWon).toBe(true);
     expect(copy.subtitle).toBeNull();
   });
@@ -196,7 +196,7 @@ describe("THE CONTROL — the live card is untouched (gotcha #43)", () => {
     });
 
     expect(copy.subtitle).toBeNull();
-    expect(copy.featuredName).toBe("77° or above");
+    expect(copy.featuredName).toBe("82° or above");
     expect(copy.settledWon).toBe(true);
   });
 

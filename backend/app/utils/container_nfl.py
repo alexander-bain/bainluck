@@ -49,7 +49,6 @@ discovered from the authority's schedule.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Iterable, Optional
@@ -59,30 +58,15 @@ from app.utils.container_game_winner import (
     EXCLUDED_GAME_WINNER_MARKET,
     is_the_games_own_winner_market,
 )
+from app.utils.nfl_week_identity import (
+    STAGE_REGULAR as STAGE_REGULAR,
+    NflWeek as NflWeek,
+    parse_round_identity as parse_round_identity,
+)
 
 #: Our `sports.key` for the NFL. StatPal's `nfl` id space is 1:1 with it
 #: (`provider_anchor_keys.statpal_id_space`).
 NFL_SPORT_KEY = "americanfootball_nfl"
-
-STAGE_PRESEASON = "Pre Season"
-STAGE_REGULAR = "Regular Season"
-STAGE_POSTSEASON = "Post Season"
-
-#: StatPal's three stage names, exactly as served, to the slug fragment each
-#: puts in a container slug. The regular season is the default and carries none.
-_STAGE_SLUGS = {
-    STAGE_PRESEASON: "preseason-",
-    STAGE_REGULAR: "",
-    STAGE_POSTSEASON: "postseason-",
-}
-
-#: `round_info` is `"<stage> / <week>"` (`StatPalAPIService._parse_nfl_season_schedule`).
-_ROUND_SEPARATOR = " / "
-
-#: Only numbered weeks have a week identity. `Hall of Fame Weekend` and the
-#: postseason rounds (`Wild Card`, …) are real stage names without a number, and
-#: they fall out as `no_week_identity` rather than being guessed a number.
-_WEEK_RE = re.compile(r"^Week (\d{1,2})$")
 
 #: The edge source for a game the authority placed in the week. Its confidence
 #: is `container_assembly.SOURCE_CONFIDENCE`'s, not this file's.
@@ -124,50 +108,6 @@ INCOMPLETE_MARKETS_TRUNCATED = "market_read_truncated"
 #: repeated here only because importing a task module into a pure util would
 #: drag the anchor channel and the StatPal client in with it.
 _PLACEHOLDER_TEAM_NAMES = frozenset({"TBD", "TBA", "N/A", ""})
-
-
-@dataclass(frozen=True)
-class NflWeek:
-    """One NFL week, named by the three values the authority files it under."""
-
-    season: int
-    week: int
-    stage: str = STAGE_REGULAR
-
-    def __post_init__(self) -> None:
-        if self.stage not in _STAGE_SLUGS:
-            raise ValueError(f"stage={self.stage!r} is not one of {sorted(_STAGE_SLUGS)}")
-        if self.week < 1:
-            raise ValueError(f"week={self.week!r} must be 1 or more")
-
-    @property
-    def slug(self) -> str:
-        return f"nfl-{self.season}-{_STAGE_SLUGS[self.stage]}week-{self.week}"
-
-    @property
-    def display_name(self) -> str:
-        prefix = "" if self.stage == STAGE_REGULAR else f"{self.stage} "
-        return f"NFL {self.season} · {prefix}Week {self.week}"
-
-
-def parse_round_identity(round_info: Optional[str]) -> Optional[tuple[str, int]]:
-    """``"Regular Season / Week 1"`` → ``("Regular Season", 1)``; else None.
-
-    Exact, not fuzzy: an unknown stage or an unnumbered week is no identity, and
-    no identity is an exclusion the report names — never a nearest guess.
-    """
-    if not isinstance(round_info, str):
-        return None
-    parts = round_info.split(_ROUND_SEPARATOR)
-    if len(parts) != 2:
-        return None
-    stage, week = (p.strip() for p in parts)
-    if stage not in _STAGE_SLUGS:
-        return None
-    match = _WEEK_RE.match(week)
-    if match is None:
-        return None
-    return stage, int(match.group(1))
 
 
 def nfl_season_for_kickoff(kickoff: datetime) -> int:

@@ -109,7 +109,7 @@ def _build_synthetic_daily_pack_and_snapshot() -> tuple[dict[str, Any], list[dic
             "ours": True,
             "topic": "Sports",
             "emoji": "☄️",
-            "prompt": "Which happens first in the synthetic slate?",
+            "prompt": "Which is more likely?",
             "short": "Comet vs Probe",
             "context": "Made-up viewing window comparison.",
             "options": [
@@ -134,7 +134,7 @@ def _build_synthetic_daily_pack_and_snapshot() -> tuple[dict[str, Any], list[dic
             "ours": True,
             "topic": "Odd stuff",
             "emoji": "⛴️",
-            "prompt": "Which synthetic milestone arrives sooner?",
+            "prompt": "Which is more likely?",
             "short": "Sail vs Coating",
             "context": "Synthetic engineering comparison.",
             "options": [
@@ -183,7 +183,7 @@ def _build_synthetic_daily_pack_and_snapshot() -> tuple[dict[str, Any], list[dic
             "kind": "leader",
             "topic": "Stars",
             "emoji": "📚",
-            "prompt": "Lead synthetic fiction imprint for autumn",
+            "prompt": "Which synthetic fiction imprint is most likely to lead autumn?",
             "short": "Fiction imprint",
             "context": "Made-up catalog order totals.",
             "market_id": base + 12,
@@ -299,7 +299,9 @@ def build_guess_group_board_payload_fixture(today_payload: dict[str, Any]) -> di
         def __init__(self, rows: list[Any]) -> None:
             self._rows = rows
 
-        async def scalars(self, _stmt: Any) -> _FakeScalarResult:
+        async def scalars(self, stmt: Any) -> _FakeScalarResult:
+            if "guess_user_games" in str(stmt):
+                return _FakeScalarResult([])
             return _FakeScalarResult(self._rows)
 
     edition = SimpleNamespace(

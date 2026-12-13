@@ -52,6 +52,7 @@ from app.routes.futures import (
     _fleet_newest_observation,
     _withheld_price_outcome_ids,
 )
+from app.utils.futures_price_screen import MarketPriceScreen, project_dated_trade_market
 from app.utils.outcome_display import (
     display_probability_divisor,
     normalize_display_probs,
@@ -339,6 +340,7 @@ def _market_row(
     therefore degrades to the pre-#8083 behaviour — which is why the guard test
     asserts the wiring at the ROUTE, not just this function.
     """
+    market = project_dated_trade_market(market, withheld_ids)
     raw_cleaned = _clean_outcomes(market.outcomes)
     outcomes = [o for o in raw_cleaned if (o.name or "").strip()]
     outcomes = sorted(
@@ -438,6 +440,7 @@ def _market_row(
     if (
         venue_exclusive
         and field_complete
+        and not getattr(market, "has_dated_trade_prices", False)
         and len(priced) >= 2
         and raw_mass + 1e-9 >= SPECIALTY_FIELD_MASS_MIN
     ):
@@ -1229,12 +1232,13 @@ async def get_entertainment(db: AsyncSession):
     # measured at 0.042 ms. Re-implementing that gate here to "save" a call is
     # exactly the second spelling #6993 exists to prevent, and it would be the
     # same mistake #8083 made one level up.
-    withheld_ids: set[int] = set()
+    withheld_ids = MarketPriceScreen()
     for m in featured_eligible:
-        withheld_ids |= await _withheld_price_outcome_ids(db, m)
+        screened = await _withheld_price_outcome_ids(db, m)
+        withheld_ids.include(screened)
         market_outcomes = getattr(m, "outcomes", None) or []
         withheld_ids |= unobserved_board_keys(
-            ((o.id, o.last_updated) for o in market_outcomes),
+            ((o.id, o.last_updated) for o in market_outcomes if o.id not in withheld_ids.trades),
             board_touched_at=board_touched_at(m),
             fleet_newest_observation=await _fleet_newest_observation(db, m),
             board_has_a_verdict=_board_has_a_verdict(market_outcomes),

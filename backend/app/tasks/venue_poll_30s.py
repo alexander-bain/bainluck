@@ -1509,6 +1509,59 @@ async def poll_venue(venue: str, *, deadline: float) -> dict:
     return stats
 
 
+def _condition_twins_sql():
+    """Other open live Polymarket rows sharing a condition id with this poll (#15187)."""
+    from app.utils.futures_liveness import LIVE_MARKET_SQL
+
+    return text(
+        f"""
+        SELECT fo.market_id,
+               fo.id,
+               fo.external_id,
+               regexp_replace(fo.external_id, '_(yes|no|side1)$', '') AS condition_id
+          FROM futures_outcomes fo
+          JOIN futures_markets fm ON fm.id = fo.market_id
+         WHERE fo.external_id = ANY(CAST(:leg_keys AS text[]))
+           AND fm.source = 'polymarket'
+           AND NOT (fm.id = ANY(CAST(:exclude_ids AS integer[])))
+           AND fo.is_winner IS NOT TRUE
+           AND fo.resolution_source IS DISTINCT FROM 'api_settlement'
+           AND {LIVE_MARKET_SQL}
+        """
+    )
+
+
+async def _load_condition_twins(
+    session,
+    priced_by_cond: dict[str, dict],
+    exclude_market_ids: set[int],
+) -> dict[int, tuple[list[tuple[int, str]], list[dict]]]:
+    """Return ``twin_market_id -> (legs, priced_items)`` for live Polymarket condition twins."""
+    if not priced_by_cond or getattr(session, "execute", None) is None:
+        return {}
+    leg_keys: list[str] = []
+    for cid in priced_by_cond:
+        leg_keys.extend((cid, f"{cid}_yes", f"{cid}_no", f"{cid}_side1"))
+    rows = (
+        await session.execute(
+            _condition_twins_sql(),
+            {"leg_keys": leg_keys, "exclude_ids": sorted(exclude_market_ids)},
+        )
+    ).fetchall()
+    legs_by_market: dict[int, list[tuple[int, str]]] = {}
+    items_by_market: dict[int, dict[str, dict]] = {}
+    for market_id, outcome_id, ext, cond in rows:
+        item = priced_by_cond.get(cond)
+        if item is None:
+            continue
+        legs_by_market.setdefault(market_id, []).append((outcome_id, ext or ""))
+        items_by_market.setdefault(market_id, {}).setdefault(cond, item)
+    return {
+        mid: (legs, list(items_by_market[mid].values()))
+        for mid, legs in legs_by_market.items()
+    }
+
+
 async def _write_group(
     session, venue, group_units, found, fetched_at, stats, *, history=None
 ) -> None:
@@ -1528,6 +1581,8 @@ async def _write_group(
     now = datetime.now(timezone.utc)
     moved: list[int] = []  # #10090 heat: markets sent to the writer
     jobs: list[tuple[int, list, "PollWrite"]] = []
+    observed_by_cond: dict[str, dict] = {}
+    group_market_ids = {mid for u in group_units for mid in u.legs}
     for unit in group_units:
         unit_found = found if venue == "kalshi" else found.get(unit.key)
         if not unit_found:
@@ -1538,6 +1593,18 @@ async def _write_group(
                 priced = [item for item in priced if not item.get("empty_live_book")]
             if not priced:
                 continue
+            if venue == "polymarket":
+                for item in priced:
+                    cid = item.get("external_id")
+                    if (
+                        cid
+                        and item.get("probability") is not None
+                        and not item.get("empty_live_book")
+                        and not item.get("parent_book_refused")
+                        and not item.get("venue_answered")
+                        and not item.get("venue_quotes_no_price")
+                    ):
+                        observed_by_cond.setdefault(cid, item)
             if venue == "polymarket" and _pm_market_unchanged(legs, priced, stored, deferred):
                 # Nothing to write and no deferred point to carry: skip the
                 # writer's per-market read and commit (~6,600 markets a pass
@@ -1553,6 +1620,45 @@ async def _write_group(
             if history is not None:
                 poll.min_interval_s, poll.big_move = history
             jobs.append((market_id, priced, poll))
+
+    if venue == "polymarket" and observed_by_cond:
+        # #15187: propagate each observed condition quote to every live sibling
+        # carrying that condition (e.g. a field board rung and its container_member).
+        try:
+            twins = await _load_condition_twins(
+                session, observed_by_cond, group_market_ids
+            )
+            if twins:
+                twin_oids = [
+                    oid for legs, _items in twins.values() for oid, _ext in legs
+                ]
+                twin_stored = await load_state(session, twin_oids)
+                await session.commit()
+                deferred.members.update(DeferredPoints.read(twin_oids).members)
+                for twin_id, (twin_legs, twin_priced) in twins.items():
+                    if _pm_market_unchanged(
+                        twin_legs, twin_priced, twin_stored, deferred
+                    ):
+                        stats["markets_unchanged"] = (
+                            stats.get("markets_unchanged", 0) + 1
+                        )
+                        continue
+                    twin_poll = PollWrite(
+                        fetched_at=fetched_at,
+                        now=now,
+                        stored=twin_stored,
+                        allowed=frozenset(oid for oid, _ext in twin_legs),
+                    )
+                    if history is not None:
+                        twin_poll.min_interval_s, twin_poll.big_move = history
+                    jobs.append((twin_id, twin_priced, twin_poll))
+                    stats["twin_markets_queued"] = (
+                        stats.get("twin_markets_queued", 0) + 1
+                    )
+        except Exception as exc:  # noqa: BLE001 — gotcha #42
+            if hasattr(session, "rollback"):
+                await session.rollback()
+            stats["errors"].append(f"twin: {str(exc)[:160]}")
 
     async def write(job_session, job) -> None:
         market_id, priced, poll = job

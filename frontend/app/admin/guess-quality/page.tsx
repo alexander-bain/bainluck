@@ -23,11 +23,11 @@ interface GuessQualityPerCard {
   within_10_share: number | null;
   card_up: number;
   card_down: number;
-  roast_no: number;
-  roast_okay: number;
-  roast_good: number;
-  roast_funny: number;
-  roast_too_good: number;
+  down_unknown_subject: number;
+  down_too_hard: number;
+  down_too_obvious: number;
+  down_confusing: number;
+  down_not_interesting: number;
   roast_good_plus: number;
   roast_total: number;
   roast_good_plus_share: number | null;
@@ -70,6 +70,11 @@ interface GuessQualityRow {
     card_up: number;
     card_down: number;
     card_up_share: number | null;
+    down_unknown_subject: number;
+    down_too_hard: number;
+    down_too_obvious: number;
+    down_confusing: number;
+    down_not_interesting: number;
     roast_no: number;
     roast_okay: number;
     roast_good: number;
@@ -103,6 +108,11 @@ interface GuessQualityResponse {
     card_up: number;
     card_down: number;
     card_up_share: number | null;
+    down_unknown_subject: number;
+    down_too_hard: number;
+    down_too_obvious: number;
+    down_confusing: number;
+    down_not_interesting: number;
     roast_no: number;
     roast_okay: number;
     roast_good: number;
@@ -145,9 +155,23 @@ function sourceBadgeClass(sourceKind: string): string {
 
 function sourceLabel(sourceKind: string): string {
   if (sourceKind === "writer") return "Writer";
-  if (sourceKind === "bank_fallback") return "Bank fallback";
+  if (sourceKind === "bank_fallback") return "Stock cards";
   if (sourceKind === "scheduled") return "Scheduled";
   return "Missing";
+}
+
+function formatFallbackReason(reason: string | null | undefined): string | null {
+  if (!reason) return null;
+  if (reason === "no_written_draft") return "Why: no written draft was staged";
+  if (reason.startsWith("writer_failed:")) {
+    const detail = reason.slice("writer_failed:".length).trim();
+    return detail ? `Why: writer failed (${detail})` : "Why: writer failed";
+  }
+  if (reason.startsWith("draft_freeze_failed:")) {
+    const detail = reason.slice("draft_freeze_failed:".length).trim();
+    return detail ? `Why: draft freeze failed (${detail})` : "Why: draft freeze failed";
+  }
+  return `Why: ${reason}`;
 }
 
 export default function GuessQualityPage() {
@@ -426,6 +450,15 @@ export default function GuessQualityPage() {
                           <div className="mt-0.5 text-[11px] text-text-secondary-strong tabular-nums">
                             {row.layer1.cards_written} cards + {row.layer1.spares_written} spares · {usdText(row.layer1.estimated_cost_usd)}
                           </div>
+                          {row.layer1.fallback_reason ? (
+                            <div
+                              data-testid="fallback-reason"
+                              className="mt-0.5 text-[11px] text-amber-800"
+                              title={row.layer1.fallback_reason}
+                            >
+                              {formatFallbackReason(row.layer1.fallback_reason)}
+                            </div>
+                          ) : null}
                         </td>
 
                         <td className="py-2.5 px-2 tabular-nums">
@@ -542,7 +575,43 @@ export default function GuessQualityPage() {
                                             : pct(card.within_10_share)}
                                         </td>
                                         <td className="py-1.5 px-2.5 tabular-nums text-text-secondary-strong">
-                                          {ratingsUnavailable ? "Unavailable" : `${card.card_up} up / ${card.card_down} down`}
+                                          {ratingsUnavailable ? (
+                                            "Unavailable"
+                                          ) : (
+                                            <div>
+                                              <div>{`${card.card_up} up / ${card.card_down} down`}</div>
+                                              {(card.down_unknown_subject > 0 ||
+                                                card.down_too_hard > 0 ||
+                                                card.down_too_obvious > 0 ||
+                                                card.down_confusing > 0 ||
+                                                card.down_not_interesting > 0) && (
+                                                <div
+                                                  className="text-[11px] text-text-muted mt-0.5"
+                                                  data-testid={`down-reasons-${card.card_id}`}
+                                                >
+                                                  {[
+                                                    card.down_unknown_subject > 0
+                                                      ? `${card.down_unknown_subject} unknown subject`
+                                                      : null,
+                                                    card.down_too_hard > 0
+                                                      ? `${card.down_too_hard} too hard`
+                                                      : null,
+                                                    card.down_too_obvious > 0
+                                                      ? `${card.down_too_obvious} too obvious`
+                                                      : null,
+                                                    card.down_confusing > 0
+                                                      ? `${card.down_confusing} confusing`
+                                                      : null,
+                                                    card.down_not_interesting > 0
+                                                      ? `${card.down_not_interesting} not interesting`
+                                                      : null,
+                                                  ]
+                                                    .filter(Boolean)
+                                                    .join(" · ")}
+                                                </div>
+                                              )}
+                                            </div>
+                                          )}
                                         </td>
                                         <td className="py-1.5 px-2.5 tabular-nums text-text-secondary-strong">
                                           {ratingsUnavailable

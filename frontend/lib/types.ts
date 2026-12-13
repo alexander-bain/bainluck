@@ -785,6 +785,8 @@ export interface EventHistoryResponse {
       away_score: number;
       spread_source: string;
       total_source: string;
+      spread_sources?: string[];
+      total_sources?: string[];
     };
   };
 }
@@ -1112,6 +1114,9 @@ export interface FuturesMarket {
   // weather/entertainment) then a hub-less sport's sport page (soccer, …).
   category_page?: string | null;
   sport_page_key?: string | null;
+  /** #15378: count of withheld outcome prices and explicit no-recent-probability flag for search rows. */
+  prices_withheld?: number | null;
+  no_recent_probability?: boolean | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1329,6 +1334,9 @@ export interface FuturesMarketDetailResponse extends FuturesMarket {
    *  the page sends the reader there. Null everywhere else; absent on builds
    *  before #10173. */
   container_of_event_id?: number | null;
+  /** #14658: on a single-date container_member, its parent `field` ladder
+   *  (same `group_id`). Absent when none or not a single-date member. */
+  parent_ladder?: { id: number; name: string } | null;
   /** #9387/#10224 — the EFFECTIVE representation, present only when the caller
    *  opted in. Absent ⇒ source (old server, or a caller that did not ask). */
   representation?: FuturesRepresentation;
@@ -1731,6 +1739,12 @@ export interface UserPreferencesResponse {
   sport_affinities: Record<string, number>;
   onboarding_completed: boolean;
   favorites: UserFavoriteItem[];
+  email_preferences?: {
+    digest?: boolean;
+    bug_updates?: boolean;
+    market_alerts?: boolean;
+    oddly_fun?: boolean;
+  };
 }
 
 export interface OnboardingSubmission {
@@ -2347,6 +2361,14 @@ export type FeedRoundupRow = {
   secondary_bar_label?: string | null;
   /** The OLDEST contributing price behind this row. */
   observed_at?: string | null;
+  /** Vetted TMDB poster art attached by server (#15079, #15083). */
+  art?: import("@/lib/discover/filmPosterArt").FilmPosterArt | null;
+  /** Film box-office card payload when present on a roundup row (#15079). */
+  box_office_card?: {
+    art?: import("@/lib/discover/filmPosterArt").FilmPosterArt | null;
+    film_title?: string | null;
+    [key: string]: unknown;
+  } | null;
 } & (
   | { market_id: number; outcome_id?: number; event_id?: never }
   | { event_id: number; market_id?: never; outcome_id?: never }

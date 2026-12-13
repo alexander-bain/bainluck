@@ -6,6 +6,7 @@ import {
   servedParticipantImage,
 } from "@/components/event/TournamentExtensions";
 import { PinIcon } from "@/components/PinButton";
+import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 import SlashBreakableName from "@/components/SlashBreakableName";
 import TeamNameLink from "@/components/TeamNameLink";
 import {
@@ -244,6 +245,7 @@ export default function EventPageHeadline199({
   onOpenAtlasDetails,
   ekgControl = null,
 }: EventPageHeadline199Props) {
+  const pinNote = useFirstTapNote("pin");
   // #12938 / #12994 parity: collapse suppressed empty columns (blank header and
   // blank cells across every row) so a withheld live projection leaves zero
   // empty middle gap between Score and Now, matching iOS colWidth == 0.
@@ -522,20 +524,31 @@ export default function EventPageHeadline199({
               i
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={onPinToggle}
-            disabled={pinDisabled}
-            className={`p-1 rounded-full transition-all focus:outline-none ${
-              isPinned
-                ? "text-amber-500"
-                : "text-text-muted/50 hover:text-text-secondary"
-            } ${pinDisabled ? "cursor-not-allowed opacity-30" : ""}`}
-            title={isPinned ? "Unpin event" : pinDisabled ? "Maximum 6 pins" : "Pin event"}
-            aria-label={isPinned ? "Unpin event" : "Pin event"}
-          >
-            <PinIcon filled={isPinned} className="w-4 h-4" />
-          </button>
+          <span className="relative inline-flex shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (!pinDisabled && !isPinned) pinNote.trigger();
+                onPinToggle();
+              }}
+              disabled={pinDisabled}
+              className={`p-1 rounded-full transition-all focus:outline-none ${
+                isPinned
+                  ? "text-amber-500"
+                  : "text-text-muted/50 hover:text-text-secondary"
+              } ${pinDisabled ? "cursor-not-allowed opacity-30" : ""}`}
+              title={isPinned ? "Unpin event" : pinDisabled ? "Maximum 6 pins" : "Pin event"}
+              aria-label={isPinned ? "Unpin event" : "Pin event"}
+            >
+              <PinIcon filled={isPinned} className="w-4 h-4" />
+            </button>
+            <FirstTapActionNote
+              kind="pin"
+              visible={pinNote.visible}
+              fading={pinNote.fading}
+              placement="below-right"
+            />
+          </span>
         </div>
       </div>
 

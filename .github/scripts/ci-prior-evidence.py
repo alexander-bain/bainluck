@@ -371,6 +371,7 @@ def membership(text):
             "e2e-contract",
             "search-recall",
             "native-backend-readers",
+            "website-backend-readers",
         }
         == {v[0] for v in expected.values()},
         "unreviewed job set",
@@ -402,23 +403,28 @@ def expected_steps(kind, value, count, block):
         compose,
         f"{scope} && {reuse} && {compose}",
         f"{scope} && {reuse} && {live} && {compose}",
+        # Decision 668: only pure frontend/ pull requests skip fast-gate Python
+        # setup/housekeeping; push (master / compose) and non-frontend PRs always execute.
+        "github.event_name != 'pull_request' || needs.change-scope.outputs.scope != 'frontend' || needs.change-scope.outputs.live == 'true'",
     }
     skipped = {
         "needs.change-scope.outputs.reuse == 'true'",
         "needs.change-scope.outputs.scope == 'frontend'",
         "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true'",
-        "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' || (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.pr_mode != 'full_pr')",
+        "needs.change-scope.outputs.scope == 'frontend' || needs.change-scope.outputs.live == 'true' || (github.event_name == 'pull_request' && needs.change-scope.outputs.scope != 'native' && !(needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards)))",
         "needs.change-scope.outputs.live == 'true'",
         "github.event_name == 'push' && github.ref == 'refs/heads/master'",
         "github.event_name == 'pull_request'",
         "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.pr_mode == 'subset'",
         "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'native' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.has_ios == 'true'",
+        "github.event_name == 'pull_request' && needs.change-scope.outputs.live != 'true' && needs.change-scope.outputs.scope != 'frontend' && needs.change-scope.outputs.has_frontend != 'true' && needs.change-scope.outputs.frontend_reader_tests != '[]' && needs.change-scope.outputs.frontend_reader_tests != ''",
         "needs.change-scope.outputs.scope == 'native' && needs.change-scope.outputs.live != 'true'",
+        "needs.website-backend-readers.result != 'success' && needs.website-backend-readers.result != 'skipped'",
     }
     # #10708: a push run is never native, so `scope != 'native'` beside
     # `scope != 'frontend'` executes exactly where the frontend clause alone did.
     native_clause = f"{scope} && needs.change-scope.outputs.scope != 'native'"
-    pr_full_clause = " && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr')"
+    pr_full_clause = " && (github.event_name != 'pull_request' || needs.change-scope.outputs.pr_mode == 'full_pr' || (needs.change-scope.outputs.pr_mode == 'sliced' && matrix.shard <= needs.change-scope.outputs.pr_shards))"
     required = []
     for definition in re.split(r"^      - ", block, flags=re.M)[1:]:
         match = re.match(r"name: (.+)\n", definition)
@@ -481,12 +487,11 @@ def validate_jobs(jobs, expected):
     )
     for name, (kind, value, count, block) in expected.items():
         job = actual[name]
-        if kind == "native-backend-readers":
-            # #10708: runs only for a pure-ios/ PULL REQUEST. A push run that
-            # executed it was classified native, which push runs never are.
+        if kind in ("native-backend-readers", "website-backend-readers"):
+            # #10708 & #15349: PR-only jobs; push runs always skip them cleanly.
             require(
                 job["status"] == "completed" and job["conclusion"] == "skipped",
-                f"native job ran on a push run: {name}",
+                f"PR-only reader job ran on a push run: {name}",
             )
             continue
         require(

@@ -9,6 +9,7 @@ import type {
   FeedItem,
   FeedThemeCollectionRef,
 } from "@/lib/types";
+import { publicContainerSlug } from "@/lib/collections";
 import { BundleActionBar } from "./BundleActionBar";
 import { BundleHeader } from "./BundleHeader";
 import { bundleExpandLabel, bundleSeatCount } from "./constants";
@@ -148,7 +149,7 @@ export function ThemeBundleCard({
           positionIndex={positionIndex}
           sharePath={collection?.href ?? null}
           shareContentType={collection ? "collection" : "futures"}
-          shareItemId={collection ? (collectionRef?.slug ?? setId ?? bundleId) : null}
+          shareItemId={collection ? publicContainerSlug(collectionRef?.slug ?? setId ?? bundleId ?? "") : null}
           onDismiss={onDismiss}
         />
       );
@@ -256,7 +257,7 @@ export function ThemeBundleCard({
         positionIndex={positionIndex}
         sharePath={collection?.href ?? null}
         shareContentType={collection ? "collection" : "futures"}
-        shareItemId={collection ? (collectionRef?.slug ?? setId ?? bundleId) : null}
+        shareItemId={collection ? publicContainerSlug(collectionRef?.slug ?? setId ?? bundleId ?? "") : null}
         isSingleComparison={Boolean(collection?.shortName)}
         onDismiss={onDismiss}
       />

@@ -31,6 +31,7 @@ from app.utils.candidate_editorial_copy import (
 )
 from app.utils.container_presentation import market_destination
 from app.utils.futures_source_merge import blend_with_verdict
+from app.utils.lopsided_group_guard import ALL_CALL_217_TRAITS, repair_lopsided_group
 from app.utils.roundup_containers import (
     RoundupMembers,
     RoundupProducer,
@@ -373,9 +374,28 @@ def select_long_shot_movers(
             ]
         )
 
-    shown = movers[: max(2, int(max_card_rows))]
+    max_rows = max(2, int(max_card_rows))
+    repaired_long, repaired_hit = repair_lopsided_group(
+        movers[:max_rows],
+        fallback_pool=movers[max_rows:],
+        traits=ALL_CALL_217_TRAITS,
+        min_members=max(2, int(min_members)),
+        target_count=max_rows,
+        id_fn=lambda mv: mv.market_id,
+    )
+    if repaired_long is None:
+        assert repaired_hit is not None
+        return RoundupRefusal(
+            [("lopsided_group_unrepairable", repaired_hit.trait, repaired_hit.key)]
+        )
+    shown = repaired_long
     top = shown[0]
-    card_title = _assert_clean_copy("Long shots waking up")
+    if repaired_hit is not None:
+        card_title = _assert_clean_copy(
+            f"{repaired_hit.display_name} long shots waking up"
+        )
+    else:
+        card_title = _assert_clean_copy("Long shots waking up")
     context_line = _assert_clean_copy(
         f"{top.subject} was {top.prior_pct}% yesterday. "
         f"Now it is {top.current_pct}%, up {top.gain_points} points."

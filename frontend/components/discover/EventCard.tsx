@@ -310,15 +310,12 @@ export function EventCard({ item, data, liked, setLiked, onDismiss, trending, on
         ? (stoppageLabel ?? "")
         : pregameSlotLabel(data.commence_time);
 
-  // Build context blurb from tags
+  // Build context blurb from measured/scheduled tags only (Call 236, #15185)
   const contextLines: string[] = [];
   if (data.event_tags) {
     const tags = data.event_tags;
-    if (tags.some(t => t.includes("elimination"))) contextLines.push("Elimination game — loser goes home");
-    if (tags.some(t => t.includes("clinch"))) contextLines.push("Winner clinches a playoff spot");
-    if (tags.some(t => t.includes("rivalry"))) contextLines.push("Historic rivalry matchup");
-    if (tags.some(t => t.includes("upset"))) contextLines.push("Upset alert — underdog has a real chance");
-    if (tags.some(t => t.includes("playoff"))) contextLines.push("Playoff implications on the line");
+    if (tags.includes("signal:upset")) contextLines.push("Upset alert — underdog has a real chance");
+    if (tags.includes("importance:playoff")) contextLines.push("Playoff implications on the line");
   }
   const shareUrl = buildOutgoingShareUrl({ path: `/events/${data.id}`, surface: "card", contentType: "event", itemId: data.id });
   // #4963 — THE SHARE SENTENCE QUOTES THE CARD, IT DOES NOT RE-DERIVE IT. This

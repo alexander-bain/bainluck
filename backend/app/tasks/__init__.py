@@ -275,9 +275,11 @@ def _tracked_run(task_name: str, async_fn):
                 result_summary=describe_worker_shutdown(exc),
             )
             raise
+        from app.tasks.bug_report_github import redact_email_addresses
+
         record_task_failure(
             task_name, duration_ms,
-            str(exc) or type(exc).__name__,
+            redact_email_addresses(str(exc) or type(exc).__name__),
             verdict="thrown", verdict_reason=type(exc).__name__,
         )
         raise
@@ -936,6 +938,12 @@ _HEAVY_KEEP_ON_BACKGROUND = {
     # #14564 / 606: A, 609: A: nightly /guess return forecast + morning grading.
     "app.tasks.compute_guess_return_forecast",
     "app.tasks.grade_guess_return_forecast",
+    # #14919 / 671: A: Stage 2 Rodeo cards bank refresh.
+    "app.tasks.refresh_guess_rodeo_cards",
+    # #15015 / 684: A item 6: weekly Anthropic model list watch (lightweight REST + DB dedup).
+    "app.tasks.check_strongest_model_updates",
+    # #15228 / 725: D: 15-minute aggregate bet_check_yes share warmer into Redis.
+    "app.tasks.refresh_guess_bet_check_yes_pct",
     # #14002 Order #3 (517: A): bounded 150s coordinator + single-scope fill.
     "app.tasks.maintain_futures_chart_cache",
     "app.tasks.fill_futures_chart_cache_scope",
@@ -1982,16 +1990,11 @@ def fill_generic_market_history(self, market_ids=None, dry_run: bool = False):
     no beat entry: the only dispatcher is `routes/futures.py`, behind a
     per-market claim and an hourly site-wide budget.
 
-    THE SERIES GOES TO REDIS; ONE BOOKKEEPING KEY GOES TO POSTGRES (#7736). This
-    said "Writes Redis only" until the bank marker landed, and that sentence is
-    the one a reader consults to decide whether this task touches production data
-    — so it is corrected here rather than left to mislead. The write is
-    `futures_markets.market_metadata->'venue_history_bank'`, merged by
-    `_stamp_bank_marker`, at most ONCE per market and never under `dry_run`; it
-    exists because the series cache is Redis-only under `allkeys-lru`, so an
-    eviction would otherwise take the only evidence the bank ever existed. It
-    pins `updated_at` to itself, so no market's data-freshness clock moves
-    (CERT-949); no other column and no other metadata key is touched.
+    The series and dated executions are kept in `durable_state_snapshots`
+    before the Redis publish. Market metadata records that a bank exists
+    (`venue_history_bank`) and which exact contracts use dated executions
+    (`dated_trade_outcomes`). Neither stamp moves the market's `updated_at`.
+    A dry run writes neither store.
     """
     from app.tasks.generic_market_history_fill import run_generic_market_history_fill
     return _tracked_run(
@@ -3144,7 +3147,10 @@ def snapshot_discover_label_eval_run(
                 surface=surface,
                 reviewer=reviewer,
             )
+            row_count = int(run.row_count or 0)
             return {
+                "terminal": "complete" if row_count > 0 else "no_work",
+                "reason": "evaluated" if row_count > 0 else "no_judgments",
                 "status": run.status,
                 "run_id": run.run_id,
                 "row_count": run.row_count,
@@ -3378,9 +3384,77 @@ def send_bug_fixed_email_task(self, report_id: int):
         raise self.retry(exc=exc, countdown=60)
 
 
+@celery_app.task(
+    bind=True,
+    max_retries=1,
+    name="app.tasks.sync_resolved_bug_reports_and_notify",
+)
+def sync_resolved_bug_reports_and_notify_task(self):
+    """Sync closed bug-report GitHub issues and email signed-in reporters (#15080)."""
+
+    async def _sync():
+        from app.tasks.base import get_task_session
+        from app.tasks.bug_notifications import sync_resolved_bug_reports_and_notify
+
+        async with get_task_session() as db:
+            return await sync_resolved_bug_reports_and_notify(db)
+
+    try:
+        return run_async(_sync())
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=120)
+
+
 # --- Bug Report → GitHub Issue ---
 
 _TESTFLIGHT_SCREENSHOT_SUMMARY_TIMEOUT_S = 10.0
+
+
+class _BugReportSenderLookupError(RuntimeError):
+    """Sanitized error raised when verifying bug-report sender privileges fails."""
+
+
+async def _is_admin_bug_report_sender(db_session, rpt) -> bool:
+    """Return True if a bug report came from an owner/admin via user_id or user_email.
+
+    TestFlight feedback rows have ``user_id=None`` and carry only ``user_email``.
+    Check both env-configured ``ADMIN_USER_EMAILS`` and any matching ``User`` row's
+    ``effective_access_level`` without ever logging or exposing an email address.
+    """
+    from sqlalchemy import func, select
+
+    from app.models.models import User
+    from app.routes.admin_utils import effective_access_level
+    from app.tasks.bug_report_github import is_owner_email
+
+    raw_email = (getattr(rpt, "user_email", None) or "").strip().lower()
+    if raw_email and is_owner_email(raw_email):
+        return True
+    uid = getattr(rpt, "user_id", None)
+    if uid is not None and hasattr(db_session, "get"):
+        try:
+            user_row = await db_session.get(User, uid)
+        except Exception as exc:
+            logger.warning("Admin sender user lookup failed (%s)", type(exc).__name__)
+            raise _BugReportSenderLookupError(
+                f"Admin sender lookup failed ({type(exc).__name__})"
+            ) from None
+        if user_row is not None and effective_access_level(user_row) in ("admin", "owner"):
+            return True
+    if raw_email and hasattr(db_session, "execute"):
+        try:
+            email_matches = await db_session.execute(
+                select(User).where(func.lower(func.trim(User.email)) == raw_email)
+            )
+        except Exception as exc:
+            logger.warning("Admin sender email lookup failed (%s)", type(exc).__name__)
+            raise _BugReportSenderLookupError(
+                f"Admin sender lookup failed ({type(exc).__name__})"
+            ) from None
+        for user_row in email_matches.scalars().all():
+            if effective_access_level(user_row) in ("admin", "owner"):
+                return True
+    return False
 
 
 @celery_app.task(bind=True, max_retries=2, name="app.tasks.create_github_issue_for_bug_report")
@@ -3392,16 +3466,15 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
         from app.tasks.bug_report_github import (
             GITHUB_TOKEN, build_labels, compute_severity,
             create_github_issue, format_issue_body, format_issue_title,
-            add_to_project_board, is_owner_email, should_file_individual_issue,
-            compute_fingerprint, comment_on_issue, FRONTEND_URL,
+            add_to_project_board, is_server_testflight_session_id,
+            should_file_individual_issue, compute_fingerprint, comment_on_issue, FRONTEND_URL,
+            resolve_public_report_screen,
         )
+        from app.tasks.bug_report_owner_email import send_owner_bug_report_email
+        from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.models.models import BugReport
         from sqlalchemy import select, update as sa_update
         from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-
-        if not GITHUB_TOKEN:
-            logger.warning("GITHUB_TOKEN not set — skipping issue creation for report #%d", report_id)
-            return None
 
         async with get_task_session() as db:
             report = await db.get(BugReport, report_id)
@@ -3409,12 +3482,31 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 logger.error("Bug report #%d not found", report_id)
                 return None
 
-            if report.backlog_ref:
-                logger.info("Bug report #%d already linked to %s — skipping", report_id, report.backlog_ref)
-                return None
+            if is_private_only_bug_report(report.app_state):
+                kind = str((report.app_state or {}).get("kind") or "").strip()
+                logger.info(
+                    "Bug report #%d (%s) is private-only — skipping GitHub issue.",
+                    report_id,
+                    kind,
+                )
+                return {
+                    "skipped_private_only": True,
+                    "report_id": report_id,
+                    "kind": kind,
+                }
 
             if not report.description and not report.screenshot_base64:
                 logger.info("Bug report #%d has no description and no screenshot — skipping", report_id)
+                return None
+
+            if not GITHUB_TOKEN:
+                logger.warning("GITHUB_TOKEN not set — skipping issue creation for report #%d", report_id)
+                await send_owner_bug_report_email(db, report, issue_number=None)
+                return None
+
+            if report.backlog_ref:
+                logger.info("Bug report #%d already linked to %s — skipping", report_id, report.backlog_ref)
+                await send_owner_bug_report_email(db, report)
                 return None
 
             # #885: reporter provenance + routing. Owner reports always file an
@@ -3422,7 +3514,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             # misunderstanding is taken "with a grain of salt" — NOT filed
             # individually (it remains in the admin staging archive). Bugs from
             # anyone are filed and severity-labeled.
-            is_owner = is_owner_email(report.user_email)
+            is_owner = await _is_admin_bug_report_sender(db, report)
             if not should_file_individual_issue(report.category, is_owner):
                 logger.info(
                     "Bug report #%d is an external '%s' (non-bug) — skipping "
@@ -3430,6 +3522,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                     report_id,
                     report.category,
                 )
+                await send_owner_bug_report_email(db, report, issue_number=None)
                 return {
                     "skipped_routing": True,
                     "report_id": report_id,
@@ -3480,13 +3573,28 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                     "Bug report #%d deduped onto %s (fingerprint %s)",
                     report_id, prior.backlog_ref, fp,
                 )
+                await send_owner_bug_report_email(db, report, issue_number=int(ref))
                 return {"deduped_onto": prior.backlog_ref, "report_id": report_id, "fingerprint": fp}
 
             severity = compute_severity(report.description)
-            title = format_issue_title(report.description)
+            is_testflight = is_server_testflight_session_id(getattr(report, "session_id", None))
+            verified_screen = await resolve_public_report_screen(
+                report.app_state,
+                db=db,
+                is_admin=is_owner,
+            )
+            title = format_issue_title(
+                report.description,
+                category=report.category,
+                app_state=report.app_state,
+                report_id=report.id,
+                is_admin=is_owner,
+                is_testflight=is_testflight,
+                verified_screen=verified_screen,
+            )
 
             screenshot_summary = None
-            if (report.app_state or {}).get("source") == "testflight" and report.screenshot_base64:
+            if is_testflight and report.screenshot_base64:
                 from app.services.testflight_feedback import summarize_testflight_screenshot
                 try:
                     screenshot_summary = await asyncio.wait_for(
@@ -3516,13 +3624,24 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
                 app_state=report.app_state,
                 has_screenshot=bool(report.screenshot_base64),
                 screenshot_summary=screenshot_summary,
+                is_admin=is_owner,
+                is_signed_in=getattr(report, "user_id", None) is not None,
+                is_testflight=is_testflight,
+                verified_screen=verified_screen,
             )
             labels = build_labels(report.category, severity, is_owner=is_owner)
 
             issue_number, issue_node_id = create_github_issue(title, body, labels)
 
+            update_vals: dict = {"backlog_ref": f"#{issue_number}"}
+            cleaned_summary = (screenshot_summary or "").strip() if isinstance(screenshot_summary, str) else ""
+            if cleaned_summary:
+                update_vals["app_state"] = {
+                    **(report.app_state if isinstance(report.app_state, dict) else {}),
+                    "screenshot_summary": cleaned_summary,
+                }
             await db.execute(
-                sa_update(BugReport).where(BugReport.id == report_id).values(backlog_ref=f"#{issue_number}")
+                sa_update(BugReport).where(BugReport.id == report_id).values(**update_vals)
             )
             logger.info("Created GitHub issue #%d for bug report #%d", issue_number, report_id)
 
@@ -3531,6 +3650,7 @@ def create_github_issue_for_bug_report_task(self, report_id: int):
             except Exception:
                 logger.warning("Failed to add issue #%d to project board (non-fatal)", issue_number, exc_info=True)
 
+            await send_owner_bug_report_email(db, report, issue_number=issue_number)
             return {"issue_number": issue_number, "report_id": report_id}
 
     try:
@@ -3553,8 +3673,13 @@ def digest_external_feature_requests_task(self):
     async def _digest():
         from app.tasks.base import get_task_session
         from app.tasks.bug_report_github import (
-            GITHUB_TOKEN, create_github_issue, format_digest_body, is_owner_email,
+            GITHUB_TOKEN,
+            create_github_issue,
+            format_digest_body,
+            is_server_testflight_session_id,
+            resolve_public_report_screen,
         )
+        from app.utils.bug_report_privacy import is_private_only_bug_report
         from app.utils.issue_labels import priority_label
         from app.models.models import BugReport
         from sqlalchemy import select, update as sa_update
@@ -3567,67 +3692,89 @@ def digest_external_feature_requests_task(self):
         now = _dt.now(_tz.utc)
         cutoff = now - _td(days=7)
         async with get_task_session() as db:
-            result = await db.execute(
-                select(BugReport)
-                .where(
-                    BugReport.category == "feature_request",
-                    BugReport.backlog_ref.is_(None),
-                    BugReport.created_at >= cutoff,
+            try:
+                result = await db.execute(
+                    select(BugReport)
+                    .where(
+                        BugReport.category == "feature_request",
+                        BugReport.backlog_ref.is_(None),
+                        BugReport.created_at >= cutoff,
+                    )
+                    .order_by(BugReport.created_at.desc())
+                    .limit(500)
                 )
-                .order_by(BugReport.created_at.desc())
-                .limit(500)
-            )
-            rows = result.scalars().all()
-            # external-only (owner feature-requests are filed individually, but
-            # guard anyway in case provenance changes)
-            external = [r for r in rows if not is_owner_email(r.user_email)]
-            if not external:
-                logger.info("Feature-request digest: nothing external this week")
-                return {"digested": 0}
+                rows = result.scalars().all()
+                # external-only (owner/admin feature-requests are filed individually, but
+                # guard anyway in case provenance changes), never private-only kinds
+                external = []
+                for r in rows:
+                    if is_private_only_bug_report(r.app_state) or await _is_admin_bug_report_sender(db, r):
+                        continue
+                    external.append(r)
+                if not external:
+                    logger.info("Feature-request digest: nothing external this week")
+                    return {"digested": 0}
 
-            reports = [
-                {
-                    "id": r.id,
-                    "page": (r.app_state or {}).get("current_page")
-                    or (r.app_state or {}).get("current_tab")
-                    or "?",
-                    "description": r.description,
-                    "user_email": r.user_email,
-                }
-                for r in external
-            ]
-            week_label = now.strftime("%Y-%m-%d")
-            body = format_digest_body(reports, week_label)
-            title = f"Weekly external feature-request digest — {week_label} ({len(reports)})"
-            # A weekly roll-up of external feature requests is a P3 by family
-            # (BOARD-TAXONOMY "digest"/parked tier) — it is a reading queue, not a
-            # defect. Before Q434 it carried no priority and no area at all, so every
-            # digest was born failing board lint's priority+area invariant.
-            issue_number, _ = create_github_issue(
-                title,
-                body,
-                [
-                    "alert-intake",
-                    "type:feature",
-                    "reporter:external",
-                    "area:frontend",
-                    priority_label(family="digest"),
-                ],
-            )
+                reports = []
+                for r in external:
+                    state = getattr(r, "app_state", None)
+                    resolved_screen = await resolve_public_report_screen(
+                        state,
+                        db=db,
+                        is_admin=False,
+                    )
+                    reports.append(
+                        {
+                            "id": r.id,
+                            "page": resolved_screen,
+                            "verified_screen": resolved_screen,
+                            "category": getattr(r, "category", None),
+                            "app_state": state,
+                            "description": r.description,
+                            "is_admin": False,
+                            "is_signed_in": getattr(r, "user_id", None) is not None,
+                            "is_testflight": is_server_testflight_session_id(getattr(r, "session_id", None)),
+                        }
+                    )
+                week_label = now.strftime("%Y-%m-%d")
+                body = format_digest_body(reports, week_label)
+                title = f"Weekly external feature-request digest — {week_label} ({len(reports)})"
+                # A weekly roll-up of external feature requests is a P3 by family
+                # (BOARD-TAXONOMY "digest"/parked tier) — it is a reading queue, not a
+                # defect. Before Q434 it carried no priority and no area at all, so every
+                # digest was born failing board lint's priority+area invariant.
+                issue_number, _ = create_github_issue(
+                    title,
+                    body,
+                    [
+                        "alert-intake",
+                        "type:feature",
+                        "reporter:external",
+                        "area:frontend",
+                        priority_label(family="digest"),
+                    ],
+                )
 
-            # stamp each report's backlog_ref to the digest so it is not
-            # re-digested next week (no schema migration; reuses the column)
-            ids = [r.id for r in external]
-            await db.execute(
-                sa_update(BugReport)
-                .where(BugReport.id.in_(ids))
-                .values(backlog_ref=f"#{issue_number}")
-            )
-            logger.info(
-                "Feature-request digest: rolled %d external reports into issue #%d",
-                len(ids), issue_number,
-            )
-            return {"digested": len(ids), "issue_number": issue_number}
+                # stamp each report's backlog_ref to the digest so it is not
+                # re-digested next week (no schema migration; reuses the column)
+                ids = [r.id for r in external]
+                await db.execute(
+                    sa_update(BugReport)
+                    .where(BugReport.id.in_(ids))
+                    .values(backlog_ref=f"#{issue_number}")
+                )
+                logger.info(
+                    "Feature-request digest: rolled %d external reports into issue #%d",
+                    len(ids), issue_number,
+                )
+                return {"digested": len(ids), "issue_number": issue_number}
+            except _BugReportSenderLookupError:
+                raise
+            except Exception as exc:
+                logger.warning("Feature-request digest failed (%s)", type(exc).__name__)
+                raise RuntimeError(
+                    f"Feature-request digest failed ({type(exc).__name__})"
+                ) from None
 
     return _tracked_run("feature_request_digest", _digest())
 
@@ -8594,7 +8741,7 @@ def guess_daily_maintenance(self):
     return _tracked_run("guess_daily_maintenance", run_guess_daily_maintenance())
 
 
-@celery_app.task(bind=True, soft_time_limit=180, time_limit=240, name="app.tasks.write_guess_daily_cards")
+@celery_app.task(bind=True, soft_time_limit=3600, time_limit=3660, name="app.tasks.write_guess_daily_cards")
 def write_guess_daily_cards(self):
     """Write and stage tomorrow's PT /guess daily card draft (#14482, 574: A)."""
     from app.tasks.guess_daily import run_write_guess_daily_cards
@@ -8613,6 +8760,27 @@ def grade_guess_return_forecast(self):
     """Morning grade of /guess return forecast vs plain return rate (#14564)."""
     from app.tasks.guess_daily import run_grade_guess_return_forecast
     return _tracked_run("grade_guess_return_forecast", run_grade_guess_return_forecast())
+
+
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.refresh_guess_rodeo_cards")
+def refresh_guess_rodeo_cards(self):
+    """Refresh curated Stage 2 Rodeo card bank from open Discover-profiled markets (#14919, 671: A)."""
+    from app.tasks.guess_daily import run_refresh_guess_rodeo_cards
+    return _tracked_run("refresh_guess_rodeo_cards", run_refresh_guess_rodeo_cards())
+
+
+@celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.check_strongest_model_updates")
+def check_strongest_model_updates(self):
+    """Weekly Anthropic model-list watch opening one non-repeating issue per newer release (#15015, 684: A)."""
+    from app.tasks.check_strongest_model import run_check_strongest_model_updates
+    return _tracked_run("check_strongest_model_updates", run_check_strongest_model_updates())
+
+
+@celery_app.task(bind=True, soft_time_limit=60, time_limit=90, name="app.tasks.refresh_guess_bet_check_yes_pct")
+def refresh_guess_bet_check_yes_pct(self):
+    """Refresh 30-day bet_check_yes share in Redis off the /api/guess/today request path (#15228, 725: D)."""
+    from app.utils.guess_bet_check import run_refresh_bet_check_yes_pct
+    return _tracked_run("refresh_guess_bet_check_yes_pct", run_refresh_bet_check_yes_pct())
 
 
 @celery_app.task(bind=True, soft_time_limit=120, time_limit=180, name="app.tasks.precompute_admin_matured_linkage")
@@ -8800,7 +8968,26 @@ def probe_live_tennis_scores():
     return run_async(run_live_tennis_probe())
 
 
+@celery_app.task(
+    name="app.tasks.retry_provider_account_deletions",
+    soft_time_limit=220,
+    time_limit=240,
+)
+def retry_provider_account_deletions():
+    """Retry deferred Apple grant revocations and Firebase identity deletions (#15370)."""
+    from app.routes.auth import retry_pending_deletions
+
+    return _tracked_run("retry_provider_account_deletions", retry_pending_deletions())
+
+
 celery_app.conf.beat_schedule = {
+    "retry-provider-account-deletions": {
+        "task": "app.tasks.retry_provider_account_deletions",
+        # 5-minute cadence avoiding the 10:31-10:44 UTC settlement-sweep window
+        # and keeping the background interval floor unchanged (#15370).
+        "schedule": crontab(minute="2,7,12,17,22,27,47,52,57"),
+        "options": {"queue": "background", "expires": 290},
+    },
     "activitykit-runtime": {
         # #10542 step 5: 15 s beat so pinned Live Activities read ESPN and push
         # score changes within ~15 s instead of waiting behind the 60 s full-slate
@@ -11445,10 +11632,10 @@ celery_app.conf.beat_schedule = {
         "kwargs": {"retention_days": 90, "max_days": 14},
         "options": {"queue": "background"},
     },
-    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:00 UTC (7:00 PM PT).
+    # #14482 / 574: A — write and stage tomorrow's PT /guess cards each evening at 03:07 UTC (7:07 PM PT, off the :00 burst).
     "write-guess-daily-cards": {
         "task": "app.tasks.write_guess_daily_cards",
-        "schedule": crontab(minute=0, hour=3),
+        "schedule": crontab(minute=7, hour=3),
         "options": {"queue": "background"},
     },
     # #14564 / 606: A — compute tomorrow's return forecast weights at 03:15 UTC and grade prior forecast at 15:15 UTC.
@@ -11460,6 +11647,30 @@ celery_app.conf.beat_schedule = {
     "grade-guess-return-forecast": {
         "task": "app.tasks.grade_guess_return_forecast",
         "schedule": crontab(minute=15, hour=15),
+        "options": {"queue": "background"},
+    },
+    # #14919 / 671: A — refresh Stage 2 Rodeo cards bank every 2h at :20.
+    "refresh-guess-rodeo-cards": {
+        "task": "app.tasks.refresh_guess_rodeo_cards",
+        "schedule": crontab(minute=20, hour="*/2"),
+        "options": {"queue": "background"},
+    },
+    # #15080: sync closed bug-report GitHub issues and email signed-in reporters.
+    "sync-resolved-bug-reports-and-notify": {
+        "task": "app.tasks.sync_resolved_bug_reports_and_notify",
+        "schedule": crontab(minute="*/30"),
+        "options": {"queue": "background"},
+    },
+    # #15015 / 684: A item 6 — weekly Anthropic model list watch (Mondays 15:15 UTC).
+    "check-strongest-model-updates-weekly": {
+        "task": "app.tasks.check_strongest_model_updates",
+        "schedule": crontab(minute=15, hour=15, day_of_week=1),
+        "options": {"queue": "background"},
+    },
+    # #15228 / 725: D — refresh 30-day bet_check_yes percentage in Redis every 15 minutes.
+    "refresh-guess-bet-check-yes-pct": {
+        "task": "app.tasks.refresh_guess_bet_check_yes_pct",
+        "schedule": crontab(minute="4,19,34,49"),
         "options": {"queue": "background"},
     },
 }

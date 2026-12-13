@@ -38,7 +38,7 @@ from sqlalchemy.orm import selectinload
 from app.models.models import FuturesChartCache, FuturesMarket, FuturesOutcome, FuturesOddsSnapshot
 from app.utils.duplicate_condition_outcomes import drop_duplicate_legs
 from app.utils.futures_chart_budget import ChartBudgetExceeded, run_budgeted_db_call
-from app.utils.futures_price_screen import withheld_price_outcome_ids
+from app.utils.futures_price_screen import dated_trade_points, withheld_price_outcome_ids
 from app.utils.market_staleness import stale_observation_keys
 from app.utils.outcome_display import board_uses_scaled_display, fresh_kalshi_no_bid_outcome_ids
 from app.utils.folded_futures_snapshots import (
@@ -1725,6 +1725,8 @@ async def _resolve_market_omit_over_sum_cap(
     if not outcomes:
         return False
     withheld_ids = await withheld_price_outcome_ids(db, market)
+    if dated_trade_points(withheld_ids):
+        return False  # A complete edition of venue quotes cannot rescale a trade.
     stale_ids: set[int] = set()
     if getattr(market, "status", None) == "open":
         stale_ids = {

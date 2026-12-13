@@ -370,7 +370,7 @@ class TestNormalizeSearchProbs:
         outs = [{"probability": None}, {"probability": 0.6}, {"probability": 0.5}]
         _normalize_search_outcome_probs(outs)  # 1.1 in-band -> normalizes the non-None
         assert outs[0]["probability"] is None
-        assert [o["probability"] for o in outs] == [None, 0.6, 0.5]
+        assert [o["probability"] for o in outs] == [None, 0.54545455, 0.45454545]
 
     def test_overrounded_independent_field_kept_raw(self):
         # #1200: a heavily-overrounded independent-binary field (raw sum > 1.60,

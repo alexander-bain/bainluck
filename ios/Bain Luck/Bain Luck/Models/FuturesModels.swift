@@ -267,6 +267,11 @@ nonisolated struct ClosedPeriodOutcome: Decodable, Equatable, Sendable {
 // MARK: - Futures Market Detail
 
 /// Detailed futures market response including metadata and all outcomes.
+nonisolated struct FuturesParentLadderRef: Decodable, Equatable, Sendable {
+    let id: Int
+    let name: String?
+}
+
 nonisolated struct FuturesMarketDetail: Decodable, Identifiable, Sendable {
     let id: Int
     let name: String
@@ -312,6 +317,9 @@ nonisolated struct FuturesMarketDetail: Decodable, Identifiable, Sendable {
     @TolerantNumeric var createdAt: String? = nil
     /// 559 A: the only usable quote was withheld from a board of three or more choices.
     var loneQuoteWithheldOutcomeId: Int? = nil
+    /// #15187: provider grouping key and parent board reference when `marketType == "container_member"`.
+    var groupId: String? = nil
+    var parentLadder: FuturesParentLadderRef? = nil
 }
 
 /// #9387 — the provider-backed question a verified response answers. Every field
@@ -458,6 +466,8 @@ nonisolated struct RelatedFuture: Decodable, Identifiable, Sendable {
     let allSources: [String]?
     let matchedPlayer: MatchedPlayer?
     var sourceMark: SourceMark? = nil
+    var isWinner: Bool? = nil
+    var resolutionSource: String? = nil
 
     var id: Int { outcomeId }
 
@@ -468,7 +478,7 @@ nonisolated struct RelatedFuture: Decodable, Identifiable, Sendable {
         case probabilityChange24h = "probabilityChange24H"
         case openingProbability, rank, relevanceScore, relevanceReason
         case lastUpdated, nextUpdateExpected, resolutionDate, bookmakerCount
-        case allSources, matchedPlayer, sourceMark
+        case allSources, matchedPlayer, sourceMark, isWinner, resolutionSource
     }
 }
 

@@ -54,6 +54,7 @@ import {
 import { shippableCrestBadge, teamShortNames } from "@/lib/teamShortName";
 import { cleanDiscoverGameReason } from "@/lib/gameCard183AFlag";
 import { PinIcon, pinTitle } from "@/components/PinButton";
+import { FirstTapActionNote, useFirstTapNote } from "@/components/FirstTapActionNote";
 
 export interface ChartPoint183A {
   /** Normalized horizontal position in [0, 1] from pregame (0) to current/final (1). */
@@ -1669,6 +1670,7 @@ export default function EventCard183A({
   onPinToggle,
   onCardClick,
 }: EventCard183AProps) {
+  const pinNote = useFirstTapNote("pin");
   const rawSuspended =
     isSuspendedStatus(card.status) || card.started_without_result === true;
   const silentWithinLive =
@@ -1992,6 +1994,7 @@ export default function EventCard183A({
     e.preventDefault();
     e.stopPropagation();
     if ((!pinDisabled || isPinned) && onPinToggle) {
+      if (!isPinned) pinNote.trigger();
       onPinToggle();
     }
   };
@@ -2086,18 +2089,26 @@ export default function EventCard183A({
         <div className="flex shrink-0 items-center gap-2">
           {isLive && <FeedPulseIcon active />}
           {onPinToggle && (
-            <button
-              type="button"
-              onClick={handlePin}
-              disabled={pinDisabled && !isPinned}
-              title={pinTitle(isPinned, pinDisabled && !isPinned)}
-              aria-label={isPinned ? "Unpin game" : "Pin game"}
-              className="rounded-md p-1 text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary disabled:opacity-40"
-            >
-              <span data-testid="bookmark-pin-icon" className="inline-flex">
-                <PinIcon filled={isPinned} className="h-4 w-4" />
-              </span>
-            </button>
+            <span className="relative inline-flex shrink-0">
+              <button
+                type="button"
+                onClick={handlePin}
+                disabled={pinDisabled && !isPinned}
+                title={pinTitle(isPinned, pinDisabled && !isPinned)}
+                aria-label={isPinned ? "Unpin game" : "Pin game"}
+                className="rounded-md p-1 text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary disabled:opacity-40"
+              >
+                <span data-testid="bookmark-pin-icon" className="inline-flex">
+                  <PinIcon filled={isPinned} className="h-4 w-4" />
+                </span>
+              </button>
+              <FirstTapActionNote
+                kind="pin"
+                visible={pinNote.visible}
+                fading={pinNote.fading}
+                placement="below-right"
+              />
+            </span>
           )}
         </div>
       </div>

@@ -34,6 +34,7 @@ from app.services.llm_models import (
     LEGACY_MODEL,
     MODELS,
     REPLACEMENT_MODEL,
+    STRONGEST_MODEL,
     TASKS,
     UnsupportedModelError,
     chat_request_kwargs,
@@ -205,10 +206,15 @@ def test_the_static_guard_bites_on_a_hard_coded_call(tmp_path, monkeypatch):
 def test_with_no_config_every_task_keeps_todays_model_and_request_shape():
     for task in TASKS:
         expected_model = default_model_for_task(task)
-        assert chat_request_kwargs(task, max_output_tokens=50, temperature=0, today=BEFORE_SHUTDOWN) == {
-            "model": expected_model, "max_tokens": 50, "temperature": 0,
-        }
+        spec = MODELS[expected_model]
+        expected = {"model": expected_model, "max_tokens": 50}
+        if spec.supports_sampling:
+            expected["temperature"] = 0
+        if spec.effort is not None:
+            expected["output_config"] = {"effort": spec.effort}
+        assert chat_request_kwargs(task, max_output_tokens=50, temperature=0, today=BEFORE_SHUTDOWN) == expected
     assert default_model_for_task("fun_scout_sets") == CLAUDE_SONNET_MODEL
+    assert default_model_for_task("guess_rodeo_writer") == STRONGEST_MODEL
     assert CLAUDE_OPUS_MODEL in MODELS
 
 

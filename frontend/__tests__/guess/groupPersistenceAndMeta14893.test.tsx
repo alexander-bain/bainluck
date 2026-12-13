@@ -158,7 +158,7 @@ jest.mock("@/lib/guess/winChance", () => ({
 
 import ChanceGame from "@/app/guess/ChanceGame";
 import GuessPageClient from "@/app/guess/GuessPageClient";
-import { generateMetadata } from "@/app/guess/page";
+import { generateMetadata } from "@/app/guess/shared/page";
 import BottomNav from "@/components/BottomNav";
 import DesktopNav from "@/components/DesktopNav";
 import { _resetFunnelQueueForTest } from "@/lib/funnelCount";
@@ -324,12 +324,12 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     expect(loadPendingGroup("2026-12-05")).toBe("grpalpha1");
     expect(loadPendingGroup("2026-12-06")).toBeNull();
     expect(loadTodayPendingPlayHref(new Date("2026-12-05T19:00:00Z"))).toBe(
-      "/guess?group=grpalpha1&day=2026-12-05",
+      "/guess?group=grpalpha1",
     );
 
-    // Clear and test full browser flow via GuessPageClient + nav bars.
+    // Clear and test full browser flow via GuessPageClient + nav bars (Call 208: unplayed -> /guess/start).
     clearPendingGroup("2026-12-05");
-    expect(loadTodayPendingPlayHref(new Date("2026-12-05T19:00:00Z"))).toBe("/guess");
+    expect(loadTodayPendingPlayHref(new Date("2026-12-05T19:00:00Z"))).toBe("/guess/start");
 
     const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
       const u = String(input);
@@ -398,7 +398,7 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     );
     expect(playLinks).toHaveLength(2);
     for (const link of playLinks) {
-      expect(link.href).toBe("/guess?group=grpfriend1&day=2026-12-05");
+      expect(link.href).toBe("/guess?group=grpfriend1");
     }
     await act(async () => {
       root?.unmount();
@@ -416,10 +416,10 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     });
     await flushUi();
     expect(findByTestId(host, "earlier-players")?.textContent).toContain("Maya");
-    expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "/guess?group=grpfriend1&day=2026-12-05");
+    expect(replaceStateSpy).toHaveBeenCalledWith(null, "", "/guess?group=grpfriend1");
   });
 
-  it("does not prefill the name box with a signed-in visitor's account name", async () => {
+  it("offers a one-tap first-name suggestion beside the name box without prefilling the input", async () => {
     mockAuthState.isAuthenticated = true;
     mockAuthState.user = { uid: "u1", email: "jordan@example.com", displayName: "Jordan Lee", photoURL: null };
 
@@ -430,7 +430,23 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     await flushUi();
     expect(findByTestId(host, "name-input")?.value).toBe("");
 
-    // Remembered local player name still populates as before.
+    const chip = findByTestId(host, "name-suggestion-chip");
+    expect(chip).toBeDefined();
+    expect(chip?.textContent).toContain("Use Jordan");
+
+    // One tap adds "Jordan" as a player chip (without altering the empty box) and hides the offer.
+    await act(async () => {
+      const propsKey = chip ? Object.keys(chip).find((k) => k.startsWith("__reactProps$")) : undefined;
+      const onClick = propsKey ? (chip?.[propsKey] as { onClick?: () => void } | undefined)?.onClick : undefined;
+      expect(typeof onClick).toBe("function");
+      onClick?.();
+    });
+    await flushUi();
+    expect(findByTestId(host, "name-input")?.value).toBe("");
+    expect(findByTestId(host, "name-suggestion-chip")).toBeUndefined();
+    expect(findByTestId(host, "start-panel")?.textContent).toContain("Jordan");
+
+    // Remembered local player name still populates as before (and hides duplicate suggestion).
     await act(async () => {
       root?.unmount();
       root = null;
@@ -442,5 +458,6 @@ describe("#14893 — website group link persistence, canonical/OG URL, and no ac
     });
     await flushUi();
     expect(findByTestId(host, "name-input")?.value).toBe("Sam");
+    expect(findByTestId(host, "name-suggestion-chip")?.textContent).toContain("Use Jordan");
   });
 });

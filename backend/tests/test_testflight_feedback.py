@@ -188,12 +188,22 @@ def test_two_testflight_reports_never_fold_into_one_issue():
 def test_the_issue_says_it_came_from_testflight_and_shows_the_crash_start():
     state = {"source": "testflight", "testflight_kind": "crash", "testflight_submission_id": "c1",
              "platform": "IOS (TestFlight)", "crash_log": "Thread 0 Crashed:\n0 Bain Luck 0x1"}
-    body = format_issue_body(5, "TestFlight crash: froze", "ios", state, has_screenshot=False)
-    assert "Auto-created from TestFlight crash feedback (report #5)" in body
-    assert "Thread 0 Crashed:" in body
-    assert "/admin/bug-reports?id=5" in body
-    shake = format_issue_body(6, "x", "ios", {"crash_log": "nope"}, has_screenshot=False)
-    assert "Auto-created from rage shake" in shake and "nope" not in shake
+    admin_body = format_issue_body(
+        5, "TestFlight crash: froze", "ios", state, has_screenshot=False, is_admin=True, is_testflight=True
+    )
+    assert "Auto-created from TestFlight crash feedback (report #5)" in admin_body
+    assert "Thread 0 Crashed:" in admin_body
+    assert "/admin/bug-reports?id=5" in admin_body
+
+    non_admin_tf = format_issue_body(
+        5, "TestFlight crash: froze", "ios", state, has_screenshot=False, is_admin=False, is_testflight=True
+    )
+    assert "Auto-created from TestFlight crash feedback (report #5)" in non_admin_tf
+    assert "Thread 0 Crashed:" not in non_admin_tf
+    assert "Crash log withheld" in non_admin_tf
+
+    spoofed = format_issue_body(6, "x", "ios", state, has_screenshot=False, is_admin=False, is_testflight=False)
+    assert "Auto-created from rage shake" in spoofed and "Thread 0 Crashed:" not in spoofed
 
 
 def _make_png_bytes(width: int, height: int) -> bytes:
@@ -250,6 +260,8 @@ def test_issue_body_includes_model_label_and_direct_admin_link():
         state,
         has_screenshot=True,
         screenshot_summary="- Live Activity card shows 'Scor' / 'e' header wrap.",
+        is_admin=True,
+        is_testflight=True,
     )
     assert "### Screenshot description" in body
     assert "Written by a model from the screenshot" in body
@@ -257,7 +269,22 @@ def test_issue_body_includes_model_label_and_direct_admin_link():
     assert "/admin/bug-reports?id=42" in body
     assert "data:image" not in body
 
-    without_summary = format_issue_body(43, "Blank screen", "ios", state, has_screenshot=True)
+    non_admin = format_issue_body(
+        42,
+        "Score header cut off",
+        "ios",
+        state,
+        has_screenshot=True,
+        screenshot_summary="- Live Activity card shows 'Scor' / 'e' header wrap.",
+        is_admin=False,
+        is_testflight=True,
+    )
+    assert "Screenshot description withheld. Its description is in Admin." in non_admin
+    assert "Live Activity card" not in non_admin
+
+    without_summary = format_issue_body(
+        43, "Blank screen", "ios", state, has_screenshot=True, is_admin=True, is_testflight=True
+    )
     assert "### Screenshot description" not in without_summary
     assert "/admin/bug-reports?id=43" in without_summary
 
@@ -335,6 +362,162 @@ def test_summarize_testflight_screenshot_respects_registry_cap_pii_and_cost_logg
     assert len(calls) == 1
     assert any("cost_usd=$" in rec.message and "report #77" in rec.message for rec in caplog.records)
 
+    sent_messages = calls[0]["messages"]
+    system_prompt = sent_messages[0]["content"]
+    user_text = sent_messages[1]["content"][0]["text"]
+    assert "a player's name is visible" in system_prompt
+    assert "nicknames" in system_prompt
+    assert "email addresses" in system_prompt
+    assert "scores" in system_prompt
+    assert "a player's name is visible" in user_text
+    assert "visible names/numbers" not in user_text
+
+
+def test_call219_both_messages_require_controls_and_marks_in_reading_order(monkeypatch):
+    """Call 219: both system and user messages require listing every control and mark
+    in reading order (small unlabeled ones included, with where each sits), while
+    keeping #15081's privacy rules intact.
+    """
+    from types import SimpleNamespace
+    from app.services import llm_request
+
+    class _FakeRedis:
+        def register_script(self, _lua):
+            return lambda keys, args, client=None: 1
+
+    class _FakeLedger:
+        def reserve(self, day, task, micros, cap_micros):
+            return True
+
+        def adjust(self, day, task, delta):
+            return None
+
+    captured = []
+
+    class _Completions:
+        def create(self, **kwargs):
+            captured.append(kwargs["messages"])
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="- Control list OK."))],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+            )
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
+    monkeypatch.setattr(llm_request, "_get_ledger", lambda: _FakeLedger())
+    small_png_b64 = base64.b64encode(_make_png_bytes(64, 64)).decode("ascii")
+
+    out = tf.summarize_testflight_screenshot(
+        small_png_b64,
+        report_id=219,
+        client=fake_client,
+        redis_client=_FakeRedis(),
+        daily_cap=5,
+    )
+    assert out == "- Control list OK."
+    assert len(captured) == 1
+    sys_msg = captured[0][0]["content"]
+    usr_msg = captured[0][1]["content"][0]["text"]
+    for msg in (sys_msg, usr_msg):
+        low = msg.lower()
+        assert "control" in low and "mark" in low
+        assert "reading order" in low
+        assert "small unlabeled" in low
+        assert "where each sits" in low
+        assert "a player's name is visible" in msg
+
+
+def test_call219_output_limit_ledger_reservation_and_cut_short_notice(monkeypatch):
+    """Fable review on #15100: limit >= 600 (700), ledger reserves for that limit,
+    and hitting the limit appends one plain cut-short line.
+    """
+    from types import SimpleNamespace
+    from app.services import llm_models, llm_request
+
+    assert tf.SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS >= 600
+    assert tf.SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS == 700
+
+    class _FakeRedis:
+        def register_script(self, _lua):
+            return lambda keys, args, client=None: 1
+
+    reserved_micros = []
+
+    class _FakeLedger:
+        def reserve(self, day, task, micros, cap_micros):
+            reserved_micros.append((task, micros))
+            return True
+
+        def adjust(self, day, task, delta):
+            return None
+
+    created_kwargs = []
+
+    def _make_client(finish_reason: str, content: str):
+        class _Completions:
+            def create(self, **kwargs):
+                created_kwargs.append(kwargs)
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason=finish_reason,
+                            message=SimpleNamespace(content=content),
+                        )
+                    ],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                )
+
+        return SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
+
+    monkeypatch.setattr(llm_request, "_get_ledger", lambda: _FakeLedger())
+    small_png_b64 = base64.b64encode(_make_png_bytes(64, 64)).decode("ascii")
+
+    # 1. finish_reason == "length": reservation matches 700 tokens and notice is appended
+    out_cut = tf.summarize_testflight_screenshot(
+        small_png_b64,
+        report_id=220,
+        client=_make_client("length", "- Header bar\n- Card 1 title\n- Half cut"),
+        redis_client=_FakeRedis(),
+        daily_cap=5,
+    )
+    assert out_cut is not None
+    assert out_cut.endswith(f"\n{tf.SCREENSHOT_SUMMARY_TRUNCATED_NOTICE}")
+    assert len(created_kwargs) == 1
+    sent_limit = created_kwargs[0].get("max_completion_tokens") or created_kwargs[0].get("max_tokens")
+    assert sent_limit == tf.SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS == 700
+
+    model = llm_models.resolve_model("testflight_screenshot_summary")
+    expected_upper = llm_models.cost_upper_bound_usd(
+        model,
+        created_kwargs[0]["messages"],
+        tf.SCREENSHOT_SUMMARY_MAX_OUTPUT_TOKENS,
+    )
+    assert reserved_micros[-1][0] == "testflight_screenshot_summary"
+    assert reserved_micros[-1][1] >= int(expected_upper * 1_000_000)
+
+    # 2. Normal stop within char limit: no cut-short notice
+    out_ok = tf.summarize_testflight_screenshot(
+        small_png_b64,
+        report_id=221,
+        client=_make_client("stop", "- Header bar\n- Back arrow top left"),
+        redis_client=_FakeRedis(),
+        daily_cap=5,
+    )
+    assert out_ok == "- Header bar\n- Back arrow top left"
+    assert tf.SCREENSHOT_SUMMARY_TRUNCATED_NOTICE not in out_ok
+
+    # 3. Exceeding SCREENSHOT_SUMMARY_MAX_CHARS appends the notice within max chars
+    long_text = "x" * (tf.SCREENSHOT_SUMMARY_MAX_CHARS + 200)
+    out_long = tf.summarize_testflight_screenshot(
+        small_png_b64,
+        report_id=222,
+        client=_make_client("stop", long_text),
+        redis_client=_FakeRedis(),
+        daily_cap=5,
+    )
+    assert out_long is not None
+    assert len(out_long) <= tf.SCREENSHOT_SUMMARY_MAX_CHARS
+    assert out_long.endswith(f"\n{tf.SCREENSHOT_SUMMARY_TRUNCATED_NOTICE}")
+
 
 def test_summarize_testflight_screenshot_returns_none_on_model_error(monkeypatch):
     from types import SimpleNamespace
@@ -383,13 +566,15 @@ class TestCreateBugReportIssueTaskTestFlightSummary:
 
         report = SimpleNamespace(
             id=238,
+            session_id="tf-shot:tf-238",
             description="Formatting of numbers is off",
             category="ios",
-            user_email=None,
+            user_email="owner@bainluck.com",
             backlog_ref=None,
             screenshot_base64="ZmFrZV9wbmc=",
             app_state={"source": "testflight", "platform": "IOS"},
         )
+        monkeypatch.setenv("ADMIN_USER_EMAILS", "owner@bainluck.com")
 
         class _FakeScalars:
             def all(self):

@@ -208,8 +208,11 @@ class _BrowseSqlSession:
         self.calls: list[tuple[int, int]] = []
 
     async def execute(self, stmt):
-        limit_val = int(stmt._limit_clause.value)
-        offset_val = int(stmt._offset_clause.value)
+        page = stmt
+        if self._sort_mode == "biggest":
+            page = stmt.get_final_froms()[0].right.element
+        limit_val = int(page._limit_clause.value)
+        offset_val = int(page._offset_clause.value)
         self.calls.append((limit_val, offset_val))
         total = len(self._ordered)
         sliced = self._ordered[offset_val : offset_val + limit_val]

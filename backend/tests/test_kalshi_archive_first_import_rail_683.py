@@ -1254,19 +1254,6 @@ class _HeldClock:
             self.held_at = time.monotonic()
 
 
-def _record_walls(monkeypatch) -> list:
-    """Every OperationWall the CLI builds, unchanged: real clock, real alarm."""
-    walls: list = []
-
-    class SeenWall(bounds.OperationWall):
-        def __init__(self, *a, **kw):
-            super().__init__(*a, **kw)
-            walls.append(self)
-
-    monkeypatch.setattr(bounds, "OperationWall", SeenWall)
-    return walls
-
-
 def _full_collections() -> int:
     """Full (generation-2) collections this process has run. Read only."""
     return gc.get_stats()[2]["collections"]
@@ -1375,65 +1362,55 @@ class TestCommitAcknowledgement:
         delays only the local artifact write past the wall: the process still
         ends at the wall, the artifact is reported unavailable, and the
         console summary keeps the uncertain COMMIT and its readback.
+
+        Uses ``_VirtualWallClock`` so ``OperationWall`` computes the real
+        reserve/artifact/console slices and arms/disarms ``SIGALRM`` on the
+        exact production path without racing the CI runner's scheduler or disk
+        ``fsync`` on the 150 ms artifact / 50 ms console reserve (#15182). Real-
+        process kernel-SIGALRM proof lives in ``TestConsoleWallInARealProcess``.
         """
         report = asyncio.run(_a_plan())
         plan = tmp_path / "P.json"
         plan.write_text(json.dumps(report))
         out = tmp_path / "R.json"
+        clock = _VirtualWallClock()
+        clock.install(monkeypatch)
         real_fsync = bounds.os.fsync
 
         def slow_fsync(fd):
             # Inside the writer, with its temporary file open: a slow disk.
-            end = time.monotonic() + artifact_delay
-            while time.monotonic() < end:
-                time.sleep(0.01)
+            if artifact_delay:
+                clock.spend(artifact_delay)
             return real_fsync(fd)
 
         monkeypatch.setattr(bounds.os, "fsync", slow_fsync)
-        walls = _record_walls(monkeypatch)
         cancelled_at = []
 
         async def hang():
             try:
                 await asyncio.sleep(10)
             except asyncio.CancelledError:
-                cancelled_at.append(time.monotonic())
+                cancelled_at.append(clock.monotonic())
                 raise
 
         mod = _load_script("kalshi_archive_import.py")
-        # 2 s, not 0.8 s: the reserve is 10% of the wall, so 0.8 s left the
-        # receipt 80 ms (60 ms artifact, 20 ms console), and master CI
-        # 41785513473 lost the control's console with no collection during the
-        # call. At 2 s the reserve is 200 ms and the 0.6 s artifact delay still
-        # overruns its 150 ms slice, so both cases test what they did.
         deadline = 2.0
-        # The wall stays real (no held clock): only the pytest heap's full
-        # collection is kept out of the receipt slice, which is what took
-        # +0.09-0.11 s from this case and two 0.8 s siblings in PR #11504's CI.
-        with _a_collection_scans_only_the_cli():
-            full_before = _full_collections()
-            t0 = time.monotonic()
-            code = mod.main(
-                [
-                    "apply", "--plan", str(plan), "--expected-digest", report["plan_digest"],
-                    "--max-outcomes", "1", "--max-points", "26", "--deadline", str(deadline),
-                    *_attended_argv(tmp_path, report), "--write", "--output", str(out),
-                ],
-                session_factory=_factory(_CommitSession(hang)),
-            )
-            elapsed = time.monotonic() - t0
-            full_during = _full_collections() - full_before
-        assert code == 3 and elapsed < deadline + 0.15
-        # Precondition: one real 0.8 s wall, and the COMMIT was cancelled no
-        # sooner than its work deadline (1 ms: the loop's timer tolerance).
-        (wall,) = walls
-        assert wall.seconds == deadline
+        t0 = clock.monotonic()
+        code = mod.main(
+            [
+                "apply", "--plan", str(plan), "--expected-digest", report["plan_digest"],
+                "--max-outcomes", "1", "--max-points", "26", "--deadline", str(deadline),
+                *_attended_argv(tmp_path, report), "--write", "--output", str(out),
+            ],
+            session_factory=_factory(_CommitSession(hang)),
+        )
+        elapsed = clock.monotonic() - t0
+        (wall,) = clock.walls
+        assert wall.seconds == deadline and clock.armed_seconds == 0.0
+        assert code == 3 and elapsed <= deadline + 1e-9
         assert len(cancelled_at) == 1 and cancelled_at[0] >= wall.work_deadline - 1e-3
         console = capsys.readouterr().out
-        assert console, (
-            f"no console receipt after {elapsed:.3f}s; R.json present {out.exists()}; "
-            f"full collections during the call {full_during} (frozen heap)"
-        )
+        assert console, f"no console receipt after {elapsed:.3f}s; R.json present {out.exists()}"
         summary = json.loads(console)
         assert summary["stopped"] == "wall_expired:create_import"
         assert summary["uncertain_commits"][-1]["error"] == "acknowledgement_not_received"
@@ -1442,10 +1419,12 @@ class TestCommitAcknowledgement:
         ]
         assert summary["shutdown"]["clean"] is True
         if artifact_delay:
+            assert clock.alarm_fired == 1
             assert not out.exists() and summary["artifact"] is None
             assert summary["artifact_refused"] == "wall_expired:serialize"
             assert not list(tmp_path.glob(".R.json.*.tmp"))
         else:
+            assert clock.alarm_fired == 0
             receipt = json.loads(out.read_text())
             assert receipt["stopped"] == "wall_expired:create_import"
             assert summary["artifact_bytes"] == out.stat().st_size
@@ -2098,7 +2077,12 @@ _CONSOLE_PROBE = textwrap.dedent(
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
 
-    backend, stamp, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+    backend, stamp, mode, reserve_s = (
+        sys.argv[1],
+        sys.argv[2],
+        sys.argv[3],
+        float(sys.argv[4]),
+    )
     sys.path.insert(0, backend)
     if mode == "strawman":
         # The rig's own check: an ordinary block-buffered print of the receipt
@@ -2111,6 +2095,7 @@ _CONSOLE_PROBE = textwrap.dedent(
 
     class StampedWall(bounds.OperationWall):
         def __init__(self, *a, **k):
+            k.setdefault("reserve", reserve_s)
             super().__init__(*a, **k)
             with open(stamp, "w") as fh:
                 fh.write(repr(self.started))
@@ -2135,12 +2120,19 @@ _CONSOLE_PROBE = textwrap.dedent(
 
     real = imp.apply_archive_plan
     imp.apply_archive_plan = lambda report, **kw: real(report, session_factory=factory, **kw)
-    sys.argv = [backend + "/scripts/kalshi_archive_import.py"] + sys.argv[4:]
+    sys.argv = [backend + "/scripts/kalshi_archive_import.py"] + sys.argv[5:]
     runpy.run_path(sys.argv[0], run_name="__main__")  # the script's own exit path
     """
 )
 
 PROBE_DEADLINE_S = 3.0
+# OperationWall defaults reserve to min(2.0, 0.1 * wall), leaving only 0.30s
+# under a 3.0s probe wall for cancel + shutdown + fsync(artifact) + console
+# delivery (causing master CI 47832176759's empty-stdout failure when
+# cancel + fsync exceeded 0.30s under 4-worker load). Pinning production's
+# 2.0s reserve cap keeps deadline=3.0s while giving work 1.0s and the
+# cancel/fsync/console tail 2.0s (~1.98s headroom on the drained pipe).
+PROBE_RESERVE_S = 2.0
 
 
 def _full_pipe():
@@ -2173,7 +2165,16 @@ def _console_probe(tmp_path, mode: str, *, stalled: bool) -> dict:
         "--max-outcomes", "1", "--max-points", "26", "--deadline", str(PROBE_DEADLINE_S),
         *_attended_argv(tmp_path, report), "--write", "--output", str(out),
     ]
-    cmd = [sys.executable, "-c", _CONSOLE_PROBE, str(BACKEND), str(stamp), mode, *args]
+    cmd = [
+        sys.executable,
+        "-c",
+        _CONSOLE_PROBE,
+        str(BACKEND),
+        str(stamp),
+        mode,
+        str(PROBE_RESERVE_S),
+        *args,
+    ]
     if not stalled:
         done = subprocess.run(cmd, capture_output=True, text=True, timeout=OUTER_LIMIT_S)
         return {"code": done.returncode, "stdout": done.stdout, "stderr": done.stderr,
@@ -2225,6 +2226,7 @@ class TestConsoleWallInARealProcess:
     def test_control_a_drained_pipe_gets_the_whole_receipt_and_the_same_exit(self, tmp_path):
         got = _console_probe(tmp_path, "import", stalled=False)
         assert got["code"] == 3, got["stderr"]
+        assert got["stdout"], f"empty stdout (console lost under wall): stderr={got['stderr']!r}"
         summary = json.loads(got["stdout"])
         receipt = json.loads(got["receipt"].read_text())
         assert summary["uncertain_commits"] == receipt["uncertain_commits"]

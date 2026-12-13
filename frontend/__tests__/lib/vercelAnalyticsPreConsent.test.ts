@@ -226,7 +226,7 @@ describe('Vercel Web Analytics is cookieless and mounts pre-consent (D96)', () =
         /Google Analytics and Vercel (Web )?Analytics[^.]{0,60}(load|loads) on this site/,
       );
 
-      if (name !== 'ConsentBanner.tsx') {
+      if (name === 'TelemetryPreferences.tsx') {
         expect(code).not.toMatch(/\bVercel\b/);
         const normalized = code.replace(/\s+/g, ' ');
         if (ALWAYS_ON_DISCLOSURE.test(normalized)) {
@@ -239,6 +239,8 @@ describe('Vercel Web Analytics is cookieless and mounts pre-consent (D96)', () =
           'Neither runs unless you opt in.',
         );
         expect(mutated).not.toMatch(ALWAYS_ON_DISCLOSURE);
+      } else if (name === 'app/privacy/page.tsx') {
+        expect(code).not.toMatch(/\bVercel\b/);
       }
 
       expect(`${name}: Decline and neither of them loads`).toContain(
@@ -251,7 +253,7 @@ describe('Vercel Web Analytics is cookieless and mounts pre-consent (D96)', () =
       );
     }
 
-    // Both TelemetryPreferences.tsx and app/privacy/page.tsx carry the disclosure.
-    expect(disclosuresSeen).toBe(2);
+    // TelemetryPreferences.tsx carries the always-on disclosure under Ruling 740.
+    expect(disclosuresSeen).toBe(1);
   });
 });

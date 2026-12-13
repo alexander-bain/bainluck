@@ -206,7 +206,7 @@ describe("#14729 follow-up — card topic chip wraps cleanly without truncating 
 
     expect(row).toBeDefined();
     expect(chip).toBeDefined();
-    expect(progress?.textContent).toBe("Easy · 1 of 15");
+    expect(progress?.textContent).toBe("1 of 15");
 
     const rowTokens = classTokensOf(row);
     const chipTokens = classTokensOf(chip);
@@ -220,7 +220,7 @@ describe("#14729 follow-up — card topic chip wraps cleanly without truncating 
     expect(chip?.textContent).not.toContain("…");
   });
 
-  it("never truncates a multi-word topic paired with double-digit step progress ('Medium · 10 of 15')", async () => {
+  it("never truncates a multi-word topic paired with double-digit step progress ('10 of 15')", async () => {
     const longTopic = "Entertainment & Culture";
     const pack: GamePack = {
       ...GUESS_PACK,
@@ -254,7 +254,7 @@ describe("#14729 follow-up — card topic chip wraps cleanly without truncating 
     const chip = findByTestId(host, "card-topic-chip");
     const progress = findByTestId(host, "progress");
 
-    expect(progress?.textContent).toBe("Medium · 10 of 15");
+    expect(progress?.textContent).toBe("10 of 15");
     expect(classTokensOf(row)).toContain("flex-wrap");
     const chipTokens = classTokensOf(chip);
     expect(chipTokens).toContain("shrink-0");

@@ -185,9 +185,11 @@ async def recording_feed_client(monkeypatch):
     from app.dependencies.auth import get_optional_user
     from app.main import app
     from app.services.database import get_db, get_db_rw
+    from app.utils import request_cache as rc
     from app.utils.principal_independent_cache import clear_shared_builds
 
     clear_shared_builds()
+    monkeypatch.setattr(rc, "get_shared_async_redis", AsyncMock(return_value=None))
     calls: list = []
 
     async def _recording(*a, **kw):
@@ -198,6 +200,8 @@ async def recording_feed_client(monkeypatch):
         return []
 
     monkeypatch.setattr(feed_mod, "_score_events", _recording)
+    monkeypatch.setattr(feed_mod, "_score_futures", _none)
+    monkeypatch.setattr(feed_mod, "_score_sports_mode_futures", _none)
     monkeypatch.setattr(feed_mod, "_score_golf_tournaments", _none)
     monkeypatch.setattr(feed_mod, "_score_event_concepts", _none)
 
@@ -244,7 +248,16 @@ async def test_the_route_hands_sports_mode_to_the_scorer(recording_feed_client):
     calls.clear()
     resp = await client.get(
         "/api/feed",
-        params={"limit": 50, "include_futures": "false"},
+        params={"limit": 200, "include_futures": "false"},
+        headers={"x-session-id": "t10001-backfill"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert calls == [True], f"games-only backfill reached the scorer as {calls}"
+
+    calls.clear()
+    resp = await client.get(
+        "/api/feed",
+        params={"limit": 50},
         headers={"x-session-id": "t10001-discover"},
     )
     assert resp.status_code == 200, resp.text

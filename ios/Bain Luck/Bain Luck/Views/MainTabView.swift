@@ -75,7 +75,7 @@ struct MainTabView: View {
             if ReleaseSurfaces.dailyGameEnabled {
                 DailyGameTabHost12619()
                     .tabItem {
-                        Label("Play", systemImage: "percent")
+                        Label("Play", systemImage: "target")
                     }
                     .tag(AppTab.play)
                     .badge(
@@ -154,7 +154,7 @@ struct MainTabView: View {
 
                     if navCoordinator.dailyGameEnabledForTabRouting {
                         HStack {
-                            Label("Play", systemImage: "percent")
+                            Label("Play", systemImage: "target")
                             Spacer()
                             if let playBadge = DailyGameBadge625A.playTabBadgeText(
                                 dailyGameEnabled: navCoordinator.dailyGameEnabledForTabRouting,
@@ -288,6 +288,14 @@ private struct MainTabLandingAndAlertsModifier295A: ViewModifier {
                     pinnedCount: pinManager.savedPins.count,
                     hasPersistedServerFollows: followManager.hasPersistedServerFollows
                 )
+            }
+            .task(id: scenePhase) {
+                guard scenePhase == .active, navCoordinator.dailyGameEnabledForTabRouting else { return }
+                while !Task.isCancelled {
+                    do { try await DailyGameBadge625A.waitForPacificMidnight() }
+                    catch { return }
+                    await navCoordinator.refreshDailyGamePlayedToday625A()
+                }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {

@@ -354,13 +354,13 @@ async def test_admin_token_and_account_levels_unchanged(monkeypatch, method, pat
     req_admin = _request("firebase-id-alex", method=method, path=path)
     admin_db = SimpleNamespace(
         execute=lambda _stmt: __import__("asyncio").sleep(
-            0, result=_FakeResult(scalar_val=SimpleNamespace(id=ALEX_USER_ID, email=ALEX_EMAIL))
+            0, result=_FakeResult(scalar_val=SimpleNamespace(id=ALEX_USER_ID, email=ALEX_EMAIL, deletion_retry_at=None))
         )
     )
     req_reader = _request("firebase-id-reader", method=method, path=path)
     reader_db = SimpleNamespace(
         execute=lambda _stmt: __import__("asyncio").sleep(
-            0, result=_FakeResult(scalar_val=SimpleNamespace(id=999999, email="reader@example.com"))
+            0, result=_FakeResult(scalar_val=SimpleNamespace(id=999999, email="reader@example.com", deletion_retry_at=None))
         )
     )
     if "/admin" in path:

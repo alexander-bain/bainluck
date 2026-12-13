@@ -20,13 +20,21 @@ nonisolated enum DailyGameRoast14803 {
 
     static let coinName = "Pure Luck"
     private static let placeholderPattern = try? NSRegularExpression(pattern: "\\{(\\w+)\\}")
+    private static let generatedPlayerNamePattern = try? NSRegularExpression(
+        pattern: "^Player\\s+[0-9]+$",
+        options: [.caseInsensitive]
+    )
 
-    /// Matches `spokenNames` in `frontend/lib/guess/engine.ts:452-461`:
-    /// uses each player's first word unless any two players share a first word
-    /// (case-insensitively), in which case everyone keeps their full name.
+    /// Matches `spokenNames` in `frontend/lib/guess/engine.ts`:
+    /// uses each player's first word, except made-up `"Player <number>"` names which stay whole,
+    /// unless any two players share a spoken form (case-insensitively), in which case everyone keeps
+    /// their full name.
     static func spokenNames(_ names: [String]) -> [String: String] {
         let firstWords = names.map { raw -> String in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isGeneratedPlayerName(trimmed) {
+                return trimmed
+            }
             return trimmed.split(whereSeparator: { $0 == " " }).first.map(String.init) ?? trimmed
         }
         let hasClash = Set(firstWords.map { $0.lowercased() }).count != firstWords.count
@@ -35,6 +43,12 @@ nonisolated enum DailyGameRoast14803 {
             resolved[name] = hasClash ? name : firstWords[index]
         }
         return resolved
+    }
+
+    private static func isGeneratedPlayerName(_ trimmed: String) -> Bool {
+        guard let pattern = generatedPlayerNamePattern else { return false }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        return pattern.firstMatch(in: trimmed, range: range) != nil
     }
 
     /// Matches `sayNames` in `frontend/lib/guess/roast.ts`.

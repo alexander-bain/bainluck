@@ -25,28 +25,28 @@ describe("Decision 624: A — Play nav link in DesktopNav and BottomNav", () => 
     mockTrack.mockReset();
   });
 
-  it("DesktopNav includes Play linking to /guess and highlights when on /guess", () => {
+  it("DesktopNav includes Play linking to /guess/start by default (Call 208) and highlights when on /guess", () => {
     const idleHtml = renderToStaticMarkup(<DesktopNav />);
-    expect(idleHtml).toContain('href="/guess"');
+    expect(idleHtml).toContain('href="/guess/start"');
     expect(idleHtml).toContain(">Play<");
 
     mockPathname = "/guess";
     const activeHtml = renderToStaticMarkup(<DesktopNav />);
     expect(activeHtml).toMatch(
-      /class="[^"]*text-accent-brand[^"]*"[^>]*href="\/guess"[^>]*>Play</,
+      /class="[^"]*text-accent-brand[^"]*"[^>]*href="\/guess\/start"[^>]*>Play</,
     );
   });
 
-  it("BottomNav includes Play linking to /guess with aria-label and active state", () => {
+  it("BottomNav includes Play linking to /guess/start by default (Call 208) with aria-label and active state", () => {
     const idleHtml = renderToStaticMarkup(<BottomNav />);
-    expect(idleHtml).toContain('href="/guess"');
+    expect(idleHtml).toContain('href="/guess/start"');
     expect(idleHtml).toContain('aria-label="Play"');
     expect(idleHtml).toContain(">Play<");
 
     mockPathname = "/guess";
     const activeHtml = renderToStaticMarkup(<BottomNav />);
     expect(activeHtml).toMatch(
-      /aria-current="page"[^>]*aria-label="Play"[^>]*href="\/guess"[^>]*>/,
+      /aria-current="page"[^>]*aria-label="Play"[^>]*href="\/guess\/start"[^>]*>/,
     );
   });
 

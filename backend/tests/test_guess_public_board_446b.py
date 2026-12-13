@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import json
@@ -81,16 +82,16 @@ def _fixture_schedule_446() -> dict:
                 "step_cards": {
                     "easy": [
                         {"id": "e1", "kind": "side", "topic": "Sports", "emoji": "🏆", "extras": ["A", "B"], "prompt": "E1?", "short": "E1", "context": "c", "source": {"market_id": 1001, "outcome_name": "Yes"}},
-                        {"id": "e2", "kind": "versus", "topic": "Money & Tech", "emoji": "💡", "prompt": "E2?", "short": "E2", "context": "c", "options": [{"label": "Opt A", "short": "Opt A", "emoji": "💡", "market_id": 1002, "outcome_name": "Yes"}, {"label": "Opt B", "short": "Opt B", "emoji": "⚡", "market_id": 1003, "outcome_name": "Yes"}]},
+                        {"id": "e2", "kind": "versus", "topic": "Money & Tech", "emoji": "💡", "prompt": "Which is more likely?", "short": "E2", "context": "c", "options": [{"label": "Opt A", "short": "Opt A", "emoji": "💡", "market_id": 1002, "outcome_name": "Yes"}, {"label": "Opt B", "short": "Opt B", "emoji": "⚡", "market_id": 1003, "outcome_name": "Yes"}]},
                         {"id": "e3", "kind": "side", "topic": "World & Culture", "emoji": "🎬", "extras": ["A", "B"], "prompt": "E3?", "short": "E3", "context": "c", "source": {"market_id": 1004, "outcome_name": "Yes"}},
-                        {"id": "e4", "kind": "versus", "topic": "Sports", "emoji": "⚽", "prompt": "E4?", "short": "E4", "context": "c", "options": [{"label": "Team X", "short": "Team X", "emoji": "⚽", "market_id": 1005, "outcome_name": "Yes"}, {"label": "Team Y", "short": "Team Y", "emoji": "🥅", "market_id": 1006, "outcome_name": "Yes"}]},
+                        {"id": "e4", "kind": "versus", "topic": "Sports", "emoji": "⚽", "prompt": "Which is more likely?", "short": "E4", "context": "c", "options": [{"label": "Team X", "short": "Team X", "emoji": "⚽", "market_id": 1005, "outcome_name": "Yes"}, {"label": "Team Y", "short": "Team Y", "emoji": "🥅", "market_id": 1006, "outcome_name": "Yes"}]},
                         {"id": "e5", "kind": "side", "topic": "Money & Tech", "emoji": "🔋", "extras": ["A", "B"], "prompt": "E5?", "short": "E5", "context": "c", "source": {"market_id": 1007, "outcome_name": "Yes"}},
                     ],
                     "medium": [
                         {"id": "m1", "kind": "four", "topic": "Sports", "emoji": "🏀", "extras": ["A", "B"], "prompt": "M1?", "short": "M1", "context": "c", "source": {"market_id": 1008, "outcome_name": "Yes"}, "answer_slot": 0},
-                        {"id": "m2", "kind": "leader", "topic": "World & Culture", "emoji": "🎭", "independent": False, "market_id": 1009, "prompt": "M2?", "short": "M2", "context": "c", "options": [{"label": "C1", "short": "C1", "emoji": "🎭", "outcome_name": "C1"}, {"label": "C2", "short": "C2", "emoji": "🎨", "outcome_name": "C2"}, {"label": "C3", "short": "C3", "emoji": "🎬", "outcome_name": "C3"}, {"label": "C4", "short": "C4", "emoji": "🎵", "outcome_name": "C4"}]},
+                        {"id": "m2", "kind": "leader", "topic": "World & Culture", "emoji": "🎭", "independent": False, "market_id": 1009, "prompt": "Which option is most likely for M2?", "short": "M2", "context": "c", "options": [{"label": "C1", "short": "C1", "emoji": "🎭", "outcome_name": "C1"}, {"label": "C2", "short": "C2", "emoji": "🎨", "outcome_name": "C2"}, {"label": "C3", "short": "C3", "emoji": "🎬", "outcome_name": "C3"}, {"label": "C4", "short": "C4", "emoji": "🎵", "outcome_name": "C4"}]},
                         {"id": "m3", "kind": "four", "topic": "Money & Tech", "emoji": "🚀", "extras": ["A", "B"], "prompt": "M3?", "short": "M3", "context": "c", "source": {"market_id": 1010, "outcome_name": "Yes"}, "answer_slot": 1},
-                        {"id": "m4", "kind": "leader", "topic": "Sports", "emoji": "🏈", "independent": False, "market_id": 1011, "prompt": "M4?", "short": "M4", "context": "c", "options": [{"label": "T1", "short": "T1", "emoji": "🏈", "outcome_name": "T1"}, {"label": "T2", "short": "T2", "emoji": "⚽", "outcome_name": "T2"}, {"label": "T3", "short": "T3", "emoji": "🏀", "outcome_name": "T3"}, {"label": "T4", "short": "T4", "emoji": "⚾", "outcome_name": "T4"}]},
+                        {"id": "m4", "kind": "leader", "topic": "Sports", "emoji": "🏈", "independent": False, "market_id": 1011, "prompt": "Which team is most likely for M4?", "short": "M4", "context": "c", "options": [{"label": "T1", "short": "T1", "emoji": "🏈", "outcome_name": "T1"}, {"label": "T2", "short": "T2", "emoji": "⚽", "outcome_name": "T2"}, {"label": "T3", "short": "T3", "emoji": "🏀", "outcome_name": "T3"}, {"label": "T4", "short": "T4", "emoji": "⚾", "outcome_name": "T4"}]},
                         {"id": "m5", "kind": "four", "topic": "World & Culture", "emoji": "🌦️", "extras": ["A", "B"], "prompt": "M5?", "short": "M5", "context": "c", "source": {"market_id": 1012, "outcome_name": "Yes"}, "answer_slot": 2},
                     ],
                     "hard": [
@@ -425,7 +426,12 @@ async def test_public_board_paging_order_privacy_cache_and_admin_hide(public_boa
     b2 = p2.json()
     assert len(b2["entries"]) == 4
     assert b2["me"]["entry_id"] == created_ids["Player 13"]
-    assert b2["me"]["nickname"] == "Player 13"
+    assert b2["me"]["nickname"] != "Player 13"
+    assert any(
+        e["entry_id"] == created_ids["Player 13"] and e["nickname"] == b2["me"]["nickname"]
+        for e in b2["entries"]
+    )
+    assert "Player 13" not in json.dumps(b2)
     assert _contains_forbidden_group_code(b2, group_codes) == []
 
     # Admin hide requires header bearer auth (not missing, not ?secret=)
@@ -591,7 +597,10 @@ async def test_public_board_before_playing_has_no_entry_id_cards_or_answers_467a
     payload = res.json()
     assert payload["me"] is None
     assert payload["total_count"] == 2
-    assert [e["nickname"] for e in payload["entries"]] == ["Daphné", "Alex B."]
+    assert len(payload["entries"]) == 2
+    assert [e["nickname"] for e in payload["entries"]] != ["Daphné", "Alex B."]
+    assert "Daphné" not in json.dumps(payload)
+    assert "Alex B." not in json.dumps(payload)
 
     expected_entry_keys = {
         "rank",
@@ -601,6 +610,7 @@ async def test_public_board_before_playing_has_no_entry_id_cards_or_answers_467a
         "step_points",
         "step_labels",
         "total_time_seconds",
+        "is_signed_in",
     }
     for entry in payload["entries"]:
         assert set(entry.keys()) == expected_entry_keys
@@ -611,3 +621,233 @@ async def test_public_board_before_playing_has_no_entry_id_cards_or_answers_467a
     dumped = json.dumps(payload)
     for card in pack["cards"]:
         assert card["prompt"] not in dumped
+
+
+@pytest.mark.asyncio
+async def test_public_board_dedups_same_name_and_answers_while_preserving_distinct_players(public_board_env):
+    client, db_session, _, _, _, _ = public_board_env
+    today_res = await client.get("/api/guess/today")
+    pack = today_res.json()["pack"]
+    best = [full_guess(c) for c in pack["cards"]]
+    alt = list(best)
+    alt[14] = max(0, min(100, best[14] - 5 if best[14] >= 5 else best[14] + 5))
+
+    # Same player name (different case) and identical 15 answers posted to two groups -> one public row.
+    res1 = await client.post(
+        "/api/guess/groups/dedup1111/entries",
+        headers={"x-forwarded-for": "10.2.0.1"},
+        json={"day": "2026-11-28", "nickname": "Alex", "answers": best, "step_times": [10, 12, 14]},
+    )
+    assert res1.status_code == 201, res1.text
+    id1 = res1.json()["entry_id"]
+
+    res2 = await client.post(
+        "/api/guess/groups/dedup2222/entries",
+        headers={"x-forwarded-for": "10.2.0.2"},
+        json={"day": "2026-11-28", "nickname": "alex", "answers": best, "step_times": [10, 12, 14]},
+    )
+    assert res2.status_code == 201, res2.text
+    id2 = res2.json()["entry_id"]
+    assert id2 != id1
+
+    # Different player with the exact same answers/score stays a separate row.
+    res3 = await client.post(
+        "/api/guess/groups/dedup3333/entries",
+        headers={"x-forwarded-for": "10.2.0.3"},
+        json={"day": "2026-11-28", "nickname": "Sam", "answers": best, "step_times": [10, 12, 14]},
+    )
+    assert res3.status_code == 201, res3.text
+
+    # Same name with a DIFFERENT 15-answer game stays a separate row.
+    res4 = await client.post(
+        "/api/guess/groups/dedup4444/entries",
+        headers={"x-forwarded-for": "10.2.0.4"},
+        json={"day": "2026-11-28", "nickname": "Alex", "answers": alt, "step_times": [11, 13, 15]},
+    )
+    assert res4.status_code == 201, res4.text
+
+    board_res = await client.get(f"/api/guess/board?day=2026-11-28&entry_id={id2}")
+    assert board_res.status_code == 200
+    board = board_res.json()
+    assert board["total_count"] == 3
+    assert [e["entry_id"] for e in board["entries"]] == [
+        id1,
+        res3.json()["entry_id"],
+        res4.json()["entry_id"],
+    ]
+    assert len({e["nickname"] for e in board["entries"]}) == 3
+    assert "Alex" not in json.dumps(board)
+    assert "Sam" not in json.dumps(board)
+    assert board["me"]["entry_id"] == id1
+
+
+@pytest.mark.asyncio
+async def test_public_board_carries_pure_luck_row_with_slider_and_legacy_50_fallback(public_board_env):
+    client, db_session, _, _, _, _ = public_board_env
+    today_res = await client.get("/api/guess/today")
+    pack = today_res.json()["pack"]
+    sliders = pack.get("coinSliders")
+    assert sliders is not None and sliders[:10] == [None] * 10
+    assert all(isinstance(v, int) and 0 <= v <= 100 for v in sliders[10:])
+
+    # Highest possible human game sits above Pure Luck; zero-point game sits below Pure Luck.
+    best = [full_guess(c) for c in pack["cards"]]
+    worst = [
+        ((full_guess(c) + 1) % gd_mod.option_count(c))
+        if gd_mod.is_tap(c)
+        else (0 if int(c["answer"]) > 50 else 100)
+        for c in pack["cards"]
+    ]
+    r_top = await client.post(
+        "/api/guess/groups/plrank11/entries",
+        headers={"x-forwarded-for": "10.3.0.1"},
+        json={"day": "2026-11-28", "nickname": "Topper", "answers": best, "step_times": [10, 10, 10]},
+    )
+    assert r_top.status_code == 201, r_top.text
+    r_trail = await client.post(
+        "/api/guess/groups/plrank22/entries",
+        headers={"x-forwarded-for": "10.3.0.2"},
+        json={"day": "2026-11-28", "nickname": "Trailing", "answers": worst, "step_times": [10, 10, 10]},
+    )
+    assert r_trail.status_code == 201, r_trail.text
+
+    board = (await client.get("/api/guess/board?day=2026-11-28")).json()
+    assert board["total_count"] == 2
+    pl = board["pure_luck"]
+    assert pl["nickname"] == "Pure Luck"
+    assert pl["is_pure_luck"] is True
+    assert pl["points"] == sum(pl["step_points"])
+    assert pl["rank"] == 2  # Behind Topper (rank 1), ahead of Trailing
+    assert [e["entry_id"] for e in board["entries"]] == [
+        r_top.json()["entry_id"],
+        r_trail.json()["entry_id"],
+    ]
+    assert "Topper" not in json.dumps(board)
+    assert "Trailing" not in json.dumps(board)
+
+    # Expected Pure Luck score matches pack coinTaps + coinSliders exactly.
+    expected_answers = [
+        pack["coinTaps"][i] if i < 10 else sliders[i]
+        for i in range(15)
+    ]
+    expected_scored = gd_mod.score_answers(pack, expected_answers, [0, 0, 0])
+    assert pl["points"] == expected_scored["points"]
+    assert pl["step_points"] == expected_scored["step_points"]
+    assert pl["step_labels"] == expected_scored["step_labels"]
+
+    # A set stored without coinSliders falls back to 50 (middle of each slider).
+    edition = db_session.scalar(select(GuessDailyEdition).where(GuessDailyEdition.day_pt == date(2026, 11, 28)))
+    assert edition is not None
+    legacy_pack = copy.deepcopy(edition.pack_json)
+    legacy_pack.pop("coinSliders", None)
+    legacy_row = gd_mod.build_pure_luck_board_row(legacy_pack, [])
+    assert legacy_row is not None
+    legacy_answers = [
+        legacy_pack["coinTaps"][i] if i < 10 else 50
+        for i in range(15)
+    ]
+    legacy_scored = gd_mod.score_answers(legacy_pack, legacy_answers, [0, 0, 0])
+    assert legacy_row["points"] == legacy_scored["points"]
+    assert legacy_row["step_points"] == legacy_scored["step_points"]
+
+
+@pytest.mark.asyncio
+async def test_public_board_score_curve_704a_random_below_30_and_players_at_30(public_board_env):
+    client, db_session, _, _, _, _ = public_board_env
+    today_res = await client.get("/api/guess/today")
+    pack = today_res.json()["pack"]
+
+    random_counts = pack.get("randomScoreCounts")
+    assert isinstance(random_counts, dict) and sum(random_counts.values()) == 10_000
+    assert all(int(k) >= 0 and isinstance(v, int) and v > 0 for k, v in random_counts.items())
+
+    # Legacy pack without stored randomScoreCounts computes the exact same deterministic curve.
+    edition = db_session.scalar(select(GuessDailyEdition).where(GuessDailyEdition.day_pt == date(2026, 11, 28)))
+    assert edition is not None
+    legacy_pack = copy.deepcopy(edition.pack_json)
+    legacy_pack.pop("randomScoreCounts", None)
+    assert gd_mod.random_score_counts_for_pack(legacy_pack) == random_counts
+
+    # With < 30 real players (including 1 submitted game), board uses 10,000 random games.
+    sample_answers = [full_guess(c) for c in pack["cards"]]
+    res_one = await client.post(
+        "/api/guess/groups/curve001/entries",
+        headers={"x-forwarded-for": "10.4.0.1"},
+        json={"day": "2026-11-28", "nickname": "First", "answers": sample_answers, "step_times": [5, 5, 5]},
+    )
+    assert res_one.status_code == 201, res_one.text
+
+    b1 = (await client.get("/api/guess/board?day=2026-11-28")).json()
+    assert b1["player_count"] == 1
+    curve1 = b1["score_curve"]
+    assert curve1["source"] == "random_games"
+    assert curve1["sample_count"] == 10_000
+    assert curve1["player_count"] == 1
+    assert curve1["player_threshold"] == 30
+    assert curve1["random_games_count"] == 10_000
+    assert curve1["random_counts"] == random_counts
+    assert sum(curve1["player_counts"].values()) == 1
+
+    # Add 29 more distinct real players (total 30) -> curve switches to real players.
+    for i in range(2, 31):
+        res_n = await client.post(
+            f"/api/guess/groups/curv{i:04d}/entries",
+            headers={"x-forwarded-for": f"10.5.0.{i}"},
+            json={"day": "2026-11-28", "nickname": f"Player{i}", "answers": sample_answers, "step_times": [5, 5, 5]},
+        )
+        assert res_n.status_code == 201, res_n.text
+
+    b30 = (await client.get("/api/guess/board?day=2026-11-28")).json()
+    assert b30["player_count"] == 30
+    assert b30["total_count"] == 30  # Pure Luck is never counted as a real player
+    curve30 = b30["score_curve"]
+    assert curve30["source"] == "players"
+    assert curve30["sample_count"] == 30
+    assert curve30["player_count"] == 30
+    assert sum(curve30["player_counts"].values()) == 30
+    assert curve30["random_games_count"] == 10_000
+
+
+@pytest.mark.asyncio
+async def test_board_keeps_a_confirmed_finish_when_an_older_read_fills_the_cache(
+    public_board_env, monkeypatch
+):
+    client, _, _, _, _, _ = public_board_env
+    today = await client.get("/api/guess/today")
+    day = today.json()["day"]
+    answers = [full_guess(card) for card in today.json()["pack"]["cards"]]
+    captured = asyncio.Event()
+    release = asyncio.Event()
+    build = guess_routes.build_public_board_snapshot
+
+    async def pause_first_read(db, edition):
+        result = await build(db, edition)
+        if not captured.is_set():
+            captured.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(guess_routes, "build_public_board_snapshot", pause_first_read)
+    slow_read = asyncio.create_task(client.get(f"/api/guess/board?day={day}"))
+    try:
+        await asyncio.wait_for(captured.wait(), timeout=5)
+        saved = await client.post(
+            "/api/guess/groups/crew123456/entries",
+            json={
+                "day": day,
+                "nickname": "Player",
+                "answers": answers,
+                "step_times": [1, 2, 3],
+            },
+        )
+        assert saved.status_code == 201
+    finally:
+        release.set()
+        await slow_read
+
+    entry_id = saved.json()["entry_id"]
+    board = await client.get(f"/api/guess/board?day={day}&entry_id={entry_id}")
+    assert board.status_code == 200
+    assert board.json()["me"] is not None
+    assert board.json()["me"]["entry_id"] == entry_id
+

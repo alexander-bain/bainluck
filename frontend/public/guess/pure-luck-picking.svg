@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="11.5 10.5 41 44.5" role="img" aria-label="Pure Luck, picking with its eyes shut">
+  <g fill="#10B981">
+    <path d="M32 30c-4-6-10-8-14-6-4 2-4 8 0 12 3 3 8 3 14 2 0-2 0-5 0-8z"/>
+    <path d="M32 30c6-4 8-10 6-14-2-4-8-4-12 0-3 3-3 8-2 14 2 0 5 0 8 0z"/>
+    <path d="M32 34c4 6 10 8 14 6 4-2 4-8 0-12-3-3-8-3-14-2 0 2 0 5 0 8z"/>
+    <path d="M32 34c-6 4-8 10-6 14 2 4 8 4 12 0 3-3 3-8 2-14-2 0-5 0-8 0z"/>
+  </g>
+  <circle cx="32" cy="32" r="10.5" fill="#10B981"/>
+  <path d="M32 40 Q30.5 47 26.5 53" stroke="#059669" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+  <g fill="none" stroke="#064E3B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M23.6 29.6 Q26.6 32.6 29.6 29.6"/><path d="M34.4 29.6 Q37.4 32.6 40.4 29.6"/><circle cx="32" cy="37" r="2.3" fill="#064E3B" stroke="none"/>
+  </g>
+</svg>

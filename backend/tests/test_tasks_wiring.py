@@ -448,6 +448,7 @@ class TestBeatScheduleCompleteness:
         # #12: this allowlist is the reason a new beat entry cannot land
         # silently.
         "warm-search-head",
+        "retry-provider-account-deletions",
         "refresh-onboarding-team-membership",
         # #9982 — keeps each published collection hub built ahead of its expiry.
         # Gotcha #12: this allowlist is the reason a new beat entry cannot land
@@ -597,8 +598,16 @@ class TestBeatScheduleCompleteness:
         # #14564 (606: A, 609: A) — nightly /guess return forecast & morning Brier grade.
         "compute-guess-return-forecast",
         "grade-guess-return-forecast",
+        # #14919 (671: A) — Stage 2 Rodeo cards bank refresh.
+        "refresh-guess-rodeo-cards",
+        # #15015 (684: A item 6) — weekly Anthropic model list watch.
+        "check-strongest-model-updates-weekly",
         # #11527 — hourly background calibration examples warmer (independent of heavy main job).
         "prewarm-calibration-examples",
+        # #15080 — sync closed bug-report GitHub issues and email signed-in reporters.
+        "sync-resolved-bug-reports-and-notify",
+        # #15228 (725: D) — refresh 30-day bet_check_yes share into Redis off request path.
+        "refresh-guess-bet-check-yes-pct",
     }
 
     def test_no_missing_entries(self):

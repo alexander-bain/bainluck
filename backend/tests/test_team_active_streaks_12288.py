@@ -58,9 +58,10 @@ async def test_eval_rows_seat_priced_streaks_and_refuse_unpriced_games() -> None
     assert res.rows[0]["destination"]["web"] == "/events/15344692"
 
     feed_item, container = compose_team_streaks_card_and_container(producer, res)
+    assert res.title == "Three NBA winning streaks on the line"
     ctx = feed_item["context_summary"]
     assert "The Spurs have won 11 straight and are 89% to make it 12." in ctx
-    assert "The Lions are the shakiest at 57%." in ctx
+    assert "The Lakers are the shakiest at 64%." in ctx
     assert "18% chance" not in (feed_item["data"]["roundup"]["footer"] or "")
     assert "survive" not in (feed_item["data"]["roundup"]["footer"] or "").lower()
     assert not FORBIDDEN_COPY_RE.search(ctx)
@@ -70,8 +71,8 @@ async def test_eval_rows_seat_priced_streaks_and_refuse_unpriced_games() -> None
 
     cand = build_team_active_streaks_CandidatePack(producer, res)
     assert cand["reader_reachable"] is False
-    # Detroit Lions (57.5%) is closest to 50%
-    assert cand["best_single"]["event_id"] == 14639206
+    # Los Angeles Lakers (64.5%) is closest to 50% among the 3 NBA streaks
+    assert cand["best_single"]["event_id"] == 15344677
 
 
 def test_derives_streaks_from_completed_events_and_dedups_same_next_game() -> None:

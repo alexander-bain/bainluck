@@ -11,7 +11,7 @@ Tests cover:
 - Kalshi market name construction (_build_game_market_name)
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -989,6 +989,36 @@ class TestScoreCandidatesSportGuardrails:
             sport=SimpleNamespace(key=sport_key),
             sport_id=event_id,
         )
+
+    @pytest.mark.parametrize(
+        ("sport_key", "matches"),
+        [
+            ("soccer_uefa_champs_league", True),
+            ("soccer_uefa_champs_league_women", False),
+            ("soccer_uefa_champs_league_qualification", False),
+            ("soccer_uefa_europa_league", False),
+            ("soccer_other", False),
+        ],
+    )
+    def test_kalshi_champions_league_market_reaches_its_own_competition(
+        self, sport_key, matches
+    ):
+        market = SimpleNamespace(
+            source="kalshi",
+            name="Viking vs Feyenoord",
+            external_id="KXUCLGAME-26FEB21VIKFEY",
+            llm_sport_category="soccer",
+        )
+        event = self._event(15354416, sport_key, "Viking FK", "Feyenoord")
+        now = event.commence_time - timedelta(hours=3)
+        matchup = extract_matchup_with_ticker_fallback(market.name, market.external_id)
+        assert matchup is not None
+
+        result = _score_candidates(
+            [event], matchup, market, now, extract_game_date_from_ticker(market.external_id)
+        )
+
+        assert (result["event_id"] if result else None) == (event.id if matches else None)
 
     def test_ticker_sport_rejects_wrong_category_city_collision(self):
         """Ticker-derived sport should win over stale llm_sport_category."""

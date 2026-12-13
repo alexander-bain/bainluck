@@ -121,7 +121,7 @@ final class AccountPitchCard14536Tests: XCTestCase {
         )
         XCTAssertEqual(
             AccountPitchCopy14536.emptyMyStuffHelper,
-            "Tap Follow on any team or league — no account needed."
+            "Tap Follow on any team or league. No account needed."
         )
 
         let followBullets = AccountPitchCopy14536.bullets(leadWithTeamsAndMarkets: true)
@@ -368,11 +368,11 @@ final class AccountPitchCard14536Tests: XCTestCase {
             }
             let p1OCR = recognizeText(in: place1Img)
             XCTAssertFalse(p1OCR.contains("…"), "Ellipsis in Place 1 (\(tag)): \(p1OCR)")
-            XCTAssertTrue(p1OCR.contains("Make Bain Luck yours"), "Missing headline in Place 1 (\(tag)): \(p1OCR)")
-            XCTAssertTrue(p1OCR.contains("Following Boston Celtics"), "Missing follow confirmation in Place 1 (\(tag)): \(p1OCR)")
-            XCTAssertTrue(p1OCR.contains("Continue") && p1OCR.contains("with Apple"), "Missing Apple CTA in Place 1 (\(tag)): \(p1OCR)")
-            XCTAssertTrue(p1OCR.contains("Continue") && p1OCR.contains("Google"), "Missing Google CTA in Place 1 (\(tag)): \(p1OCR)")
-            XCTAssertTrue(p1OCR.contains("Not now"), "Missing exit CTA in Place 1 (\(tag)): \(p1OCR)")
+            XCTAssertTrue(OCRTestText.contains(p1OCR, phrase: "Make Bain Luck yours", caseInsensitive: false), "Missing headline in Place 1 (\(tag)): \(p1OCR)")
+            XCTAssertTrue(OCRTestText.contains(p1OCR, phrase: "Following Boston Celtics", caseInsensitive: false), "Missing follow confirmation in Place 1 (\(tag)): \(p1OCR)")
+            XCTAssertTrue(OCRTestText.contains(p1OCR, phrase: "Continue", caseInsensitive: false) && OCRTestText.contains(p1OCR, phrase: "with Apple", caseInsensitive: false), "Missing Apple CTA in Place 1 (\(tag)): \(p1OCR)")
+            XCTAssertTrue(OCRTestText.contains(p1OCR, phrase: "Continue", caseInsensitive: false) && OCRTestText.contains(p1OCR, phrase: "Google", caseInsensitive: false), "Missing Google CTA in Place 1 (\(tag)): \(p1OCR)")
+            XCTAssertTrue(OCRTestText.contains(p1OCR, phrase: "Not now", caseInsensitive: false), "Missing exit CTA in Place 1 (\(tag)): \(p1OCR)")
             if let dir = exportDir, let data = place1Img.pngData() {
                 try data.write(to: dir.appendingPathComponent("place1-moment-\(tag).png"))
             }
@@ -408,10 +408,10 @@ final class AccountPitchCard14536Tests: XCTestCase {
             }
             let p2OCR = recognizeText(in: place2Img)
             XCTAssertFalse(p2OCR.contains("…"), "Ellipsis in Place 2 (\(tag)): \(p2OCR)")
-            XCTAssertTrue(p2OCR.contains("Follow a team or a market and it lands here."), "Missing empty headline in Place 2 (\(tag)): \(p2OCR)")
-            XCTAssertTrue(p2OCR.contains("Tap Follow on any team or league"), "Missing empty helper in Place 2 (\(tag)): \(p2OCR)")
-            XCTAssertTrue(p2OCR.contains("Make Bain Luck yours"), "Missing card headline in Place 2 (\(tag)): \(p2OCR)")
-            XCTAssertTrue(p2OCR.contains("Not now"), "Missing exit CTA in Place 2 (\(tag)): \(p2OCR)")
+            XCTAssertTrue(OCRTestText.contains(p2OCR, phrase: "Follow a team or a market and it lands here.", caseInsensitive: false), "Missing empty headline in Place 2 (\(tag)): \(p2OCR)")
+            XCTAssertTrue(OCRTestText.contains(p2OCR, phrase: "Tap Follow on any team or league", caseInsensitive: false), "Missing empty helper in Place 2 (\(tag)): \(p2OCR)")
+            XCTAssertTrue(OCRTestText.contains(p2OCR, phrase: "Make Bain Luck yours", caseInsensitive: false), "Missing card headline in Place 2 (\(tag)): \(p2OCR)")
+            XCTAssertTrue(OCRTestText.contains(p2OCR, phrase: "Not now", caseInsensitive: false), "Missing exit CTA in Place 2 (\(tag)): \(p2OCR)")
             if let dir = exportDir, let data = place2Img.pngData() {
                 try data.write(to: dir.appendingPathComponent("place2-empty-mystuff-\(tag).png"))
             }
@@ -443,11 +443,11 @@ final class AccountPitchCard14536Tests: XCTestCase {
             }
             let p3OCR = recognizeText(in: place3Img)
             XCTAssertFalse(p3OCR.contains("…"), "Ellipsis in Place 3 (\(tag)): \(p3OCR)")
-            XCTAssertTrue(p3OCR.contains("Boston Celtics") || p3OCR.contains("Celtics"), "Missing followed team in Place 3 (\(tag)): \(p3OCR)")
-            XCTAssertTrue(p3OCR.contains("Make Bain Luck yours"), "Missing card headline in Place 3 (\(tag)): \(p3OCR)")
-            XCTAssertTrue(p3OCR.contains("Continue") && p3OCR.contains("with Apple"), "Missing Apple CTA in Place 3 (\(tag)): \(p3OCR)")
-            XCTAssertTrue(p3OCR.contains("Continue") && p3OCR.contains("Google"), "Missing Google CTA in Place 3 (\(tag)): \(p3OCR)")
-            XCTAssertTrue(p3OCR.contains("Not now"), "Missing exit CTA in Place 3 (\(tag)): \(p3OCR)")
+            XCTAssertTrue(OCRTestText.contains(p3OCR, phrase: "Boston Celtics", caseInsensitive: false) || OCRTestText.contains(p3OCR, phrase: "Celtics", caseInsensitive: false), "Missing followed team in Place 3 (\(tag)): \(p3OCR)")
+            XCTAssertTrue(OCRTestText.contains(p3OCR, phrase: "Make Bain Luck yours", caseInsensitive: false), "Missing card headline in Place 3 (\(tag)): \(p3OCR)")
+            XCTAssertTrue(OCRTestText.contains(p3OCR, phrase: "Continue", caseInsensitive: false) && OCRTestText.contains(p3OCR, phrase: "with Apple", caseInsensitive: false), "Missing Apple CTA in Place 3 (\(tag)): \(p3OCR)")
+            XCTAssertTrue(OCRTestText.contains(p3OCR, phrase: "Continue", caseInsensitive: false) && OCRTestText.contains(p3OCR, phrase: "Google", caseInsensitive: false), "Missing Google CTA in Place 3 (\(tag)): \(p3OCR)")
+            XCTAssertTrue(OCRTestText.contains(p3OCR, phrase: "Not now", caseInsensitive: false), "Missing exit CTA in Place 3 (\(tag)): \(p3OCR)")
             if let dir = exportDir, let data = place3Img.pngData() {
                 try data.write(to: dir.appendingPathComponent("place3-followed-mystuff-\(tag).png"))
             }
