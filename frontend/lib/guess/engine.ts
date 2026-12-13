@@ -18,6 +18,7 @@
 // most common tap, the average slider) scored as if it were one more player,
 // so a group can see whether it was smarter than its members.
 
+import { sha256Hex } from "../analytics/sanitize";
 import type { GamePack, PackCard, PlayerEntry, TapCard } from "./types";
 
 /** What a slider pays for dead on. */
@@ -165,16 +166,31 @@ export function seeded(seed: string): () => number {
  * the Coin taps the same thing on every phone and a group sees one Coin, not
  * several. A set that carries no flips gets them from a seeded draw instead.
  */
+/** Mirrors backend `guess_daily._seeded_rng` (first 4 SHA-256 bytes, big-endian, into Mulberry32). */
+function coinSeeded(seed: string): () => number {
+  let a = parseInt(sha256Hex(seed).slice(0, 8), 16) >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export function coinGuess(pack: GamePack, index: number): number {
   const card = pack.cards[index];
   if (!isTap(card)) {
     const drawn = pack.coinSliders?.[index] ?? null;
     if (isValidGuess(card, drawn)) return drawn;
+    if (card.kind === "count") return Math.max(0, Math.floor(card.max / 2));
     return startGuess(card) as number;
   }
   const drawn = pack.coinTaps?.[index] ?? null;
   if (isValidGuess(card, drawn)) return drawn;
-  return Math.floor(seeded(`${pack.code}:coin:${card.id}`)() * optionCount(card));
+  const count = Math.max(1, optionCount(card));
+  const seedBase = String(pack.code || pack.id || "");
+  const cardKey = String(card.id || index);
+  return Math.floor(coinSeeded(`${seedBase}:coin:${cardKey}`)() * count) % count;
 }
 
 /** What every entry starts with besides its guesses. */

@@ -44,7 +44,7 @@ extension DailyGameRoast14803 {
         case .chance:
             return 50
         case .count:
-            return Int((Double(card.maxCount ?? 0) / 2.0).rounded(.toNearestOrAwayFromZero))
+            return max(0, (card.maxCount ?? 0) / 2)
         case .duo:
             return 50 * DailyGameScoring12619.duoBase + 50
         case .side, .versus, .four, .leader:
