@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import anthropic
-import httpx
 import pytest
 
 from app.services.llm_request import MemoryBudgetLedger, set_ledger
@@ -84,11 +83,13 @@ def _plan_from_card_list(cards: list[dict]) -> dict[str, list[dict]]:
 
 
 def _anthropic_mock_client(responder):
-    def _transport(request: httpx.Request) -> httpx.Response:
+    http_lib = gdw._anthropic_http_lib()
+
+    def _transport(request):
         body = json.loads(request.content.decode("utf-8"))
         user_payload = json.loads(body["messages"][-1]["content"])
         reply_text = responder(user_payload)
-        return httpx.Response(
+        return http_lib.Response(
             200,
             headers={"content-type": "text/event-stream; charset=utf-8"},
             content=_anthropic_sse_bytes(reply_text),
@@ -96,7 +97,7 @@ def _anthropic_mock_client(responder):
 
     return anthropic.Anthropic(
         api_key="test-key",
-        http_client=httpx.Client(transport=httpx.MockTransport(_transport)),
+        http_client=http_lib.Client(transport=http_lib.MockTransport(_transport)),
         max_retries=0,
     )
 
