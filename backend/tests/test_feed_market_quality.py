@@ -587,6 +587,14 @@ class TestMarketQualityClassification:
         assert monthly_high.story_key == "story:oil"
         assert daily_direction.story_key == "story:oil"
 
+    def test_oil_production_market_is_not_assigned_price_story_oil_15605(self):
+        """#15605: output/production oil questions must not enter story:oil (oil price bundle)."""
+        prod = classify_market_quality(
+            "Will North Dakota crude oil production rise YoY?",
+            sport_category="economics",
+        )
+        assert prod.story_key is None
+
     def test_story_key_groups_basketball_finals_path_variants(self):
         win = classify_market_quality(
             "Will the Boston Celtics win the 2026 NBA Finals?",
