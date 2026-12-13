@@ -1,0 +1,489 @@
+import Combine
+import SwiftUI
+
+/// View-scoped, with no on-device storage. The enclosing session is keyed by account and role.
+@MainActor
+final class LabelProgressModel: ObservableObject {
+    typealias Receipt = LabelReviewProgress.Summary
+
+    @Published private(set) var data: LabelReviewProgress?
+    @Published private(set) var loading = false
+    @Published private(set) var recording = false
+    @Published private(set) var message: String?
+    private var request = 0
+    private let owner: Bool
+    private let session = DailyLabelingStore14562.shared.sessionGeneration
+    private var activeSession: Bool { session == DailyLabelingStore14562.shared.sessionGeneration && !Task.isCancelled }
+    private let saveDraft: (LabelTermsRequest) async throws -> LabelTermsResponse
+    private let read: () async throws -> LabelReviewProgress
+    private let record: (LabelSettlementRequest) async throws -> LabelSettlementResponse
+
+    init(
+        owner: Bool,
+        read: @escaping () async throws -> LabelReviewProgress = {
+            try await APIClient.shared.fetchLabelReviewProgress()
+        },
+        record: @escaping (LabelSettlementRequest) async throws -> LabelSettlementResponse = {
+            try await APIClient.shared.recordLabelBalancePaid($0)
+        },
+        saveDraft: @escaping (LabelTermsRequest) async throws -> LabelTermsResponse = {
+            try await APIClient.shared.saveLabelTermsDraft($0)
+        }
+    ) {
+        self.owner = owner
+        self.read = read
+        self.record = record
+        self.saveDraft = saveDraft
+    }
+
+    convenience init(localRead: @escaping () async throws -> LabelReviewProgress) {
+        self.init(owner: false, read: { try await localRead().personalOnly }, record: { _ in
+            throw URLError(.unsupportedURL)
+        })
+    }
+
+    func dismissLocalProgress() {
+        guard !owner else { return }
+        request &+= 1
+        loading = false
+        message = nil
+        data = nil
+    }
+
+    func refresh() async {
+        guard activeSession, !recording else { return }
+        request &+= 1
+        let current = request
+        loading = true
+        message = nil
+        defer { if request == current { loading = false } }
+        do {
+            let response = try await read()
+            guard activeSession, current == request else { return }
+            let helpers = owner ? response.helpers : []
+            guard response.personal.isValid, helpers.allSatisfy(\.isValid) else {
+                throw URLError(.cannotParseResponse)
+            }
+            data = LabelReviewProgress(personal: response.personalOnly.personal, helpers: helpers)
+        } catch {
+            guard activeSession, current == request else { return }
+            data = nil
+            message = "Progress is unavailable. Your answers can still be saved."
+        }
+    }
+
+    func terms(for row: Receipt) -> LabelTermsOffer? {
+        guard activeSession, owner, let offer = row.termsEditor, let revision = offer.revision,
+              let helpers = data?.helpers, helpers.contains(row),
+              helpers.filter({ $0.termsEditor?.revision == revision }).count == 1 else { return nil }
+        return offer
+    }
+
+    func saveTerms(_ values: LabelTermsValues, for row: Receipt) async {
+        guard !loading, !recording, let offer = terms(for: row), let revision = offer.revision,
+              values.validationMessage == nil, values != offer.values else { return }
+        recording = true
+        message = nil
+        let notice: String
+        do {
+            let result = try await saveDraft(.init(revision: revision, values: values))
+            notice = result.status == "ok" ? "Draft saved. Earnings are unchanged." :
+                "Could not confirm the draft. Review the latest settings."
+        } catch APIError.httpError(statusCode: 409, _) {
+            notice = "These settings changed. Review the latest draft before editing."
+        } catch {
+            notice = "Could not confirm the draft. Review the latest settings."
+        }
+        // A lost response may follow a successful update. Read the current revision before another save.
+        data = nil
+        recording = false
+        guard activeSession else { return }
+        await refresh()
+        message = [notice, message].compactMap { $0 }.joined(separator: " ")
+    }
+
+    func canRecord(_ row: Receipt) -> Bool {
+        guard activeSession, owner, !loading, !recording, let id = row.settlementId, !id.isEmpty,
+              let due = row.earnings?.unpaid, due.cents > 0 else { return false }
+        return data?.helpers.contains(row) == true
+    }
+
+    func recordPaid(_ row: Receipt) async {
+        guard canRecord(row), let id = row.settlementId else { return }
+        recording = true
+        message = nil
+        // Never calculate a new balance here or retry a write whose response was lost.
+        let notice: String
+        do {
+            let response = try await record(LabelSettlementRequest(settlementId: id))
+            notice = response.status == "ok" ? "Payment recorded. No money moved." :
+                "Could not confirm the record. Check the updated balance."
+        } catch APIError.httpError(statusCode: 409, _) {
+            notice = "The balance changed. Review the new amount before confirming."
+        } catch {
+            notice = "Could not confirm the record. Check the updated balance."
+        }
+        data = nil
+        recording = false
+        guard activeSession else { return }
+        await refresh()
+        message = [notice, message].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+struct LabelProgressPanel: View {
+    let owner: Bool
+    let savedAnswers: UInt64
+    private let local: Bool
+    @Binding var expanded: Bool
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var model: LabelProgressModel
+    @State private var trackedPresentation = false
+
+    static func trackAppearance(local: Bool, tracked: inout Bool) {
+        guard !local, !tracked else { return }
+        tracked = true
+        AnalyticsService.trackScreen(name: "labeling_progress", type: "labeling")
+    }
+
+    init(owner: Bool, savedAnswers: UInt64, expanded: Binding<Bool>) {
+        self.owner = owner
+        self.local = false
+        self.savedAnswers = savedAnswers
+        _expanded = expanded
+        _model = StateObject(wrappedValue: LabelProgressModel(owner: owner))
+    }
+
+    init(localRead: @escaping () async throws -> LabelReviewProgress, expanded: Binding<Bool>) {
+        owner = false
+        local = true
+        savedAnswers = 0
+        _expanded = expanded
+        _model = StateObject(wrappedValue: LabelProgressModel(localRead: localRead))
+    }
+
+    var body: some View {
+        Button {
+            expanded = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "chart.bar.xaxis")
+                    .foregroundStyle(Color.accentColor)
+                    .imageScale(.large)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(local ? "View local progress" : "Search and Discover progress")
+                        .font(.subheadline.weight(.semibold))
+                    if local {
+                        Text("Practice only · Checks, feedback and earnings")
+                            .font(.caption).foregroundStyle(DS.textSecondaryReadable)
+                    } else if let progress = model.data?.personal {
+                        Text(summary(progress))
+                            .font(.caption)
+                            .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    } else {
+                        Text(model.message == nil ? "Accuracy, impact and earnings" : "Tap to retry")
+                            .font(.caption)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    }
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(DS.textSecondaryReadable)
+            }
+            .padding(14)
+            .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.barTrack.opacity(0.45)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("label-progress")
+        .task(id: savedAnswers) { if !local { await model.refresh() } }
+        .onChange(of: phase) { _, next in
+            if next == .active && (!local || expanded) { Task { await model.refresh() } }
+        }
+        .sheet(isPresented: $expanded, onDismiss: {
+            trackedPresentation = false
+            if local { model.dismissLocalProgress() }
+        }) {
+            LabelProgressDetails(owner: owner, local: local, model: model)
+                .onAppear { Self.trackAppearance(local: local, tracked: &trackedPresentation) }
+        }
+    }
+
+    private func summary(_ review: LabelReviewProgress.Summary) -> String {
+        let accuracy = review.facts.ratio.map { "\($0) checks right" } ?? "No checks scored yet"
+        return review.pending > 0 ? "\(accuracy) · \(review.pending) pending" : "\(accuracy) · See impact"
+    }
+}
+
+private struct LabelProgressDetails: View {
+    typealias Summary = LabelReviewProgress.Summary
+    let owner: Bool
+    let local: Bool
+    @ObservedObject var model: LabelProgressModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var confirming: Summary?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if local {
+                    Text("Local practice only. Totals cover all tasks in this inbox. Times are Pacific.")
+                        .font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+                }
+                if let message = model.message {
+                    Section {
+                        Text(message).font(.subheadline)
+                        Button("Refresh progress") { Task { await model.refresh() } }
+                            .disabled(model.loading || model.recording)
+                    }
+                }
+                if let data = model.data {
+                    scoreSection(data.personal)
+                    effectsSection(data.personal)
+                    if let counts = data.personal.trialCounts?.values {
+                        Section("Offline ranking or layout tests") {
+                            LabeledContent("Kept for further review", value: counts.kept.formatted())
+                            LabeledContent("Discarded after testing", value: counts.discarded.formatted())
+                            LabeledContent("Still gathering votes", value: counts.waiting.formatted())
+                            LabeledContent("Excluded for overlapping examples", value: counts.excluded.formatted())
+                        }
+                    }
+                    if let earnings = data.personal.earnings {
+                        Section("Your earnings") { amounts(earnings) }
+                    } else {
+                        Section("Your earnings") {
+                            Text("Earnings are unavailable.")
+                                .foregroundStyle(DS.textSecondaryReadable)
+                        }
+                    }
+                    if owner {
+                        ForEach(Array(data.helpers.enumerated()), id: \.offset) { _, row in
+                            helper(row)
+                        }
+                    }
+                } else if model.loading {
+                    ProgressView("Refreshing progress")
+                }
+            }
+            #if os(iOS)
+            .scrollDismissesKeyboard(.immediately)
+            #endif
+            .navigationTitle(local ? "Local progress" : "Your progress")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.disabled(model.recording)
+                }
+                #if os(iOS)
+                if owner, !local {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("label-terms-keyboard-done")
+                    }
+                }
+                #endif
+            }
+            .refreshable { await model.refresh() }
+            .task { if !model.loading { await model.refresh() } }
+            .alert("Record this payment?", isPresented: Binding(
+                get: { confirming != nil }, set: { if !$0 { confirming = nil } }
+            ), presenting: confirming) { row in
+                Button("Record as paid") { Task { await model.recordPaid(row) } }
+                    .disabled(!model.canRecord(row))
+                Button("Cancel", role: .cancel) {}
+            } message: { row in
+                if let due = row.earnings?.unpaid {
+                    Text("Confirm that you already paid \(row.label) the full \(due.amountText). This only updates the record. No money moves.")
+                }
+            }
+        }
+        .privacySensitive()
+        .interactiveDismissDisabled(model.recording)
+        .onChange(of: phase) { _, state in if state != .active { confirming = nil } }
+        .overlay { if phase != .active { Color.pageBackground.ignoresSafeArea() } }
+    }
+
+    @ViewBuilder
+    private func scoreSection(_ row: Summary) -> some View {
+        Section {
+            scores(row)
+            if let comparison = row.factComparison {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Completed sets of fact checks")
+                        .font(.caption).foregroundStyle(DS.textSecondaryReadable)
+                    Text(comparison).font(.subheadline).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if row.facts.misses != nil {
+                Text("Check the names, dates and numbers. If you can’t tell, skip the card.")
+                    .font(.subheadline)
+            }
+        } header: {
+            Text(local ? "Inbox checks" : "Search and Discover checks")
+        } footer: {
+            Text("Only facts have a right answer. Repeated choices show how often your preferences matched.")
+        }
+    }
+
+    @ViewBuilder
+    private func scores(_ row: Summary) -> some View {
+        LabeledContent("Facts correct", value: row.facts.score ?? "Waiting for checks")
+        if let misses = row.facts.misses {
+            Text(misses).font(.caption.weight(.medium)).foregroundStyle(DS.textSecondaryReadable)
+        }
+        LabeledContent("Preferences matched on repeats", value: row.consistency.score ?? "No repeats yet")
+        LabeledContent("Pending review", value: row.pending.formatted())
+        LabeledContent("On hold", value: row.held.formatted())
+    }
+
+    @ViewBuilder
+    private func effectsSection(_ row: Summary) -> some View {
+        Section("What your answers helped with") { effects(row) }
+    }
+
+    @ViewBuilder
+    private func effects(_ row: Summary) -> some View {
+        if row.effects.isEmpty {
+            Text("No changes reported yet.").foregroundStyle(DS.textSecondaryReadable)
+        }
+        if let status = row.reviewLine {
+            Text(status).font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+        }
+        ForEach(Array((row.verified + row.proposed).enumerated()), id: \.offset) { _, effect in
+            let confirmed = effect.stage == "verified"
+            VStack(alignment: .leading, spacing: 5) {
+                Label(confirmed ? "Verified" : "Proposed",
+                      systemImage: confirmed ? "checkmark.seal.fill" : "clock")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(confirmed ? Color.accentColor : DS.textSecondaryReadable)
+                Text(effect.text).font(.subheadline)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder
+    private func amounts(_ earnings: LabelReviewProgress.Earnings) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Unpaid balance")
+                .font(.subheadline)
+            Text(earnings.unpaid.amountText)
+                .font(.title.bold()).monospacedDigit()
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        LabeledContent("Last payment", value: earnings.paidDate)
+        if earnings.hasRecordedPayment {
+            amountRow("Since last payment", earnings.sincePayment)
+        }
+        amountRow("Today", earnings.today)
+        amountRow("This week", earnings.week)
+        amountRow("All time", earnings.allTime)
+        if !earnings.byKind.isEmpty {
+            DisclosureGroup("By task") {
+                ForEach(Array(earnings.byKind.enumerated()), id: \.offset) { _, kind in
+                    VStack(alignment: .leading, spacing: 4) {
+                        amountRow(kind.kind, kind.amount)
+                        Text("\(kind.useful) of \(kind.count) used")
+                            .font(.caption).foregroundStyle(DS.textSecondaryReadable)
+                    }
+                }
+            }
+        }
+    }
+
+    private func amountRow(_ title: String, _ amount: LabelReviewProgress.Amount) -> some View {
+        LabeledContent(title) {
+            Text(amount.amountText).fontWeight(.semibold).monospacedDigit()
+        }
+    }
+
+    @ViewBuilder
+    private func helper(_ row: Summary) -> some View {
+        Section(row.label) {
+            if let earnings = row.earnings {
+                amounts(earnings)
+                if row.settlementId != nil && earnings.unpaid.cents > 0 {
+                    Button("Record as paid") { confirming = row }
+                        .disabled(!model.canRecord(row))
+                }
+            } else {
+                Text("Earnings are unavailable.")
+            }
+            if owner, !local, let offer = model.terms(for: row), let revision = offer.revision {
+                LabelTermsForm(offer: offer) { values in
+                    Task { await model.saveTerms(values, for: row) }
+                }
+                .id(revision)
+                .disabled(model.recording || model.loading)
+            }
+            scores(row)
+            DisclosureGroup("What these answers helped with") { effects(row) }
+        }
+    }
+}
+
+/// The form belongs to one helper and one revision. It never edits a balance.
+private struct LabelTermsForm: View {
+    let offer: LabelTermsOffer
+    let save: (LabelTermsValues) -> Void
+    @State private var draft: LabelTermsValues
+    @State private var expanded = false
+    @FocusState private var editing: Bool
+
+    init(offer: LabelTermsOffer, save: @escaping (LabelTermsValues) -> Void) {
+        self.offer = offer
+        self.save = save
+        _draft = State(initialValue: offer.values ?? LabelTermsValues())
+    }
+
+    var body: some View {
+        DisclosureGroup("Private pay settings", isExpanded: $expanded) {
+            Text("Draft only. Saving these settings won’t change earnings or record a payment.")
+                .font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+            field("Rate per label (USD)", text: $draft.rate)
+            field("Daily cap (USD)", text: $draft.dailyCap)
+            field("Minimum multiplier", text: $draft.minimumMultiplier)
+            field("Maximum multiplier", text: $draft.maximumMultiplier)
+            field("Catch bonus (USD)", text: $draft.catchBonus)
+            if draft.complete, let warning = draft.validationMessage {
+                Text(warning).font(.subheadline).foregroundStyle(DS.textSecondaryReadable)
+            }
+            Button("Save draft") {
+                editing = false
+                save(draft)
+            }
+            .disabled(draft.validationMessage != nil || draft == offer.values)
+        }
+        .privacySensitive()
+        .onChange(of: expanded) { _, open in
+            if !open {
+                editing = false
+                draft = offer.values ?? LabelTermsValues()
+            }
+        }
+    }
+
+    private func field(_ title: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline.weight(.medium))
+            TextField(title, text: text)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .focused($editing)
+                #if os(iOS)
+                .keyboardType(.decimalPad)
+                #endif
+                .accessibilityLabel(title)
+        }
+    }
+}

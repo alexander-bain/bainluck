@@ -1,0 +1,308 @@
+import Foundation
+import SwiftUI
+import XCTest
+@testable import Bain_Luck
+
+@MainActor
+final class LabelAssignedSetTests: XCTestCase {
+    private final class OfflineSink: TelemetrySink {
+        func setAnalyticsCollectionEnabled(_ enabled: Bool) {}
+        func setCrashlyticsCollectionEnabled(_ enabled: Bool) {}
+        func resetAnalyticsData() {}
+    }
+
+    func testSheetTrackingIsStaticOncePerPresentationAndNeverForLocalPractice() throws {
+        let suite = "LabelAssignedSetTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let consent = TelemetryConsent.shared
+        let priorEmitter = AnalyticsService.eventEmitterForTests
+        var events: [[String: String]] = []
+        defer {
+            consent.resetForTests(sink: FirebaseTelemetrySink(), defaults: .standard)
+            AnalyticsService.eventEmitterForTests = priorEmitter
+            defaults.removePersistentDomain(forName: suite)
+        }
+        AnalyticsService.eventEmitterForTests = { event, params in
+            guard event == "screen_view" else { return }
+            XCTAssertEqual(Set((params ?? [:]).keys), ["screen_name", "page_type"])
+            events.append(params as? [String: String] ?? [:])
+        }
+        consent.resetForTests(sink: OfflineSink(), defaults: defaults)
+        consent.initialize()
+        var progress = false
+        var searches = false
+        LabelProgressPanel.trackAppearance(local: true, tracked: &progress)
+        OwnerSearchInboxRow.trackAppearance(owner: false, tracked: &searches)
+        XCTAssertTrue(HeldAnalyticsQueue417C.shared.snapshot().isEmpty)
+        consent.set(.analytics)
+        LabelProgressPanel.trackAppearance(local: true, tracked: &progress)
+        OwnerSearchInboxRow.trackAppearance(owner: false, tracked: &searches)
+        XCTAssertTrue(events.isEmpty)
+        for _ in 0..<3 {
+            LabelProgressPanel.trackAppearance(local: false, tracked: &progress)
+            OwnerSearchInboxRow.trackAppearance(owner: true, tracked: &searches)
+        }
+        XCTAssertEqual(events, [
+            ["screen_name": "labeling_progress", "page_type": "labeling"],
+            ["screen_name": "labeling_searches", "page_type": "labeling"]
+        ])
+        progress = false
+        LabelProgressPanel.trackAppearance(local: false, tracked: &progress)
+        XCTAssertEqual(events.count, 3)
+        consent.set(.none)
+        searches = false
+        OwnerSearchInboxRow.trackAppearance(owner: true, tracked: &searches)
+        XCTAssertEqual(events.count, 3)
+    }
+
+    private func decode<T: Decodable>(_ object: Any) throws -> T {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(T.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    private var sample: [String: Any] {
+        ["batch_id": "label-cu-example", "surface": "test", "question_kind": "keep_fix_drop",
+         "title": "Collections", "short_label": "Collections", "intro": "Check each card",
+         "total_items": 1, "used_for": "Choose groups to review."]
+    }
+
+    func testAssignmentKeepsPurposeAndRevealsOnlyScoredFactsOnCompletion() async throws {
+        let score = CheckScoreSummary14562(checksCorrect: 1, checksTotal: 1, accuracyPct: 100)
+        let change = ["title": "Example", "day": "2000-02-29", "action": "fix", "change": "changed"]
+        var summary = sample
+        summary["example_count"] = 0
+        summary["completed_count"] = 0
+        summary["check_score"] = ["checks_correct": 1, "checks_total": 1]
+        let list: UnifiedBatchListResponse14562 = try decode(["batches": [summary], "flagged_changes": [change]])
+        XCTAssertEqual(list.batches.first?.summaryLine, "1 left")
+        var detail = sample
+        detail["already_completed"] = 0
+        detail["instructions"] = []
+        detail["examples"] = []
+        detail["choices"] = ["keep", "fix", "dull", "drop", "skip"].map { ["value": $0, "label": $0.capitalized, "hint": ""] }
+        detail["items"] = [["item_key": "sample", "position": 1, "kind": "keep_fix_drop", "prompt": "Keep?", "card": ["title": "Example"]]]
+        let loaded: UnifiedBatchDetailResponse14562 = try decode(detail)
+        let state = DailyLabelingStore14562.shared
+        defer { state.reset() }
+        var summaryLoads = 0
+        let model = DailyLabelingViewModel14562(fetchBatchesHandler: { list }, fetchBatchDetailHandler: { _ in loaded }, submitAnswerHandler: { request in
+            XCTAssertEqual(request.answer, "dull")
+            XCTAssertNil(request.note)
+            return .init(status: "ok", batchId: request.batchId, surface: loaded.surface, itemKey: request.itemKey,
+                         position: request.position, answer: request.answer, grader: "test", expert: false,
+                         checkFeedback: nil, checkScore: nil, dailyStreak: nil)
+        }, fetchSummaryHandler: { id in
+            summaryLoads += 1
+            return LabelAssignmentSummary(batchId: id, doneCount: 1, answeredCount: 1, skippedCount: 0, checkScore: score)
+        })
+        await model.load()
+        XCTAssertEqual(summaryLoads, 0)
+        XCTAssertEqual(model.flaggedChanges.count, 1)
+        XCTAssertEqual(model.activeChoices.map(\.value), ["keep", "fix", "dull", "drop", "skip"])
+        XCTAssertNil(model.batches.first?.checkScore)
+        await model.submit(choice: loaded.choices[2])
+        XCTAssertEqual(model.checkScore?.line, "1 of 1 checks right")
+        XCTAssertEqual(model.batches.first?.summaryLine, "Done · 1 answered · 0 skipped · 1 of 1 checks right")
+        XCTAssertEqual(model.batches.first?.usedFor, loaded.usedFor)
+        XCTAssertEqual(summaryLoads, 1)
+        XCTAssertEqual(state.batches.first?.usedFor, loaded.usedFor)
+        XCTAssertEqual(state.batches.first?.remainingCount, 0)
+        XCTAssertEqual(state.remainingDailyCount, 0)
+    }
+
+    func testSkipChangesOnlySkippedAndLegacyCountsAreNotInvented() throws {
+        var fields = sample
+        fields["example_count"] = 0
+        fields["completed_count"] = 0
+        var row: UnifiedBatchSummaryOption14562 = try decode(fields)
+        XCTAssertEqual(row.summaryLine, "1 left")
+        row.answeredCount = 0
+        row.skippedCount = 0
+        row.answered(score: nil, skipped: true)
+        XCTAssertEqual(row.answerBreakdown, "0 answered · 1 skipped")
+        row.answered(score: nil, skipped: false)
+        XCTAssertEqual(row.answerBreakdown, "0 answered · 1 skipped")
+        row.skippedCount = 2
+        XCTAssertNil(row.answerBreakdown)
+    }
+
+    func testCompletionSummaryMustMatchSetAndItsCount() throws {
+        let valid: LabelAssignmentSummary = try decode([
+            "batch_id": "label-cu-demo", "answered_count": 3, "skipped_count": 1, "done_count": 4,
+            "check_score": ["checks_correct": 1, "checks_total": 2]
+        ])
+        XCTAssertTrue(valid.matches(batch: "label-cu-demo", completed: 4))
+        XCTAssertEqual(valid.checkScore?.line, "1 of 2 checks right")
+        XCTAssertFalse(valid.matches(batch: "other", completed: 4))
+        XCTAssertFalse(valid.matches(batch: valid.batchId, completed: 2))
+        let wrong = LabelAssignmentSummary(batchId: "demo", doneCount: 4, answeredCount: 4, skippedCount: 1, checkScore: nil)
+        XCTAssertFalse(wrong.matches(batch: "demo", completed: 4))
+    }
+
+    func testUnknownAndImpossibleChangeRecordsDoNotMakeClaims() throws {
+        let good = LabelObservedChange(title: "Sample", action: "drop", change: "removed", day: "2000-02-29")
+        XCTAssertTrue(try XCTUnwrap(good.line).contains("Drop"))
+        XCTAssertTrue(try XCTUnwrap(good.line).contains("later left Discover"))
+        XCTAssertNil(LabelObservedChange(title: "Sample", action: "fix", change: "removed", day: "2001-02-29").line)
+        XCTAssertNil(LabelObservedChange(title: "Sample", action: "fix", change: "planned", day: good.day).line)
+        XCTAssertNil(LabelObservedChange(title: "Sample", action: "keep", change: "changed", day: good.day).line)
+        XCTAssertNil(CheckScoreSummary14562(checksCorrect: 2, checksTotal: 1, accuracyPct: nil).line)
+        XCTAssertNil(CheckScoreSummary14562(checksCorrect: 0, checksTotal: 0, accuracyPct: nil).line)
+    }
+
+    private func makeDeck() throws -> OwnerSearchSet {
+        let card: [String: Any] = ["card_id": "option", "title": "Sample", "kind": "team", "subtitle": "Example League",
+                                   "category": "sport_key", "outcomes": ["Sample", "Another"]]
+        let items: [[String: Any]] = [
+            ["item_key": "a", "query": UUID().uuidString, "cards": [card]],
+            ["item_key": "b", "query": UUID().uuidString, "cards": []]
+        ]
+        return try decode(["total": 3, "graded": 1, "items": items, "pass_day_pt": "2000-02-29"])
+    }
+
+    func testDisplayDayAndRedactedWordsNeverLeakAsLabels() throws {
+        XCTAssertEqual(try makeDeck().displayDay, "Feb 29, 2000")
+        XCTAssertNil(LabelDisplay.calendarDay("2001-02-29"))
+        XCTAssertNil(LabelDisplay.calendarDay("<day>"))
+        let placeholder = " <hidden>  <another> "
+        let sample = OwnerSearchSet.Card(cardId: "one", kind: "market", title: "Sample", subtitle: "<redacted> · Open",
+                                         category: placeholder, outcomes: ["<hidden>", "<1%", "Sample"])
+        XCTAssertEqual(sample.context, "Market · Open")
+        XCTAssertEqual(sample.options, "<1%")
+        XCTAssertFalse(OwnerSearchSet.Item(itemKey: "a", query: placeholder, cards: [sample]).valid)
+        let redacted = OwnerSearchSet.Card(cardId: "two", kind: "market", title: placeholder,
+                                           subtitle: nil, category: nil, outcomes: nil)
+        XCTAssertFalse(OwnerSearchSet.Item(itemKey: "a", query: UUID().uuidString, cards: [redacted]).valid)
+        XCTAssertNil(LabelObservedChange(title: placeholder, action: "fix", change: "changed", day: "2000-02-29").line)
+        XCTAssertTrue(LabelDisplay.hasText("wind > 3"))
+        XCTAssertTrue(LabelDisplay.hasText("<1%"))
+    }
+
+    func testOwnerOnlySearchDeckSendsIDsOnlyAndRequiresValidCandidate() async throws {
+        let deck = try makeDeck()
+        var reads = 0
+        var writes = 0
+        let model = OwnerSearchReview(read: { reads += 1; return deck }, write: { grade in
+            writes += 1
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(grade)) as? [String: String])
+            if writes == 1 {
+                XCTAssertEqual(body, ["item_key": "a", "answer": "pick", "chosen_card_id": "option"])
+            } else {
+                XCTAssertEqual(body, ["item_key": "b", "answer": "nothing_fits"])
+            }
+            return OwnerSearchReceipt(ok: true, itemKey: grade.itemKey, answer: grade.answer, chosenCardId: grade.chosenCardId)
+        })
+        await model.load(owner: false)
+        XCTAssertNil(model.current)
+        XCTAssertEqual(reads, 0)
+        await model.load(owner: true)
+        XCTAssertEqual(model.remaining, 2)
+        XCTAssertEqual(model.current?.cards.first?.context, "Team · Example League")
+        XCTAssertEqual(model.current?.cards.first?.options, "Another")
+        await model.answer(.pick, key: "a", cardId: "option", owner: false)
+        await model.answer(.pick, key: "a", cardId: "foreign", owner: true)
+        await model.answer(.unclear, key: "a", cardId: "option", owner: true)
+        XCTAssertEqual(writes, 0)
+        await model.answer(.pick, key: "a", cardId: "option", owner: true)
+        await model.answer(.nothingFits, key: "a", owner: true)
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(model.remaining, 1)
+        await model.answer(.nothingFits, key: "b", owner: true)
+        XCTAssertEqual(writes, 2)
+        XCTAssertEqual(model.remaining, 0)
+        XCTAssertNil(model.current)
+    }
+
+    func testUnconfirmedSearchWriteRequiresReadBeforeAnyRetry() async throws {
+        let deck = try makeDeck()
+        var writes = 0
+        let model = OwnerSearchReview(read: { deck }, write: { _ in
+            writes += 1
+            return .init(ok: true, itemKey: "other", answer: .unclear, chosenCardId: nil)
+        })
+        await model.load(owner: true)
+        await model.answer(.unclear, key: "a", owner: true)
+        XCTAssertTrue(model.needsRefresh)
+        XCTAssertEqual(model.remaining, 2)
+        await model.answer(.unclear, key: "a", owner: true)
+        XCTAssertEqual(writes, 1)
+        await model.load(owner: true)
+        XCTAssertFalse(model.needsRefresh)
+        DailyLabelingStore14562.shared.reset()
+        XCTAssertNil(model.current)
+        await model.answer(.unclear, key: "a", owner: true)
+        XCTAssertEqual(writes, 1)
+    }
+
+    func testInvalidOrLateDeckIsNeverDisplayed() async throws {
+        let deck = try makeDeck()
+        let duplicate = OwnerSearchSet(total: 2, graded: 0, passDayPt: nil, items: [deck.items[0], deck.items[0]])
+        XCTAssertFalse(duplicate.valid)
+        let model = OwnerSearchReview(read: {
+            DailyLabelingStore14562.shared.reset()
+            return deck
+        }, write: { _ in throw URLError(.unsupportedURL) })
+        await model.load(owner: true)
+        XCTAssertNil(model.batch)
+    }
+    func testInboxAndSearchComponentsAt390Points() throws {
+        let changes = [
+            LabelObservedChange(title: "Will the Cloudberry Fair open early?", action: "fix", change: "changed", day: "2000-02-28"),
+            LabelObservedChange(title: "Mooncup opening day", action: "drop", change: "removed", day: "2000-02-25")
+        ]
+        try Self.capture("inbox-after") {
+            VStack(spacing: 8) {
+                LabelSetRow(title: "Today’s Discover cards", purpose: "Choose what belongs on Discover.",
+                            count: "3 left", selected: true)
+                LabelSetRow(title: "Assigned reviews", purpose: "Choose groups to review.",
+                            count: "Done · 5 answered · 1 skipped · 2 of 2 checks right", selected: false)
+                LabelSetRow(title: "Searches", purpose: "Choose the best first result for each search.",
+                            count: "2 left", selected: false)
+            }
+            LabelObservedChanges(changes: changes, expanded: true)
+        }
+        try Self.capture("search-after") {
+            OwnerSearchCard(item: Self.exampleItem, remaining: 2, day: LabelDisplay.calendarDay("2000-02-29")) { _, _ in }
+        }
+    }
+
+    static var exampleItem: OwnerSearchSet.Item {
+        .init(itemKey: "x", query: "cloudberry fair opening", cards: [
+            .init(cardId: "one", kind: "market", title: "Will the Cloudberry Fair open early?",
+                  subtitle: "Open", category: "Culture", outcomes: ["Yes", "No"]),
+            .init(cardId: "two", kind: "collection", title: "Cloudberry Fair awards",
+                  subtitle: "3 markets", category: "Culture", outcomes: [])
+        ])
+    }
+
+    static func capture<Content: View>(_ name: String, @ViewBuilder content: () -> Content) throws {
+        let frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let root = VStack(alignment: .leading, spacing: 16) { content() }
+            .padding(16).frame(width: frame.width, height: frame.height, alignment: .topLeading)
+            .background(Color.pageBackground)
+        let host = hostForMeasurement(root, at: .large)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = frame
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.frame = frame
+        host.view.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let image = UIGraphicsImageRenderer(size: frame.size, format: format).image { _ in
+            host.view.drawHierarchy(in: frame, afterScreenUpdates: true)
+        }
+        XCTAssertEqual(image.size.width, 390)
+        let env = ProcessInfo.processInfo.environment
+        if let output = env["BL_RENDER_DIR_14562"] ?? env["TEST_RUNNER_BL_RENDER_DIR_14562"], !output.isEmpty {
+            try FileManager.default.createDirectory(atPath: output, withIntermediateDirectories: true)
+            try XCTUnwrap(image.pngData()).write(to: URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
+        }
+    }
+}
