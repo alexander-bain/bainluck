@@ -635,6 +635,133 @@ nonisolated struct SportsTabSessionStability14338 {
         store.setExpanded(next, forLeagueKey: key)
     }
 
+    /// Reconciles an automatic return (background -> foreground or tab switch back) without
+    /// shuffling already-visible bands, filter pills, or open/closed league states (#14341).
+    /// - Preserves locked category chip order while appending any newly available categories at the end.
+    /// - Drops departed items (`freshByID[id] == nil`) and updates surviving items in place.
+    /// - When none of the previously painted band games survive (for example next-day slate
+    ///   replacement), rebuilds bands/session cleanly; otherwise keeps surviving bands and avoids
+    ///   inserting an empty-before `Live Now` section above surviving `Upcoming` / `Just Happened`.
+    mutating func reconcileAfterReturn(
+        liveGroups freshLiveGroups: [SportsLeagueGroup401B],
+        upcomingGroups freshUpcomingGroups: [SportsLeagueGroup401B],
+        justHappenedGroups freshJustHappenedGroups: [SportsLeagueGroup401B],
+        followedSubjects: [FollowedSubject295A],
+        pinnedEventIDs: Set<Int>,
+        sportAffinities: [String: Double],
+        userOverrides: [String: Bool],
+        freshShelfCards: [SportsFuturesShelf13013.ShelfCard],
+        freshShelfLeads: Bool,
+        freshCategories: [SportCategory] = [],
+        siblingsPending: Bool,
+        mainAnswered: Bool = true
+    ) {
+        let allFreshGroups = freshLiveGroups + freshUpcomingGroups + freshJustHappenedGroups
+        let freshByID = Dictionary(
+            allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let priorBandItems = (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups).flatMap(\.items)
+        let survivedExistingCount = priorBandItems.filter { freshByID[$0.id] != nil }.count
+
+        if !hasLockedBands || (!priorBandItems.isEmpty && survivedExistingCount == 0) {
+            preserveExistingCategoriesOnReturn(freshCategories)
+            resetForExplicitReload(preserveCategories: hasLockedCategories)
+            reconcile(
+                liveGroups: freshLiveGroups,
+                upcomingGroups: freshUpcomingGroups,
+                justHappenedGroups: freshJustHappenedGroups,
+                followedSubjects: followedSubjects,
+                pinnedEventIDs: pinnedEventIDs,
+                sportAffinities: sportAffinities,
+                userOverrides: userOverrides,
+                freshShelfCards: freshShelfCards,
+                freshShelfLeads: freshShelfLeads,
+                freshCategories: freshCategories,
+                siblingsPending: siblingsPending,
+                mainAnswered: mainAnswered
+            )
+            return
+        }
+
+        preserveExistingCategoriesOnReturn(freshCategories)
+
+        var seenIDs = Set<String>()
+        func pruneAndUpdate(_ groups: [SportsLeagueGroup401B]) -> [SportsLeagueGroup401B] {
+            groups.compactMap { group in
+                let kept = group.items.compactMap { existing -> FeedItem? in
+                    guard let updated = freshByID[existing.id] else { return nil }
+                    seenIDs.insert(updated.id)
+                    return updated
+                }
+                guard !kept.isEmpty else { return nil }
+                return SportsLeagueGroup401B(
+                    leagueKey: group.leagueKey,
+                    title: group.title,
+                    systemImage: group.systemImage,
+                    priorityRank: group.priorityRank,
+                    items: kept
+                )
+            }
+        }
+
+        let prunedLive = pruneAndUpdate(lockedLiveGroups)
+        let prunedUpcoming = pruneAndUpdate(lockedUpcomingGroups)
+        let prunedJustHappened = pruneAndUpdate(lockedJustHappenedGroups)
+        let hasSurvivingLowerBand = !prunedUpcoming.isEmpty || !prunedJustHappened.isEmpty
+
+        if prunedLive.isEmpty && hasSurvivingLowerBand {
+            lockedLiveGroups = []
+        } else {
+            lockedLiveGroups = Self.reconcilingLockedBand(
+                prunedLive,
+                with: freshLiveGroups,
+                freshByID: freshByID,
+                seenIDs: &seenIDs
+            )
+        }
+        lockedUpcomingGroups = Self.reconcilingLockedBand(
+            prunedUpcoming,
+            with: freshUpcomingGroups,
+            freshByID: freshByID,
+            seenIDs: &seenIDs
+        )
+        lockedJustHappenedGroups = Self.reconcilingLockedBand(
+            prunedJustHappened,
+            with: freshJustHappenedGroups,
+            freshByID: freshByID,
+            seenIDs: &seenIDs
+        )
+
+        for group in lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups {
+            let key = SportsLeagueVisibility14338.normalizedKey(group.leagueKey)
+            if leagueOpenState[key] == nil {
+                leagueOpenState[key] = userOverrides[key] ?? false
+            }
+        }
+
+        let freshShelfByID = Dictionary(
+            freshShelfCards.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let prunedShelf = lockedShelfCards.compactMap { freshShelfByID[$0.id] }
+        lockedShelfCards = prunedShelf.isEmpty && lockedShelfCards.isEmpty ? freshShelfCards : prunedShelf
+        hasLockedShelf = !lockedShelfCards.isEmpty || !(lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups).isEmpty
+        hasLockedBands = !siblingsPending || !(lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups).isEmpty || !lockedShelfCards.isEmpty
+        hasLockedSession = true
+    }
+
+    private mutating func preserveExistingCategoriesOnReturn(_ freshCategories: [SportCategory]) {
+        guard hasLockedCategories else { return }
+        guard !freshCategories.isEmpty else { return }
+        var seen = Set(lockedCategories.map(\.id))
+        var merged = lockedCategories
+        for cat in freshCategories where seen.insert(cat.id).inserted {
+            merged.append(cat)
+        }
+        lockedCategories = merged
+    }
+
     mutating func resetForExplicitReload(preserveCategories: Bool = false) {
         hasLockedSession = false
         hasLockedBands = false
