@@ -822,6 +822,8 @@ celery_app.conf.task_routes = {
     # which is hours-scale, and it does a join plus a per-row twin screen that
     # has no business on a 60s beat. Idle cost is two indexed reads per 10 min.
     "app.tasks.revive_retired_future_starts": {"queue": "background"},
+    # #14074 — pre-warm live and near-upcoming `/related-futures` slots cleanly on `background`.
+    "app.tasks.warm_related_futures": {"queue": "background"},
     # #3765 (LAT-P179, Fable D51). BACK ON `realtime`, where #2236 (LAT-P101) put
     # it. D68-next (#3060, L1B-050) moved it to `heavy` on a real measurement;
     # this moves it back on another one, and the honest summary is that NEITHER
@@ -8627,6 +8629,23 @@ def warm_prop_families(self):
     return _tracked_run("warm_prop_families", _warm_prop_families())
 
 
+@celery_app.task(
+    bind=True,
+    soft_time_limit=60,
+    time_limit=90,
+    name="app.tasks.warm_related_futures",
+)
+def warm_related_futures(self):
+    """Pre-warm `/related-futures` Redis caches for live and upcoming games (#14074)."""
+    from app.tasks.related_futures_warm import _warm_related_futures
+    from app.utils.single_flight import single_flight
+
+    with single_flight("app.tasks.warm_related_futures", ttl_seconds=90) as lease:
+        if not lease.acquired:
+            return lease.skipped_result()
+        return _tracked_run("warm_related_futures", _warm_related_futures())
+
+
 @celery_app.task(bind=True, soft_time_limit=90, time_limit=120, name="app.tasks.refresh_league")
 def refresh_league(self, sport_key: str, token: str | None = None):
     """Revalidate one league after the route served its 24h mirror (#1767).
@@ -11672,6 +11691,13 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.refresh_guess_bet_check_yes_pct",
         "schedule": crontab(minute="4,19,34,49"),
         "options": {"queue": "background"},
+    },
+    # #14074 — pre-warm live & near-upcoming event `/related-futures` slots
+    # outside the 10:31+13m nightly settlement sweep window.
+    "warm-related-futures": {
+        "task": "app.tasks.warm_related_futures",
+        "schedule": crontab(minute="2,7,12,17,22,27,47,52,57"),
+        "options": {"queue": "background", "expires": 240},
     },
 }
 
