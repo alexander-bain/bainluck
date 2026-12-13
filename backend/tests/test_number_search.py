@@ -431,6 +431,8 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                     body = res.json()
                     assert "degraded" not in body
                     assert body["number_search"]["pool_limit"] == NUMBER_SEARCH_POOL_LIMIT
+                    assert isinstance(body["debug_timing"]["pool_ms"], int)
+                    assert isinstance(body["debug_timing"]["withheld_ms"], int)
                     assert body["debug_timing"]["selector_counts"] == {
                         "0_pool": 1,
                         "1_category_match": 1,
@@ -540,6 +542,7 @@ async def test_number_search_pool_stmt_prefilters_fresh_and_shape(monkeypatch):
                 assert "last_updated >=" in around_sql and "nullif" in around_sql
                 assert "exists" in around_sql and "not (exists" not in around_sql
                 assert "lower(futures_outcomes.name) = :lower_" in around_sql
+                assert "current_probability between" in around_sql
                 assert "not (exists" in close_sql
                 assert "count(futures_outcomes.id)" in close_sql
                 assert "mutually_exclusive" in close_sql
