@@ -37710,8 +37710,19 @@ def one_row_per_bookmaker_in_bucket(snaps: list) -> list:
 #: or ranges never share (#11186's lesson: equal hours is not the same view).
 #: The route reads no principal, so the key needs none. What is shared is the
 #: serialized body and its Cache-Control, never a session or an ORM row.
+try:
+    import orjson as _orjson
+except ImportError:  # pragma: no cover
+    _orjson = None
+
+
 def _encode_history_payload(payload: dict) -> bytes:
-    """Serialize chart history payload without per-dict ``jsonable_encoder`` overhead when pure JSON."""
+    """Serialize chart history payload via orjson when available without jsonable_encoder overhead."""
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(payload)
+        except TypeError:
+            pass
     try:
         return json.dumps(
             payload,
@@ -37771,7 +37782,9 @@ async def get_event_odds_history_cached(
             headers.update(extra_headers)
         return Response(content=body, media_type="application/json", headers=headers)
 
-    async def _build(publish: bool) -> tuple[bytes, Optional[str], dict[str, str]]:
+    async def _build(
+        publish: bool, *, session: Optional[AsyncSession] = None
+    ) -> tuple[bytes, Optional[str], dict[str, str]]:
         sub = Response()
         marks, token = ehc.begin_marks()
         try:
@@ -37780,7 +37793,7 @@ async def get_event_odds_history_cached(
                 hours=hours,
                 chart_range=chart_range,
                 response=sub,
-                db=db,
+                db=session if session is not None else db,
                 fresh=fresh,
             )
         finally:
@@ -37792,11 +37805,22 @@ async def get_event_odds_history_cached(
             for name in ("X-History-Served-Range", "X-History-Range-Fallback")
             if (val := sub.headers.get(name))
         }
-        lease = ehc.lease_for(marks, payload)
-        if publish and lease > 0:
+        lease, allow_stale = ehc.lease_and_stale_for(marks, payload)
+        if publish:
             target_key = finished_key if marks.finished else key
-            ehc.write(target_key, body, cache_control, lease)
+            if not marks.finished or lease <= 0:
+                # Never keep a stale finished copy alive once the game is no
+                # longer finished or no fresh lease may be written.
+                ehc.drop_stale(finished_key)
+            if lease > 0:
+                ehc.write(target_key, body, cache_control, lease, allow_stale=allow_stale)
         return body, cache_control, extra_headers
+
+    async def _refresh_finished() -> tuple[bytes, Optional[str], dict[str, str]]:
+        from app.services.database import async_session_maker
+
+        async with async_session_maker() as refresh_db:
+            return await _build(publish=True, session=refresh_db)
 
     # #10090 R3: coalesced per (event, hours, range) by the #9296 barrier, and
     # still never published. A fresh history read is the other half of the
@@ -37813,6 +37837,11 @@ async def get_event_odds_history_cached(
         hit = ehc.read(finished_key) or ehc.read(key)
         if hit is not None:
             return _respond(hit[0], hit[1], "hit")
+
+        stale_finished = ehc.read_stale(finished_key)
+        if stale_finished is not None:
+            ehc.start_stale_refresh(finished_key, _refresh_finished)
+            return _respond(stale_finished[0], stale_finished[1], "stale_hit")
 
         leader, fut = _rc.begin_build(flight_key)
         if not leader:
@@ -37879,7 +37908,7 @@ async def get_event_odds_history(
     from app.utils.event_history_cache import (
         build_is_complete as _ehc_build_is_complete,
         has_active_marks as _ehc_has_active_marks,
-        mark_finished as _history_mark_finished,
+        mark_finished as _ehc_mark_finished,
         mark_partial as _ehc_mark_partial,
         mark_skip_cache as _history_mark_skip_cache,
     )
@@ -37889,6 +37918,11 @@ async def get_event_odds_history(
 
     if not isinstance(chart_range, str):
         chart_range = EVENT_HISTORY_RANGE_ALL
+
+    def _history_mark_finished(
+        finished, *, finished_at: Optional[datetime] = None
+    ) -> None:
+        _ehc_mark_finished(finished, finished_at=finished_at)
 
     def _history_mark_partial() -> None:
         nonlocal _local_partial
@@ -38087,7 +38121,7 @@ async def get_event_odds_history(
     # For live/scheduled events, apply a time window to keep responses focused.
     now = datetime.now(timezone.utc)
     is_finished = _event_is_really_finished(event, now)
-    _history_mark_finished(is_finished)
+    _history_mark_finished(is_finished, finished_at=getattr(event, "completed_at", None))
     # Actually in progress — NOT merely "not finished", which is also every game
     # that has yet to start. Computed once so the three consumers below cannot
     # drift apart again (#6150: the time domain was the one that had).
