@@ -211,6 +211,22 @@ class Registry:
             self.by_id[q] = ent
             self.by_name[norm(ent["label"])].add(q)
             self.facts[q] = evidence(ent)
+        # One record can list two different schools with the same printed name.
+        # Even an exact intersection with a second record would then be unsafe.
+        # Other records can reveal the collision, so check the entire index.
+        # No locality is supplied to readers. Withhold every affected relation.
+        labels = defaultdict(set)
+        for facts in self.facts.values():
+            for fact in facts:
+                if re.fullmatch(r"Q\d+", fact["key"]):
+                    labels[fact["property"], norm(fact["value"])].add(fact["key"])
+        confused = {name for name, ids in labels.items() if len(ids) > 1}
+        for q, facts in self.facts.items():
+            self.facts[q] = [
+                fact
+                for fact in facts
+                if (fact["property"], norm(fact["value"])) not in confused
+            ]
         for link in links:
             if link.get("status") != "sure" or link["wikidata_id"] not in self.by_id:
                 continue

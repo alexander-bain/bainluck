@@ -333,3 +333,46 @@ def test_a_rare_hidden_count_does_not_displace_a_complete_comparison():
         for i in range(250)
     ]
     assert diverse(copies + [obscure], {})[-1] == obscure
+
+
+@pytest.mark.parametrize("same_record", [True, False])
+def test_distinct_schools_printed_the_same_never_form_a_shared_fact(same_record):
+    a = person(1, "1990-04-01")
+    b = person(2, "1996-07-01")
+    c = person(3, "1995-02-01")
+    school = dict(id="Q501", label="Harbor Gate College", pid="P69")
+    other = dict(school, id="Q502", label="HARBOR-GATE College")
+    a["facts"]["educated_at"] = [school]
+    b["facts"]["educated_at"] = [dict(school)]
+    (a if same_record else c)["facts"].setdefault("educated_at", []).append(other)
+    a["facts"]["birthplace"] = dict(id="Q503", label="Harbor Gate College", pid="P19")
+    for order in ([a, b, c], [c, b, a]):
+        book = Registry(order, [])
+        assert not any(
+            f["property"] == "educated_at"
+            for facts in book.facts.values()
+            for f in facts
+        )
+        assert {f["property"] for f in book.facts["Q1"]} >= {"birth_year", "birthplace"}
+        rows = [record(1), record(2)]
+        output = Engine(instant(NOW)).generate(
+            rows, {r["ref"]: book.identify(r) for r in rows}
+        )
+        assert not any("educated_at" in x["kind"] for x in output)
+
+
+def test_distinct_subjects_with_the_same_unambiguous_school_can_still_be_compared():
+    a, b = person(1, "1990-04-01"), person(2, "1996-07-01")
+    for p in [a, b]:
+        p["facts"]["educated_at"] = [
+            dict(id="Q501", label="Harbor Gate College", pid="P69")
+        ]
+    book = Registry([a, b], [])
+    rows = [record(1), record(2)]
+    output = Engine(instant(NOW)).generate(
+        rows, {r["ref"]: book.identify(r) for r in rows}
+    )
+    assert any(
+        x["kind"] == "connection.educated_at.birth_year" and x["number"] == "6 years"
+        for x in output
+    )
