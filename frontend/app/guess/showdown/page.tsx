@@ -13,7 +13,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
-import { GAME_STICKY_CTA_CLASS } from "../stickyCta";
 import { trackGuessShowdownFinish, trackGuessShowdownStart } from "@/lib/guess/analytics";
 import { isServedRodeoCardId } from "@/lib/guess/api";
 import { RODEO_TOPICS, type RodeoCard, type RodeoTopic } from "@/lib/guess/rodeo";
@@ -669,28 +668,24 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                         {submitError}
                       </p>
                     )}
-                    <div className={GAME_STICKY_CTA_CLASS} data-testid="showdown-action-sticky">
-                      <button
-                        type="button"
-                        className={`${SHOWDOWN_PRIMARY} shadow-lg`}
-                        onClick={advanceServerCard}
-                        disabled={submitting}
-                        data-testid={index + 1 < SHOWDOWN_CARDS ? "showdown-next-card" : "showdown-submit"}
-                      >
-                        {submitting
-                          ? "Saving..."
-                          : index + 1 < SHOWDOWN_CARDS
-                            ? "Next card"
-                            : "See who won"}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      className={SHOWDOWN_PRIMARY}
+                      onClick={advanceServerCard}
+                      disabled={submitting}
+                      data-testid={index + 1 < SHOWDOWN_CARDS ? "showdown-next-card" : "showdown-submit"}
+                    >
+                      {submitting
+                        ? "Saving..."
+                        : index + 1 < SHOWDOWN_CARDS
+                          ? "Next card"
+                          : "See who won"}
+                    </button>
                   </>
                 ) : (
-                  <div className={GAME_STICKY_CTA_CLASS} data-testid="showdown-action-sticky">
-                    <button type="button" className={`${SHOWDOWN_PRIMARY} shadow-lg`} onClick={show} data-testid="showdown-show">
-                      Show the world&apos;s number
-                    </button>
-                  </div>
+                  <button type="button" className={SHOWDOWN_PRIMARY} onClick={show} data-testid="showdown-show">
+                    Show the world&apos;s number
+                  </button>
                 )}
               </>
             ) : (
@@ -699,11 +694,9 @@ function ShowdownGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabe
                   {card.answer}%
                 </div>
                 <p className="text-center text-base font-bold text-text-primary">is what the world gives it</p>
-                <div className={GAME_STICKY_CTA_CLASS} data-testid="showdown-action-sticky">
-                  <button type="button" className={`${SHOWDOWN_PRIMARY} shadow-lg`} onClick={advance} data-testid="showdown-next">
-                    {index + 1 < SHOWDOWN_CARDS ? "Next card" : "See who won"}
-                  </button>
-                </div>
+                <button type="button" className={SHOWDOWN_PRIMARY} onClick={advance} data-testid="showdown-next">
+                  {index + 1 < SHOWDOWN_CARDS ? "Next card" : "See who won"}
+                </button>
                 {isServedRodeoCardId(card.id) && <CardRatingBar day={ratingDay} cardId={card.id} />}
               </>
             )}

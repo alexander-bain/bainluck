@@ -155,7 +155,7 @@ describe("Call 311 — context under open question across Daily, Rodeo, Showdown
     expect(revealContexts[0].compareDocumentPosition(slotsEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("shows context under open statement with sticky action CTA in Rodeo and Showdown", async () => {
+  it("keeps context under open statement and keeps buttons in flow under the sliders in Rodeo and Showdown (Call 317)", async () => {
     await act(async () => {
       root!.render(<RodeoPage />);
     });
@@ -163,10 +163,16 @@ describe("Call 311 — context under open question across Daily, Rodeo, Showdown
 
     const rodeoCard = host.querySelector('[data-testid="rodeo-card"]') as HTMLElement;
     const rodeoContext = host.querySelector('[data-testid="rodeo-context"]') as HTMLElement;
+    const rodeoLock = host.querySelector('[data-testid="rodeo-lock"]') as HTMLButtonElement;
+    const rodeoSlider = host.querySelector('[data-testid="rodeo-slider"]') as HTMLInputElement;
     expect(rodeoCard).not.toBeNull();
     expect(rodeoContext.textContent).toBeTruthy();
     expect(RODEO_BANK.some((c) => c.sub === rodeoContext.textContent)).toBe(true);
-    expect(host.querySelector('[data-testid="rodeo-action-sticky"]')?.className).toBe(GAME_STICKY_CTA_CLASS);
+    expect(rodeoContext.className).toContain("text-sm leading-snug text-text-secondary");
+    expect(host.querySelector('[data-testid="rodeo-action-sticky"]')).toBeNull();
+    expect(rodeoLock.parentElement?.className ?? "").not.toContain("sticky");
+    expect(rodeoLock.className).toContain("py-2.5");
+    expect(rodeoSlider.compareDocumentPosition(rodeoLock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     await act(async () => {
       root!.render(<ShowdownPage />);
@@ -181,9 +187,14 @@ describe("Call 311 — context under open question across Daily, Rodeo, Showdown
       await flushUi();
     }
     const showdownContext = host.querySelector('[data-testid="showdown-context"]') as HTMLElement;
+    const showdownShow = host.querySelector('[data-testid="showdown-show"]') as HTMLButtonElement;
     expect(showdownContext).not.toBeNull();
     expect(showdownContext.textContent).toBeTruthy();
     expect(RODEO_BANK.some((c) => c.sub === showdownContext.textContent)).toBe(true);
-    expect(host.querySelector('[data-testid="showdown-action-sticky"]')?.className).toBe(GAME_STICKY_CTA_CLASS);
+    expect(showdownContext.className).toContain("text-sm leading-snug text-text-secondary");
+    expect(host.querySelector('[data-testid="showdown-action-sticky"]')).toBeNull();
+    expect(showdownShow.parentElement?.className ?? "").not.toContain("sticky");
+    expect(showdownShow.className).toContain("py-2.5");
+    expect(showdownContext.compareDocumentPosition(showdownShow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

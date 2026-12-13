@@ -17,7 +17,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useOptionalAuthContext } from "@/components/AuthProvider";
 import { useEngagementTime, usePageTracking, useScrollDepth } from "@/hooks";
-import { GAME_STICKY_CTA_CLASS } from "../stickyCta";
 import {
   trackGuessRodeoCardLock,
   trackGuessRodeoRunEnd,
@@ -402,11 +401,9 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
                 <span>50% even chance</span>
                 <span>99%</span>
               </div>
-              <div className={GAME_STICKY_CTA_CLASS} data-testid="rodeo-action-sticky">
-                <button type="button" className={`${PRIMARY} shadow-lg`} onClick={lock} data-testid="rodeo-lock">
-                  Lock it in
-                </button>
-              </div>
+              <button type="button" className={PRIMARY} onClick={lock} data-testid="rodeo-lock">
+                Lock it in
+              </button>
             </>
           ) : (
             <>
@@ -422,11 +419,9 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
                   ? `Safe. Off by ${points(lastMiss)}. The run is ${run}.`
                   : `Off by ${points(lastMiss)}. That is outside ${RODEO_WINDOW}, so the run ends at ${run}.`}
               </p>
-              <div className={GAME_STICKY_CTA_CLASS} data-testid="rodeo-action-sticky">
-                <button type="button" className={`${PRIMARY} shadow-lg`} onClick={next} data-testid="rodeo-next">
-                  {safe ? "Next card" : "Ride again"}
-                </button>
-              </div>
+              <button type="button" className={PRIMARY} onClick={next} data-testid="rodeo-next">
+                {safe ? "Next card" : "Ride again"}
+              </button>
               {auth?.isAuthenticated && accountSyncPending && (
                 <button
                   type="button"
