@@ -3,7 +3,9 @@
 from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import date, timedelta
+from hashlib import sha256
 import re
+from .originals_identity import norm
 from .visible_sets import visible_sets
 
 SIGNALS = (
@@ -143,6 +145,22 @@ def tokens(r: dict) -> set[str]:
     )
 
 
+def prompt_key(text: str) -> str:
+    """Keep the private history free of copy. A digest is not access control."""
+    if not isinstance(text, str) or not (key := norm(text)):
+        raise ValueError("missing exposure text")
+    return "prompt:" + sha256(key.encode()).hexdigest()
+
+
+def exposure_keys(row: dict) -> set[str]:
+    """Retain these in seen for viewed or review material, in game for private draws.
+
+    Keep old aliases even when later identity records change. Historical source
+    lists without copy still protect their known records and linked subjects.
+    """
+    return tokens(row) | {row["id"], prompt_key(row["statement"])}
+
+
 def _playable(row):
     # Never ask someone to count hidden members or an unnamed cohort.
     k = row["kind"].split(".")[0]
@@ -198,7 +216,7 @@ def shelves(
         for row in safe
         if len(row["statement"]) <= 136
         and _playable(row)
-        and prior_seen.isdisjoint(tokens(row))
+        and (not prior_seen or prior_seen.isdisjoint(exposure_keys(row)))
         and len(row["refs"]) <= 12
         and row["statement"].endswith("?")
         and not row["kind"].startswith(("matchup.", "stakes.", "movement.", "field."))
@@ -227,7 +245,8 @@ def shelves(
     public = [
         r
         for r in safe
-        if blocked.isdisjoint(tokens(r)) and prior_game.isdisjoint(tokens(r))
+        if blocked.isdisjoint(tokens(r))
+        and (not prior_game or prior_game.isdisjoint(exposure_keys(r)))
     ]
     collections = visible_sets(public)
     shown = []
