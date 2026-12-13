@@ -306,6 +306,7 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
     private struct OCRBox14338 {
         let text: String
         let minYPoints: CGFloat
+        var minXPoints: CGFloat = 0
     }
 
     private func ocrBoxes(
@@ -335,7 +336,8 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
                 guard (CGFloat(start)..<CGFloat(end)).contains(midY),
                       let text = obs.topCandidates(1).first?.string else { return nil }
                 let top = CGFloat(cropStart) + (1 - obs.boundingBox.maxY) * CGFloat(crop.height)
-                return OCRBox14338(text: text, minYPoints: top / scale)
+                let left = obs.boundingBox.minX * CGFloat(crop.width)
+                return OCRBox14338(text: text, minYPoints: top / scale, minXPoints: left / scale)
             }
         }
     }
@@ -698,6 +700,101 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         let nba3Y = try XCTUnwrap(postLockBoxes.first { $0.text.contains("Warriors") }).minYPoints
         XCTAssertLessThan(nba1Y, nba2Y)
         XCTAssertLessThan(nba2Y, nba3Y, "New post-lock game must append below already-drawn cards in its league")
+    }
+
+    func testSportFilterChipsHoldHorizontalPositionWhenBackfillBringsNFLLater14341() async throws {
+        // Reproduce Sports [Signed out]: main lands with NBA + Soccer (no NFL yet),
+        // putting NFL after NBA + Soccer; ~1s later backfill brings today's NFL game,
+        // which previously yanked the NFL pill ~171pt leftward across the top of the screen.
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let upISO = iso.string(from: now.addingTimeInterval(3600))
+
+        let nbaJSON = makeEventJSON(
+            id: 9801, sport: "basketball_nba", sportName: "NBA", status: "live",
+            away: "Heat", home: "Celtics", commenceISO: upISO,
+            awayScore: 54, homeScore: 58, awayAbbrev: "MIA", homeAbbrev: "BOS",
+            awayHex: "#98002E", homeHex: "#007A33"
+        )
+        let soccerJSON = makeEventJSON(
+            id: 9802, sport: "soccer_spain_la_liga", sportName: "La Liga", status: "live",
+            away: "Valencia", home: "Atletico Madrid", commenceISO: upISO,
+            awayScore: 1, homeScore: 1, awayAbbrev: "VAL", homeAbbrev: "ATM",
+            awayHex: "#FF6600", homeHex: "#CC2222"
+        )
+        let nflBackfillJSON = makeEventJSON(
+            id: 9803, sport: "americanfootball_nfl", sportName: "NFL", status: "scheduled",
+            away: "Bills", home: "Chiefs", commenceISO: upISO,
+            awayAbbrev: "BUF", homeAbbrev: "KC",
+            awayHex: "#00338D", homeHex: "#E31837"
+        )
+
+        let mainFeed = try makeFeedResponse(itemsJSON: [nbaJSON, soccerJSON])
+        let backfillFeed = try makeFeedResponse(itemsJSON: [nflBackfillJSON])
+
+        let gate = AsyncGate14338()
+        let provider = FakeSportsProvider14338(
+            feeds: [mainFeed],
+            backfills: [backfillFeed],
+            backfillGate: { callIndex in
+                if callIndex == 1 {
+                    await gate.wait()
+                }
+            }
+        )
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+        let vm = FeedViewModel(client: provider, telemetry: nil, clock: { now }, autoRefreshEnabled: false, siblingDeadline: 5)
+
+        let view = FeedView(
+            viewModel: vm,
+            leagueExpansionDefaults: defaults,
+            sportAffinitiesOverride: [:],
+            dayRowNowOverride: now,
+            dayRowCalendarOverride: .current
+        )
+        .environment(\.followManager295A, followManager)
+        .environmentObject(pinManager)
+        .environmentObject(NavigationCoordinator())
+
+        let harness = mountHarness(view, scheme: .light, typeSize: .large, width: 390, height: 1000)
+        defer {
+            gate.release()
+            harness.tearDown()
+        }
+
+        let midImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount >= 1 && vm.mainAnswered && !vm.loading
+        }
+        XCTAssertTrue(vm.siblingsPending)
+        let midBoxes = try ocrBoxes(midImg, canvasHeight: 1000)
+        let pillBandBoxesBefore = midBoxes.filter { $0.minYPoints >= 145 && $0.minYPoints <= 185 }
+        let nflBefore = try XCTUnwrap(
+            pillBandBoxesBefore.first { $0.text.contains("NFL") },
+            "NFL pill missing before backfill in pill band: \(pillBandBoxesBefore)"
+        )
+
+        gate.release()
+        _ = await pumpUntil(harness: harness) {
+            !vm.siblingsPending && vm.items.contains { $0.id == "event:9803" }
+        }
+
+        let afterImg = harness.pumpAndSnapshot(loops: 10)
+        let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1000)
+        let pillBandBoxesAfter = afterBoxes.filter { $0.minYPoints >= 145 && $0.minYPoints <= 185 }
+        let nflAfter = try XCTUnwrap(
+            pillBandBoxesAfter.first { $0.text.contains("NFL") },
+            "NFL pill missing after backfill in pill band: \(pillBandBoxesAfter)"
+        )
+
+        XCTAssertEqual(
+            nflBefore.minXPoints,
+            nflAfter.minXPoints,
+            accuracy: 1.0,
+            "NFL pill shifted horizontally when backfill landed (\(nflBefore.minXPoints)pt -> \(nflAfter.minXPoints)pt)"
+        )
     }
 
     func testForegroundReturnNextDayRebuildsListsWithTodaysGames() async throws {
