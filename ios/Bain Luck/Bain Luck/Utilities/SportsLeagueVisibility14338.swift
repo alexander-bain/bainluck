@@ -489,6 +489,8 @@ nonisolated struct SportsTabSessionStability14338 {
     private(set) var lockedShelfCards: [SportsFuturesShelf13013.ShelfCard] = []
     private(set) var lockedShelfLeads: Bool = false
     private(set) var hasLockedShelf: Bool = false
+    private(set) var hasLockedCategories: Bool = false
+    private(set) var lockedCategories: [SportCategory] = []
 
     mutating func reconcile(
         liveGroups freshLiveGroups: [SportsLeagueGroup401B],
@@ -500,6 +502,7 @@ nonisolated struct SportsTabSessionStability14338 {
         userOverrides: [String: Bool],
         freshShelfCards: [SportsFuturesShelf13013.ShelfCard],
         freshShelfLeads: Bool,
+        freshCategories: [SportCategory] = [],
         siblingsPending: Bool,
         mainAnswered: Bool = true
     ) {
@@ -572,6 +575,14 @@ nonisolated struct SportsTabSessionStability14338 {
             )
         }
 
+        // Lock the pill strip on first paint once main content (or an empty settled state)
+        // renders so backfill/background arrivals never yank pills sideways (#14341).
+        if !hasLockedCategories && !freshCategories.isEmpty
+            && (mainAnswered && (!allFreshGroups.isEmpty || !freshShelfCards.isEmpty || !siblingsPending)) {
+            lockedCategories = freshCategories
+            hasLockedCategories = true
+        }
+
         if !hasLockedShelf {
             lockedShelfCards = freshShelfCards
             lockedShelfLeads = freshShelfLeads
@@ -624,7 +635,7 @@ nonisolated struct SportsTabSessionStability14338 {
         store.setExpanded(next, forLeagueKey: key)
     }
 
-    mutating func resetForExplicitReload() {
+    mutating func resetForExplicitReload(preserveCategories: Bool = false) {
         hasLockedSession = false
         hasLockedBands = false
         leagueOpenState = [:]
@@ -634,6 +645,10 @@ nonisolated struct SportsTabSessionStability14338 {
         hasLockedShelf = false
         lockedShelfCards = []
         lockedShelfLeads = false
+        if !preserveCategories {
+            hasLockedCategories = false
+            lockedCategories = []
+        }
     }
 
     private static func reconcilingLockedBand(

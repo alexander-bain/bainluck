@@ -153,7 +153,7 @@ struct FeedView: View {
         }
         .onChange(of: selectedCategory) { _, _ in
             syncPinnedSnapshot()
-            tabStability14338.resetForExplicitReload()
+            tabStability14338.resetForExplicitReload(preserveCategories: true)
             reconcileTabStability14338()
         }
         .onChange(of: pinManager.identityGeneration) { _, _ in
@@ -307,7 +307,15 @@ struct FeedView: View {
                         selectedDayID: $selectedDayID
                     )
                     .fixedSize(horizontal: false, vertical: true)
-                    SportFilterChips(selectedCategory: $selectedCategory, items: chipItemsForCurrentDay14515) { route in
+                    SportFilterChips(
+                        selectedCategory: $selectedCategory,
+                        items: chipItemsForCurrentDay14515,
+                        now: dayRowNow14515,
+                        calendar: dayRowCalendar14515,
+                        lockedCategories: (selectedDayPill14515.isToday && tabStability14338.hasLockedCategories)
+                            ? tabStability14338.lockedCategories
+                            : nil
+                    ) { route in
                         path.append(route)
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -604,6 +612,11 @@ struct FeedView: View {
         let shelfLimit = sizeClass == .regular ? nil : SportsFuturesShelf13013.maxCompactShelfCards
         let freshCards = vm.filteredFuturesShelfCards(for: selectedCategory, limit: shelfLimit)
         let freshLeads = vm.futuresShelfLeads(for: selectedCategory)
+        let freshCategories = SportFilterChips.orderedCategories(
+            items: vm.items,
+            now: dayRowNow14515,
+            calendar: dayRowCalendar14515
+        )
         tabStability14338.reconcile(
             liveGroups: liveGroups,
             upcomingGroups: upGroups,
@@ -614,6 +627,7 @@ struct FeedView: View {
             userOverrides: expansionStore14338.loadOverrides(),
             freshShelfCards: freshCards,
             freshShelfLeads: freshLeads,
+            freshCategories: freshCategories,
             siblingsPending: vm.siblingsPending,
             mainAnswered: vm.mainAnswered
         )
