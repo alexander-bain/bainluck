@@ -69,10 +69,11 @@ from __future__ import annotations
 import logging
 from typing import Iterable, Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, select
 
 from app.models.models import FuturesMarket, FuturesOutcome
 from app.utils.event_completion import started_without_result
+from app.utils.kalshi_resolution_window import VENUE_VOIDED_METADATA_KEY
 from app.utils.lifecycle import served_event_status
 from app.utils.resolution_authority import AUTHORITATIVE_SOURCES
 from app.utils.venue_settlement import (
@@ -188,22 +189,38 @@ async def venue_settlements_for_events(db, events: Sequence) -> dict[int, dict]:
     return settlements
 
 
+def _is_postgres_session(db) -> bool:
+    """Return True when ``db`` is bound to a PostgreSQL engine."""
+    bind = getattr(db, "bind", None)
+    if getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
+        return True
+    if callable(getattr(type(db), "get_bind", None)):
+        try:
+            bind = db.get_bind()
+        except Exception:
+            bind = None
+        return getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+    return False
+
+
 async def venue_voided_event_ids(db, event_ids: Iterable[int]) -> set[int]:
     """The ids among ``event_ids`` the venue closed with no winner (#5811, #8288).
 
-    One statement for the batch: every market on each event with its metadata,
-    its source and name, whether any of its outcomes carries a winner, and the
-    two Completed Match reads; then either arm, per event:
+    Two flat indexed queries for the batch — markets first (avoiding full
+    ``market_metadata`` JSONB transfers on PostgreSQL while still keeping the
+    SQLite test fallback exact), then winning ``futures_outcomes`` joined back
+    by ``event_id`` instead of three correlated ``EXISTS`` subqueries per
+    market row (#14074) — then either arm, per event:
 
     * :func:`~app.utils.venue_settlement.venue_closed_without_winner` (#5811) —
       every market ``venue_voided``, nothing graded. Its inputs are exactly
-      what they were before #8288: every market's metadata and ANY winner,
+      what they were before #8288: every market's void flag and ANY winner,
       the Completed Match market included.
     * :func:`~app.utils.venue_settlement.venue_declared_not_completed` (#8288)
       — Polymarket's Completed Match graded **No** by the venue, and no winner
       on any other market.
 
-    The void stamp is read in Python for the reason
+    The void stamp is read in Python on non-PostgreSQL backends for the reason
     ``kalshi_resolution_window.VENUE_VOIDED_METADATA_KEY`` records — ``->>`` is
     Postgres-only and yields the STRING ``'true'``.
 
@@ -219,62 +236,60 @@ async def venue_voided_event_ids(db, event_ids: Iterable[int]) -> set[int]:
     if not ids:
         return set()
 
-    def _leg(*where):
-        return (
-            select(FuturesOutcome.id)
-            .where(FuturesOutcome.market_id == FuturesMarket.id, *where)
-            .exists()
+    is_pg = _is_postgres_session(db)
+    if is_pg:
+        void_col = case(
+            (
+                and_(
+                    func.jsonb_typeof(FuturesMarket.market_metadata) == "object",
+                    func.jsonb_typeof(
+                        FuturesMarket.market_metadata[VENUE_VOIDED_METADATA_KEY]
+                    )
+                    == "boolean",
+                    FuturesMarket.market_metadata[VENUE_VOIDED_METADATA_KEY].astext
+                    == "true",
+                ),
+                True,
+            ),
+            else_=False,
         )
+        name_col = case(
+            (FuturesMarket.source == "polymarket", FuturesMarket.name),
+            else_=None,
+        )
+    else:
+        void_col = FuturesMarket.market_metadata
+        name_col = FuturesMarket.name
 
-    has_winner = _leg(FuturesOutcome.is_winner.is_(True))
-    no_graded_by_venue = _leg(
-        func.lower(FuturesOutcome.name) == "no",
-        FuturesOutcome.is_winner.is_(True),
-        FuturesOutcome.resolution_source.in_(sorted(AUTHORITATIVE_SOURCES)),
-    )
-    yes_is_winner = _leg(
-        func.lower(FuturesOutcome.name) == "yes",
-        FuturesOutcome.is_winner.is_(True),
-    )
     try:
         rows = (
             await db.execute(
                 select(
+                    FuturesMarket.id,
                     FuturesMarket.event_id,
-                    FuturesMarket.market_metadata,
-                    has_winner,
+                    void_col,
                     FuturesMarket.source,
-                    FuturesMarket.name,
-                    no_graded_by_venue,
-                    yes_is_winner,
+                    name_col,
                 ).where(FuturesMarket.event_id.in_(ids))
             )
         ).all()
-        metadata_by_event: dict[int, list] = {}
-        winner_by_event: dict[int, bool] = {}
-        completed_match_by_event: dict[int, list] = {}
-        other_winner_by_event: dict[int, bool] = {}
-        for (
-            event_id,
-            metadata,
-            market_has_winner,
-            source,
-            name,
-            market_no_graded,
-            market_yes_winner,
-        ) in rows:
-            event_id = int(event_id)
-            metadata_by_event.setdefault(event_id, []).append(metadata)
-            winner_by_event[event_id] = winner_by_event.get(event_id, False) or bool(
-                market_has_winner
-            )
-            other_winner_by_event.setdefault(event_id, False)
-            if source == "polymarket" and names_completed_match(name):
-                completed_match_by_event.setdefault(event_id, []).append(
-                    (bool(market_no_graded), bool(market_yes_winner))
+        if not rows:
+            return set()
+
+        winner_rows = (
+            await db.execute(
+                select(
+                    FuturesOutcome.market_id,
+                    func.lower(FuturesOutcome.name),
+                    FuturesOutcome.resolution_source,
                 )
-            elif market_has_winner:
-                other_winner_by_event[event_id] = True
+                .join(FuturesMarket, FuturesMarket.id == FuturesOutcome.market_id)
+                .where(
+                    FuturesMarket.event_id.in_(ids),
+                    FuturesOutcome.is_winner.is_(True),
+                )
+            )
+        ).all()
     except Exception:
         logger.exception(
             "venue void read failed for %d event(s); no card is told its venue "
@@ -282,6 +297,41 @@ async def venue_voided_event_ids(db, event_ids: Iterable[int]) -> set[int]:
             len(ids),
         )
         return set()
+
+    authoritative = set(AUTHORITATIVE_SOURCES)
+    market_has_winner: set[int] = set()
+    market_no_graded: set[int] = set()
+    market_yes_winner: set[int] = set()
+    for market_id, outcome_name_lower, resolution_source in winner_rows:
+        mid = int(market_id)
+        market_has_winner.add(mid)
+        if outcome_name_lower == "no" and resolution_source in authoritative:
+            market_no_graded.add(mid)
+        elif outcome_name_lower == "yes":
+            market_yes_winner.add(mid)
+
+    metadata_by_event: dict[int, list] = {}
+    winner_by_event: dict[int, bool] = {}
+    completed_match_by_event: dict[int, list] = {}
+    other_winner_by_event: dict[int, bool] = {}
+    for market_id, event_id, meta_or_void, source, name in rows:
+        mid = int(market_id)
+        eid = int(event_id)
+        market_has_w = mid in market_has_winner
+        metadata_val = (
+            ({VENUE_VOIDED_METADATA_KEY: True} if meta_or_void else None)
+            if is_pg
+            else meta_or_void
+        )
+        metadata_by_event.setdefault(eid, []).append(metadata_val)
+        winner_by_event[eid] = winner_by_event.get(eid, False) or market_has_w
+        other_winner_by_event.setdefault(eid, False)
+        if source == "polymarket" and names_completed_match(name):
+            completed_match_by_event.setdefault(eid, []).append(
+                (mid in market_no_graded, mid in market_yes_winner)
+            )
+        elif market_has_w:
+            other_winner_by_event[eid] = True
 
     return {
         event_id
