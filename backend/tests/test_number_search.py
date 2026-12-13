@@ -451,3 +451,88 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                     assert deg_body["degraded"] == ["futures"]
         finally:
             app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_number_search_cache_60s_and_display_time_recheck(monkeypatch):
+    from app.routes import events as _events_mod
+
+    current_now = [_now()]
+
+    class _MovingDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = current_now[0]
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(_events_mod, "datetime", _MovingDatetime)
+
+    store: dict[str, tuple[int, str]] = {}
+
+    class _FakeRedis:
+        def get(self, key: str):
+            item = store.get(key)
+            return item[1] if item is not None else None
+
+        def setex(self, key: str, ttl: int, val: str):
+            store[key] = (ttl, val)
+            return True
+
+    fake_rc = _FakeRedis()
+    # Quote is 47h 59m 50s old on first call; 20s later it crosses 48h.
+    quote_ts = current_now[0] - timedelta(hours=47, minutes=59, seconds=50)
+    m_yes = _market(
+        601,
+        "Around 40% candidate",
+        [
+            _outcome(6011, "Yes", 0.41, last_updated=quote_ts),
+            _outcome(6012, "No", 0.59, last_updated=quote_ts),
+        ],
+    )
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.unique.return_value.all.return_value = [m_yes]
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=mock_result)
+
+    async def _override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        with (
+            patch("app.tasks.redis_state.get_redis_client", return_value=fake_rc),
+            patch("app.routes.events.search_response_cache_enabled", return_value=True),
+            patch("app.routes.events._search_withheld_price_ids", new=AsyncMock(return_value=set())),
+            patch("app.routes.events.attach_search_collections", new=AsyncMock(side_effect=lambda _db, p: p)),
+            patch("app.routes.events._record_search_query"),
+            patch("app.routes.events._apply_search_statement_timeout", new=AsyncMock()),
+        ):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                r1 = await client.get("/api/events/search", params={"q": "around 40%"})
+                assert r1.status_code == 200
+                assert r1.headers.get("X-Search-Cache") == "miss"
+                assert len(r1.json()["futures"]) == 1
+                assert db.execute.call_count == 1
+                assert len(store) == 1
+                cached_key, (ttl, _) = next(iter(store.items()))
+                assert cached_key.endswith(":number-v1")
+                assert ttl == _events_mod.NUMBER_SEARCH_CACHE_TTL_SECONDS == 60
+
+                # Cache hit within 60s avoids DB query while quote is still <=48h old.
+                r2 = await client.get("/api/events/search", params={"q": "around 40%"})
+                assert r2.status_code == 200
+                assert r2.headers.get("X-Search-Cache") == "hit"
+                assert len(r2.json()["futures"]) == 1
+                assert db.execute.call_count == 1
+
+                # Advance 20s: quote is now 48h+10s old; display-time recheck drops it.
+                current_now[0] = current_now[0] + timedelta(seconds=20)
+                r3 = await client.get("/api/events/search", params={"q": "around 40%"})
+                assert r3.status_code == 200
+                assert r3.headers.get("X-Search-Cache") == "hit"
+                assert r3.json()["futures"] == []
+                assert r3.json()["pagination"]["total_results"] == 0
+                assert db.execute.call_count == 1
+    finally:
+        app.dependency_overrides.clear()

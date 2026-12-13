@@ -303,6 +303,7 @@ from app.utils.search_intent import (
 )
 from app.utils.explicit_search import NumberSearchIntent, explicit_search, number_search_intent
 from app.utils.number_search import (
+    NUMBER_SEARCH_MAX_QUOTE_AGE,
     NUMBER_SEARCH_POOL_LIMIT,
     NUMBER_SEARCH_RESULT_LIMIT,
     select_number_search_markets,
@@ -11833,6 +11834,47 @@ def _record_search_query(payload: dict, *, q: str, request: Request, current_use
         logger.warning("search-log dispatch failed: %s", exc)
 
 
+NUMBER_SEARCH_CACHE_TTL_SECONDS = 60
+
+
+def _parse_iso_utc(raw: Any) -> Optional[datetime]:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+def _recheck_cached_number_search_cards(payload: dict, *, now: datetime) -> dict:
+    """Re-verify 48h quote freshness and open resolution at display time (#15578)."""
+    futures = payload.get("futures")
+    if not isinstance(futures, list):
+        return payload
+    kept: list[dict] = []
+    for card in futures:
+        if not isinstance(card, dict):
+            continue
+        if card.get("no_recent_probability"):
+            continue
+        updated_at = _parse_iso_utc(card.get("prices_updated_at"))
+        if updated_at is None or updated_at > now or (now - updated_at) > NUMBER_SEARCH_MAX_QUOTE_AGE:
+            continue
+        res_dt = _parse_iso_utc(card.get("resolution_date"))
+        if res_dt is not None and res_dt <= now:
+            continue
+        kept.append(card)
+    out = dict(payload)
+    out["futures"] = kept
+    pagination = dict(payload.get("pagination") or {})
+    total = len(kept)
+    pagination["total_results"] = total
+    pagination["total_pages"] = 1 if total else 0
+    out["pagination"] = pagination
+    return out
+
+
 async def _run_number_search(
     *,
     db: AsyncSession,
@@ -11848,6 +11890,7 @@ async def _run_number_search(
     request: Request,
     current_user: Optional[User],
     debug_timing: bool,
+    cache_key: Optional[str] = None,
 ) -> dict:
     """Serve the four chance-based Search intents (#15578, 775: A) using Search's shape."""
     import asyncio as _num_asyncio
@@ -11976,6 +12019,23 @@ async def _run_number_search(
         ),
     }
     _record_search_query(payload, q=q, request=request, current_user=current_user)
+    if (
+        cache_key
+        and not degraded
+        and not debug_timing
+        and not _force_search_cache_rebuild.get()
+        and search_response_cache_enabled()
+    ):
+        try:
+            from app.tasks.redis_state import get_redis_client as _get_rc
+
+            _get_rc().setex(
+                cache_key,
+                NUMBER_SEARCH_CACHE_TTL_SECONDS,
+                json.dumps(payload, default=str),
+            )
+        except Exception:  # noqa: BLE001 — fail open
+            pass
     if _force_search_cache_rebuild.get():
         return payload
     return await attach_search_collections(db, payload)
@@ -12040,12 +12100,12 @@ async def search_events(
         days_back=days_back,
         include_upcoming=include_upcoming,
     )
-    if _explicit_search:
+    if _number_intent is not None:
+        _search_cache_key += ":number-v1"
+    elif _explicit_search:
         _search_cache_key += ":explicit-v1"
-    # #15578: number searches always recheck live numbers and 48h freshness at display time.
     _search_cache_readable = (
-        _number_intent is None
-        and not debug_timing
+        not debug_timing
         and not _force_search_cache_rebuild.get()
         and search_response_cache_enabled()
     )
@@ -12062,6 +12122,15 @@ async def search_events(
             # accelerator, never a dependency.
             _hit = None
         if _hit is not None:
+            if _number_intent is not None:
+                _hit = _recheck_cached_number_search_cards(
+                    _hit, now=datetime.now(timezone.utc)
+                )
+                _record_search_query(
+                    _hit, q=q, request=request, current_user=current_user
+                )
+                response.headers[SEARCH_CACHE_HEADER] = "hit"
+                return await attach_search_collections(db, _hit)
             # OUTSIDE the try above, on purpose, and it is the #2117 lesson
             # transplanted rather than re-derived. Inside it, an exception here
             # would skip the `return` and silently convert a cache HIT into a
@@ -12127,6 +12196,7 @@ async def search_events(
             request=request,
             current_user=current_user,
             debug_timing=debug_timing,
+            cache_key=_search_cache_key if _search_cache_readable else None,
         )
 
     # T2-3 (#5060) reached `/typeahead` and stopped there; #5688 is the same
