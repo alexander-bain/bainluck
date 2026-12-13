@@ -143,9 +143,11 @@ migration (P144-1 above).
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import json
 import logging
 import time
+import weakref
 
 from app.utils import single_flight as _single_flight
 
@@ -163,6 +165,58 @@ TTL_FOUND = 300
 #: `TTL_FOUND`, so a sport whose markets have just been ingested recovers in a
 #: minute rather than five.
 TTL_EMPTY = 60
+
+#: In-process L1 shield against Redis LRU evictions (`evicted-keys` on Heroku
+#: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY`. Keyed per
+#: Redis client via WeakKeyDictionary so distinct test clients stay isolated.
+L1_MAX_ENTRIES = 128
+L1_READ_CAP_S = 120
+_L1_BY_CLIENT: weakref.WeakKeyDictionary[
+    object, OrderedDict[str, tuple[float, list[int]]]
+] = weakref.WeakKeyDictionary()
+
+
+def _reset_l1_for_tests() -> None:
+    """Clear in-process L1 discovery entries (test isolation helper)."""
+    _L1_BY_CLIENT.clear()
+
+
+def _l1_bucket(client: object, *, create: bool) -> OrderedDict[str, tuple[float, list[int]]] | None:
+    try:
+        bucket = _L1_BY_CLIENT.get(client)
+        if bucket is None and create:
+            bucket = OrderedDict()
+            _L1_BY_CLIENT[client] = bucket
+        return bucket
+    except TypeError:
+        return None
+
+
+def _l1_read(client: object, key: str) -> list[int] | None:
+    bucket = _l1_bucket(client, create=False)
+    if not bucket:
+        return None
+    entry = bucket.get(key)
+    if entry is None:
+        return None
+    expires_at, ids = entry
+    if time.monotonic() >= expires_at:
+        bucket.pop(key, None)
+        return None
+    bucket.move_to_end(key)
+    return list(ids)
+
+
+def _l1_write(client: object, key: str, ids: list[int], ttl_s: int) -> None:
+    if ttl_s <= 0:
+        return
+    bucket = _l1_bucket(client, create=True)
+    if bucket is None:
+        return
+    bucket[key] = (time.monotonic() + ttl_s, list(ids))
+    bucket.move_to_end(key)
+    while len(bucket) > L1_MAX_ENTRIES:
+        bucket.popitem(last=False)
 
 
 def cache_key(sport_key: str, event_is_finished: bool) -> str:
@@ -236,15 +290,22 @@ def read(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
     client = rc if rc is not None else _client()
     if client is None:
         return None
+    key = cache_key(sport_key, event_is_finished)
+    cached = _l1_read(client, key)
+    if cached is not None:
+        return cached
     try:
-        raw = client.get(cache_key(sport_key, event_is_finished))
+        raw = client.get(key)
     except Exception:
         logger.warning(
             "season-market discovery: read failed for %s — reader will rebuild",
             sport_key,
         )
         return None
-    return decode(raw)
+    decoded = decode(raw)
+    if decoded is not None:
+        _l1_write(client, key, decoded, min(ttl_for(decoded), L1_READ_CAP_S))
+    return decoded
 
 
 def write(
@@ -261,10 +322,12 @@ def write(
     client = rc if rc is not None else _client()
     if client is None:
         return False
+    key = cache_key(sport_key, event_is_finished)
+    ttl_s = ttl_for(market_ids)
     try:
         client.setex(
-            cache_key(sport_key, event_is_finished),
-            ttl_for(market_ids),
+            key,
+            ttl_s,
             json.dumps(list(market_ids)),
         )
     except Exception:
@@ -272,6 +335,7 @@ def write(
             "season-market discovery: write failed for %s", sport_key
         )
         return False
+    _l1_write(client, key, market_ids, ttl_s)
     return True
 
 
