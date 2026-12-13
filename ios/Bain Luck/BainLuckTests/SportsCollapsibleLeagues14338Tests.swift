@@ -1139,6 +1139,7 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         let midImg = await pumpUntil(harness: harness) {
             provider.mainCallCount >= 1 && vm.mainAnswered && !vm.loading
         }
+        _ = harness.pumpAndSnapshot(loops: 4)
         XCTAssertTrue(vm.siblingsPending)
         let axSearchBefore = try XCTUnwrap(
             DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.contains("Search any team") }),
@@ -1352,7 +1353,11 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
             try data.write(to: URL(fileURLWithPath: "/tmp/renders-14341-sports/before-14341-sports-return-390.png"), options: .atomic)
         }
         let beforeBoxes = try ocrBoxes(beforeImg, canvasHeight: 1000)
-        let upcomingBefore = try XCTUnwrap(beforeBoxes.first { $0.text.contains("Upcoming") })
+        _ = beforeBoxes
+        let axUpcomingBefore = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.hasPrefix("Upcoming") }),
+            "Missing Upcoming AX element before return"
+        ).accessibilityFrame.minY
 
         let callsBefore = provider.mainCallCount
         phaseController.phase = .background
@@ -1371,13 +1376,144 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         }
         let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1000)
         let afterText = afterBoxes.map(\.text).joined(separator: "\n")
+        let axUpcomingAfter = try XCTUnwrap(
+            DailyGameAXTreeCall227.element(in: harness.host, matchingLabel: { $0.hasPrefix("Upcoming") }),
+            "Missing Upcoming AX element after return"
+        ).accessibilityFrame.minY
         let upcomingAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Upcoming") })
         let liveNowAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Live Now") }, "Missing Live Now after promotion: \(afterText)")
         let yankeesAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Yankees") }, "Missing promoted Yankees game: \(afterText)")
 
-        XCTAssertEqual(upcomingAfter.minYPoints, upcomingBefore.minYPoints, accuracy: 1.0, "Surviving Upcoming shifted on return")
+        XCTAssertEqual(axUpcomingAfter, axUpcomingBefore, accuracy: 0.5, "Surviving Upcoming shifted on return (\(axUpcomingBefore)pt -> \(axUpcomingAfter)pt)")
         XCTAssertGreaterThan(liveNowAfter.minYPoints, upcomingAfter.minYPoints, "Return Live Now sits below surviving Upcoming without shifting it")
         XCTAssertGreaterThan(yankeesAfter.minYPoints, liveNowAfter.minYPoints, "Promoted 9822 must move out of Upcoming into Live Now")
+    }
+
+    func testInSessionReconcileKeepsDeferredLiveGamesDeduplicatedAndPrunesFinished14341() throws {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let upISO = iso.string(from: now.addingTimeInterval(3600))
+        let doneISO = iso.string(from: now.addingTimeInterval(-3600))
+
+        func decodeItem(_ json: String) throws -> FeedItem {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode(FeedItem.self, from: Data(json.utf8))
+        }
+
+        let upcomingSoccer = try decodeItem(makeEventJSON(
+            id: 9831, sport: "soccer_spain_la_liga", sportName: "La Liga", status: "scheduled",
+            away: "Valencia", home: "Atletico Madrid", commenceISO: upISO,
+            awayAbbrev: "VAL", homeAbbrev: "ATM", awayHex: "#FF6600", homeHex: "#CC2222"
+        ))
+        let scheduledMlb = try decodeItem(makeEventJSON(
+            id: 9832, sport: "baseball_mlb", sportName: "MLB", status: "scheduled",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayAbbrev: "NYY", homeAbbrev: "BOS", awayHex: "#0C2340", homeHex: "#BD3039"
+        ))
+        let liveMlbInitial = try decodeItem(makeEventJSON(
+            id: 9832, sport: "baseball_mlb", sportName: "MLB", status: "live",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayScore: 3, homeScore: 2, awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        ))
+        let liveMlbUpdatedScore = try decodeItem(makeEventJSON(
+            id: 9832, sport: "baseball_mlb", sportName: "MLB", status: "live",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayScore: 5, homeScore: 2, awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        ))
+        let finishedMlb = try decodeItem(makeEventJSON(
+            id: 9832, sport: "baseball_mlb", sportName: "MLB", status: "completed",
+            away: "Yankees", home: "Red Sox", commenceISO: doneISO,
+            awayScore: 6, homeScore: 2, awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        ))
+
+        let upcomingSoccerGroup = SportsLeagueGroup401B(
+            leagueKey: "soccer_spain_la_liga", title: "La Liga", systemImage: "soccerball",
+            priorityRank: 1, items: [upcomingSoccer]
+        )
+        let scheduledMlbGroup = SportsLeagueGroup401B(
+            leagueKey: "baseball_mlb", title: "MLB", systemImage: "baseball.fill",
+            priorityRank: 2, items: [scheduledMlb]
+        )
+        let liveMlbInitialGroup = SportsLeagueGroup401B(
+            leagueKey: "baseball_mlb", title: "MLB", systemImage: "baseball.fill",
+            priorityRank: 2, items: [liveMlbInitial]
+        )
+        let liveMlbUpdatedGroup = SportsLeagueGroup401B(
+            leagueKey: "baseball_mlb", title: "MLB", systemImage: "baseball.fill",
+            priorityRank: 2, items: [liveMlbUpdatedScore]
+        )
+        let finishedMlbGroup = SportsLeagueGroup401B(
+            leagueKey: "baseball_mlb", title: "MLB", systemImage: "baseball.fill",
+            priorityRank: 2, items: [finishedMlb]
+        )
+
+        var stability = SportsTabSessionStability14338()
+        stability.reconcile(
+            liveGroups: [],
+            upcomingGroups: [upcomingSoccerGroup, scheduledMlbGroup],
+            justHappenedGroups: [],
+            followedSubjects: [],
+            pinnedEventIDs: [],
+            sportAffinities: [:],
+            userOverrides: [:],
+            freshShelfCards: [],
+            freshShelfLeads: false,
+            siblingsPending: false
+        )
+
+        // Return places newly live 9832 in deferred Live Now while 9831 holds Upcoming.
+        stability.reconcileAfterReturn(
+            liveGroups: [liveMlbInitialGroup],
+            upcomingGroups: [upcomingSoccerGroup],
+            justHappenedGroups: [],
+            followedSubjects: [],
+            pinnedEventIDs: [],
+            sportAffinities: [:],
+            userOverrides: [:],
+            freshShelfCards: [],
+            freshShelfLeads: false,
+            siblingsPending: false
+        )
+        XCTAssertTrue(stability.lockedLiveGroups.isEmpty)
+        XCTAssertEqual(stability.lockedDeferredLiveGroups.flatMap(\.items).compactMap { $0.event?.id }, [9832])
+
+        // Later in-session poll with updated score: 9832 stays only in deferred (never duplicated into top Live Now).
+        stability.reconcile(
+            liveGroups: [liveMlbUpdatedGroup],
+            upcomingGroups: [upcomingSoccerGroup],
+            justHappenedGroups: [],
+            followedSubjects: [],
+            pinnedEventIDs: [],
+            sportAffinities: [:],
+            userOverrides: [:],
+            freshShelfCards: [],
+            freshShelfLeads: false,
+            siblingsPending: false
+        )
+        XCTAssertTrue(stability.lockedLiveGroups.isEmpty, "In-session reconcile must not duplicate deferred live game 9832 into top Live Now")
+        let updatedDeferred = stability.lockedDeferredLiveGroups.flatMap(\.items).compactMap(\.event)
+        XCTAssertEqual(updatedDeferred.map(\.id), [9832])
+        XCTAssertEqual(updatedDeferred.first?.awayScore, 5)
+
+        // Later in-session poll when 9832 finishes: leaves deferred Live Now and appears in Just Happened.
+        stability.reconcile(
+            liveGroups: [],
+            upcomingGroups: [upcomingSoccerGroup],
+            justHappenedGroups: [finishedMlbGroup],
+            followedSubjects: [],
+            pinnedEventIDs: [],
+            sportAffinities: [:],
+            userOverrides: [:],
+            freshShelfCards: [],
+            freshShelfLeads: false,
+            siblingsPending: false
+        )
+        XCTAssertTrue(stability.lockedDeferredLiveGroups.isEmpty, "Finished deferred live game must leave Live Now")
+        XCTAssertEqual(stability.lockedJustHappenedGroups.flatMap(\.items).compactMap { $0.event?.id }, [9832])
     }
 }
 #endif

@@ -555,10 +555,31 @@ nonisolated struct SportsTabSessionStability14338 {
                 allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
                 uniquingKeysWith: { first, _ in first }
             )
-            var seenIDs = Set(
-                (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups)
-                    .flatMap { $0.items.map(\.id) }
+            let freshLiveByID = Dictionary(
+                freshLiveGroups.flatMap(\.items).map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
             )
+            var seenIDs = Set<String>()
+            lockedDeferredLiveGroups = lockedDeferredLiveGroups.compactMap { group in
+                let kept = group.items.compactMap { existing -> FeedItem? in
+                    guard let updated = freshLiveByID[existing.id] else { return nil }
+                    seenIDs.insert(updated.id)
+                    return updated
+                }
+                guard !kept.isEmpty else { return nil }
+                return SportsLeagueGroup401B(
+                    leagueKey: group.leagueKey,
+                    title: group.title,
+                    systemImage: group.systemImage,
+                    priorityRank: group.priorityRank,
+                    items: kept
+                )
+            }
+            for group in lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups {
+                for item in group.items {
+                    seenIDs.insert(item.id)
+                }
+            }
             lockedLiveGroups = Self.reconcilingLockedBand(
                 lockedLiveGroups,
                 with: freshLiveGroups,
