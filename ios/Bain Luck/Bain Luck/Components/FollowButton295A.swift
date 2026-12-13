@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 // MARK: - Follow Button & Per-Team Game Card Follow Strip (Ruling 295: A · #11934)
@@ -8,6 +9,9 @@ struct FollowButton295A: View {
     let subject: FollowedSubject295A
     var pageContextId: String? = nil
     var compact: Bool = false
+    var firstTapNoteStore: FirstTapActionNoteStore13774 = .shared
+    var followNoteMessageOverride: String? = nil
+    var testTapPublisher13774: AnyPublisher<Void, Never>? = nil
 
     @Environment(\.followManager295A) private var followManager
     @Environment(\.gameAlertsPrompt295A) private var alertsPrompt
@@ -17,6 +21,9 @@ struct FollowButton295A: View {
             subject: subject,
             pageContextId: pageContextId,
             compact: compact,
+            firstTapNoteStore: firstTapNoteStore,
+            followNoteMessageOverride: followNoteMessageOverride,
+            testTapPublisher13774: testTapPublisher13774,
             manager: followManager,
             alertsPrompt: alertsPrompt
         )
@@ -27,10 +34,23 @@ private struct FollowButtonBody295A: View {
     let subject: FollowedSubject295A
     let pageContextId: String?
     let compact: Bool
+    let firstTapNoteStore: FirstTapActionNoteStore13774
+    let followNoteMessageOverride: String?
+    let testTapPublisher13774: AnyPublisher<Void, Never>?
     @ObservedObject var manager: FollowManager295A
     @ObservedObject var alertsPrompt: GameAlertsPromptController295A
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .subheadline) private var labelFontSize: CGFloat = 14
+    @State private var deferredFirstTapNote13774 = false
+
+    private func triggerFirstTapFollowNote13774() {
+        _ = firstTapNoteStore.presentIfEligible(
+            kind: .follow,
+            userID: manager.authenticatedUserID,
+            isAuthenticated: manager.isAuthenticated,
+            followMessageOverride: followNoteMessageOverride
+        )
+    }
 
     private var isFollowing: Bool {
         manager.isFollowing(subject)
@@ -63,17 +83,28 @@ private struct FollowButtonBody295A: View {
         return .clear
     }
 
+    private func handleFollowTap13774() {
+        let nowFollowing = manager.toggle(subject)
+        if nowFollowing {
+            let alertSubjectName = subject.kind == .team ? subject.name : ""
+            let sheetOpened: Bool
+            if let pageContextId {
+                _ = alertsPrompt.offerInlineOnPage(contextId: pageContextId, subjectName: alertSubjectName)
+                sheetOpened = false
+            } else {
+                sheetOpened = alertsPrompt.offerSheet(subjectName: subject.kind == .team ? subject.name : nil)
+            }
+            if sheetOpened || alertsPrompt.isSheetPresented {
+                deferredFirstTapNote13774 = true
+            } else {
+                triggerFirstTapFollowNote13774()
+            }
+        }
+    }
+
     var body: some View {
         Button {
-            let nowFollowing = manager.toggle(subject)
-            if nowFollowing {
-                let alertSubjectName = subject.kind == .team ? subject.name : ""
-                if let pageContextId {
-                    _ = alertsPrompt.offerInlineOnPage(contextId: pageContextId, subjectName: alertSubjectName)
-                } else {
-                    _ = alertsPrompt.offerSheet(subjectName: subject.kind == .team ? subject.name : nil)
-                }
-            }
+            handleFollowTap13774()
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: isFollowing ? "checkmark" : "plus")
@@ -94,6 +125,18 @@ private struct FollowButtonBody295A: View {
         .buttonStyle(.borderless)
         .accessibilityLabel(isFollowing ? "Following \(subject.name)" : "Follow \(subject.name)")
         .accessibilityIdentifier("followButton295A.\(subject.id)")
+        .onDisappear {
+            deferredFirstTapNote13774 = false
+        }
+        .onChange(of: alertsPrompt.isSheetPresented) { _, presented in
+            if !presented, deferredFirstTapNote13774 {
+                deferredFirstTapNote13774 = false
+                triggerFirstTapFollowNote13774()
+            }
+        }
+        .onReceive(testTapPublisher13774 ?? Empty().eraseToAnyPublisher()) { _ in
+            handleFollowTap13774()
+        }
     }
 }
 
@@ -101,6 +144,8 @@ private struct FollowButtonBody295A: View {
 /// Withheld automatically on individual-sport events (tennis, golf, MMA, boxing).
 struct GameCardTeamFollowBar295A: View {
     let event: FeedEventData
+    var firstTapNoteStore: FirstTapActionNoteStore13774 = .shared
+    var followNoteMessageOverride: String? = nil
 
     @Environment(\.followManager295A) private var followManager
     @Environment(\.gameAlertsPrompt295A) private var alertsPrompt
@@ -113,6 +158,8 @@ struct GameCardTeamFollowBar295A: View {
                 sportKey: event.sport,
                 awayEntry: pair.away,
                 homeEntry: pair.home,
+                firstTapNoteStore: firstTapNoteStore,
+                followNoteMessageOverride: followNoteMessageOverride,
                 manager: followManager,
                 alertsPrompt: alertsPrompt
             )
@@ -125,11 +172,23 @@ private struct GameCardTeamFollowBarBody295A: View {
     let sportKey: String?
     let awayEntry: FollowedSubject295A.EventCardTeamEntry295A?
     let homeEntry: FollowedSubject295A.EventCardTeamEntry295A?
+    let firstTapNoteStore: FirstTapActionNoteStore13774
+    let followNoteMessageOverride: String?
     @ObservedObject var manager: FollowManager295A
     @ObservedObject var alertsPrompt: GameAlertsPromptController295A
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.discoverNarrowTwoColumn13914) private var isNarrowTwoColumn
+    @State private var deferredFirstTapFollow13774 = false
+
+    private func triggerFirstTapFollowNote13774() {
+        _ = firstTapNoteStore.presentIfEligible(
+            kind: .follow,
+            userID: manager.authenticatedUserID,
+            isAuthenticated: manager.isAuthenticated,
+            followMessageOverride: followNoteMessageOverride
+        )
+    }
 
     private var usesStackedFollowChips: Bool {
         dynamicTypeSize.isAccessibilitySize || (isNarrowTwoColumn && dynamicTypeSize >= .xxLarge)
@@ -196,7 +255,12 @@ private struct GameCardTeamFollowBarBody295A: View {
         return Button {
             let nowFollowing = manager.toggle(subject)
             if nowFollowing {
-                _ = alertsPrompt.offerSheet(subjectName: subject.name)
+                let sheetOpened = alertsPrompt.offerSheet(subjectName: subject.name)
+                if sheetOpened || alertsPrompt.isSheetPresented {
+                    deferredFirstTapFollow13774 = true
+                } else {
+                    triggerFirstTapFollowNote13774()
+                }
             }
         } label: {
             Group {
@@ -278,6 +342,15 @@ private struct GameCardTeamFollowBarBody295A: View {
         .buttonStyle(.borderless)
         .accessibilityLabel(following ? "Following \(subject.name)" : "Follow \(subject.name)")
         .accessibilityIdentifier("gameCardFollow.\(eventId).\(subject.id)")
+        .onDisappear {
+            deferredFirstTapFollow13774 = false
+        }
+        .onChange(of: alertsPrompt.isSheetPresented) { _, presented in
+            if !presented, deferredFirstTapFollow13774 {
+                deferredFirstTapFollow13774 = false
+                triggerFirstTapFollowNote13774()
+            }
+        }
     }
 }
 

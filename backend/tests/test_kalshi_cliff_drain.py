@@ -39,9 +39,10 @@ def _cohort(pairs):
 
 
 class _FakeResult:
-    def __init__(self, rows=None, scalar=0):
+    def __init__(self, rows=None, scalar=0, rowcount=0):
         self._rows = rows or []
         self._scalar = scalar
+        self.rowcount = rowcount
 
     def fetchall(self):
         return self._rows
@@ -118,6 +119,7 @@ class _FakeSession:
         age_band_counts=None,
         crossed_7d=None,
         fail_markers=None,
+        opening_rowcount_fn=None,
     ):
         self._rows = rows
         self._remaining_count = remaining_count
@@ -129,6 +131,7 @@ class _FakeSession:
         self._age_band_counts = age_band_counts or {}
         self._crossed_7d = crossed_7d or _Crossed7dCount()
         self._fail_markers = dict(fail_markers or {})
+        self._opening_rowcount_fn = opening_rowcount_fn
         self.committed = 0
         self.bound_params = []
         self.at_risk_queries = 0
@@ -180,6 +183,8 @@ class _FakeSession:
             return _FakeResult(rows=self._rows)
         if "count(*)" in sql:
             return _FakeResult(scalar=self._remaining_count)
+        if "UPDATE futures_outcomes" in sql and self._opening_rowcount_fn is not None:
+            return _FakeResult(rowcount=self._opening_rowcount_fn(params))
         return _FakeResult()
 
     async def commit(self):
@@ -251,6 +256,7 @@ def _install_fakes(
     age_band_counts=None, crossed_7d=None, fail_markers=None,
     historical_cutoff=None, historical_candles_by_ticker=None,
     historical_errors=None, cutoff_error=None,
+    opening_rowcount_fn=None,
 ):
     """Wire the drain to in-memory doubles and capture what it persists."""
     import contextlib
@@ -263,6 +269,7 @@ def _install_fakes(
         age_band_counts=age_band_counts,
         crossed_7d=crossed_7d,
         fail_markers=fail_markers,
+        opening_rowcount_fn=opening_rowcount_fn,
     )
     service = _FakeService(
         candles_by_ticker,
@@ -1818,4 +1825,58 @@ class TestHistoricalCutoffRouting14296:
         assert "hist_only=9999 " in line
 
         assert drain._format_capped_count(None, True) is None
+
+    @pytest.mark.asyncio
+    async def test_opening_probabilities_set_counts_only_outcomes_gaining_opening_reading_14296(
+        self, monkeypatch, caplog
+    ):
+        """#14296 / #14310 follow-up: count outcomes that gain an opening reading."""
+        import logging
+
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=61)
+        rows = [
+            _Row(3001, "KX-OPEN-NEW", cutoff - timedelta(days=2)),
+            _Row(3002, "KX-OPEN-EXISTS", cutoff - timedelta(days=1)),
+        ]
+        t_candle = int((cutoff - timedelta(days=3)).timestamp())
+        candles = {
+            "KX-OPEN-NEW": [{"end_period_ts": t_candle, "price": {"close": "0.4300"}, "yes_bid": {"close": "0.4200"}, "yes_ask": {"close": "0.4400"}}],
+            "KX-OPEN-EXISTS": [{"end_period_ts": t_candle, "price": {"close": "0.6200"}, "yes_bid": {"close": "0.6100"}, "yes_ask": {"close": "0.6300"}}],
+        }
+        # Only outcome 3001 gained an opening reading (rowcount=1); 3002 already had one (rowcount=0).
+        _install_fakes(
+            monkeypatch,
+            rows=rows,
+            candles_by_ticker={},
+            markets={},
+            historical_cutoff=cutoff,
+            historical_candles_by_ticker=candles,
+            opening_rowcount_fn=lambda p: 1 if (p or {}).get("id") == 3001 else 0,
+        )
+
+        async def _fake_filter(_sess, batch):
+            return list(batch)
+
+        async def _fake_dirty(*_a, **_kw):
+            return None
+
+        monkeypatch.setattr(
+            "app.utils.futures_snapshot_dedup.filter_new_snapshot_rows", _fake_filter
+        )
+        monkeypatch.setattr(
+            "app.services.futures_chart_cache.mark_futures_chart_cache_dirty", _fake_dirty
+        )
+
+        with caplog.at_level(logging.INFO, logger=drain.logger.name):
+            res = await drain.run_cliff_drain(limit=10, at_risk_limit=0)
+
+        assert res["run"]["outcomes_with_history"] == 2
+        assert res["run"]["opening_probabilities_set"] == 1
+        assert res["cumulative"]["opening_probabilities_set"] == 1
+        summary_lines = [
+            r.message for r in caplog.records if r.message.startswith("cliff drain: terminal=")
+        ]
+        assert len(summary_lines) == 1
+        assert "opening_set=1 " in summary_lines[0]
         assert drain._format_capped_count(0, False) == 0

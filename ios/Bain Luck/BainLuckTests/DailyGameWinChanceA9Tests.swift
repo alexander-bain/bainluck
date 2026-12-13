@@ -319,6 +319,124 @@ final class DailyGameWinChanceA9Tests: XCTestCase {
         }
     }
 
+    func testPureLuckFallbackParity15560MatchesSharedFixture() throws {
+        struct RawStep: Decodable {
+            let name: String
+            let how: String?
+        }
+        struct RawPack: Decodable {
+            let id: String?
+            let code: String
+            let asOf: String?
+            let perRound: Int?
+            let steps: [RawStep]
+            let coinTaps: [Int?]?
+            let coinSliders: [Int?]?
+            let topics: [String]?
+            let cards: [DailyGameCard12619]
+        }
+        struct ExpectedVariant: Decodable {
+            let answers: [Int]
+            let points: Int
+            let stepPoints: [Int]
+
+            enum CodingKeys: String, CodingKey {
+                case answers, points
+                case stepPoints = "step_points"
+            }
+        }
+        struct ExpectedAll: Decodable {
+            let withDraws: ExpectedVariant
+            let missingTaps: ExpectedVariant
+            let missingSliders: ExpectedVariant
+            let missingBoth: ExpectedVariant
+
+            enum CodingKeys: String, CodingKey {
+                case withDraws = "with_draws"
+                case missingTaps = "missing_taps"
+                case missingSliders = "missing_sliders"
+                case missingBoth = "missing_both"
+            }
+        }
+        struct ParityFixture: Decodable {
+            let pack: RawPack
+            let expected: ExpectedAll
+        }
+
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // BainLuckTests
+            .deletingLastPathComponent() // Bain Luck
+            .deletingLastPathComponent() // ios
+            .deletingLastPathComponent() // repo root
+            .appendingPathComponent("shared")
+            .appendingPathComponent("guess")
+            .appendingPathComponent("pure_luck_fallback_parity_15560.json")
+
+        let data = try Data(contentsOf: fixtureURL)
+        let decoded = try JSONDecoder().decode(ParityFixture.self, from: data)
+        let perRound = decoded.pack.perRound ?? 5
+        let steps = decoded.pack.steps.map { DailyGameStepInfo12619(name: $0.name, how: $0.how ?? "") }
+
+        func makePack(coinTaps: [Int?]?, coinSliders: [Int?]?, code: String? = nil, id: String? = nil) -> DailyGamePack12619 {
+            DailyGamePack12619(
+                id: id ?? decoded.pack.id ?? "",
+                code: code ?? decoded.pack.code,
+                asOf: decoded.pack.asOf ?? "",
+                perRound: perRound,
+                steps: steps,
+                coinTaps: coinTaps,
+                coinSliders: coinSliders,
+                topics: decoded.pack.topics ?? [],
+                cards: decoded.pack.cards
+            )
+        }
+
+        let variants: [(String, DailyGamePack12619, ExpectedVariant)] = [
+            ("with_draws", makePack(coinTaps: decoded.pack.coinTaps, coinSliders: decoded.pack.coinSliders), decoded.expected.withDraws),
+            ("missing_taps", makePack(coinTaps: nil, coinSliders: decoded.pack.coinSliders), decoded.expected.missingTaps),
+            ("missing_sliders", makePack(coinTaps: decoded.pack.coinTaps, coinSliders: nil), decoded.expected.missingSliders),
+            ("missing_both", makePack(coinTaps: nil, coinSliders: nil), decoded.expected.missingBoth),
+        ]
+
+        for (label, pack, expected) in variants {
+            let coin = DailyGameWinChanceA9.coinEntry(for: pack)
+            let answers = pack.cards.indices.map { DailyGameWinChanceA9.coinGuess(pack: pack, index: $0) }
+            XCTAssertEqual(answers, expected.answers, "Per-card coinGuess mismatch for \(label)")
+            XCTAssertEqual(coin.guesses.compactMap { $0 }, expected.answers, "coinEntry mismatch for \(label)")
+
+            let total = DailyGameWinChanceA9.totalPoints(pack: pack, guesses: coin.guesses)
+            XCTAssertEqual(total, expected.points, "totalPoints mismatch for \(label)")
+
+            let stepPoints = pack.steps.indices.map { stepIdx -> Int in
+                let start = stepIdx * pack.perRound
+                let end = min(pack.cards.count, start + pack.perRound)
+                return (start..<end).reduce(0) { sum, idx in
+                    sum + DailyGameScoring12619.pointsFor(pack.cards[idx], guess: coin.guesses[idx])
+                }
+            }
+            XCTAssertEqual(stepPoints, expected.stepPoints, "step_points mismatch for \(label)")
+        }
+
+        // Odd-max count slider helper in DailyGameRoast14803 matches DailyGameWinChanceA9 and fixture.
+        for (idx, card) in decoded.pack.cards.enumerated() where card.kind == .count {
+            XCTAssertEqual(
+                DailyGameRoast14803.coinStartGuess(for: card),
+                DailyGameWinChanceA9.coinSliderStartGuess(for: card)
+            )
+            XCTAssertEqual(
+                DailyGameRoast14803.coinStartGuess(for: card),
+                decoded.expected.missingBoth.answers[idx]
+            )
+        }
+
+        // Empty code falls back to pack.id for the SHA-256 coin seed, matching Python & TS.
+        let emptyCodePack = makePack(coinTaps: nil, coinSliders: nil, code: "", id: decoded.pack.code)
+        XCTAssertEqual(
+            DailyGameWinChanceA9.coinEntry(for: emptyCodePack).guesses.compactMap { $0 },
+            decoded.expected.missingBoth.answers
+        )
+    }
+
     #if canImport(UIKit)
     private func renderOutDir() -> URL? {
         guard let dir = ProcessInfo.processInfo.environment["BL_A9_RENDER_DIR"]
