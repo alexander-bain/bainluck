@@ -87,7 +87,7 @@ def _is_nba_cup_2026_market(market: Any) -> bool:
 
 
 async def _load_schedule_group_final_date(
-    db: Any, bind_token: int, group_key: str
+    db: Any, bind_key: int, group_key: str
 ) -> datetime | None:
     from app.models.models import Event, Sport
     from app.utils.container_machinery import _SCHEDULE_GROUPS
@@ -100,8 +100,8 @@ async def _load_schedule_group_final_date(
         return None
 
     mono_now = time.monotonic()
-    if bind_token != 0:
-        cached = _SCHEDULE_GROUP_CACHE.get((bind_token, group_key))
+    if bind_key != 0:
+        cached = _SCHEDULE_GROUP_CACHE.get((bind_key, group_key))
         if cached is not None and mono_now < cached[0]:
             return cached[1]
 
@@ -124,8 +124,8 @@ async def _load_schedule_group_final_date(
     dates = [_utc(getattr(r, "commence_time", r[0] if isinstance(r, (tuple, list)) else None)) for r in rows]
     valid = [d for d in dates if d is not None]
     result = max(valid) if valid else None
-    if bind_token != 0:
-        _SCHEDULE_GROUP_CACHE[(bind_token, group_key)] = (
+    if bind_key != 0:
+        _SCHEDULE_GROUP_CACHE[(bind_key, group_key)] = (
             mono_now + _SCHEDULE_GROUP_CACHE_TTL_S,
             result,
         )
@@ -268,9 +268,9 @@ async def load_held_final_dates(
 
     # 4. Dated final schedule group (`nba-cup-final-2026`)
     if nba_cup_mids:
-        bind_token = _session_bind_token(db)
+        bind_key = _session_bind_token(db)
         cup_dt = await _load_schedule_group_final_date(
-            db, bind_token, "nba-cup-final-2026"
+            db, bind_key, "nba-cup-final-2026"
         )
         if cup_dt is not None:
             for mid in nba_cup_mids:
