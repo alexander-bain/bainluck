@@ -32869,7 +32869,11 @@ def _can_batch_related_futures_withheld(league_futures_mod: Any, page_fn: Any) -
 
 
 async def _related_futures_withheld_ids(
-    db: AsyncSession, market_ids, *, live_play: bool = False
+    db: AsyncSession,
+    market_ids,
+    *,
+    live_play: bool = False,
+    only_outcome_ids_by_market: dict[int, set[int]] | None = None,
 ) -> set[int]:
     """The outcome ids each market's OWN page refuses to price (#9008).
 
@@ -32949,7 +32953,13 @@ async def _related_futures_withheld_ids(
     batched_ok = False
     if _can_batch_related_futures_withheld(_league_futures_mod, _page_withheld_outcome_ids):
         try:
-            by_market = await withheld_price_outcome_ids_for_markets(db, boards)
+            by_market = (
+                await withheld_price_outcome_ids_for_markets(
+                    db, boards, only_outcome_ids_by_market=only_outcome_ids_by_market
+                )
+                if only_outcome_ids_by_market is not None
+                else await withheld_price_outcome_ids_for_markets(db, boards)
+            )
             fleet_newest = (
                 await _fleet_newest_observation(db, boards[0], *boards[1:])
                 if any(getattr(b, "status", None) in ("open", "resolved") for b in boards)
@@ -33661,6 +33671,7 @@ async def _build_related_futures(
     # door asks. Only markets that reach the payload are collected; a market
     # filtered out upstream has no card to withhold.
     row_markets: dict = {}
+    matched_oids_by_market: dict[int, set[int]] = {}
     # #9082 — legs that reached a side only because the MARKET's title names
     # both clubs (a `Tie`), and the markets that also admitted a leg a club
     # claimed on its own. `_side_unclaimed_matchup_legs` reads both after the
@@ -34265,6 +34276,7 @@ async def _build_related_futures(
             entry["matched_player"] = dict(matched)
 
         row_markets[market.id] = market
+        matched_oids_by_market.setdefault(market.id, set()).add(outcome.id)
         if claimed_by_a_club:
             team_leg_market_ids.add(market.id)
         elif is_home and is_away:
@@ -34282,7 +34294,10 @@ async def _build_related_futures(
     # same answer, and `relevance_score` above was scored off the refused number.
     _mark_stage("classify")
     rail_withheld = await _related_futures_withheld_ids(
-        db, row_markets.keys(), live_play=event.status == "live"
+        db,
+        row_markets.keys(),
+        live_play=event.status == "live",
+        only_outcome_ids_by_market=matched_oids_by_market,
     )
     if rail_withheld:
         home_futures = [f for f in home_futures if f["outcome_id"] not in rail_withheld]
@@ -34316,8 +34331,30 @@ async def _build_related_futures(
 
     surviving_entries = home_futures + away_futures
     if surviving_entries:
-        surviving_oids = list(dict.fromkeys(f["outcome_id"] for f in surviving_entries))
-        bookmaker_counts = await _count_bookmakers_per_outcome(db, surviving_oids)
+        # Kalshi and Polymarket single-game props (`market_tier == 5` tied to an
+        # event) belong 1:1 to a single venue (`bm_count == 1`), yet on heavy NFL
+        # and CFB slates they are ~90% of `surviving_entries` (e.g. 1,430 of 1,559
+        # outcomes). Skip the recursive loose-index-scan probes on
+        # `futures_odds_snapshots` for those single-venue game props and let
+        # `bookmaker_counts.get(oid, 1)` supply the exact `1`.
+        single_venue_sources = ("kalshi", "polymarket")
+        multi_book_oids = list(
+            dict.fromkeys(
+                f["outcome_id"]
+                for f in surviving_entries
+                if not (
+                    (f.get("source") or "").lower() in single_venue_sources
+                    and f.get("market_tier") == 5
+                    and getattr(row_markets.get(f.get("market_id")), "event_id", None)
+                    is not None
+                )
+            )
+        )
+        bookmaker_counts = (
+            await _count_bookmakers_per_outcome(db, multi_book_oids)
+            if multi_book_oids
+            else {}
+        )
         for entry in surviving_entries:
             oid = entry["outcome_id"]
             bm_count = bookmaker_counts.get(oid, 1)
