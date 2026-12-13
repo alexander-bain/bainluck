@@ -17119,7 +17119,11 @@ async def _compute_ordered_candidate_ids(
         active_pool_specs.append((name, query, limit))
 
     union_query = None
-    if category_filter and isinstance(db, AsyncSession) and len(active_pool_specs) > 1:
+    if (
+        (category_filter or sport_filter or static_tag_filter)
+        and isinstance(db, AsyncSession)
+        and len(active_pool_specs) > 1
+    ):
         from app.utils.category_candidate_union import (
             build_category_candidate_union_query,
         )
@@ -17130,7 +17134,7 @@ async def _compute_ordered_candidate_ids(
 
     if union_query is not None:
         result = await db.execute(union_query)
-        _mark("pool_category_union")
+        _mark("pool_category_union" if category_filter else "pool_filtered_union")
         buckets: list[list[int]] = [[] for _ in active_pool_specs]
         for pool_idx, market_id in result.all():
             buckets[int(pool_idx)].append(int(market_id))
