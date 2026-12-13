@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import XCTest
@@ -573,6 +574,120 @@ final class PlayDoorStats15594Tests: XCTestCase {
         XCTAssertEqual(afterPopulated.showdownMinY, beforeFrames.showdownMinY, accuracy: 0.5)
         XCTAssertEqual(afterFailed.rodeoMinY, beforeFrames.rodeoMinY, accuracy: 0.5)
         XCTAssertEqual(afterFailed.showdownMinY, beforeFrames.showdownMinY, accuracy: 0.5)
+    }
+
+    func testLateReturningSummaryAndStatsArrivalDoesNotMovePlayDoorButtons14341() throws {
+        final class LateStatsState14341: ObservableObject {
+            @Published var isPlayedToday: Bool = true
+            @Published var isSignedIn: Bool = true
+            @Published var hasFinishedAnyGame: Bool = true
+            @Published var returningSummary: PlayDoorWelcomeBackSummary15310? = nil
+            @Published var myStats: DailyGameMyStats15594? = nil
+        }
+
+        struct LateStatsHost14341: View {
+            @ObservedObject var state: LateStatsState14341
+
+            var body: some View {
+                NavigationStack {
+                    PlayDoorView14973(
+                        isPlayedToday: state.isPlayedToday,
+                        hasFinishedAnyGame: state.hasFinishedAnyGame,
+                        isSignedIn: state.isSignedIn,
+                        returningSummary: state.returningSummary,
+                        myStats: state.myStats,
+                        dailyDestination: { Text("Daily") },
+                        rodeoDestination: { Text("Rodeo") },
+                        showdownDestination: { Text("Showdown") }
+                    )
+                }
+            }
+        }
+
+        let populatedStats = try DailyGameMyStats15594.decode(from: Data("""
+        {
+          "available": true,
+          "error": null,
+          "days_played": 6,
+          "current_streak": 4,
+          "best_streak": 5,
+          "best_score": 264,
+          "average_score": 218.5,
+          "accuracy_by_topic": {
+            "Weather": { "hits": 14, "cards": 16, "earned_points": 240, "max_points": 320, "accuracy": 0.875 }
+          },
+          "recent_plays": []
+        }
+        """.utf8))
+
+        for (label, dynamicType, height) in [
+            ("390-default", DynamicTypeSize.large, CGFloat(1400)),
+            ("390-ax5", DynamicTypeSize.accessibility5, CGFloat(3800)),
+        ] {
+            let state = LateStatsState14341()
+            let bounds = CGRect(x: 0, y: 0, width: 390, height: height)
+            let host = hostForMeasurement(
+                LateStatsHost14341(state: state)
+                    .frame(width: 390, height: height, alignment: .top)
+                    .background(DS.surface)
+                    .environment(\.colorScheme, .light)
+                    .environment(\.horizontalSizeClass, .compact),
+                at: dynamicType
+            )
+            host.safeAreaRegions = []
+            host.overrideUserInterfaceStyle = .light
+            host.traitOverrides.horizontalSizeClass = .compact
+
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: bounds)
+            window.frame = bounds
+            window.overrideUserInterfaceStyle = .light
+            window.rootViewController = host
+            window.isHidden = false
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+
+            func settle() {
+                host.view.frame = bounds
+                for _ in 0..<8 {
+                    host.view.setNeedsLayout()
+                    host.view.layoutIfNeeded()
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+                }
+            }
+
+            settle()
+            let beforeSeeToday = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("See today's game") })
+            ).accessibilityFrame.minY
+            let beforeRodeo = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Keep going: the Rodeo") })
+            ).accessibilityFrame.minY
+
+            state.returningSummary = PlayDoorWelcomeBackSummary15310(
+                givenName: "Jordan",
+                gamesPlayed: 6,
+                streakDays: 4
+            )
+            state.myStats = populatedStats
+            settle()
+
+            let afterSeeToday = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("See today's game") })
+            ).accessibilityFrame.minY
+            let afterRodeo = try XCTUnwrap(
+                DailyGameAXTreeCall227.element(in: host, matchingLabel: { $0.contains("Keep going: the Rodeo") })
+            ).accessibilityFrame.minY
+
+            XCTAssertEqual(afterSeeToday, beforeSeeToday, accuracy: 0.5, "See today's game shifted on \(label)")
+            XCTAssertEqual(afterRodeo, beforeRodeo, accuracy: 0.5, "Rodeo shifted on \(label)")
+
+            let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host).joined(separator: " ")
+            XCTAssertTrue(strings.localizedCaseInsensitiveContains("Your Daily stats"), "Stats missing on \(label)")
+        }
     }
     #endif
 

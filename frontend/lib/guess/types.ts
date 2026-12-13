@@ -54,8 +54,6 @@ interface CardBase {
   context: string;
   /** Served market linkage from GET /api/guess/today (`follow_targets`). */
   follow_targets?: CardFollowTarget[];
-  /** Optional direct futures market id on card fixtures. */
-  marketId?: number;
 }
 
 /** A named piece of the answer, drawn as a bar when the answer is shown. */

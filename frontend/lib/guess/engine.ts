@@ -637,22 +637,36 @@ export function cardAnswerLabel(card: PackCard): string {
   }
 }
 
-/** Resolve the primary `/futures/<id>` target for a card when available. */
+/** Resolve the primary `/futures/<id>` target for a card from explicit `follow_targets`. */
 export function resolveCardMarketId(card: PackCard): number | null {
-  if (Array.isArray(card.follow_targets)) {
-    for (const t of card.follow_targets) {
-      if (t && Number.isInteger(t.market_id) && t.market_id > 0) {
-        return t.market_id;
-      }
+  if (!Array.isArray(card.follow_targets) || card.follow_targets.length === 0) {
+    return null;
+  }
+  const validTargets = card.follow_targets.filter(
+    (t) => t && Number.isInteger(t.market_id) && t.market_id > 0,
+  );
+  if (validTargets.length === 0) return null;
+
+  if (card.kind === "versus" || card.kind === "leader") {
+    const bestIdx = fullGuess(card);
+    const best = card.options[bestIdx];
+    const positional = card.follow_targets[bestIdx];
+    if (
+      positional &&
+      Number.isInteger(positional.market_id) &&
+      positional.market_id > 0 &&
+      (!best || !positional.short || positional.short === best.short)
+    ) {
+      return positional.market_id;
     }
+    if (best) {
+      const matched = validTargets.find((t) => t.short === best.short);
+      if (matched) return matched.market_id;
+    }
+    return validTargets.length === 1 ? validTargets[0].market_id : null;
   }
-  if (typeof card.marketId === "number" && Number.isInteger(card.marketId) && card.marketId > 0) {
-    return card.marketId;
-  }
-  const m = /^(?:srv|m|market)-(\d+)(?:-|$)/i.exec(card.id.trim());
-  if (!m) return null;
-  const parsed = Number.parseInt(m[1], 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+
+  return validTargets.length === 1 ? validTargets[0].market_id : null;
 }
 
 /** A short name for what the card asks the player to do. Kept short: it shares one line of a phone with the topic. */

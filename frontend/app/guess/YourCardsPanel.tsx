@@ -30,6 +30,7 @@ export interface YourCardsPanelProps {
   isLegacyPack: boolean;
   onRateCard: (cardId: string, cardIndex: number, vote: "up" | "down") => void;
   onRateDownReason: (cardId: string, cardIndex: number, reason: CardDownReason) => void;
+  footer?: React.ReactNode;
 }
 
 /**
@@ -47,6 +48,7 @@ export default function YourCardsPanel({
   isLegacyPack,
   onRateCard,
   onRateDownReason,
+  footer,
 }: YourCardsPanelProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -101,12 +103,16 @@ export default function YourCardsPanel({
                     <span>
                       You <strong className="font-bold text-text-primary">{myGuessText}</strong>
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      World <strong className="font-bold text-text-primary">{worldText}</strong>
+                    <span className="inline-flex items-center gap-x-2 whitespace-nowrap">
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        World <strong className="font-bold text-text-primary">{worldText}</strong>
+                      </span>
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <strong className="font-black text-text-primary">{pts} pts</strong>
+                    <span className="inline-flex items-center gap-x-2 whitespace-nowrap">
+                      <span aria-hidden="true">·</span>
+                      <strong className="font-black text-text-primary">{pts} pts</strong>
+                    </span>
                   </p>
                 </div>
 
@@ -244,6 +250,8 @@ export default function YourCardsPanel({
           {expanded ? "Show first 3" : `Show all ${totalCards}`}
         </button>
       )}
+
+      {footer}
     </section>
   );
 }

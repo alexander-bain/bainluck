@@ -3039,19 +3039,16 @@ export default function ChanceGame({
     (cardId: string, reason: CardDownReason) => {
       const k = voteKey(cardId, "card");
       if (cardDownReasons[k] || loadCardDownReason(pack.id, cardId) || dismissedDownCards[k]) return;
+      saveCardVote(pack.id, cardId, "card", "down");
+      saveCardDownReason(pack.id, cardId, reason);
+      setDismissedDownCards((prev) => ({ ...prev, [k]: true }));
+      setCardDownReasons((prev) => ({ ...prev, [k]: reason }));
       if (isLegacyPack) {
-        saveCardVote(pack.id, cardId, "card", "down");
-        saveCardDownReason(pack.id, cardId, reason);
-        setCardDownReasons((prev) => ({ ...prev, [k]: reason }));
         return;
       }
-      setDismissedDownCards((prev) => ({ ...prev, [k]: true }));
       void submitCardRating({ day: pack.id, cardId, target: "card", vote: "down", reason })
         .then(() => {
-          saveCardVote(pack.id, cardId, "card", "down");
-          saveCardDownReason(pack.id, cardId, reason);
           clearFailedCardRating(pack.id, cardId, "card");
-          setCardDownReasons((prev) => ({ ...prev, [k]: reason }));
         })
         .catch(() => {
           enqueueFailedCardRating({ day: pack.id, cardId, target: "card", vote: "down", reason });
@@ -5526,7 +5523,6 @@ export default function ChanceGame({
           <ManualChallengeLink url={manualChallengeLink} />
         )}
 
-        {!isLegacyPack && <RatingDeliveryStatus day={pack.id} />}
         <YourCardsPanel
           pack={pack}
           me={me}
@@ -5535,6 +5531,7 @@ export default function ChanceGame({
           dismissedDownCards={dismissedDownCards}
           hasGroup={Boolean(groupCode)}
           isLegacyPack={isLegacyPack}
+          footer={!isLegacyPack ? <RatingDeliveryStatus day={pack.id} /> : null}
           onRateCard={(cardId, cardIndex, vote) => {
             submitRating(cardId, "card", vote);
             if (vote === "up") {

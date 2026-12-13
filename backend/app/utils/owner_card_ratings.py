@@ -11,7 +11,7 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Any, Mapping, Optional
 
 OWNER_CARD_RATINGS_PATH = (
     Path(__file__).resolve().parents[2] / "data" / "guess" / "owner_card_ratings.json"
@@ -26,6 +26,30 @@ def owner_statement_hash(statement: str) -> str:
 
 
 _VERDICT_STRICTNESS: dict[str, int] = {"bad": 0, "meh": 1, "good": 2}
+
+
+@lru_cache(maxsize=4)
+def load_owner_card_ratings_rows(
+    path: Path = OWNER_CARD_RATINGS_PATH,
+) -> tuple[dict[str, Any], ...]:
+    """Return raw owner rating rows from ``owner_card_ratings.json`` without statement text."""
+    if not path.exists():
+        return ()
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    out: list[dict[str, Any]] = []
+    for row in raw.get("rows") or ():
+        if not isinstance(row, Mapping):
+            continue
+        out.append(
+            {
+                "h": str(row.get("h") or "").strip().lower(),
+                "src": str(row.get("src") or "").strip(),
+                "topic": str(row.get("topic") or "").strip(),
+                "v": str(row.get("v") or "").strip().lower(),
+                "why": [str(w).strip().lower() for w in (row.get("why") or ()) if str(w).strip()],
+            }
+        )
+    return tuple(out)
 
 
 @lru_cache(maxsize=4)
