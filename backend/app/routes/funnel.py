@@ -80,6 +80,10 @@ FUNNEL_STEPS: Tuple[str, ...] = (
     "back_after_account_yes",
     "bet_check_yes",
     "bet_check_no",
+    "get_app_tap",
+    "tell_app",
+    "tell_email",
+    "tell_none",
 )
 
 FunnelDoor = Literal["G", "S", "E"]
@@ -117,6 +121,10 @@ FunnelStep = Literal[
     "back_after_account_yes",
     "bet_check_yes",
     "bet_check_no",
+    "get_app_tap",
+    "tell_app",
+    "tell_email",
+    "tell_none",
 ]
 
 _APP_VERSION_RE = re.compile(r"^(?:web|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})$")

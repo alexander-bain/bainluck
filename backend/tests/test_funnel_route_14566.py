@@ -551,6 +551,10 @@ async def test_funnel_count_accepts_bet_check_steps_on_door_g(monkeypatch):
                         "items": [
                             {"step": "bet_check_yes", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "count": 1},
                             {"step": "bet_check_no", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "count": 1},
+                            {"step": "get_app_tap", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "count": 1},
+                            {"step": "tell_app", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "count": 1},
+                            {"step": "tell_email", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "count": 1},
+                            {"step": "tell_none", "door": "G", "day_pt": "2026-12-04", "app_version": "web", "count": 1},
                         ]
                     },
                 )
@@ -563,6 +567,10 @@ async def test_funnel_count_accepts_bet_check_steps_on_door_g(monkeypatch):
                 doors = {d["door"]: d["totals"] for d in summary.json()["doors"]}
                 assert doors["G"]["bet_check_yes"] == 1
                 assert doors["G"]["bet_check_no"] == 1
+                assert doors["G"]["get_app_tap"] == 1
+                assert doors["G"]["tell_app"] == 1
+                assert doors["G"]["tell_email"] == 1
+                assert doors["G"]["tell_none"] == 1
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
