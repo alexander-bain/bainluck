@@ -38535,7 +38535,6 @@ async def get_event_odds_history(
         bm_snaps_sorted = sorted(bm_snaps, key=lambda s: s.captured_at)
         bm_points = []
 
-        raw_bm_points: list[tuple[Any, dict]] = []
         for snap in bm_snaps_sorted:
             point_data = {
                 "home_probability": float(snap.home_win_probability) if snap.home_win_probability is not None else None,
@@ -38544,11 +38543,8 @@ async def get_event_odds_history(
                 "projected_home_score": float(snap.projected_home_score) if snap.projected_home_score is not None else None,
                 "projected_away_score": float(snap.projected_away_score) if snap.projected_away_score is not None else None,
             }
-            raw_bm_points.append((snap, point_data))
-        # #8231 / #13112: the per-book line gets the consensus's refusal (once per bookmaker).
-        refuse_incoherent_projections([pt for _, pt in raw_bm_points], sport_key=_hist_sport_key)
-
-        for snap, point_data in raw_bm_points:
+            # #8231 / #13112: the per-book line gets the consensus's refusal.
+            refuse_incoherent_projections([point_data], sport_key=_hist_sport_key)
             # #10461: additive `kind` ("recorded" / "synthetic") + `observed_at`
             # (the snapshot's original capture, never a venue trade clock), so a
             # client can tell a cutoff re-stamp from a new reading. Appended
