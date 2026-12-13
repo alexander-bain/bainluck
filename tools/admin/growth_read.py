@@ -3,8 +3,9 @@
 
 Fetches `/api/admin/funnel-summary?days=30`, `/api/guess/admin/return-counts?days=365`,
 and `/api/telemetry/anonymous-counts/summary?days=365` via `tools/admin/readonly_read.py`,
-writes `growth-read.md` into `--out-dir` (default: `/Users/bain/bainluck-dev/exports/<PT-day>`),
-and prints only the audit lines and output path.
+writes a shareable shares-only `growth-read.md` into `--out-dir`
+(default: `/Users/bain/bainluck-dev/exports/<PT-day>`), and optionally writes the private
+full-count report (`growth-read-full.md`) only when `--full` is passed.
 """
 
 from __future__ import annotations
@@ -29,17 +30,29 @@ def _pct(num: int, den: int) -> str:
     return f"{(num / den) * 100:.1f}%"
 
 
+def _base_band(n: int) -> str:
+    """Describe a base size in words without revealing any raw count."""
+    if n <= 0:
+        return "none"
+    if n < 50:
+        return "under 50"
+    if n <= 200:
+        return "50 to 200"
+    return "over 200"
+
+
 def _sum_doors(doors: list[dict[str, Any]], key: str) -> int:
     return sum(int((d.get("totals") or {}).get(key) or 0) for d in doors)
 
 
-def render_growth_read(
+def render_shares_growth_read(
     *,
     funnel: dict[str, Any],
     return_counts: dict[str, Any],
     anon_counts: dict[str, Any],
     report_day: str,
 ) -> str:
+    """Render the default shareable report (shares and base-size bands only; no bare counts)."""
     doors = list(funnel.get("doors") or [])
     campaigns = list(funnel.get("campaigns") or [])
 
@@ -63,7 +76,122 @@ def render_growth_read(
     crashed = anon_by_event.get("previous_session_crashed", 0)
 
     lines = [
-        f"# Growth Read — {report_day}",
+        "Shares-only growth read (safe to post on GitHub; base sizes are shown in bands, with no raw counts).",
+        "",
+        f"# Growth Read (Shares Only) — {report_day}",
+        "",
+        (
+            f"Window: **{funnel.get('start_day')} to {funnel.get('end_day')}** "
+            f"(30-day funnel summary; base size: **{_base_band(arrived)}**) and "
+            f"**{return_counts.get('start_day')} to {return_counts.get('end_day')}** "
+            f"(return counts & anonymous telemetry summary)."
+        ),
+        "",
+        "## Headline Shares",
+        "",
+        "| Metric | Share of Arrived | Base Size |",
+        "|---|---:|---|",
+        f"| Answered first card (`first_card_answered`) | {_pct(card1, arrived)} | {_base_band(arrived)} |",
+        f"| Finished Easy (`easy_finished`) | {_pct(easy_fin, arrived)} | {_base_band(arrived)} |",
+        f"| **Finished first game (`all_fifteen_finished`)** | **{_pct(all15, arrived)}** | {_base_band(arrived)} |",
+        f"| **Came back next day (`opened_next_day`)** | **{_pct(next_day, arrived)}** ({_pct(next_day, all15)} of finishers) | {_base_band(arrived)} (finishers: {_base_band(all15)}) |",
+        f"| **Came back within 7 days (`opened_within_week`)** | **{_pct(within_week, arrived)}** ({_pct(within_week, all15)} of finishers) | {_base_band(arrived)} (finishers: {_base_band(all15)}) |",
+        f"| **Sent a group / invite link (`invite_sent`)** | **{_pct(invite_sent, arrived)}** ({_pct(invite_sent, all15)} of finishers) | {_base_band(arrived)} (finishers: {_base_band(all15)}) |",
+        f"| **Opened a group / invite link (`campaign=invite` arrived)** | {_pct(invite_arrived, arrived)} | {_base_band(arrived)} |",
+        "",
+        "### Native App Anonymous Telemetry (Shares Only)",
+        f"- `first_run_finished` / `first_open`: **{_pct(first_run_finished, first_open)}** (base: {_base_band(first_open)})",
+        f"- `previous_session_crashed` / `first_open`: **{_pct(crashed, first_open)}** (base: {_base_band(first_open)})",
+        "",
+        "## Split by How They Arrived",
+        "",
+        "### By Door",
+        "| Door | Base Size | Card 1 | Easy Finished | All 15 Finished | Next Day | Within 7d | Invite Sent |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for d in doors:
+        t = d.get("totals") or {}
+        a = int(t.get("arrived") or 0)
+        c1 = int(t.get("first_card_answered") or 0)
+        ef = int(t.get("easy_finished") or 0)
+        af = int(t.get("all_fifteen_finished") or 0)
+        nd = int(t.get("opened_next_day") or 0)
+        ww = int(t.get("opened_within_week") or 0)
+        iv = int(t.get("invite_sent") or 0)
+        lines.append(
+            f"| **{d.get('door')}** | {_base_band(a)} | {_pct(c1, a)} | {_pct(ef, a)} | {_pct(af, a)} | {_pct(nd, a)} | {_pct(ww, a)} | {_pct(iv, a)} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "### By Campaign",
+            "| Campaign | Base Size | Card 1 | Easy Finished | All 15 Finished | Next Day | Within 7d | Invite Sent |",
+            "|---|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for c in campaigns:
+        t = c.get("totals") or {}
+        a = int(t.get("arrived") or 0)
+        c1 = int(t.get("first_card_answered") or 0)
+        ef = int(t.get("easy_finished") or 0)
+        af = int(t.get("all_fifteen_finished") or 0)
+        nd = int(t.get("opened_next_day") or 0)
+        ww = int(t.get("opened_within_week") or 0)
+        iv = int(t.get("invite_sent") or 0)
+        lines.append(
+            f"| **{c.get('campaign')}** | {_base_band(a)} | {_pct(c1, a)} | {_pct(ef, a)} | {_pct(af, a)} | {_pct(nd, a)} | {_pct(ww, a)} | {_pct(iv, a)} |"
+        )
+
+    has_return_rows = bool(return_counts.get("rows"))
+    lines.extend(
+        [
+            "",
+            "## What Cannot Be Measured Yet",
+            f"1. **Day-N cohort return counts (`guess_return_counts`)**: `/api/guess/admin/return-counts` returned {'rows' if has_return_rows else 'no cohort rows yet'}; next-day and 7-day shares above come from the funnel.",
+            "2. **Unattributed group/Showdown link opens**: funnel counts `invite_sent` and `campaign=invite` arrivals, but cannot break out unattributed opens or Showdown-by-link opens separately.",
+            "3. **Native iOS door split & Day-1 / Day-7 return**: `telemetry/anonymous-counts/summary` provides aggregate event shares only, with no arrival-door split or retention events.",
+            "4. **Landing-to-Play tap drop-off**: the funnel tracks `arrived` and `first_card_answered`, with no separate Play-button press step in between.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_full_growth_read(
+    *,
+    funnel: dict[str, Any],
+    return_counts: dict[str, Any],
+    anon_counts: dict[str, Any],
+    report_day: str,
+) -> str:
+    """Render the private full-count report (off by default; never post on GitHub)."""
+    doors = list(funnel.get("doors") or [])
+    campaigns = list(funnel.get("campaigns") or [])
+
+    arrived = _sum_doors(doors, "arrived")
+    card1 = _sum_doors(doors, "first_card_answered")
+    easy_fin = _sum_doors(doors, "easy_finished")
+    all15 = _sum_doors(doors, "all_fifteen_finished")
+    next_day = _sum_doors(doors, "opened_next_day")
+    within_week = _sum_doors(doors, "opened_within_week")
+    invite_sent = _sum_doors(doors, "invite_sent")
+
+    invite_camp = next((c for c in campaigns if c.get("campaign") == "invite"), None)
+    invite_arrived = int(((invite_camp or {}).get("totals") or {}).get("arrived") or 0)
+
+    anon_by_event: dict[str, int] = {}
+    for row in anon_counts.get("rows") or []:
+        ev = str(row.get("event") or "")
+        anon_by_event[ev] = anon_by_event.get(ev, 0) + int(row.get("count") or 0)
+    first_open = anon_by_event.get("first_open", 0)
+    first_run_finished = anon_by_event.get("first_run_finished", 0)
+    crashed = anon_by_event.get("previous_session_crashed", 0)
+
+    lines = [
+        "PRIVATE — raw first-run counts; NEVER post this file or its counts on GitHub.",
+        "",
+        f"# Growth Read (Full Counts) — {report_day}",
         "",
         (
             f"Window: **{funnel.get('start_day')} to {funnel.get('end_day')}** "
@@ -129,19 +257,7 @@ def render_growth_read(
         lines.append(
             f"| **{c.get('campaign')}** | {a} | {c1} ({_pct(c1, a)}) | {ef} ({_pct(ef, a)}) | {af} ({_pct(af, a)}) | {nd} ({_pct(nd, a)}) | {ww} ({_pct(ww, a)}) | {iv} ({_pct(iv, a)}) |"
         )
-
-    ret_total = int(return_counts.get("total_count") or 0)
-    lines.extend(
-        [
-            "",
-            "## What Cannot Be Measured Yet",
-            f"1. **Day-N cohort return counts (`guess_return_counts`)**: `/api/guess/admin/return-counts` returned `total_count={ret_total}` (`rows={len(return_counts.get('rows') or [])}`).",
-            "2. **Unattributed group/Showdown link opens**: funnel counts `invite_sent` and `campaign=invite` arrivals, but cannot break out unattributed opens or Showdown-by-link opens separately.",
-            "3. **Native iOS door split & Day-1 / Day-7 return**: `telemetry/anonymous-counts/summary` provides aggregate event totals only, with no arrival-door split or retention events.",
-            "4. **Landing-to-Play tap drop-off**: the funnel tracks `arrived` and `first_card_answered`, with no separate Play-button press step in between.",
-            "",
-        ]
-    )
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -178,6 +294,11 @@ def main() -> int:
         default=None,
         help="Optional directory with existing JSON exports (skips live reads).",
     )
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Also write private full-count report to growth-read-full.md (never post on GitHub).",
+    )
     args = parser.parse_args()
 
     out_dir: Path = args.out_dir
@@ -202,15 +323,27 @@ def main() -> int:
     return_counts = json.loads(return_path.read_text(encoding="utf-8"))
     anon_counts = json.loads(anon_path.read_text(encoding="utf-8"))
 
-    report = render_growth_read(
+    shares_report = render_shares_growth_read(
         funnel=funnel,
         return_counts=return_counts,
         anon_counts=anon_counts,
         report_day=today_pt,
     )
     report_path = out_dir / "growth-read.md"
-    report_path.write_text(report, encoding="utf-8")
+    report_path.write_text(shares_report, encoding="utf-8")
     print(f"Wrote {report_path}")
+
+    if args.full:
+        full_report = render_full_growth_read(
+            funnel=funnel,
+            return_counts=return_counts,
+            anon_counts=anon_counts,
+            report_day=today_pt,
+        )
+        full_path = out_dir / "growth-read-full.md"
+        full_path.write_text(full_report, encoding="utf-8")
+        print(f"Wrote {full_path}")
+
     return 0
 
 
