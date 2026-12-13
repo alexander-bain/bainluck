@@ -553,6 +553,59 @@ async def test_h168_built_ahead_five_minutes_old_is_not_served_and_live_build_ca
 
 
 @pytest.mark.anyio
+async def test_h168_fresh_true_five_minute_old_built_ahead_runs_live_build_with_newest_reading(monkeypatch):
+    fpc._reset_for_tests()
+    monkeypatch.setattr(futures_route, "get_registered_futures_pair", lambda _mid: None)
+
+    newest_point = {"t": "2025-01-15T12:00:00Z", "p": 0.72}
+    monkeypatch.setattr(
+        futures_route,
+        "read_cached_chart_response",
+        AsyncMock(
+            return_value=fcc.CachedResponseReadResult(
+                hit=True,
+                reason="hit",
+                stale=False,
+                built_at=datetime.now(UTC) - timedelta(minutes=5),
+                body_bytes=json.dumps(
+                    {
+                        "market_id": 40536,
+                        "actual_hours": 168,
+                        "outcomes": [{"id": 1, "history": [{"t": "2025-01-15T11:55:00Z", "p": 0.48}]}],
+                    }
+                ).encode(),
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        futures_route,
+        "get_futures_history",
+        AsyncMock(
+            return_value={
+                "market_id": 40536,
+                "actual_hours": 168,
+                "outcomes": [{"id": 1, "history": [newest_point]}],
+            }
+        ),
+    )
+
+    resp = await futures_route.get_futures_history_cached(
+        40536,
+        outcome_id=None,
+        hours=168,
+        top_n=10,
+        champion=None,
+        db=AsyncMock(),
+        history_range=None,
+        fresh=True,
+    )
+    assert resp.status_code == 200
+    assert resp.headers["X-Feed-Cache"] == "bypass"
+    body = json.loads(resp.body)
+    assert body["outcomes"][0]["history"][-1] == newest_point
+
+
+@pytest.mark.anyio
 async def test_h168_timeout_falls_back_to_built_ahead_copy_instead_of_504(monkeypatch):
     fpc._reset_for_tests()
     monkeypatch.setattr(futures_route, "get_registered_futures_pair", lambda _mid: None)

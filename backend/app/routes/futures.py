@@ -9034,7 +9034,7 @@ async def _serve_or_prepare_off_path_chart_response(
             short_res.hit
             and short_res.body_bytes
             and not short_res.stale
-            and (fresh or _is_recent_short_built_ahead(short_res))
+            and _is_recent_short_built_ahead(short_res)
         ):
             return _response_from_cached_chart_read(
                 resp_res=short_res,
