@@ -26,8 +26,8 @@ def packet():
             {"id": "l2", "decision": "none"},
         ],
         "numbers": [
-            {"id": "n0", "status": "verified", "answer": "12"},
-            {"id": "n1", "status": "verified", "answer": "12"},
+            {"id": "n0", "status": "verified", "answer": "12", "method": "total"},
+            {"id": "n1", "status": "verified", "answer": "12", "method": "span"},
         ],
         "originals": [{"id": "p1", "prefer": "B", "run_A": False, "run_B": True}],
     }
@@ -145,7 +145,9 @@ def test_boundaries_and_no_automatic_publication():
     for i in range(50):
         key = "m" + str(i)
         plan["numbers"].append(dict(id=key, candidate=str(i)))
-        votes["numbers"].append(dict(id=key, status="verified", answer="1"))
+        votes["numbers"].append(
+            dict(id=key, status="verified", answer="1", method=f"method_{i}")
+        )
     for name, n in [("days", 7), ("sets", 50), ("originals", 1000)]:
         plan[name] = [
             dict(id=name + str(i), candidate=str(i), engine="A") for i in range(n)
@@ -163,8 +165,94 @@ def test_boundaries_and_no_automatic_publication():
     result = review(pool, plan, pin, votes)
     assert result["meets_checks"] and not result["publish"]
     assert not result["identities"]["within_link_error_rate"]
+    assert result["arithmetic"]["eligible_methods"] == 50
+    grouped = deepcopy(votes)
+    grouped["numbers"][-1]["method"] = grouped["numbers"][0]["method"]
+    reduced = review(pool, plan, pin, grouped)
+    assert reduced["arithmetic"]["eligible_kinds"] == 50
+    assert reduced["arithmetic"]["eligible_methods"] == 49
+    assert reduced["arithmetic"]["eligible_candidates"] == 10000
+    assert not reduced["meets_checks"]
+    assert (
+        reduced["arithmetic"]["grouping_digest"]
+        != result["arithmetic"]["grouping_digest"]
+    )
     votes["days"][0]["prefer"] = "tie"
     assert not review(pool, plan, pin, votes)["meets_checks"]
     votes["days"][0]["prefer"] = "A"
     votes["originals"][0]["run_A"] = False
     assert not review(pool, plan, pin, votes)["meets_checks"]
+
+
+@pytest.mark.parametrize(
+    "status,answer", [("unsupported", None), ("verified", "13"), ("verified", "12%")]
+)
+def test_single_error_rejects_other_names_for_the_same_calculation(status, answer):
+    pool, plan, pin, ballot = packet()
+    ballot["numbers"][1].update(method="total", status=status, answer=answer)
+    result = review(pool, plan, pin, ballot)
+    stats = result["arithmetic"]
+    assert stats["rejected"] == ["count0", "count1"]
+    assert stats["rejected_methods"] == ["total"]
+    assert stats["rejected_candidates"] == len(pool)
+    assert stats["eligible_methods"] == stats["eligible_candidates"] == 0
+    assert not stats["pending"] and not stats["all_checked"]
+    panel = result["preferences"]["originals"]
+    assert panel["would_run"] == 1 and panel["qualified_originals"] == 0
+
+
+def test_unknown_holds_all_aliases_without_turning_into_a_failure():
+    pool, plan, pin, ballot = packet()
+    ballot["numbers"][0].update(method="span", status="unknown")
+    stats = review(pool, plan, pin, ballot)["arithmetic"]
+    assert stats["pending"] == ["count0", "count1"]
+    assert stats["pending_methods"] == ["span"]
+    assert not stats["rejected"] and not stats["eligible_methods"]
+
+
+def test_missing_method_never_comes_from_generator_or_ballot_design():
+    pool, plan, _, ballot = packet()
+    pool[0]["method"] = plan["numbers"][0]["method"] = "total"
+    pin = digest([pool, plan])
+    del ballot["numbers"][0]["method"]
+    stats = review(pool, plan, pin, ballot)["arithmetic"]
+    assert stats["unclassified_kinds"] == stats["pending"] == ["count0"]
+    assert stats["eligible_methods"] == 1 and not stats["all_checked"]
+    ballot["numbers"][0]["answer"] = "11"
+    stats = review(pool, plan, pin, ballot)["arithmetic"]
+    assert stats["rejected"] == ["count0"] and stats["pending"] == ["count1"]
+    assert not stats["eligible_methods"] and not stats["eligible_candidates"]
+
+
+@pytest.mark.parametrize(
+    "method", ["", "sum ", "Sum", "sum\n", "sum-one", "sum.two", "x" * 97, 1, [], False]
+)
+def test_ambiguous_method_key_is_invalid(method):
+    pool, plan, pin, ballot = packet()
+    ballot["numbers"][0]["method"] = method
+    with pytest.raises(ValueError, match="calculation name"):
+        review(pool, plan, pin, ballot)
+
+
+def test_no_partial_coverage_or_contradictory_group_assignment():
+    pool, plan, _, ballot = packet()
+    plan["numbers"].append(dict(id="n2", candidate="2"))
+    pin = digest([pool, plan])
+    ballot["numbers"][1]["method"] = "total"
+    stats = review(pool, plan, pin, ballot)["arithmetic"]
+    assert stats["pending_methods"] == ["total"] and not stats["eligible_candidates"]
+    ballot["numbers"].append(
+        dict(id="n2", status="verified", answer="12", method="span")
+    )
+    with pytest.raises(ValueError, match="inconsistent grouping"):
+        review(pool, plan, pin, ballot)
+    ballot["numbers"][2]["method"] = "total"
+    stats = review(pool, plan, pin, ballot)["arithmetic"]
+    assert (
+        stats["all_checked"]
+        and stats["eligible_kinds"] == 2
+        and stats["eligible_methods"] == 1
+    )
+    assert stats["eligible_candidates"] == len(pool)
+    ballot["numbers"].reverse()
+    assert review(pool, plan, pin, ballot)["arithmetic"] == stats

@@ -6,7 +6,8 @@ the ballot. This module neither reads a reviewer identity nor authorizes release
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
+import re
 from .originals import digest
 
 
@@ -27,7 +28,14 @@ def _choice(x, options):
 
 
 def review(pool: list[dict], sheet: dict, pinned: str, returned: dict) -> dict:
-    """A missing or partial packet is visible. A bad number rejects its full kind."""
+    """Count only independently distinguished calculations.
+
+    A numeric review names its calculation in ``method``. That identifier
+    belongs to the independent reviewer, never the generator or the plan.
+    Existing ballots without it still show direct failures and raw votes,
+    but cannot substantiate the number of distinct calculations. These
+    checks alone cannot establish how the ideas were discovered.
+    """
     sections = {"links", "numbers", "originals", "sets", "days"}
     if set(sheet) != sections or set(returned) - sections:
         raise ValueError("unknown or missing section")
@@ -100,6 +108,9 @@ def review(pool: list[dict], sheet: dict, pinned: str, returned: dict) -> dict:
     sampled = set()
     rejected = set()
     held = set()
+    methods: dict[str, str] = {}
+    variants: dict[str, set[str]] = defaultdict(set)
+    ungrouped = set()
     for row, vote in checks:
         key = row["candidate"]
         if key not in candidates or key in sampled:
@@ -112,6 +123,18 @@ def review(pool: list[dict], sheet: dict, pinned: str, returned: dict) -> dict:
             continue
         count[kind] += 1
         status = _choice(vote["status"], ("verified", "unsupported", "unknown"))
+        method = vote.get("method")
+        if method is None:
+            ungrouped.add(kind)
+            held.add(kind)
+        else:
+            if type(method) is not str or not re.fullmatch(
+                "[a-z][a-z0-9_]{0,95}", method
+            ):
+                raise ValueError("invalid calculation name")
+            if methods.setdefault(kind, method) != method:
+                raise ValueError("inconsistent grouping for one kind")
+            variants[method].add(kind)
         if status == "unknown":
             held.add(kind)
         elif status == "unsupported":
@@ -122,6 +145,21 @@ def review(pool: list[dict], sheet: dict, pinned: str, returned: dict) -> dict:
             if vote["answer"] != item["number"]:
                 rejected.add(kind)
     held.update(kinds.keys() - count.keys())
+    # Never use a verified variant to rescue a failed or unfinished one.
+    # An unassigned label might be another variant of a failed calculation.
+    # With a failure we cannot classify at all, no other result is safe.
+    unmapped = kinds.keys() - methods.keys()
+    if rejected & unmapped:
+        held.update(kinds)
+    failed = set()
+    pending = set()
+    for method, group in variants.items():
+        if rejected & group:
+            rejected.update(group)
+            failed.add(method)
+        elif held & group:
+            held.update(group)
+            pending.add(method)
     held -= rejected
     passed = kinds.keys() - held - rejected
     arithmetic = {
@@ -132,6 +170,11 @@ def review(pool: list[dict], sheet: dict, pinned: str, returned: dict) -> dict:
         "rejected_candidates": sum(kinds[k] for k in rejected),
         "eligible_candidates": sum(kinds[k] for k in passed),
         "eligible_kinds": len(passed),
+        "eligible_methods": len(variants.keys() - failed - pending),
+        "rejected_methods": sorted(failed),
+        "pending_methods": sorted(pending),
+        "unclassified_kinds": sorted(unmapped | ungrouped),
+        "grouping_digest": digest(methods),
         "all_checked": not held and not rejected,
     }
 
@@ -180,7 +223,7 @@ def review(pool: list[dict], sheet: dict, pinned: str, returned: dict) -> dict:
         identity["passed"]
         and arithmetic["all_checked"]
         and arithmetic["eligible_candidates"] >= 10000
-        and len(passed) >= 50
+        and arithmetic["eligible_methods"] >= 50
         and all(panel["passed"] for panel in panels.values())
     )
     return {
