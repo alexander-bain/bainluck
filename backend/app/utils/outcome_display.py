@@ -512,15 +512,15 @@ def is_over_field_sum_cap(
     return raw_mass > _FIELD_SUM_MAX
 
 
-def board_uses_scaled_display(
+def board_display_divisor(
     market: Any,
     outcomes: Sequence[Any],
     *,
     withheld_ids: Collection[int],
     stale_outcome_ids: Collection[int] = (),
     no_bid_ids: Collection[int] = (),
-) -> bool:
-    """Return True when the market's current displayed board is scaled via ``normalize_display_probs``."""
+) -> float | None:
+    """Return the current board's ``display_probability_divisor``, or ``None`` if raw."""
     del no_bid_ids  # derived uniformly through mark_kalshi_ask_ceilings
     field_complete = display_field_is_complete(
         market,
@@ -552,15 +552,47 @@ def board_uses_scaled_display(
         source_by_id,
         stale_outcome_ids=stale_outcome_ids,
     )
+    return display_probability_divisor(
+        rows,
+        mutually_exclusive=getattr(market, "mutually_exclusive", True),
+        field_complete=field_complete,
+        question=getattr(market, "name", None),
+    )
+
+
+def board_uses_scaled_display(
+    market: Any,
+    outcomes: Sequence[Any],
+    *,
+    withheld_ids: Collection[int],
+    stale_outcome_ids: Collection[int] = (),
+    no_bid_ids: Collection[int] = (),
+) -> bool:
+    """Return True when the market's current displayed board is scaled via ``normalize_display_probs``."""
     return (
-        display_probability_divisor(
-            rows,
-            mutually_exclusive=getattr(market, "mutually_exclusive", True),
-            field_complete=field_complete,
-            question=getattr(market, "name", None),
+        board_display_divisor(
+            market,
+            outcomes,
+            withheld_ids=withheld_ids,
+            stale_outcome_ids=stale_outcome_ids,
+            no_bid_ids=no_bid_ids,
         )
         is not None
     )
+
+
+def _finite_priced_rows(outcomes: list[dict], key: str = "probability") -> list[dict]:
+    """Return non-no-bid rows whose ``key`` is a finite probability in ``[0, 1]``."""
+    import math
+
+    return [
+        o
+        for o in outcomes
+        if not o.get("kalshi_no_bid")
+        and o.get(key) is not None
+        and math.isfinite(float(o.get(key)))
+        and 0 <= float(o.get(key)) <= 1
+    ]
 
 
 def display_probability_divisor(
@@ -570,6 +602,7 @@ def display_probability_divisor(
     *,
     field_complete: bool = True,
     question: str | None = None,
+    cap_over_100: bool = True,
 ) -> float | None:
     """One venue-blind served-number rule; never turn unknown mass into zero.
 
@@ -589,6 +622,26 @@ def display_probability_divisor(
         question=question,
     )
     if eligible is None:
+        import math
+
+        if (
+            cap_over_100
+            and mutually_exclusive is True
+            and not _field_has_result(outcomes)
+            and not cumulative_outcome_ladder(
+                [
+                    {"name": o.get("name", o.get("outcome_name", o.get("label", "")))}
+                    for o in outcomes
+                ],
+                dates=True,
+                question=question,
+            )
+        ):
+            over_rows = _finite_priced_rows(outcomes, key)
+            if len(over_rows) >= 2:
+                over_mass = math.fsum(float(o.get(key)) for o in over_rows)
+                if 1.0 < over_mass <= _FIELD_SUM_MAX:
+                    return over_mass
         return None
     values, raw_mass = eligible
     book_backed = any("kalshi_no_bid" in row for row in outcomes)
@@ -652,6 +705,7 @@ def normalize_display_probs(
     field_complete: bool = True,
     question: str | None = None,
     allocate_whole: bool = True,
+    cap_over_100: bool = True,
 ) -> bool:
     """Serve a one-winner distribution and its whole percentages (#11995).
 
@@ -682,6 +736,7 @@ def normalize_display_probs(
         mutually_exclusive,
         field_complete=field_complete,
         question=question,
+        cap_over_100=cap_over_100,
     )
     priced_rows = [o for o in outcomes if not o.get("kalshi_no_bid")]
     before = [o.get(key) for o in priced_rows]
@@ -726,6 +781,8 @@ def normalize_display_probs(
         for o, percent in zip(priced_rows, whole):
             o["rendered_percent"] = percent
         return False
+    priced_rows = _finite_priced_rows(priced_rows, key)
+    before = [o.get(key) for o in priced_rows]
     floors = [not book_backed and is_venue_floor_price(p) for p in before]
     normalized = [round(float(p) / divisor, 8) for p in before]
     scaled = any(

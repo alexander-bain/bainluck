@@ -9,7 +9,7 @@
       "left": {"source": "kalshi", "question": "Will the match finish 2-0?"},
       "right": {"source": "polymarket", "question": "Will the match finish 20?"},
       "expected_merge": false,
-      "current_merge": true,
+      "current_merge": false,
       "executable_check": "normalize_question",
       "evidence": "backend/app/utils/cross_source_matching.py:93-98,200-227"
     },
@@ -20,7 +20,7 @@
       "left": {"source": "kalshi", "question": "Will CPI be 3.2%?"},
       "right": {"source": "polymarket", "question": "Will CPI be 32%?"},
       "expected_merge": false,
-      "current_merge": true,
+      "current_merge": false,
       "executable_check": "normalize_question",
       "evidence": "backend/app/utils/cross_source_matching.py:93-98,200-227"
     },

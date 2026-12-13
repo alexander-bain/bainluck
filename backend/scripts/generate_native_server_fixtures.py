@@ -299,7 +299,9 @@ def build_guess_group_board_payload_fixture(today_payload: dict[str, Any]) -> di
         def __init__(self, rows: list[Any]) -> None:
             self._rows = rows
 
-        async def scalars(self, _stmt: Any) -> _FakeScalarResult:
+        async def scalars(self, stmt: Any) -> _FakeScalarResult:
+            if "guess_user_games" in str(stmt):
+                return _FakeScalarResult([])
             return _FakeScalarResult(self._rows)
 
     edition = SimpleNamespace(

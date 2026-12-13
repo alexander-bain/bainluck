@@ -1,0 +1,102 @@
+# CROSS-TIER BACKEND-TO-FRONTEND TESTS (#15349, 746: A)
+#
+# Server-side paths under `backend/` that website Jest tests (`frontend/__tests__/`)
+# read off disk. One mapping per line:
+#
+#   <backend-path> -> <frontend-relative-test-path>
+#
+# Blank lines and `#` comments are ignored. A `<backend-path>` ending in `/`
+# is a directory prefix and covers everything beneath it (plus the bare directory
+# itself when a test lists `readdirSync` over that directory).
+#
+# Non-`.next`-dependent website tests matched here run in the small PR job
+# `website-backend-readers` (ONLY `npx jest --testPathPatterns=…`, no build, no
+# typecheck, no other suite). Tests that require `.next/static/chunks` (such as
+# `shippedCopyBans.test.ts`) continue routing to `frontend-build`.
+#
+# THIS FILE IS GUARDED BY `backend/tests/test_ci_cross_tier_manifest.py`.
+# Adding a website test that reads a path under `backend/` without listing the
+# pair here turns that test red before merge.
+
+# Guess daily schedule, roasts, nicknames, and scoring parity
+backend/data/guess/daily_schedule.json -> __tests__/guess/guessGroupBoard443A.test.tsx
+backend/data/guess/daily_schedule.json -> __tests__/guess/roastEndings.test.ts
+backend/data/guess/nickname_parity_cases.json -> __tests__/guess/guessPublicBoard446B.test.tsx
+backend/data/guess/scoring_parity_cases.json -> __tests__/guess/scoringParity.test.ts
+
+# Backend modules and data read by website unit / parity tests
+backend/app/config/league_configs.py -> __tests__/ios/gridColumnPolarityParity7780.test.ts
+backend/app/routes/calibration.py -> __tests__/lib/accuracyPageNoContentStatesSpeakTheNavsWord7765.test.ts
+backend/app/routes/events.py -> __tests__/ios/aScoringRaceStaysVisible5133.test.ts
+backend/app/routes/events.py -> __tests__/lib/wallClockDatedFixtures14091.test.ts
+backend/app/routes/feed.py -> __tests__/components/forYouCueRenderPaths.test.tsx
+backend/app/routes/feed.py -> __tests__/ios/myStuffAllowedSportKeysParity14107.test.ts
+backend/app/routes/funnel.py -> __tests__/ios/marketingVersionPassesTelemetrySanitizers14863.test.ts
+backend/app/services/apns_alert.py -> __tests__/ios/firstRunAlertsMatchServer14188.test.ts
+backend/app/services/apns_alert.py -> __tests__/ios/gameAlertsOfferCardMatchesServer14190.test.ts
+backend/app/services/kalshi_api.py -> __tests__/lib/outcomeExclusivityQ479.test.ts
+backend/app/services/polymarket_api.py -> __tests__/lib/outcomeExclusivityQ479.test.ts
+backend/app/tasks/config.py -> __tests__/lib/countdownReachClearsTheLongestSport6381.test.ts
+backend/app/tasks/config.py -> __tests__/lib/noFakePaused520A_14177.test.tsx
+backend/app/tasks/flow_sentinel.py -> __tests__/ios/conceptAdmissionParity.test.ts
+backend/app/tasks/polymarket.py -> __tests__/lib/outcomeExclusivityQ479.test.ts
+backend/app/tasks/precompute_calibration.py -> __tests__/lib/calibrationNamedExclusions.test.ts
+backend/app/tasks/precompute_calibration.py -> __tests__/lib/correctionsLogDoesNotQuoteOurTracker7729.test.ts
+backend/app/tasks/precompute_calibration.py -> __tests__/lib/correctionsLogSpeaksReaderEnglish7734.test.ts
+backend/app/tasks/precompute_calibration.py -> __tests__/lib/webNeverCallsMarketQuestion12591.test.ts
+backend/app/utils/aggregation.py -> __tests__/lib/heroConfidenceBookCount3914.test.ts
+backend/app/utils/calibration_coverage_bridge.py -> __tests__/lib/calibrationCoverage.test.ts
+backend/app/utils/calibration_source_labels.py -> __tests__/lib/calibrationProviders.test.ts
+backend/app/utils/cross_domain_yardsticks.py -> __tests__/components/shippedCopyBans.test.ts
+backend/app/utils/deadline_family_story.py -> __tests__/components/shippedCopyBans.test.ts
+backend/app/utils/discover_bundles.py -> __tests__/components/forYouCueRenderPaths.test.tsx
+backend/app/utils/discover_bundles.py -> __tests__/components/shippedCopyBans.test.ts
+backend/app/utils/entity_page_tiers.py -> __tests__/lib/entityPageChrome.test.ts
+backend/app/utils/event_completion.py -> __tests__/lib/railGraceMatchesTheBackend3211.test.ts
+backend/app/utils/game_market_classification.py -> __tests__/ios/aScoringRaceStaysVisible5133.test.ts
+backend/app/utils/golf_event_format.py -> __tests__/cupBarDifferentiatesItsTwoSides8028.test.tsx
+backend/app/utils/golf_source_mark.py -> __tests__/components/shippedCopyBans.test.ts
+backend/app/utils/highlights.py -> __tests__/settledUpsetNeedsTheCloseMatchupBar10159.test.tsx
+backend/app/utils/kit_v1_spec.py -> __tests__/components/shippedCopyBans.test.ts
+backend/app/utils/latest_observation.py -> __tests__/components/tournamentPropSettledField.test.tsx
+backend/app/utils/opening_weekend_slate.py -> __tests__/components/shippedCopyBans.test.ts
+backend/app/utils/personalization.py -> __tests__/lib/forYouCue.test.tsx
+backend/app/utils/resolution_authority.py -> __tests__/lib/resolutionAuthorityMirror6082.test.ts
+backend/app/utils/resolution_authority.py -> __tests__/settledCoinFlipSaysResultUnknown698.test.tsx
+backend/app/utils/same_deadline_board.py -> __tests__/components/shippedCopyBans.test.ts
+backend/app/utils/settled_hero.py -> __tests__/lib/heroProbabilitySourceContract.test.ts
+backend/app/utils/sport_keys.py -> __tests__/sportDirectoryNamesEverySport7015.test.ts
+backend/app/utils/sports_first_page_rails.py -> __tests__/lib/tipoffGraceStartingSoon14116.test.tsx
+backend/app/utils/team_short_name.py -> __tests__/teamDesignatorParityAcrossClients.test.ts
+
+# Backend data, scripts, and test fixtures read by website tests
+backend/data/discover/ -> __tests__/components/gradeBlindDecks363a.test.tsx
+backend/data/discover/candidates/ -> __tests__/components/shippedCopyBans.test.ts
+backend/data/discover/fun_scout_blind_40_deck_v2_2026_11_23.json -> __tests__/components/gradeSetsV2Deck13553a.test.tsx
+backend/data/discover/kit_v1_golden_examples.json -> __tests__/components/kitTones366b13635.test.tsx
+backend/data/discover/kit_v1_golden_examples.json -> __tests__/components/kitV1Renderer366b.test.tsx
+backend/data/discover/kit_v1_golden_examples.json -> __tests__/components/shippedCopyBans.test.ts
+backend/data/discover/verified_discover_art.json -> __tests__/pictureCreditsPage12659.test.tsx
+backend/data/groupings/candidates/ -> __tests__/components/shippedCopyBans.test.ts
+backend/data/tournament_registers/us-open-2026.json -> __tests__/capture/usOpenReachTableMocks.test.tsx
+backend/data/tournament_registers/us-open-2026.json -> __tests__/components/tournamentPlainLanguage.test.tsx
+backend/scripts/emit_comparison_specimen.py -> __tests__/components/tournamentReskin.test.tsx
+backend/scripts/evals/feed_speed_fixtures.json -> __tests__/lib/discoverFeedPaging.test.ts
+backend/tests/evals/fixtures/1529-reader-moneyline-other.json -> __tests__/lib/questionCatalogGameWinner1529.test.ts
+backend/tests/fixtures/feed_futures_cards_20260829.json -> __tests__/capture/discoverHeroAgreementCapture.test.tsx
+backend/tests/fixtures/feed_futures_cards_20260829.json -> __tests__/capture/feedCardSumCapture.test.tsx
+backend/tests/fixtures/golf_field_20260829.json -> __tests__/capture/golfFieldFloorCapture.test.tsx
+backend/tests/fixtures/labeling_card_trio_20260821.json -> __tests__/capture/cardSumReasonCapture.test.tsx
+backend/tests/fixtures/nfl_prop_identity_payload_10103.json -> __tests__/lib/nflPropIdentityReachesTheCard10103.test.tsx
+backend/tests/fixtures/uxp163_house_112903.json -> __tests__/capture/houseCardHalvingCapture.test.tsx
+backend/tests/fixtures/uxp164_house_112903_detail.json -> __tests__/capture/detailOtherHundredCapture.test.tsx
+backend/tests/fixtures/uxp165_browse_leaders.json -> __tests__/capture/browseLeaderCapture.test.tsx
+backend/tests/fixtures/uxp166_opened_pairs.json -> __tests__/capture/openedPairCapture.test.tsx
+backend/tests/fixtures/uxp167_hub_vocabulary.json -> __tests__/capture/hubVocabularyCapture.test.tsx
+backend/tests/fixtures/uxp168_golf_foreign_domain.json -> __tests__/capture/golfForeignTournamentCapture.test.tsx
+backend/tests/fixtures/uxp169_golf_schedule.json -> __tests__/capture/golfUpcomingTournamentsCapture.test.tsx
+backend/tests/fixtures/uxp170_weather_rain.json -> __tests__/capture/weatherRainHonestyCapture.test.tsx
+backend/tests/fixtures/uxp171_economics_government.json -> __tests__/capture/economicsGovernmentCapture.test.tsx
+backend/tests/fixtures/uxp186_weather_featured.json -> __tests__/capture/weatherFeaturedLeaderCapture.test.tsx
+backend/tests/fixtures/uxp187_politics_cross_source.json -> __tests__/capture/politicsCrossSourceArtifact.test.tsx
+backend/tests/fixtures/uxp187_politics_cross_source.json -> __tests__/capture/politicsCrossSourceOutcomeCapture.test.tsx

@@ -300,6 +300,9 @@ EXPECTED_ARMED_CALLS = {
         ("90000", "20000"),
         ("90000", "20000"),
         ("60000", "15000"),
+        # #15356 (#15343): the known-options sync reads its pool of open
+        # markets under its own, shorter budget.
+        ("30000", "10000"),
     ],
 }
 
@@ -331,5 +334,10 @@ def test_each_converted_site_still_arms_its_own_budget(filename, expected):
 
 
 def test_all_eight_sites_are_accounted_for():
+    # #4482 names eight sites. #15356 added a ninth with its own budget, so the
+    # table holds nine; a new armed site is added here, never left out.
     total = sum(len(v) for v in EXPECTED_ARMED_CALLS.values())
-    assert total == 8, "the issue names eight sites; this table must cover them all"
+    assert total == 9, (
+        "the issue names eight sites and #15356 added one; this table must "
+        "cover them all"
+    )

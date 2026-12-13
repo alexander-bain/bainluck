@@ -545,7 +545,7 @@ def test_observation_timeouts_and_read_required_phases_reach_the_line(caplog, cl
     f = fields(lines(caplog)[0])
     assert f["refused"] == "bucket_full:1,read_required:3"  # unchanged field
     assert f["read_required"] == "propose:2,retire_missing:1"  # this arm's only
-    assert (f["observation_timeouts"], f["publish_errors"]) == ("4", "0")
+    assert (f["observation_timeouts"], f["preview_errors"]) == ("4", "0")
     assert reg.read_required_phases == {("kalshi", "propose"): 2,
                                         ("kalshi", "retire_missing"): 1,
                                         ("polymarket", "propose"): 1}
@@ -557,7 +557,7 @@ def test_the_line_format_is_pinned():
     keys = re.findall(r"(\w+)=", pr.PREVIEW_RECEIPT_FORMAT)
     assert keys == [
         "run", "window_start", "window_s", "published", "revoked", "recomposed",
-        "superseded", "withdrawn", "fenced", "authority_refused", "publish_errors",
+        "superseded", "withdrawn", "fenced", "authority_refused", "preview_errors",
         "no_reading", "refused", "committed", "measured", "coalesced", "unpreviewed",
         "latency_clock", "p50_ms", "p90_ms", "p99_ms", "max_ms", "latency_dropped", "worst",
         "capacity_passes", "capacity_error", "capacity_end",
@@ -566,6 +566,7 @@ def test_the_line_format_is_pinned():
         "moved_measured", "moved_p50_ms", "moved_p90_ms", "moved_p99_ms", "moved_max_ms",
         "live_moved_measured", "live_moved_p50_ms", "live_moved_p90_ms",
         "live_moved_p99_ms", "live_moved_max_ms", "live_moved_worst", "live_moved_late",
+        "error_at",
     ]
     assert pr.PREVIEW_RECEIPT_FORMAT.startswith("blend_preview[%s]: preview-receipt run=%s ")
 

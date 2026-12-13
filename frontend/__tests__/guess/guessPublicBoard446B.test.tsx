@@ -591,11 +591,11 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
     });
     await waitForCondition(
       () =>
-        (host.querySelector('[data-testid="public-board"]')?.textContent?.includes("Everyone who played on Nov 26") ?? false) &&
+        (host.querySelector('[data-testid="public-board"]')?.textContent?.includes("Saved scores for Nov 26") ?? false) &&
         host.querySelector('[data-testid="public-board-row-me"]') !== null,
     );
 
-    expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("Everyone who played on Nov 26");
+    expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("Saved scores for Nov 26");
     expect(host.textContent?.toLowerCase()).not.toContain("leaderboard");
     expect(host.querySelector('[data-testid="group-hide-202"]')).toBeNull();
     expect(host.querySelector('[data-testid="public-hide-202"]')).toBeNull();
@@ -730,7 +730,7 @@ describe("446: B public board, unscheduled copy, StrictMode addName, persistent 
 
     const publicBoard = host.querySelector('[data-testid="public-board"]');
     expect(publicBoard).not.toBeNull();
-    expect(publicBoard?.textContent).toContain("Everyone who played today");
+    expect(publicBoard?.textContent).toContain("Today's saved scores");
     expect(publicBoard?.textContent).toContain("21 games");
     expect(publicBoard?.textContent).toContain("José");
     expect(host.querySelector('[data-testid="public-board-place"]')).toBeNull();

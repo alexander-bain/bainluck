@@ -7,7 +7,7 @@ import MachinerySectionRenderer, {
   MachineryDiscoverCard,
   type MachineryCardContract,
 } from "@/components/collections/MachinerySectionRenderer";
-import { parseCollection, type CollectionHub } from "@/lib/collections";
+import { normalizeContainerHref, parseCollection, type CollectionHub } from "@/lib/collections";
 import type { PairedMetricSet } from "@/lib/discover/visualForms";
 
 export interface MemberNumberParityReport {
@@ -64,9 +64,12 @@ export interface DiversityPageReport {
 
 export interface MachineryPreviewEntry {
   slug: string;
-  status?: "ok" | "error";
+  status?: "ok" | "error" | "expired";
+  message?: string | null;
   error?: string | null;
   error_code?: string | null;
+  valid_from?: string | null;
+  valid_until?: string | null;
   definition: {
     slug: string;
     name: string;
@@ -212,6 +215,33 @@ export function PreviewGroupingColumn({
     }
   }, [entry.container, entry.slug]);
 
+  if (entry.status === "expired" || entry.error_code === "dates_passed") {
+    const label = entry.definition?.name || entry.slug;
+    const msg =
+      entry.message || "The dates for this grouping have passed.";
+    return (
+      <div
+        data-testid={`machinery-expired-${entry.slug}`}
+        className={
+          viewport === "390"
+            ? "w-full max-w-[390px] shrink-0 rounded-card border border-surface-border bg-surface-card p-5 space-y-2"
+            : "w-full max-w-[1200px] rounded-card border border-surface-border bg-surface-card p-5 space-y-2"
+        }
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
+            {entry.definition?.kicker || "Dated grouping"}
+          </span>
+          <span className="inline-flex items-center rounded-full bg-surface-elevated px-2 py-0.5 text-[11px] font-semibold text-text-secondary">
+            Dates passed
+          </span>
+        </div>
+        <h2 className="text-base font-bold text-text-primary">{label}</h2>
+        <p className="text-xs text-text-secondary">{msg}</p>
+      </div>
+    );
+  }
+
   const readFailed =
     entry.status === "error" ||
     !parsedHub ||
@@ -270,10 +300,10 @@ export function PreviewGroupingColumn({
         <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-text-muted">
           <span>Discover card</span>
           <Link
-            href={`/collections/${entry.slug}`}
+            href={normalizeContainerHref(`/collections/${entry.slug}`)}
             className="text-accent-brand hover:underline"
           >
-            Open /collections/{entry.slug} ›
+            Open {normalizeContainerHref(`/collections/${entry.slug}`)} ›
           </Link>
         </div>
         {machineryCard?.form_id === "paired_stage_bars" && pairedSet ? (

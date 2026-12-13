@@ -78,10 +78,17 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
 
+from app.utils.discover_daily_rotation import (
+    DISCOVER_FIRST_PAGE_SIZE,
+    MAX_GROUPINGS_IN_FIRST_20,
+    is_grouping_card,
+)
 from app.utils.discover_opening_seating import (
+    CONFLICT,
     OPENING_SEATS,
     UNSUPPORTED as SEATING_UNSUPPORTED,
     OpeningSeatingOutcome,
+    _is_roundup_bundle,
     seat_opening,
 )
 from app.utils.feed_cache import feed_edition_member, feed_edition_token
@@ -298,6 +305,99 @@ def _seat_withholding(
             return refusals[0], withheld, refusals
 
 
+def _enforce_first_page_grouping_cap_after_seating(
+    deck: list,
+    *,
+    deck_seating: OpeningSeatingOutcome,
+    start: Optional[int],
+    page_size: int = DISCOVER_FIRST_PAGE_SIZE,
+    max_groupings: int = MAX_GROUPINGS_IN_FIRST_20,
+) -> list:
+    """Enforce the <= ``max_groupings`` first-page cap after opening seating (#15268 O1).
+
+    Opening seating can replace ordinary live cards inside seats 1..10 with deferred
+    groups queued just after seat 20, pushing the final opening page over the cap.
+    Re-applies the cap within opening-eligibility and sparse-continuation boundaries.
+    """
+    if not deck or sum(1 for card in deck[:page_size] if is_grouping_card(card)) <= max_groupings:
+        return deck
+
+    target = min(page_size, len(deck))
+    seating_by_id = {cs.identity: cs for cs in deck_seating.cards}
+
+    def _opening_eligible(item: Any) -> bool:
+        identity = feed_edition_member(item)
+        cs = seating_by_id.get(identity)
+        return (
+            cs is not None
+            and not cs.restricted
+            and not _is_roundup_bundle(item)
+            and not (cs.lifecycle == CONFLICT and not cs.exempt_by)
+        )
+
+    item_is_grouping = [is_grouping_card(item) for item in deck]
+    selected_indices: list[int] = []
+    selected_set: set[int] = set()
+    groupings_used = 0
+
+    if start is not None:
+        # Sparse continuation (`start < OPENING_SEATS`): all opening-eligible cards are in `0..start`.
+        for idx in range(start):
+            selected_indices.append(idx)
+            selected_set.add(idx)
+            if item_is_grouping[idx]:
+                groupings_used += 1
+    else:
+        opening_limit = min(OPENING_SEATS, len(deck))
+        eligible_mask = [_opening_eligible(item) for item in deck]
+        for idx in range(len(deck)):
+            if len(selected_indices) >= opening_limit:
+                break
+            if not eligible_mask[idx]:
+                continue
+            if item_is_grouping[idx] and groupings_used >= max_groupings:
+                continue
+            selected_indices.append(idx)
+            selected_set.add(idx)
+            if item_is_grouping[idx]:
+                groupings_used += 1
+        # Backfill opening seats only with opening-eligible cards if non-grouping supply ran out.
+        for idx in range(len(deck)):
+            if len(selected_indices) >= opening_limit:
+                break
+            if idx in selected_set or not eligible_mask[idx]:
+                continue
+            selected_indices.append(idx)
+            selected_set.add(idx)
+            if item_is_grouping[idx]:
+                groupings_used += 1
+
+    # Fill the rest of the first page up to `target` without exceeding `max_groupings`.
+    for idx in range(len(deck)):
+        if len(selected_indices) >= target:
+            break
+        if idx in selected_set:
+            continue
+        if item_is_grouping[idx] and groupings_used >= max_groupings:
+            continue
+        selected_indices.append(idx)
+        selected_set.add(idx)
+        if item_is_grouping[idx]:
+            groupings_used += 1
+
+    # Backfill remaining seats up to `target` when non-grouping inventory is exhausted.
+    for idx in range(len(deck)):
+        if len(selected_indices) >= target:
+            break
+        if idx in selected_set:
+            continue
+        selected_indices.append(idx)
+        selected_set.add(idx)
+
+    remainder = [idx for idx in range(len(deck)) if idx not in selected_set]
+    return [deck[idx] for idx in selected_indices] + [deck[idx] for idx in remainder]
+
+
 def compose_opening_edition(
     items: list,
     manifest: Any,
@@ -410,6 +510,11 @@ def compose_opening_edition(
         )
     deck = deck_seating.items
     start = deck_seating.continuation_start
+    deck = _enforce_first_page_grouping_cap_after_seating(
+        deck,
+        deck_seating=deck_seating,
+        start=start,
+    )
     if defer_odd_from_first_three and deck:
         from app.utils.discover_odd_filter import (
             NEW_READER_ODD_PROTECTED_SEATS,

@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.main import app
@@ -109,68 +109,152 @@ def _detail_for(
 
 
 def _build_full_bank_details(sched: dict, *, stamp: str) -> dict[int, dict]:
-    """Populate playable market details for every card in the checked-in bank."""
-    outcomes_by_market: dict[int, list[tuple[str, float]]] = {}
-    side_idx = 0
-    versus_idx = 0
-    leader_idx = 0
-    chance_idx = 0
+    """Populate playable market details for every card in the checked-in bank.
 
+    Each ``(market_id, outcome_name)`` gets at most one outcome row whose
+    probability satisfies every card across ``sched`` that references it.
+    """
+    probs_by_market: dict[int, dict[str, float]] = {}
+
+    def _iter_templates():
+        for day_key in sorted(sched["days"].keys()):
+            day_obj = sched["days"][day_key]
+            for grp in ("step_cards", "spares"):
+                for step in ("easy", "medium", "hard"):
+                    for tmpl in (day_obj.get(grp) or {}).get(step) or ():
+                        yield day_key, grp, step, tmpl
+
+    # Record which (market_id, outcome_name) pairs are used by `four` cards so
+    # any shared `leader` option gets a slot-flexible probability in [31..69]%.
+    four_keys: set[tuple[int, str]] = {
+        (int(tmpl["source"]["market_id"]), str(tmpl["source"]["outcome_name"]))
+        for _, _, _, tmpl in _iter_templates()
+        if tmpl["kind"] == "four"
+    }
+
+    # Pass 1: leader cards (bounded <=1.0 sum when dependent, >=5pp top-2 lead gap;
+    # all values <=0.38 so any shared `side` or `chance` card also clears mid-gap).
+    leader_idx = 0
+    for _, _, _, tmpl in _iter_templates():
+        if tmpl["kind"] != "leader":
+            continue
+        mid = int(tmpl["market_id"])
+        bucket = probs_by_market.setdefault(mid, {})
+        opts = tmpl["options"]
+        preferred_slots = [
+            i for i, opt in enumerate(opts) if (mid, str(opt["outcome_name"])) in four_keys
+        ]
+        if preferred_slots:
+            winner_slot = preferred_slots[0]
+        else:
+            existing_winners = [
+                i for i, opt in enumerate(opts) if bucket.get(str(opt["outcome_name"])) == 0.38
+            ]
+            winner_slot = existing_winners[0] if existing_winners else (leader_idx % 4)
+        leader_idx += 1
+
+        secondary_probs = [0.24, 0.18, 0.12]
+        sec_pos = 0
+        for i, opt in enumerate(opts):
+            oname = str(opt["outcome_name"])
+            if i == winner_slot:
+                bucket.setdefault(oname, 0.38)
+            else:
+                if (mid, oname) in four_keys and bucket.get(oname) is None:
+                    bucket[oname] = 0.31
+                else:
+                    bucket.setdefault(oname, secondary_probs[sec_pos % len(secondary_probs)])
+                sec_pos += 1
+
+    # Pass 2: versus pairs (must keep >=8pp gap between the two named outcomes).
+    versus_idx = 0
+    for _, _, _, tmpl in _iter_templates():
+        if tmpl["kind"] != "versus":
+            continue
+        opts = tmpl["options"]
+        m0, n0 = int(opts[0]["market_id"]), str(opts[0]["outcome_name"])
+        m1, n1 = int(opts[1]["market_id"]), str(opts[1]["outcome_name"])
+        b0 = probs_by_market.setdefault(m0, {})
+        b1 = probs_by_market.setdefault(m1, {})
+        p0, p1 = b0.get(n0), b1.get(n1)
+        if p0 is None and p1 is None:
+            p0, p1 = (0.72, 0.24) if versus_idx % 2 == 0 else (0.24, 0.72)
+        elif p0 is not None and p1 is None:
+            p1 = 0.74 if p0 < 0.50 else 0.24
+        elif p1 is not None and p0 is None:
+            p0 = 0.74 if p1 < 0.50 else 0.24
+        elif abs(p0 - p1) < 0.10:
+            if (m1, n1) not in four_keys:
+                p1 = 0.74 if p0 < 0.50 else 0.24
+            else:
+                p0 = 0.74 if p1 < 0.50 else 0.24
+        b0[n0] = p0
+        b1[n1] = p1
+        versus_idx += 1
+
+    # Pass 3: remaining side, four, and chance cards (ensure each Easy step keeps
+    # at least one side <50 and one >50 even when an earlier card set one side).
+    side_idx = 0
+    chance_idx = 0
     for day_key in sorted(sched["days"].keys()):
         day_obj = sched["days"][day_key]
         for grp in ("step_cards", "spares"):
             for step in ("easy", "medium", "hard"):
-                for tmpl in (day_obj.get(grp) or {}).get(step) or ():
+                cards = list((day_obj.get(grp) or {}).get(step) or ())
+                seen_low = False
+                seen_high = False
+                if grp == "step_cards" and step == "easy":
+                    for tmpl in cards:
+                        if tmpl["kind"] != "side":
+                            continue
+                        src = tmpl["source"]
+                        existing = probs_by_market.get(int(src["market_id"]), {}).get(
+                            str(src["outcome_name"])
+                        )
+                        if existing is not None:
+                            if existing < 0.50:
+                                seen_low = True
+                            elif existing > 0.50:
+                                seen_high = True
+                for tmpl in cards:
                     kind = tmpl["kind"]
                     if kind == "side":
                         src = tmpl["source"]
-                        prob = 0.28 if side_idx % 2 == 0 else 0.74
-                        side_idx += 1
-                        outcomes_by_market.setdefault(int(src["market_id"]), []).append(
-                            (str(src["outcome_name"]), prob)
-                        )
-                    elif kind == "versus":
-                        opts = tmpl["options"]
-                        first_p, second_p = (
-                            (0.72, 0.24) if versus_idx % 2 == 0 else (0.24, 0.72)
-                        )
-                        versus_idx += 1
-                        outcomes_by_market.setdefault(int(opts[0]["market_id"]), []).append(
-                            (str(opts[0]["outcome_name"]), first_p)
-                        )
-                        outcomes_by_market.setdefault(int(opts[1]["market_id"]), []).append(
-                            (str(opts[1]["outcome_name"]), second_p)
-                        )
+                        mid, oname = int(src["market_id"]), str(src["outcome_name"])
+                        bucket = probs_by_market.setdefault(mid, {})
+                        if oname not in bucket:
+                            if grp == "step_cards" and step == "easy":
+                                if seen_low and not seen_high:
+                                    prob = 0.74
+                                elif seen_high and not seen_low:
+                                    prob = 0.28
+                                else:
+                                    prob = 0.28 if side_idx % 2 == 0 else 0.74
+                                if prob < 0.50:
+                                    seen_low = True
+                                else:
+                                    seen_high = True
+                            else:
+                                prob = 0.28 if side_idx % 2 == 0 else 0.74
+                            bucket[oname] = prob
+                            side_idx += 1
                     elif kind == "four":
                         src = tmpl["source"]
-                        outcomes_by_market.setdefault(int(src["market_id"]), []).append(
-                            (str(src["outcome_name"]), 0.37)
+                        probs_by_market.setdefault(int(src["market_id"]), {}).setdefault(
+                            str(src["outcome_name"]), 0.37
                         )
-                    elif kind == "leader":
-                        mid = int(tmpl["market_id"])
-                        base_probs = [0.24, 0.18, 0.14, 0.12]
-                        winner_slot = leader_idx % 4
-                        leader_idx += 1
-                        probs = list(base_probs)
-                        probs[winner_slot] = 0.44
-                        bucket = outcomes_by_market.setdefault(mid, [])
-                        existing_names = {n for n, _ in bucket}
-                        for opt, prob in zip(tmpl["options"], probs):
-                            oname = str(opt["outcome_name"])
-                            if oname not in existing_names:
-                                bucket.append((oname, prob))
-                                existing_names.add(oname)
                     elif kind == "chance":
                         src = tmpl["source"]
-                        prob = 0.34 if chance_idx % 2 == 0 else 0.71
-                        chance_idx += 1
-                        outcomes_by_market.setdefault(int(src["market_id"]), []).append(
-                            (str(src["outcome_name"]), prob)
-                        )
+                        bucket = probs_by_market.setdefault(int(src["market_id"]), {})
+                        if str(src["outcome_name"]) not in bucket:
+                            bucket[str(src["outcome_name"])] = (
+                                0.34 if chance_idx % 2 == 0 else 0.71
+                            )
+                            chance_idx += 1
 
     return {
-        mid: _detail_for(mid, outs, stamp=stamp)
-        for mid, outs in outcomes_by_market.items()
+        mid: _detail_for(mid, list(outcomes_map.items()), stamp=stamp)
+        for mid, outcomes_map in probs_by_market.items()
     }
 
 
@@ -482,3 +566,163 @@ def test_synthesize_day_before_scheduled_day_excludes_coming_day_cards_call183()
     assert sentinel_fp not in unscheduled_fps
     bank_after, _ = gd_mod._extract_schedule_bank(custom, before_day=after_sentinel)
     assert any(fp == sentinel_fp for fp, _ in bank_after["hard"])
+
+
+@pytest.mark.asyncio
+async def test_scheduled_day_losing_third_topic_card_without_spare_serves_bank_standin_call301(
+    auto_bank_env, caplog
+):
+    """Call 301: scheduled day losing a third-topic card with no spare serves bank stand-in."""
+    client, clock, sched, details_override = auto_bank_env
+    last_day = next(
+        date.fromisoformat(dk)
+        for dk in sorted(sched["days"])
+        if gd_mod.synthesize_daily_schedule_day(date.fromisoformat(dk), sched) is not None
+    )
+    clock["now"] = datetime(
+        last_day.year, last_day.month, last_day.day, 17, 0, tzinfo=timezone.utc
+    )
+
+    day_entry = sched["days"][last_day.isoformat()]
+    third_topic = day_entry["topics"][2]
+    day_entry["spares"] = {"easy": [], "medium": [], "hard": []}
+
+    details = _build_full_bank_details(
+        sched, stamp=(clock["now"] - timedelta(hours=1)).isoformat()
+    )
+    closed_mid = 999_888_301
+    details[closed_mid] = {
+        "id": closed_mid,
+        "status": "closed",
+        "outcomes": [],
+    }
+    replaced = False
+    for step in ("easy", "medium", "hard"):
+        for card in day_entry["step_cards"][step]:
+            if card.get("topic") == third_topic and isinstance(card.get("source"), dict):
+                card["source"]["market_id"] = closed_mid
+                replaced = True
+                break
+        if replaced:
+            break
+    assert replaced, f"Expected a single-source card for third topic {third_topic!r}"
+    details_override["custom"] = details
+
+    with caplog.at_level(logging.ERROR, logger="app.utils.guess_daily"):
+        res = await client.get("/api/guess/today")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["day"] == last_day.isoformat()
+    assert len(body["pack"]["cards"]) == 15
+
+    error_logs = [
+        r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR
+    ]
+    assert error_logs, "Expected error log when scheduled day freeze falls back to bank"
+    assert any(last_day.isoformat() in msg and "failed freeze" in msg for msg in error_logs)
+
+    async for db in app.dependency_overrides[get_db_rw]():
+        edition = (
+            await db.execute(
+                select(GuessDailyEdition).where(GuessDailyEdition.day_pt == last_day)
+            )
+        ).scalar_one()
+        meta = [
+            item
+            for item in (edition.source_snapshot or [])
+            if isinstance(item, dict) and item.get("_writer_meta")
+        ]
+        assert meta and meta[-1].get("fallback_used") is True
+        assert str(meta[-1].get("fallback_reason") or "").startswith(
+            "scheduled_freeze_failed:"
+        )
+        break
+
+
+@pytest.mark.asyncio
+async def test_scheduled_day_freeze_failure_tries_written_draft_before_bank_15579(
+    auto_bank_env, caplog
+):
+    """#15579: scheduled day that cannot freeze serves evening written draft before stock bank."""
+    import copy
+
+    client, clock, sched, details_override = auto_bank_env
+    target_day = next(
+        date.fromisoformat(dk)
+        for dk in sorted(sched["days"])
+        if gd_mod.synthesize_daily_schedule_day(date.fromisoformat(dk), sched) is not None
+    )
+    clock["now"] = datetime(
+        target_day.year, target_day.month, target_day.day, 17, 0, tzinfo=timezone.utc
+    )
+
+    draft_entry = copy.deepcopy(sched["days"][target_day.isoformat()])
+    draft_entry["step_cards"]["easy"][0]["prompt"] = (
+        "Evening written draft sentinel card for #15579"
+    )
+
+    # Break the scheduled day's third topic with no spares so it fails build_daily_pack.
+    day_entry = sched["days"][target_day.isoformat()]
+    third_topic = day_entry["topics"][2]
+    day_entry["spares"] = {"easy": [], "medium": [], "hard": []}
+
+    details = _build_full_bank_details(
+        sched, stamp=(clock["now"] - timedelta(hours=1)).isoformat()
+    )
+    closed_mid = 999_888_579
+    details[closed_mid] = {"id": closed_mid, "status": "closed", "outcomes": []}
+    for step in ("easy", "medium", "hard"):
+        replaced = False
+        for card in day_entry["step_cards"][step]:
+            if card.get("topic") == third_topic and isinstance(card.get("source"), dict):
+                card["source"]["market_id"] = closed_mid
+                replaced = True
+                break
+        if replaced:
+            break
+    details_override["custom"] = details
+
+    async for db in app.dependency_overrides[get_db_rw]():
+        db.add(
+            GuessDailyEdition(
+                day_pt=target_day,
+                edition_code="drft",
+                frozen_at=clock["now"] - timedelta(hours=1),
+                pack_json={
+                    "status": "draft",
+                    "draft_day_entry": draft_entry,
+                    "writer_metrics": {"cards_written": 15},
+                },
+                source_snapshot=[{"_writer_meta": True, "status": "draft"}],
+            )
+        )
+        await db.commit()
+        break
+
+    with caplog.at_level(logging.ERROR, logger="app.utils.guess_daily"):
+        res = await client.get("/api/guess/today")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["day"] == target_day.isoformat()
+    assert body["pack"]["cards"][0]["prompt"] == "Evening written draft sentinel card for #15579"
+
+    async for db in app.dependency_overrides[get_db_rw]():
+        edition = (
+            await db.execute(
+                select(GuessDailyEdition).where(GuessDailyEdition.day_pt == target_day)
+            )
+        ).scalar_one()
+        meta = [
+            item
+            for item in (edition.source_snapshot or [])
+            if isinstance(item, dict) and item.get("_writer_meta")
+        ]
+        assert meta
+        assert meta[-1].get("draft_used") is True
+        assert meta[-1].get("fallback_used") is True
+        assert str(meta[-1].get("fallback_reason") or "").startswith(
+            "scheduled_freeze_failed:"
+        )
+        break

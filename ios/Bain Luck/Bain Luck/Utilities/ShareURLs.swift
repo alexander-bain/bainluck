@@ -805,3 +805,64 @@ nonisolated func collectionShareURL(_ slug: String, surface: OutgoingShareSurfac
         itemId: trimmed
     ).absoluteString
 }
+
+/// Validates and parses `/guess/showdown/r/<roundCode>` URLs (#15350).
+nonisolated enum ShowdownLinkURL15350 {
+    static func isValidRoundCode(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 32 else { return false }
+        return trimmed.unicodeScalars.allSatisfy { scalar in
+            ("A"..."Z").contains(scalar) ||
+            ("a"..."z").contains(scalar) ||
+            ("0"..."9").contains(scalar) ||
+            scalar == "-" ||
+            scalar == "_"
+        }
+    }
+
+    /// Returns the Showdown round code for `https://[www.]bainluck.com/guess/showdown/r/<roundCode>`
+    /// or `bainluck://guess/showdown/r/<roundCode>`.
+    static func roundCode(from url: URL) -> String? {
+        let components: [String]
+        if url.scheme == "bainluck" {
+            var list = [url.host].compactMap { $0 }
+            list += url.pathComponents.filter { $0 != "/" }
+            components = list
+        } else if url.host == "bainluck.com" || url.host == "www.bainluck.com" {
+            components = url.pathComponents.filter { $0 != "/" }
+        } else {
+            return nil
+        }
+
+        guard components.count == 4,
+              components[0] == "guess",
+              components[1] == "showdown",
+              components[2] == "r",
+              isValidRoundCode(components[3]) else {
+            return nil
+        }
+        return components[3]
+    }
+
+    static func shareURL(roundCode: String, sharePath: String? = nil) -> URL {
+        let trimmedCode = roundCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidRoundCode(trimmedCode) else { return bainLuckFallbackURL }
+        let path: String
+        if let sharePath {
+            let trimmedPath = sharePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedPath == "/guess/showdown/r/\(trimmedCode)" {
+                path = trimmedPath
+            } else {
+                path = "/guess/showdown/r/\(trimmedCode)"
+            }
+        } else {
+            path = "/guess/showdown/r/\(trimmedCode)"
+        }
+        return buildOutgoingShareURL14758(
+            path: path,
+            surface: .game,
+            contentType: .game,
+            itemId: "showdown"
+        )
+    }
+}

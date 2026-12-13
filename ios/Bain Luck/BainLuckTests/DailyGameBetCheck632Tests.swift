@@ -17,7 +17,7 @@ final class DailyGameBetCheck632Tests: XCTestCase {
             .deletingLastPathComponent()
     }
 
-    private func makeEdition() throws -> DailyGameEdition12619 {
+    private func makeEdition(betCheckYesPctJSON: String = "null") throws -> DailyGameEdition12619 {
         let json = """
         {
           "day": "2026-12-04",
@@ -25,6 +25,7 @@ final class DailyGameBetCheck632Tests: XCTestCase {
           "is_today": true,
           "edition_code": "4M",
           "frozen_at": "2026-12-04T14:00:00Z",
+          "bet_check_yes_pct": \(betCheckYesPctJSON),
           "pack": {
             "id": "2026-12-04",
             "code": "4M",
@@ -83,13 +84,28 @@ final class DailyGameBetCheck632Tests: XCTestCase {
         XCTAssertFalse(day1VM.showsBetCheckBeforeCard1)
         XCTAssertTrue(tracker.hasAnsweredBetCheck)
         XCTAssertEqual(
-            DailyGameCopy12619.betCheckReply(.yes),
-            "Nope. Nothing to bet, nothing to buy."
+            DailyGameCopy12619.betCheckReply(.yes, yesPercent: 23),
+            "Many people say yes (23% so far). Nope: nothing to bet, nothing to buy. You just guess."
         )
         XCTAssertEqual(
-            DailyGameCopy12619.betCheckReply(.no),
-            "Right. Nothing to bet, nothing to buy."
+            DailyGameCopy12619.betCheckReply(.yes, yesPercent: nil),
+            "Nope: nothing to bet, nothing to buy. You just guess."
         )
+        XCTAssertEqual(
+            DailyGameCopy12619.betCheckReply(.yes, yesPercent: 9),
+            "Nope: nothing to bet, nothing to buy. You just guess."
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.betCheckReply(.no, yesPercent: 23),
+            "Right: nothing to bet, nothing to buy. You just guess."
+        )
+        XCTAssertEqual(
+            DailyGameCopy12619.betCheckReply(.no, yesPercent: nil),
+            "Right: nothing to bet, nothing to buy. You just guess."
+        )
+        let editionWithPct = try makeEdition(betCheckYesPctJSON: "23")
+        XCTAssertEqual(editionWithPct.betCheckYesPct, 23)
+        XCTAssertNil(edition.betCheckYesPct)
 
         // Card 1 reveal on Day 1 clears the card 1 reply banner, never shows bet check again, and advances immediately.
         day1VM.selectTapOption(0)
@@ -242,7 +258,31 @@ final class DailyGameBetCheck632Tests: XCTestCase {
             h.tearDown()
         }
 
-        // 2: Answered Yes -> directly on Card 1 with "Nope. Nothing to bet, nothing to buy." above Card 1
+        // 2: Answered Yes with live `bet_check_yes_pct: 23` -> shows Call 246 reply with 23% above Card 1
+        do {
+            let pctEdition = try makeEdition(betCheckYesPctJSON: "23")
+            let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
+            vm.seedForTesting(
+                pctEdition,
+                startAtIndex: 0,
+                phase: .playingCard,
+                betCheckBannerChoice: .yes,
+                betCheckCompletedOnDevice: true
+            )
+            let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) })
+            let img = h.snapshot()
+            let joined = DailyGameAXTreeCall227.strings(in: h.host).joined(separator: " | ")
+            XCTAssertTrue(
+                joined.contains("Many people say yes (23% so far). Nope: nothing to bet, nothing to buy. You just guess."),
+                "Missing Call 246 Yes+23% reply banner above Card 1: \(joined)"
+            )
+            XCTAssertFalse(joined.contains("Start card 1"), "Start card 1 CTA must be gone: \(joined)")
+            XCTAssertFalse(joined.contains("Just checking"), "Disallowed filler text: \(joined)")
+            if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("15228-yes-23-default-390.png")) }
+            h.tearDown()
+        }
+
+        // 2b: Answered Yes with `bet_check_yes_pct: null` -> shows Call 246 Yes without number
         do {
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(
@@ -255,18 +295,21 @@ final class DailyGameBetCheck632Tests: XCTestCase {
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) })
             let img = h.snapshot()
             let joined = DailyGameAXTreeCall227.strings(in: h.host).joined(separator: " | ")
-            XCTAssertTrue(joined.contains("Nope. Nothing to bet, nothing to buy."), "Missing Yes reply banner above Card 1: \(joined)")
-            XCTAssertFalse(joined.contains("Start card 1"), "Start card 1 CTA must be gone: \(joined)")
-            XCTAssertFalse(joined.contains("Just checking"), "Disallowed filler text: \(joined)")
-            if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("14565-632-reply-yes-default-390.png")) }
+            XCTAssertTrue(
+                joined.contains("Nope: nothing to bet, nothing to buy. You just guess."),
+                "Missing Call 246 Yes-null reply banner above Card 1: \(joined)"
+            )
+            XCTAssertFalse(joined.contains("% so far"), "Yes-null reply must omit percentage: \(joined)")
+            if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("15228-yes-null-default-390.png")) }
             h.tearDown()
         }
 
-        // 3: Answered No -> directly on Card 1 with "Right. Nothing to bet, nothing to buy." above Card 1
+        // 3: Answered No -> directly on Card 1 with Call 246 No reply above Card 1
         do {
+            let pctEdition = try makeEdition(betCheckYesPctJSON: "23")
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             vm.seedForTesting(
-                edition,
+                pctEdition,
                 startAtIndex: 0,
                 phase: .playingCard,
                 betCheckBannerChoice: .no,
@@ -275,9 +318,39 @@ final class DailyGameBetCheck632Tests: XCTestCase {
             let h = mountHarness(NavigationStack { DailyGameView12619(vm: vm) })
             let img = h.snapshot()
             let joined = DailyGameAXTreeCall227.strings(in: h.host).joined(separator: " | ")
-            XCTAssertTrue(joined.contains("Right. Nothing to bet, nothing to buy."), "Missing No reply banner above Card 1: \(joined)")
+            XCTAssertTrue(
+                joined.contains("Right: nothing to bet, nothing to buy. You just guess."),
+                "Missing Call 246 No reply banner above Card 1: \(joined)"
+            )
             XCTAssertFalse(joined.contains("Start card 1"), "Start card 1 CTA must be gone: \(joined)")
-            if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("14565-632-reply-no-default-390.png")) }
+            if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("15228-no-default-390.png")) }
+            h.tearDown()
+        }
+
+        // 3b: Answered Yes with `bet_check_yes_pct: 23` at largest text (AX5) -> whole, zero clipping
+        do {
+            let pctEdition = try makeEdition(betCheckYesPctJSON: "23")
+            let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
+            vm.seedForTesting(
+                pctEdition,
+                startAtIndex: 0,
+                phase: .playingCard,
+                betCheckBannerChoice: .yes,
+                betCheckCompletedOnDevice: true
+            )
+            let h = mountHarness(
+                NavigationStack { DailyGameView12619(vm: vm) },
+                dynamicType: .accessibility5,
+                width: 390,
+                height: 2400
+            )
+            let img = h.snapshot()
+            let joined = DailyGameAXTreeCall227.strings(in: h.host).joined(separator: " | ")
+            XCTAssertTrue(
+                joined.contains("Many people say yes (23% so far). Nope: nothing to bet, nothing to buy. You just guess."),
+                "AX5 missing Call 246 Yes+23% reply banner: \(joined)"
+            )
+            if let outDir { try img.pngData()?.write(to: outDir.appendingPathComponent("15228-yes-23-ax5-390.png")) }
             h.tearDown()
         }
 

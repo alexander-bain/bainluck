@@ -192,6 +192,27 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
     }
 
     @MainActor
+    func testFirstDailyReminderCompletesOnlyWhenSchedulingSucceeds() async throws {
+        let suite = "firstReminder.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reminder = DailyGameMorningReminder14725(defaults: defaults,
+            addRequestHandler: { _ in throw URLError(.cannotWriteToFile) },
+            cancelRequestsHandler: { _ in }, authorizationStatusHandler: { .authorized },
+            dailyGameEnabledProvider: { true })
+        let vm = DailyGameViewModel12619(runClockLoop: false)
+        for alreadyAuthorized in [false, true] {
+            let receipt = await DailyGameView12619.performChecklistReminderOptIn728(
+                notificationsAuthorized: alreadyAuthorized, vm: vm, isSignedIn: false,
+                playedToday: true, onRequestReminder: { true }, morningReminder: reminder)
+            XCTAssertTrue(receipt.authorized)
+            XCTAssertFalse(receipt.accepted)
+            XCTAssertFalse(receipt.reminderEnabled)
+            XCTAssertFalse(reminder.isEnabled)
+        }
+    }
+
+    @MainActor
     func testSharedStorageWithDailyGameBadgeAndHostOnRequestReminderSchedulesNotification() async {
         let suiteName = "DailyGameMorningReminder14725Tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -232,6 +253,24 @@ final class DailyGameMorningReminder14725Tests: XCTestCase {
     }
 
     #if os(iOS)
+    @MainActor
+    func testReminderTapBeforeNavigationMountsOpensPlayOnce() throws {
+        let queue = IntentRouteHandoff10873()
+        NotificationManager.routeDestinationOnIOS(
+            .dailyGame,
+            navCoordinator: nil,
+            closePresentations: { $0() },
+            handoff: { queue.post($0) }
+        )
+
+        let link = try XCTUnwrap(queue.consume())
+        let navigation = NavigationCoordinator()
+        navigation.dailyGameEnabledForTabRouting = true
+        XCTAssertTrue(navigation.handleURL(link))
+        XCTAssertEqual(navigation.selectedTab, .play)
+        XCTAssertNil(queue.consume())
+    }
+
     @MainActor
     func testNotificationTapSelectsPlayTabWhenSwitchOnAndDiscoverFallbackWhenOff() async throws {
         let onCoord = NavigationCoordinator()

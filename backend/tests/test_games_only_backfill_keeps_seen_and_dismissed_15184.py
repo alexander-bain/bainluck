@@ -192,16 +192,24 @@ def _mock_db_with_events(events):
     return db
 
 
-async def _run_feed_request(events, ctx: PersonalizationContext, params: dict) -> set[int]:
+async def _run_feed_request(
+    events,
+    ctx: PersonalizationContext,
+    params: dict,
+    *,
+    viewer_id: int,
+    session_id: str,
+) -> set[int]:
     from app.dependencies.auth import get_optional_user
     from app.main import app
     from app.services.database import get_db, get_db_rw
+    from app.utils import request_cache as rc
     from app.utils.principal_independent_cache import clear_shared_builds
 
     clear_shared_builds()
     db = _mock_db_with_events(events)
     signed_in_user = MagicMock()
-    signed_in_user.id = 424242
+    signed_in_user.id = viewer_id
 
     async def _mock_get_db():
         yield db
@@ -232,6 +240,7 @@ async def _run_feed_request(events, ctx: PersonalizationContext, params: dict) -
         with (
             patch("app.main.init_db", new_callable=AsyncMock),
             patch.dict("os.environ", {"BYPASS_RATE_LIMITS": "1"}),
+            patch.object(rc, "get_shared_async_redis", new=AsyncMock(return_value=None)),
             patch.object(feed_mod, "_load_personalization_context", side_effect=_mock_ctx),
             patch.object(feed_mod, "_score_futures", side_effect=_empty),
             patch.object(feed_mod, "_score_sports_mode_futures", side_effect=_empty),
@@ -248,7 +257,7 @@ async def _run_feed_request(events, ctx: PersonalizationContext, params: dict) -
                 resp = await client.get(
                     "/api/feed",
                     params=params,
-                    headers={"x-session-id": "t15184-viewer"},
+                    headers={"x-session-id": session_id},
                 )
         assert resp.status_code == 200, resp.text
         payload = resp.json()
@@ -271,7 +280,11 @@ async def test_games_only_backfill_keeps_all_seen_games_when_viewer_has_seen_eve
     )
 
     ids = await _run_feed_request(
-        slate, ctx, {"limit": 200, "include_futures": "false"}
+        slate,
+        ctx,
+        {"limit": 200, "include_futures": "false"},
+        viewer_id=424241,
+        session_id="t15184-viewer-all-seen",
     )
     assert ids == {ALL_SEEN_NBA_1, ALL_SEEN_NBA_2, ALL_SEEN_NHL_1}, (
         f"Expected all 3 seen games in games-only backfill, got {sorted(ids)}"
@@ -303,20 +316,34 @@ async def test_games_only_backfill_and_sports_mode_keep_seen_and_dismissed_while
     }
 
     backfill_ids = await _run_feed_request(
-        slate, ctx, {"limit": 200, "include_futures": "false"}
+        slate,
+        ctx,
+        {"limit": 200, "include_futures": "false"},
+        viewer_id=424242,
+        session_id="t15184-viewer-mixed",
     )
     assert backfill_ids == all_six, (
         f"games-only backfill dropped {sorted(all_six - backfill_ids)}"
     )
 
     sports_ids = await _run_feed_request(
-        slate, ctx, {"mode": "sports", "limit": 50}
+        slate,
+        ctx,
+        {"mode": "sports", "limit": 50},
+        viewer_id=424242,
+        session_id="t15184-viewer-mixed",
     )
     assert sports_ids == all_six, (
         f"mode=sports dropped {sorted(all_six - sports_ids)}"
     )
 
-    discover_ids = await _run_feed_request(slate, ctx, {"limit": 50})
+    discover_ids = await _run_feed_request(
+        slate,
+        ctx,
+        {"limit": 50},
+        viewer_id=424242,
+        session_id="t15184-viewer-mixed",
+    )
     assert discover_ids == {SEEN_LIVE, UNTOUCHED}, (
         f"Discover must still drop non-live seen and dismissed games; got {sorted(discover_ids)}"
     )

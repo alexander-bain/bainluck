@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
+from app.utils.grouping_licence_registry import DEFAULT_LICENCES_PATH
 from app.utils.grouping_licences import (
     DEFAULT_CONTAINERS_DIR,
-    DEFAULT_LICENCES_PATH,
     DEFAULT_SAME_DEADLINE_DATASET_PATH,
     build_default_same_deadline_board_exam_cases,
     build_lakers_next_3_games_proposal,
@@ -231,7 +231,7 @@ class TestExit1LicensedProposalBecomesLiveCardThroughReviewedPath:
             assert p_path.exists()
             p_defn = load_roundup_definition(p_path)
             assert p_defn["proposal_id"] == expected_proposal_id
-            assert p_defn["destination_href"] == f"/collections/{promoted_slug}"
+            assert p_defn["destination_href"] == f"/containers/{promoted_slug}"
             assert p_defn["authored_by"]["proposer_kind"] == "sibling_family"
             assert p_defn["authored_by"]["licence_status"] == "PASS"
             assert p_defn["authored_by"]["review_path"] == "tier-b-pr"
@@ -509,7 +509,7 @@ class TestExit3SecondKindExamVerdict:
             unmapped_defn, now_fn=lambda: NOW_NOV_8
         )
         assert producer.slug == "mystery-fc-next-3-games"
-        assert producer.destination_href == "/collections/mystery-fc-next-3-games"
+        assert producer.destination_href == "/containers/mystery-fc-next-3-games"
 
         # 2. produce_subject_sequence must return RoundupRefusal(("unmapped_team_sport", ...))
         refusal = await produce_subject_sequence(

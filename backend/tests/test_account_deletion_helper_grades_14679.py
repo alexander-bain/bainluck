@@ -192,6 +192,7 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
     app.dependency_overrides[get_current_user] = lambda: MagicMock(id=current_uid["id"])
     try:
         with (
+            patch("app.services.apple_account_grant.delete_firebase_user"),
             patch("app.main.init_db", new_callable=AsyncMock),
             patch(
                 "app.routes.auth.secrets.token_hex",
@@ -199,18 +200,24 @@ async def test_delete_account_deidentifies_helper_ranking_grades():
             ),
         ):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                resp = await client.delete("/api/auth/me")
+                resp = await client.request(
+                    "DELETE", "/api/auth/me", json={"manual_if_missing": True}
+                )
                 assert resp.status_code == 200
                 assert resp.json() == {"status": "deleted"}
 
                 current_uid["id"] = 99
-                resp2 = await client.delete("/api/auth/me")
+                resp2 = await client.request(
+                    "DELETE", "/api/auth/me", json={"manual_if_missing": True}
+                )
                 assert resp2.status_code == 200
                 assert resp2.json() == {"status": "deleted"}
 
                 # Account with zero RankingGrade rows deletes cleanly as before.
                 current_uid["id"] = 101
-                resp3 = await client.delete("/api/auth/me")
+                resp3 = await client.request(
+                    "DELETE", "/api/auth/me", json={"manual_if_missing": True}
+                )
                 assert resp3.status_code == 200
                 assert resp3.json() == {"status": "deleted"}
 

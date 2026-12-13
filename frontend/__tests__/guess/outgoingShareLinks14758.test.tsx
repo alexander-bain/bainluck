@@ -312,9 +312,9 @@ describe("#14758 item 2 — /guess outgoing links go through buildOutgoingShareU
     expect(address.origin).toBe(origin);
     expect(address.pathname).toBe("/guess");
     expect(address.hash).toBe(hash);
+    expect(address.searchParams.has("day")).toBe(false);
     expect(Object.fromEntries(address.searchParams)).toMatchObject({
       group: savedCode ?? expect.stringMatching(/^\w{10}$/),
-      day: FICTIONAL_PACK.id,
       utm_source: "share",
       utm_medium: "web",
       utm_campaign: "game",

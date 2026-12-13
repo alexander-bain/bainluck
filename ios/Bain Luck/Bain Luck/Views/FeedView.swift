@@ -432,10 +432,16 @@ struct FeedView: View {
 
                 // #14515 (`584: B` #5 + `593`): futures shelf leaves the bottom on game nights;
                 // only leading shelf on a quiet day stays. Today ends cleanly with closing line + Search row.
+                // #15300: never draw an incomplete/short list as the whole list.
                 if case .content = state {
+                    let loadedCount = liveCount + upCount + happenedCount
+                    let isShortList = vm.siblingsPending || !vm.isGamesListComplete
                     dayFooterSection14515(
                         pill: selectedDayPill14515,
-                        count: liveCount + upCount + happenedCount
+                        count: loadedCount,
+                        truncated: isShortList,
+                        shortListTotal: (selectedCategory == "all") ? vm.serverGamesTotal : nil,
+                        showShortListNotice: !vm.siblingsPending && isShortList
                     )
                 }
             }
@@ -745,9 +751,39 @@ struct FeedView: View {
     }
 
     @ViewBuilder
-    private func dayFooterSection14515(pill: SportsDayPill14515, count: Int, truncated: Bool = false) -> some View {
+    private func dayFooterSection14515(
+        pill: SportsDayPill14515,
+        count: Int,
+        truncated: Bool = false,
+        shortListTotal: Int? = nil,
+        showShortListNotice: Bool = false
+    ) -> some View {
         Section {
-            if let closingLine = SportsDayRow14515.closingLine(for: pill, count: count, truncated: truncated) {
+            if showShortListNotice {
+                HStack(spacing: 8) {
+                    Text(
+                        (shortListTotal ?? 0) > count
+                            ? "Showing \(count) of \(shortListTotal!) games"
+                            : "Couldn't load the full list"
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Try again") {
+                        performExplicitReload14338()
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.blue)
+                    .buttonStyle(.borderless)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 6, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("sports.shortListNotice")
+            } else if let closingLine = SportsDayRow14515.closingLine(for: pill, count: count, truncated: truncated) {
                 Text(closingLine)
                     .font(.footnote)
                     .foregroundStyle(DS.textSecondaryReadable)

@@ -230,7 +230,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
 
     expect(COIN_NAME).toBe("Pure Luck");
     expect(shareMessage([{ name: "Ann", points: 100 }], 80, "https://bainluck.com/guess")).toContain(
-      "That beats pure luck by 20.",
+      "That beats Pure Luck by 20.",
     );
 
     for (const rel of ["app/guess/ChanceGame.tsx", "lib/guess/engine.ts", "lib/guess/roast.ts", "lib/guess/link.ts"]) {
@@ -272,7 +272,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     expect(findByTestId(host, "bet-check-begin")).toBeUndefined();
     expect(findByTestId(host, "card")).toBeDefined();
     expect(findByTestId(host, "bet-check-reply")?.textContent).toBe(
-      "Nope. Nothing to bet, nothing to buy.",
+      "Nope: nothing to bet, nothing to buy. You just guess.",
     );
     expect(postedSteps).toContain("bet_check_yes");
 
@@ -308,7 +308,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
     expect(findByTestId(host, "card")).toBeDefined();
   });
 
-  it("row 9 + 11 (No path): replies 'Right. Nothing to bet, nothing to buy.' above card 1 and records bet_check_no", async () => {
+  it("row 9 + 11 (No path): replies 'Right: nothing to bet, nothing to buy. You just guess.' above card 1 and records bet_check_no", async () => {
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} />);
     });
@@ -327,7 +327,7 @@ describe("#14729 rows 7, 8, 9 — first screen line without dice, Pure Luck, onc
 
     expect(findByTestId(host, "card")).toBeDefined();
     expect(findByTestId(host, "bet-check-reply")?.textContent).toBe(
-      "Right. Nothing to bet, nothing to buy.",
+      "Right: nothing to bet, nothing to buy. You just guess.",
     );
     expect(postedSteps).toContain("bet_check_no");
   });

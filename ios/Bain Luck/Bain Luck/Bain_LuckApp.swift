@@ -5,6 +5,7 @@
 //  Created by bain on 2/27/26.
 //
 
+import AuthenticationServices
 import FirebaseCore
 import FirebaseCrashlytics
 import GoogleSignIn
@@ -355,6 +356,9 @@ struct Bain_LuckApp: App {
                     LaunchRigScroll.scrollPage(to: points)
                 }
                 #endif
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ASAuthorizationAppleIDProvider.credentialRevokedNotification)) { _ in
+                authManager.checkCredentialState()
             }
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { _ in

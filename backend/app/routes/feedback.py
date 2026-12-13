@@ -237,7 +237,11 @@ async def submit_bug_report(
     db: AsyncSession = Depends(get_db_rw),
     user: User | None = Depends(get_optional_user),
 ):
-    session_id = request.headers.get("x-session-id")
+    raw_session_id = request.headers.get("x-session-id")
+    if raw_session_id and raw_session_id.strip().lower().startswith(("tf-shot:", "tf-crash:")):
+        session_id = f"shake:{raw_session_id.strip()}"[:100]
+    else:
+        session_id = raw_session_id
     user_id = user.id if user else None
 
     user_email = user.email if user else None

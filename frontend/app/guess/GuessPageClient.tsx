@@ -24,6 +24,7 @@ import type { GamePack } from "@/lib/guess/types";
 
 import ChanceGame from "./ChanceGame";
 import GameLoading from "./GameLoading";
+import usePacificDay from "@/hooks/usePacificGuessDay";
 
 const EDITION_TIMEOUT_MS = 8000;
 
@@ -37,6 +38,7 @@ interface ResolvedEdition {
   earlierDayNotice: string | null;
   expiredDayNotice: string | null;
   fallbackNotice: string | null;
+  betCheckYesPct: number | null;
 }
 
 export default function GuessPage({
@@ -49,6 +51,8 @@ export default function GuessPage({
   useEngagementTime({ pageType: "guess" });
 
   const router = useContext(AppRouterContext);
+  const currentDay = usePacificDay();
+  const requestDay = useRef<string | null>(null);
   const [edition, setEdition] = useState<ResolvedEdition | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
 
@@ -71,6 +75,7 @@ export default function GuessPage({
       }
       return;
     }
+    requestDay.current = pacificTodayPackId();
     const request = new AbortController();
     activeRequest.current = request;
     setEdition(null);
@@ -92,6 +97,7 @@ export default function GuessPage({
         earlierDayNotice: null,
         expiredDayNotice: null,
         fallbackNotice: null,
+        betCheckYesPct: null,
       });
       return;
     }
@@ -109,13 +115,26 @@ export default function GuessPage({
       }
       const restoredGroup = !rawGroup ? loadPendingGroup(resp.pack.id) : null;
       const effectiveGroup = validGroup ?? restoredGroup;
-      if (restoredGroup && typeof window !== "undefined" && window.history?.replaceState) {
+      if (typeof window !== "undefined" && window.history?.replaceState) {
         try {
-          window.history.replaceState(
-            null,
-            "",
-            `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
-          );
+          if (restoredGroup) {
+            window.history.replaceState(
+              null,
+              "",
+              isToday
+                ? `/guess?group=${encodeURIComponent(restoredGroup)}${window.location.hash}`
+                : `/guess?group=${encodeURIComponent(restoredGroup)}&day=${encodeURIComponent(resp.pack.id)}${window.location.hash}`,
+            );
+          } else if (isToday && rawDay) {
+            const nextParams = new URLSearchParams(params);
+            nextParams.delete("day");
+            const nextQuery = nextParams.toString();
+            window.history.replaceState(
+              null,
+              "",
+              `${nextQuery ? `/guess?${nextQuery}` : "/guess"}${window.location.hash}`,
+            );
+          }
         } catch {
           // Restricted history environments still receive `initialGroupCode` cleanly.
         }
@@ -132,6 +151,7 @@ export default function GuessPage({
         earlierDayNotice: earlierNotice,
         expiredDayNotice: null,
         fallbackNotice: null,
+        betCheckYesPct: resp.bet_check_yes_pct ?? null,
       });
     } catch (err) {
       if (activeRequest.current !== request) return;
@@ -139,6 +159,7 @@ export default function GuessPage({
         try {
           const todayResp = await fetchTodayPack(null, request.signal);
           if (activeRequest.current !== request) return;
+          const openedLabel = formatDayLabel(todayResp.day || todayResp.pack.id);
           setEdition({
             pack: todayResp.pack,
             initialGroupCode: null,
@@ -147,8 +168,11 @@ export default function GuessPage({
             autoStartFromDoor: false,
             initialGroupError: null,
             earlierDayNotice: null,
-            expiredDayNotice: "That day's cards and board are not available. Here are today's cards.",
+            expiredDayNotice: openedLabel
+              ? `That day's cards and board are not available. Here are today's cards. Playing ${openedLabel} Oddly Fun.`
+              : "That day's cards and board are not available. Here are today's cards.",
             fallbackNotice: null,
+            betCheckYesPct: todayResp.bet_check_yes_pct ?? null,
           });
           return;
         } catch {
@@ -163,6 +187,7 @@ export default function GuessPage({
             earlierDayNotice: null,
             expiredDayNotice: null,
             fallbackNotice: "That day's cards are gone. We couldn't load today's cards. You can play the latest set.",
+            betCheckYesPct: null,
           });
           return;
         }
@@ -180,6 +205,7 @@ export default function GuessPage({
         fallbackNotice: unscheduled
           ? "No new cards today. Here is the latest set."
           : "We couldn't load today's cards. You can play the latest set.",
+        betCheckYesPct: null,
       });
     } finally {
       clearTimeout(deadline);
@@ -199,9 +225,24 @@ export default function GuessPage({
     };
   }, [loadEdition]);
 
+  const previousEdition = Boolean(
+    currentDay && currentDay !== requestDay.current && edition?.isToday && !edition.isLegacyPack && edition.pack.id < currentDay,
+  );
+  const newDayHref = edition?.initialGroupCode
+    ? `/guess?group=${encodeURIComponent(edition.initialGroupCode)}`
+    : "/guess?from=start";
+
   return (
     // Two quick taps on a button are two taps, never a zoom.
     <div className="touch-manipulation" data-testid="guess-root">
+      {previousEdition && edition && (
+        <div className="mx-auto mb-4 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card p-4">
+          <p role="status">This is {formatDayLabel(edition.pack.id)}&apos;s game. A new Daily is ready.</p>
+          <a className="inline-flex min-h-11 items-center font-bold underline" href={newDayHref} data-testid="new-day-link">
+            Play today&apos;s cards
+          </a>
+        </div>
+      )}
       {edition?.fallbackNotice && (
         <div
           className="mx-auto mb-4 max-w-md rounded-3xl border-2 border-surface-border bg-surface-card p-4"
@@ -224,11 +265,12 @@ export default function GuessPage({
           pack={edition.pack}
           initialGroupCode={edition.initialGroupCode}
           isLegacyPack={edition.isLegacyPack}
-          isToday={edition.isToday}
+          isToday={edition.isToday && !previousEdition}
           autoStartFromDoor={edition.autoStartFromDoor}
           initialGroupError={edition.initialGroupError}
           earlierDayNotice={edition.earlierDayNotice}
           expiredDayNotice={edition.expiredDayNotice}
+          betCheckYesPct={edition.betCheckYesPct}
           examples={initialExamples}
         />
       ) : (

@@ -40,6 +40,8 @@ from app.models.models import (
     GuessReturnModelRun,
     GuessReturnUserForecast,
     GuessRodeoCard,
+    GuessUserAnswer,
+    GuessUserGame,
     User,
 )
 from app.utils.guess_return_forecast import (
@@ -61,7 +63,9 @@ from app.routes.admin_utils import (
     _check_admin_secret,
     admin_account_identity,
 )
+from app.routes.guess_sync import attach_board_entry_to_existing_daily_game
 from app.services.database import get_db, get_db_rw
+from app.utils.guess_bet_check import get_cached_bet_check_yes_pct
 from app.utils.guess_daily import (
     GROUP_LOCK_NS,
     MAX_DAILY_ENTRIES,
@@ -77,6 +81,7 @@ from app.utils.guess_daily import (
     score_solo_answers,
     slice_public_board_page,
     summarize_guess_eval_window,
+    summarize_user_game_stats,
     today_pt,
     validate_group_code,
     validate_nickname,
@@ -109,7 +114,7 @@ _RATE_DEDUP_WINDOW_S = 86400
 _SALT_TTL_S = 172800
 _PUBLIC_BOARD_CACHE_TTL_S = 60
 _PUBLIC_BOARD_CACHE_TTL_S = 60
-_PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v2:"
+_PUBLIC_BOARD_CACHE_PREFIX = "guess_pub:board:v3:"
 _EXAMPLES_CACHE_TTL_S = 600
 _EXAMPLES_CACHE_PREFIX = "guess_pub:examples:v1:"
 
@@ -875,6 +880,10 @@ async def get_today_guess_pack(
     """Return today's (or an active retained day's) frozen 15-card edition."""
     try:
         edition = await get_or_freeze_daily_edition(db, day)
+        current_pt = today_pt()
+        if day is None and edition.day_pt != current_pt:
+            # First undated read can span Pacific midnight; keep explicit ?day= pinned.
+            edition = await get_or_freeze_daily_edition(db, current_pt)
     except GuessEditionUnscheduledError:
         return JSONResponse(
             status_code=503,
@@ -888,13 +897,13 @@ async def get_today_guess_pack(
     except GuessEditionUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    current_pt = today_pt()
     return {
         "day": edition.day_pt.isoformat(),
         "today_day": current_pt.isoformat(),
         "is_today": edition.day_pt == current_pt,
         "edition_code": edition.edition_code,
         "frozen_at": edition.frozen_at.isoformat(),
+        "bet_check_yes_pct": await get_cached_bet_check_yes_pct(redis_cli=_get_async_rl_redis()),
         "pack": attach_follow_targets_to_pack(edition.pack_json, edition.source_snapshot),
     }
 
@@ -905,7 +914,7 @@ async def submit_solo_guess_entry(
     request: Request,
     db: AsyncSession = Depends(get_db_rw),
 ):
-    """Accept and score a solo Step-1 (5 Easy cards) or full 15-card finish with no board write."""
+    """Accept and score a solo Step-1 (5 Easy cards) or full 15-card finish without identity."""
     await _enforce_guess_client_burst_limit(request)
 
     try:
@@ -922,6 +931,55 @@ async def submit_solo_guess_entry(
         "day": edition.day_pt.isoformat(),
         "edition_code": edition.edition_code,
         **scored,
+    }
+
+
+@router.get("/me/stats", status_code=200)
+async def get_my_guess_stats(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return signed-in player's Pacific-day streak, best/average score, and topic accuracy."""
+    uid = int(current_user.id)
+    try:
+        daily_games = list(
+            (
+                await db.scalars(
+                    select(GuessUserGame)
+                    .where(
+                        GuessUserGame.user_id == uid,
+                        GuessUserGame.game_kind == "daily",
+                    )
+                    .order_by(GuessUserGame.day_pt.asc(), GuessUserGame.id.asc())
+                )
+            ).all()
+        )
+        answers = list(
+            (
+                await db.scalars(
+                    select(GuessUserAnswer)
+                    .where(
+                        GuessUserAnswer.user_id == uid,
+                        GuessUserAnswer.game_kind == "daily",
+                    )
+                    .order_by(GuessUserAnswer.answered_at.asc(), GuessUserAnswer.id.asc())
+                )
+            ).all()
+        )
+    except (OperationalError, ProgrammingError) as exc:
+        err_text = str(exc)
+        if "guess_user_games" in err_text or "guess_user_answers" in err_text:
+            return {
+                "available": False,
+                "error": "table_missing",
+                **summarize_user_game_stats([], [], today=today_pt()),
+            }
+        raise
+
+    return {
+        "available": True,
+        "error": None,
+        **summarize_user_game_stats(daily_games, answers, today=today_pt()),
     }
 
 
@@ -950,6 +1008,20 @@ async def get_public_guess_board(
             status_code=404,
             detail=str(snapshot.get("detail") or f"No edition stored for {target_day}."),
         )
+    if snapshot is not None and entry_id is not None:
+        aliases = snapshot.get("_entry_id_aliases") or {}
+        lookup_id = aliases.get(str(entry_id), entry_id)
+        if not any(row["entry_id"] == lookup_id for row in snapshot["entries"]):
+            # A read begun before submission can refill the cache after invalidation.
+            visible_id = await db.scalar(
+                select(GuessGroupEntry.id).where(
+                    GuessGroupEntry.id == entry_id,
+                    GuessGroupEntry.day_pt == target_day,
+                    GuessGroupEntry.hidden_at.is_(None),
+                )
+            )
+            if visible_id is not None:
+                snapshot = None
     if snapshot is None:
         try:
             edition = await get_or_freeze_daily_edition(db, target_day)
@@ -1007,6 +1079,32 @@ async def get_guess_group_board(
     return await build_group_board_payload(db, edition, clean_code)
 
 
+async def _attach_group_entry_to_existing_daily_game(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    day_pt: date,
+    board_entry_id: int,
+) -> bool:
+    """Best-effort fill of empty ``GuessUserGame.board_entry_id`` during group submission."""
+    try:
+        async with db.begin_nested():
+            return await attach_board_entry_to_existing_daily_game(
+                db,
+                user_id=user_id,
+                day_pt=day_pt,
+                board_entry_id=board_entry_id,
+            )
+    except IntegrityError as exc:
+        logger.warning("group/entries guess_user_games concurrent conflict: %s", exc)
+    except (OperationalError, ProgrammingError) as exc:
+        err_text = str(exc)
+        if "guess_user_games" not in err_text and "guess_user_answers" not in err_text:
+            raise
+        logger.warning("group/entries guess_user_games unavailable: %s", exc)
+    return False
+
+
 @router.post("/groups/{group_code}/entries", status_code=201)
 async def submit_guess_group_entry(
     group_code: str,
@@ -1014,6 +1112,7 @@ async def submit_guess_group_entry(
     request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db_rw),
+    current_user: Optional[User] = Depends(get_optional_user),
 ):
     """Save one finished game on a group board; computes scores purely on the server."""
     try:
@@ -1060,6 +1159,15 @@ async def submit_guess_group_entry(
             and list(existing.answers) == scored["answers"]
             and list(existing.step_times) == scored["step_times"]
         ):
+            if current_user is not None:
+                if await _attach_group_entry_to_existing_daily_game(
+                    db,
+                    user_id=int(current_user.id),
+                    day_pt=edition.day_pt,
+                    board_entry_id=int(existing.id),
+                ):
+                    await db.commit()
+                    await _invalidate_public_board_cache(edition.day_pt.isoformat())
             response.status_code = 200
             board_payload = await build_group_board_payload(db, edition, clean_code)
             return {
@@ -1106,6 +1214,13 @@ async def submit_guess_group_entry(
     db.add(entry)
     await db.flush()
     entry_id = int(entry.id)
+    if current_user is not None:
+        await _attach_group_entry_to_existing_daily_game(
+            db,
+            user_id=int(current_user.id),
+            day_pt=edition.day_pt,
+            board_entry_id=entry_id,
+        )
     await db.commit()
     await _invalidate_public_board_cache(edition.day_pt.isoformat())
     board_payload = await build_group_board_payload(db, edition, clean_code)
@@ -1578,17 +1693,19 @@ async def _account_played_before_day(
 
     try:
         async with db.begin_nested():
-            prior_play = await db.execute(
-                text(
-                    "SELECT 1 FROM guess_user_plays "
-                    "WHERE user_id = :uid AND day_pt < :day LIMIT 1"
-                ),
-                {"uid": user_id, "day": day},
+            prior_play = await db.scalar(
+                select(GuessUserGame.id)
+                .where(
+                    GuessUserGame.user_id == user_id,
+                    GuessUserGame.game_kind == "daily",
+                    GuessUserGame.day_pt < day,
+                )
+                .limit(1)
             )
-            if prior_play.first() is not None:
+            if prior_play is not None:
                 return True
     except (OperationalError, ProgrammingError):
-        # guess_user_plays may not exist before its migration lands.
+        # Optional table may not exist before migrations run.
         pass
 
     return False
@@ -2195,3 +2312,60 @@ async def get_guess_first_screen_examples(
     await _store_cached_first_screen_examples(day_key, payload)
     response.headers["Cache-Control"] = f"public, max-age={_EXAMPLES_CACHE_TTL_S}"
     return payload
+
+
+@router.get("/reminder-edition/{day_pt}")
+async def get_guess_reminder_edition(
+    day_pt: str,
+    response: Response,
+    slot: Optional[str] = Query(default=None),
+    path: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve the saved read-only public reminder edition for one Pacific day (#15245 Child D)."""
+    from app.services.oddly_fun_public_edition_store import (
+        PublicEditionUnavailableError,
+        normalize_edition_day,
+        read_public_reminder_edition,
+        resolve_public_reminder_slot,
+    )
+
+    day_str = normalize_edition_day(day_pt)
+    if day_str is None:
+        raise HTTPException(status_code=404, detail="Reminder edition not found")
+
+    try:
+        edition = await read_public_reminder_edition(
+            db, day_str, raise_on_unavailable=True
+        )
+    except (OperationalError, ProgrammingError, PublicEditionUnavailableError) as exc:
+        rollback_fn = getattr(db, "rollback", None)
+        if callable(rollback_fn):
+            await rollback_fn()
+        logger.warning("GET /api/guess/reminder-edition database failure: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Reminder edition temporarily unavailable",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    if edition is None:
+        raise HTTPException(status_code=404, detail="Reminder edition not found")
+
+    if slot is not None:
+        matched_slot = resolve_public_reminder_slot(edition, slot=slot, path=path)
+        if matched_slot is None:
+            raise HTTPException(status_code=404, detail="Reminder slot not found")
+        response.headers["Cache-Control"] = "public, max-age=300"
+        return {
+            "day": edition.get("day", day_str),
+            "day_pt": edition.get("day_pt", day_str),
+            "edition_code": edition.get("edition_code"),
+            "feed_as_of_utc": edition.get("feed_as_of_utc"),
+            "dateline": edition.get("dateline"),
+            "schema_version": edition.get("schema_version"),
+            "slot": matched_slot,
+        }
+
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return edition

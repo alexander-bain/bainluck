@@ -12,6 +12,8 @@ A casual fan. Someone who watches the Super Bowl and the Oscars, knows Taylor Sw
 
 1. **Choose before you write.** Read the whole pool first. For each market ask one thing: would this player have a hunch, and enjoy finding out they were wrong? A good card makes someone say "hmm" and then argue with the person next to them. Mark the markets that do that. Most of the pool will not, and that is expected.
 2. **Lay out the day.** No subject twice anywhere in the day: not the same person, team, film, show, award or event, even from two different markets. No more than two cards from one league or one awards show. No more than six sports cards in the fifteen. No more than two government-and-money cards in a day. Mix the horizons: something decided this month, something this season, something years away.
+   - **At most three awards-show cards in a day's fifteen,** all shows counted together. Bad: "Two Harbor Reel cards and two Lantern Stage cards." Better: "Two Harbor Reel cards, one Lantern Stage card and a Cedar Owls card."
+   - **The same person, team or title does not appear on two days running.** Bad: "The Ashport Foxes on Monday and Tuesday." Better: "The Ashport Foxes on Monday and Wednesday." An awards show is limited by the cap, not by this rule.
 3. **Write each card** as set out below.
 4. **Read the day back as the player.** A card you would shrug at, replace. Two cards that feel alike, replace one. Then check every statement against its market, word by word.
 
@@ -33,7 +35,7 @@ A casual fan. Someone who watches the Super Bowl and the Oscars, knows Taylor Sw
 - A which-is-more-likely card asks exactly "Which is more likely?" and each choice is a full statement that could stand as a card by itself.
 - A pick-the-leader card asks which option is **most likely** (or has **the highest chance**) — never which one happens: "Which of these teams is most likely to win the 2027 cup?" (never "Which of these teams wins the 2027 cup?"). It never asks who the favorite is.
 - **Say what the market and the outcome say, and nothing else.** Keep every condition: at least, more than, before, by. Keep the deadline.
-- **Name the edition, as the market does:** "at the 2027 Oscars", "this season", "in December", "by June 30, 2027", "the 2027 World Series". A statement that leaves out its year, season or deadline reads as true forever and is refused. This is the most common fault found so far, in machine-written and hand-written cards alike.
+- **Name the edition, as the market does:** "at the 2027 Oscars", "the 2026-27 season", "in December", "by June 30, 2027", "the 2027 World Series". A statement that leaves out its year, season or deadline reads as true forever and is refused. This is the most common fault found so far, in machine-written and hand-written cards alike.
 - Use the name people use: the Super Bowl, not the stadium; the person's well-known name.
 - No market words: no "Yes" or "No" as an outcome, no ticker, no "resolves".
 
@@ -87,6 +89,21 @@ These are from past days. They show the fault and the form. Never reuse their su
 8. **Nothing to guess.** A card whose answer is above 95 or below 5. Choose another market.
 9. **The same subject twice in one day.** Two cards on one film, from two different awards. Keep the better one.
 10. **One slice of a count.** "Posts between 340 and 359 times this week." Choose another market.
+11. **"This season" with no season named.** "The Larch Owls win the Coast League title this season." Better: "The Larch Owls win the 2026-27 Coast League title." Name the season or year in the statement, and in each comparison choice that stands on its own.
+12. **A fact only the venue's full terms state.** "A Copper Reel nominee has to play in ten theaters." Better: "The Copper Reel started as a short-film festival in 2012." A fact goes under the card only when a public page states it.
+13. **A tie or shared-award rule nobody published.** "Two bands can share the Birch Bell and both count." Better: "Four regional winners play in the Birch Bell final." A tie or shared-award rule goes under the card only when the venue's own public page states it.
+14. **A running count with no date.** "Kira Fen has 18 goals." Better: "Kira Fen had 18 goals as of December 4, 2027." Use the number only when two public sources agree.
+15. **A song that exists in more than one version.** "Paper Kites at Dawn makes the January 8, 2028 top ten." Better: "Rina Moss's Paper Kites at Dawn makes the January 8, 2028 top ten."
+16. **A weather card that does not say what decides it.** "Cinder Bay gets measurable snow on January 6, 2027." Better: "Cinder Bay's airport records at least a tenth of an inch of snow on January 6, 2027." Name the station when one short name does it. In a comparison across cities, say under the card that one station decides each city.
+17. **A choice with no readable number.** Every choice offered needs a whole number from 5 through 95 on the day it plays. Replace a choice outside that range, or choose another market.
+18. **A slider statement longer than 90 characters.** "When the full regular season finally comes to an end, the Granite Foxes finish with the best record in the 2027 North League." Better: "The Granite Foxes have the best 2027 North League regular-season record."
+
+## Do not over-correct
+
+- Use just the calendar date in the statement. No clock time and no time zone. "The Birch Hares clinch by October 16, 2027."
+- Keep a supported tie-break under the statement, not in it. "Tess Vale wins the 2027 Beacon Medal." Under it: "A tie goes to the first surname alphabetically."
+- Use the award's everyday name when it means the same thing. "Orchard Street wins best TV comedy at the 2027 Lantern Awards."
+- Keep a true, dated fact under the card when two public sources agree. Do not swap it for a plain sentence about the schedule.
 
 ## The answer you return
 

@@ -679,6 +679,27 @@ class User(Base):
         JSONB, nullable=True
     )
 
+    # #15370 (749: A): Sign in with Apple grant & retryable deletion state.
+    # NULL apple_linked means the legacy login did not record its provider.
+    apple_linked: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    apple_subject: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # One encrypted refresh grant per Apple client (native app or Services ID).
+    apple_grants: Mapped[Optional[dict]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=True
+    )
+    deletion_retry_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_users_pending_deletion",
+            "deletion_retry_at",
+            postgresql_where=text("deletion_retry_at IS NOT NULL"),
+            sqlite_where=text("deletion_retry_at IS NOT NULL"),
+        ),
+    )
+
     # Relationships
     favorites: Mapped[list["UserFavorite"]] = relationship(back_populates="user")
     preferences: Mapped[Optional["UserPreference"]] = relationship(
@@ -4141,6 +4162,118 @@ class GuessUserAnswer(Base):
             "market_id",
             postgresql_where=text("market_id IS NOT NULL"),
             sqlite_where=text("market_id IS NOT NULL"),
+        ),
+    )
+
+
+class GuessShowdownRound(Base):
+    """Link-shared Showdown 10-card round (#15350, Call 272, 745: A).
+
+    Freezes the 10 dealt cards with their answers and Pure Luck's 10 draws at
+    round creation (`expires_at` = +7d play window; `last_submitted_at` drives
+    30d post-last-entry retention). Zero PII — no user, IP, device, or plaintext
+    token columns.
+    """
+
+    __tablename__ = "guess_showdown_rounds"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    round_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    parent_round_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("guess_showdown_rounds.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    create_key_hash: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True
+    )
+    cards_json: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    luck_guesses: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        server_default=func.now(),
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    last_submitted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        Index("uq_guess_showdown_rounds_round_code", "round_code", unique=True),
+        Index(
+            "uq_guess_showdown_rounds_parent_round_id",
+            "parent_round_id",
+            unique=True,
+            postgresql_where=text("parent_round_id IS NOT NULL"),
+            sqlite_where=text("parent_round_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_guess_showdown_rounds_create_key_hash",
+            "create_key_hash",
+            unique=True,
+            postgresql_where=text("create_key_hash IS NOT NULL"),
+            sqlite_where=text("create_key_hash IS NOT NULL"),
+        ),
+        Index("ix_guess_showdown_rounds_expires_at", "expires_at"),
+        Index(
+            "ix_guess_showdown_rounds_last_submitted_at",
+            "last_submitted_at",
+            postgresql_where=text("last_submitted_at IS NOT NULL"),
+            sqlite_where=text("last_submitted_at IS NOT NULL"),
+        ),
+    )
+
+
+class GuessShowdownSeat(Base):
+    """One submitted player seat (1..6) inside a link-shared Showdown round (#15350, Call 272).
+
+    Stores ONLY `(round_id, seat_number, nickname, guesses_json, token_hash,
+    submitted_at)` — zero PII and strictly redacted before a caller's own ten
+    guesses are recorded.
+    """
+
+    __tablename__ = "guess_showdown_seats"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    round_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("guess_showdown_rounds.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    seat_number: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    nickname: Mapped[str] = mapped_column(String(12), nullable=False)
+    guesses_json: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    submitted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=func.now(),
+        server_default=func.now(),
+    )
+    hidden_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "round_id", "seat_number", name="uq_guess_showdown_seats_round_seat"
+        ),
+        UniqueConstraint(
+            "round_id", "token_hash", name="uq_guess_showdown_seats_round_token"
+        ),
+        CheckConstraint(
+            "seat_number >= 1 AND seat_number <= 6",
+            name="ck_guess_showdown_seats_seat_number_range",
         ),
     )
 

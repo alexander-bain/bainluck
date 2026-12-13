@@ -14,7 +14,10 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.utils.container_presentation import market_destination
+from app.utils.container_presentation import (
+    container_public_href,
+    market_destination,
+)
 from app.utils.futures_source_merge import blend_probabilities
 from app.utils.graded_card import rendered_duel_percents
 from app.utils.venue_settlement import VENUE_SETTLEMENT_SOURCE
@@ -466,7 +469,7 @@ def midterms_pin(payload: dict, now: datetime | None = None) -> dict | None:
     return {
         "slug": SLUG,
         "name": MANIFEST["title"],
-        "href": f"/collections/{SLUG}",
+        "href": container_public_href(SLUG),
         "subtitle": " - ".join(parts),
         "pin_until": MANIFEST["pin_until"],
     }

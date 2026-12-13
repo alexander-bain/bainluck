@@ -109,6 +109,10 @@ export interface CarryInResponse {
 }
 
 const CARRY_IN_PREFIX = "bainluck_guess_carry_in_v1:";
+const PENDING_SYNC_PREFIX = "bainluck_guess_pending_sync_v1:";
+
+/** Call 248 / Call 259 copy shared with card-rating retries when an account write cannot save. */
+export const ACCOUNT_SAVE_RETRY_COPY = "Not saved. Tap again.";
 
 function clampInt(min: number, max: number, raw: number): number {
   if (!Number.isFinite(raw)) return min;
@@ -575,4 +579,91 @@ export async function carryInMyGuessGames(
     return null;
   }
   return (await resp.json()) as CarryInResponse;
+}
+
+function pendingSyncKey(userId: string): string {
+  return `${PENDING_SYNC_PREFIX}${userId}`;
+}
+
+function writePendingGuessSaves(userId: string, list: GuessUserGameSavePayload[]): void {
+  if (typeof window === "undefined" || !window.localStorage || !userId) return;
+  try {
+    if (list.length === 0) {
+      window.localStorage.removeItem(pendingSyncKey(userId));
+    } else {
+      window.localStorage.setItem(pendingSyncKey(userId), JSON.stringify(list));
+    }
+  } catch {
+    // Best-effort device queue; network failures still avoid throwing.
+  }
+}
+
+export function loadPendingGuessSaves(userId: string): GuessUserGameSavePayload[] {
+  if (typeof window === "undefined" || !window.localStorage || !userId) return [];
+  try {
+    const raw = window.localStorage.getItem(pendingSyncKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is GuessUserGameSavePayload =>
+        Boolean(item && typeof item === "object" && typeof (item as { client_game_id?: unknown }).client_game_id === "string"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function enqueuePendingGuessSave(userId: string, payload: GuessUserGameSavePayload): void {
+  if (!userId || !payload.client_game_id) return;
+  const existing = loadPendingGuessSaves(userId).filter((item) => item.client_game_id !== payload.client_game_id);
+  existing.push(payload);
+  writePendingGuessSaves(userId, existing);
+}
+
+export function clearPendingGuessSave(userId: string, clientGameId: string): void {
+  if (!userId || !clientGameId) return;
+  const next = loadPendingGuessSaves(userId).filter((item) => item.client_game_id !== clientGameId);
+  writePendingGuessSaves(userId, next);
+}
+
+export async function saveOrQueueGuessGame(
+  userId: string,
+  payload: GuessUserGameSavePayload,
+  options?: { getToken?: () => Promise<string | null> },
+): Promise<{ saved: boolean; game: SyncedGuessGame | null }> {
+  enqueuePendingGuessSave(userId, payload);
+  try {
+    const res = await saveMyGuessGame(payload, options);
+    if (res?.game) {
+      clearPendingGuessSave(userId, payload.client_game_id);
+      return { saved: true, game: res.game };
+    }
+  } catch {
+    // Keep pending payload in device storage for retry / reconnect.
+  }
+  return { saved: false, game: null };
+}
+
+export async function flushPendingGuessSaves(
+  userId: string,
+  options?: { gameKind?: GuessGameKind; getToken?: () => Promise<string | null> },
+): Promise<{ flushed: SyncedGuessGame[]; remaining: GuessUserGameSavePayload[] }> {
+  const all = loadPendingGuessSaves(userId);
+  const matching = options?.gameKind ? all.filter((item) => item.game_kind === options.gameKind) : all;
+  const flushed: SyncedGuessGame[] = [];
+  for (const payload of matching) {
+    try {
+      const res = await saveMyGuessGame(payload, { getToken: options?.getToken });
+      if (res?.game) {
+        clearPendingGuessSave(userId, payload.client_game_id);
+        flushed.push(res.game);
+      }
+    } catch {
+      // Leave pending for the next retry or reconnect.
+    }
+  }
+  const after = loadPendingGuessSaves(userId);
+  const remaining = options?.gameKind ? after.filter((item) => item.game_kind === options.gameKind) : after;
+  return { flushed, remaining };
 }

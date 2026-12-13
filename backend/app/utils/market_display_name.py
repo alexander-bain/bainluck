@@ -73,6 +73,8 @@ Pure: imports ``re`` and nothing else, so any route may call it.
 
 import re
 
+from app.utils.market_label_normalization import rewrite_playoff_round_shorthand
+
 #: A template blank, wherever it sits. 2+ underscores rather than 3+ because
 #: Polymarket writes both widths for the same template — "Anthropic IPO by __?"
 #: and "Kraken IPO by ___ ?" are the same defect — and 3+ dots rather than
@@ -433,9 +435,11 @@ def clean_market_display_name(name: str | None) -> str | None:
     # and the score slot needs "reach", which none of the other three accepts.
     # The question-colon rule refuses any blank, and the four blank rules all
     # anchor on a name that ENDS in "?", which a "?: A vs. B" name never does.
-    return rewrite_question_colon_display(
-        _rewrite_score_slot(
-            _rewrite_directional(_rewrite_object_slot(_strip_trailing_blank(name)))
+    return rewrite_playoff_round_shorthand(
+        rewrite_question_colon_display(
+            _rewrite_score_slot(
+                _rewrite_directional(_rewrite_object_slot(_strip_trailing_blank(name)))
+            )
         )
     )
 
@@ -788,7 +792,9 @@ def fill_market_display_name_blank(
             single_row=True,
         )
         if filled_raw and not _ANY_TEMPLATE_BLANK.search(filled_raw):
-            return rewrite_question_colon_display(filled_raw)
+            return rewrite_playoff_round_shorthand(
+                rewrite_question_colon_display(filled_raw)
+            )
 
     cleaned = clean_market_display_name(name)
     return fill_underscore_blanks(

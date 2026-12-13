@@ -10,6 +10,7 @@
  */
 import Link from "next/link";
 import type { PoliticsMarketRow } from "@/lib/api";
+import { twoOutcomePair } from "@/lib/twoOutcomeDisplay";
 import s from "@/app/politics/politics.module.css";
 
 export function SideMarketCard({ market }: { market: PoliticsMarketRow }) {
@@ -17,37 +18,54 @@ export function SideMarketCard({ market }: { market: PoliticsMarketRow }) {
 
   // #3700 — the label names the outcome the NUMBER beside it belongs to, and
   // it comes from the payload rather than from a threshold.
-  //
-  // This used to be `isBinary ? (market.prob >= 50 ? "Yes" : "No") : leader.name`,
-  // deriving the label from `prob >= 50` and then printing `prob` unchanged,
-  // never taking the complement. The label therefore always claimed the
-  // majority side while the number could be the minority one:
-  //
-  //     Trump goes to space in 2026?
-  //     No                                    2%
-  //
-  // which tells a reader there is a 98% chance he does. The market said 2% Yes.
-  // It broke both directions — a genuine "No 71%" rendered as "Yes 71%" too.
-  //
-  // `market.prob === top_outcomes[0].prob`, so the number is the LEADER's and
-  // the leader already carries its own name. The threshold also swept up
-  // single-outcome ladder rungs (`outcome_count <= 2`), relabelling
-  // "December 31, 2026" as "No" and discarding the only informative thing on
-  // the card.
   const label = leader?.name || "—";
+  // Decision 659 — when a side market has two outcomes, print both percentages
+  // each beside its outcome (PoliticsMarketRow stores probabilities on 0–100).
+  const pair =
+    market.top_outcomes?.length === 2
+      ? twoOutcomePair(
+          market.top_outcomes.map((o) => ({
+            name: o.name,
+            probability: o.prob != null ? o.prob / 100 : null,
+            rendered_percent: o.rendered_percent,
+          })),
+          null,
+          {
+            outcomeCount: market.outcome_count,
+            mutuallyExclusive: market.mutually_exclusive,
+          },
+        )
+      : null;
 
   return (
     <Link href={`/futures/${market.market_id}`}>
       <div className={s.sideCard}>
         <div className={s.sideQ}>{market.q}</div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-          <span style={{ fontSize: 13, fontWeight: 500, color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {label}
-          </span>
-          <span className={s.probNum} style={{ fontSize: 16, color: "var(--text-primary)" }}>
-            {Math.round(market.prob)}%
-          </span>
-        </div>
+        {pair ? (
+          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "baseline", gap: "4px 12px" }}>
+            <span style={{ fontSize: 13, fontWeight: 500, color: "var(--text-primary)" }}>
+              {pair[0].name}{" "}
+              <span className={s.probNum} style={{ fontSize: 15, color: "var(--text-primary)" }}>
+                {pair[0].percentText}
+              </span>
+            </span>
+            <span style={{ fontSize: 13, fontWeight: 500, color: "var(--text-primary)" }}>
+              {pair[1].name}{" "}
+              <span className={s.probNum} style={{ fontSize: 15, color: "var(--text-primary)" }}>
+                {pair[1].percentText}
+              </span>
+            </span>
+          </div>
+        ) : (
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 500, color: "var(--text-secondary)" }}>
+              {label}
+            </span>
+            <span className={s.probNum} style={{ fontSize: 16, color: "var(--text-primary)" }}>
+              {Math.round(market.prob)}%
+            </span>
+          </div>
+        )}
       </div>
     </Link>
   );

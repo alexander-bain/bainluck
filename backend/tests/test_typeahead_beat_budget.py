@@ -1304,9 +1304,15 @@ def test_the_background_queue_carries_105_beats_and_45_are_fall_through():
     # #15015 / Decision 684: A item 6: `check-strongest-model-updates-weekly` (Mon 15:15 UTC on `background`,
     # `soft_time_limit=120` / `time_limit=180`, 1 paginated `models.list()` + fail-closed dedup):
     # census over assembled `beat_schedule`: explicit 125, implicit 37, total 162.
-    assert explicit == 125, f"explicitly-routed background beats moved: {explicit}"
+    # #15228 / Decision 725: D: `refresh-guess-bet-check-yes-pct` (`4,19,34,49` on `background`,
+    # single aggregate query on `funnel_step_counters` + Redis cache write/delete):
+    # census over assembled `beat_schedule`: explicit 126, implicit 37, total 163.
+    # #15370 Row 2: `retry-provider-account-deletions` (`2,7,12,17,22,27,47,52,57` on `background`,
+    # bounded <= 25 pending-deletion rows per sweep):
+    # census over assembled `beat_schedule`: explicit 127, implicit 37, total 164.
+    assert explicit == 127, f"explicitly-routed background beats moved: {explicit}"
     assert implicit == 37, f"default-queue fall-through moved: {implicit}"
-    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 162
+    assert explicit + implicit == BACKGROUND_BEAT_COUNT == 164
 
     # ruling 110's two movers are OFF this queue and ON heavy — asserted here
     # too, so a silent revert cannot restore the count without being noticed.

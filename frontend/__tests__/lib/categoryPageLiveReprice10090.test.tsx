@@ -55,6 +55,7 @@ jest.mock('@/components/motion', () => {
 
 jest.mock('@/components/AuthProvider', () => ({
   useAuthContext: () => ({ user: null, isLoading: false }),
+  useOptionalAuthContext: () => ({ user: null, isLoading: false }),
 }));
 
 jest.mock('@/components/Analytics', () => ({

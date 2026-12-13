@@ -191,7 +191,8 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
       />,
     );
     expect(noticesHtml).toContain('data-testid="earlier-day-banner"');
-    expect(noticesHtml).toContain('href="/guess"');
+    // The bare URL sends a returning browser with no save for today to the start page.
+    expect(noticesHtml).toContain('href="/guess?from=start"');
     expect(noticesHtml).toContain('data-testid="expired-day-banner"');
 
     const RULED_BET_SENTENCES = [
@@ -201,6 +202,8 @@ describe("/guess daily challenge & group board (443: A, #12619)", () => {
       "Quick one before you start: can you bet on anything here?",
       "Nope. Nothing to bet, nothing to buy.",
       "Right. Nothing to bet, nothing to buy.",
+      "Nope: nothing to bet, nothing to buy. You just guess.",
+      "Right: nothing to bet, nothing to buy. You just guess.",
     ] as const;
 
     for (const html of [errHtml, noticesHtml]) {

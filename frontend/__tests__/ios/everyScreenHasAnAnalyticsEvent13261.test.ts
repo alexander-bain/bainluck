@@ -67,6 +67,7 @@ const IOS_GRANDFATHERED_UNTRACKED_SCREENS: Readonly<Record<string, string>> = {
  * Web `app/<route>/page.tsx` routes that strictly execute a server `redirect(...)` and render no UI.
  */
 const WEB_REDIRECT_ONLY_PAGES: Readonly<Record<string, string>> = {
+  "collections/[slug]/page.tsx": "#15382 permanent 308 redirect from legacy /collections/[slug] to /containers/[slug]",
   "event/[domain]/page.tsx": "L2-113 permanent 308 redirect from legacy encoded event URL to /event/[domain]/[slug]",
   "golf/page.tsx": "#4193 permanent alias redirecting /golf -> /categories/golf",
 };

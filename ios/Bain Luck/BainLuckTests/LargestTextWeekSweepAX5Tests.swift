@@ -766,7 +766,7 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
         )
         for width in widths {
             let prefsHeight: CGFloat = width >= 700 ? 1550 : (width <= 320 ? 2080 : 1920)
-            let pickerHeight: CGFloat = width >= 700 ? 780 : 920
+            let pickerHeight: CGFloat = width >= 700 ? 780 : 1160
             for (scheme, schemeName) in schemes {
                 let prefsImg = renderFixedViewport(
                     NavigationStack {
@@ -797,7 +797,7 @@ final class LargestTextWeekSweepAX5Tests: XCTestCase {
                 try assertCleanOCR(
                     in: pickerImg,
                     label: "4_app_icon_picker_\(Int(width))_\(schemeName)",
-                    requiredTokens: ["Original", "Winter", "New Year's Eve"]
+                    requiredTokens: ["Original", "Winter", "New Year's Eve", "Lucy"]
                 )
                 let pickerFlat = try ocrObservations(in: pickerImg).map(\.text).joined(separator: " ")
                 XCTAssertTrue(

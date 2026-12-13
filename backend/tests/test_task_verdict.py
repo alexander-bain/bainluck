@@ -614,6 +614,11 @@ class TestEnforcementScope:
             "prewarm_live_feed_shapes",
             # #14875: Discover LLM metadata enrichment.
             "enrich_discover_llm",
+            # #15370: bounded retry sweep for deferred provider deletions.
+            "retry_provider_account_deletions",
+            # #15445 items 2 & 3: surface missed 90% publication coverage and zero-row Discover label evals.
+            "probability_publication_coverage",
+            "discover_label_eval_snapshot",
         }
 
     def test_deliver_activitykit_starts_truncation_is_loud_partial(self):

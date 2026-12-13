@@ -10,12 +10,11 @@ import {
   trackGuessStartDoorTap,
 } from "@/lib/guess/analytics";
 
+import SignInProviderButtons from "./SignInProviderButtons";
 import { RODEO_WAY, SHOWDOWN_WAY } from "./waysCopy";
 
 const PRIMARY =
   "min-h-[48px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95";
-const QUIET =
-  "min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-5 text-base font-black text-text-primary transition-transform active:scale-95";
 const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 const WAY_LINK =
   "block rounded-2xl border border-surface-border bg-surface-elevated p-3 transition-transform active:scale-95";
@@ -30,13 +29,17 @@ const TWO_WAYS = [
 
 export default function ResultsMoreWaysPanel({
   onBeforeSignIn,
+  hideSignInAsk = false,
+  dayPossessive = "today's",
 }: {
   onBeforeSignIn?: () => void;
+  hideSignInAsk?: boolean;
+  dayPossessive?: string;
 }) {
   const auth = useOptionalAuthContext();
   const [choicesOpen, setChoicesOpen] = useState(false);
 
-  const showAsk = Boolean(auth && auth.isAuthAvailable && !auth.isLoading && !auth.isAuthenticated);
+  const showAsk = Boolean(!hideSignInAsk && auth && auth.isAuthAvailable && !auth.isLoading && !auth.isAuthenticated);
 
   return (
     <section className={`${PANEL} space-y-3`} data-testid="results-more-ways">
@@ -58,14 +61,9 @@ export default function ResultsMoreWaysPanel({
 
       {showAsk && auth && (
         <div className="space-y-2 border-t border-surface-border pt-3" data-testid="results-sign-in-ask">
-          <div className="space-y-0.5">
-            <p className="text-sm font-bold text-text-primary" data-testid="results-sign-in-play-line">
-              Sign in to play. Free.
-            </p>
-            <p className="text-sm text-text-primary" data-testid="results-sign-in-profile-line">
-              Add today&apos;s answers to your profile.
-            </p>
-          </div>
+          <p className="text-sm font-bold text-text-primary" data-testid="results-sign-in-profile-line">
+            Add {dayPossessive} answers to your profile. Free.
+          </p>
           {!choicesOpen ? (
             <button
               type="button"
@@ -80,37 +78,20 @@ export default function ResultsMoreWaysPanel({
               Sign in
             </button>
           ) : (
-            <div className="space-y-2" data-testid="results-sign-in-choices">
-              <button
-                type="button"
-                className={PRIMARY}
-                data-testid="results-sign-in-apple"
-                onClick={() => {
-                  onBeforeSignIn?.();
-                  trackGuessSignInGateTap({ game: "rodeo", action: "apple" });
-                  void auth.signInWithApple();
-                }}
-              >
-                Continue with Apple
-              </button>
-              <button
-                type="button"
-                className={QUIET}
-                data-testid="results-sign-in-google"
-                onClick={() => {
-                  onBeforeSignIn?.();
-                  trackGuessSignInGateTap({ game: "rodeo", action: "google" });
-                  void auth.signInWithGoogle();
-                }}
-              >
-                Continue with Google
-              </button>
-              {auth.authError ? (
-                <p className="text-sm font-bold text-accent-danger" data-testid="results-sign-in-error" role="alert">
-                  That did not work. Try again.
-                </p>
-              ) : null}
-            </div>
+            <SignInProviderButtons
+              testIdPrefix="results-sign-in"
+              errorText={auth.authError}
+              onApple={() => {
+                onBeforeSignIn?.();
+                trackGuessSignInGateTap({ game: "rodeo", action: "apple" });
+                void auth.signInWithApple();
+              }}
+              onGoogle={() => {
+                onBeforeSignIn?.();
+                trackGuessSignInGateTap({ game: "rodeo", action: "google" });
+                void auth.signInWithGoogle();
+              }}
+            />
           )}
         </div>
       )}

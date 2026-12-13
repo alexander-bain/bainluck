@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "captured": "2026-12-09",
+  "totalPeople": 947,
+  "chunkSize": 100,
+  "chunks": [
+    {
+      "file": "people-0001-c9a43b7f3e27.json",
+      "count": 100
+    },
+    {
+      "file": "people-0002-dc3b162220fe.json",
+      "count": 100
+    },
+    {
+      "file": "people-0003-e1cf9bd4364c.json",
+      "count": 100
+    },
+    {
+      "file": "people-0004-ccb6fb37389e.json",
+      "count": 100
+    },
+    {
+      "file": "people-0005-aabf6a0f344a.json",
+      "count": 100
+    },
+    {
+      "file": "people-0006-a7b500081478.json",
+      "count": 100
+    },
+    {
+      "file": "people-0007-fa5ec13b1ddb.json",
+      "count": 100
+    },
+    {
+      "file": "people-0008-50901ddbd02e.json",
+      "count": 100
+    },
+    {
+      "file": "people-0009-f940c55a0cc8.json",
+      "count": 100
+    },
+    {
+      "file": "people-0010-88881fe3818d.json",
+      "count": 47
+    }
+  ]
+}

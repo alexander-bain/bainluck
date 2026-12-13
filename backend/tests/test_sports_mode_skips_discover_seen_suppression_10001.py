@@ -185,9 +185,11 @@ async def recording_feed_client(monkeypatch):
     from app.dependencies.auth import get_optional_user
     from app.main import app
     from app.services.database import get_db, get_db_rw
+    from app.utils import request_cache as rc
     from app.utils.principal_independent_cache import clear_shared_builds
 
     clear_shared_builds()
+    monkeypatch.setattr(rc, "get_shared_async_redis", AsyncMock(return_value=None))
     calls: list = []
 
     async def _recording(*a, **kw):

@@ -14,8 +14,8 @@ the fix for one is the corruption for the other:
   stored score is not that game's final. Remedy: this repair, ``apply=true``.
 * ``espn_id_drifted`` — the ``espn_id`` is ITSELF the wrong field; it names a
   different game (usually the same series, one or two slate-days off — measured
-  offsets of exactly ±15 and ±30 in ESPN id space). **A score repair here writes
-  another game's final onto this row.** Measured 2026-08-19 over the 262 settled
+  offsets of exactly ±15 and ±30 in ESPN id space). **The score repair refuses
+  the row to avoid importing another game's final.** Measured 2026-08-19 over the 262 settled
   MLB rows of the last 32 days: 21 rows carry a drifted ``espn_id``, and for
   **8 of them the stored score is already CORRECT** — the score remedy would
   have corrupted a currently-correct score. Remedy: ``event-espn-id`` (attended,
@@ -117,10 +117,13 @@ Heroku one-off (gotcha #48 — non-detached does not execute in the sandbox;
 PROJECT_PATH=backend puts scripts at /app, so NO `cd backend`). Prefer the endpoint.
 """
 import asyncio
+import logging
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+logger = logging.getLogger(__name__)
 
 # Settled events that ESPN can adjudicate: terminal status, a stored score, an
 # espn_id to look up, and old enough that "still being played" is not the answer.
@@ -751,9 +754,8 @@ def _espn_team_initialism_form(team) -> str:
 def _side_matches_team(ours, team, predicate, sport_key) -> bool:
     """One side of the fixture against an ESPN team OBJECT.
 
-    The display string through ``predicate`` first — exactly the legacy read,
-    so a row the old guard proved stays proved and one it refused for any
-    other reason stays refused. Then #10599's initialism form, and that form
+    The display string goes through ``predicate`` first. Then #10599's
+    initialism form, and that form
     ONLY through :func:`_names_match_strict` whatever ``predicate`` is: under
     ``names_match``'s token-overlap stage a two-token ``ABBR Mascot`` form
     scores 0.5 against ANY team sharing the mascot (``Brown Bears`` vs
@@ -766,26 +768,21 @@ def _side_matches_team(ours, team, predicate, sport_key) -> bool:
 
 
 def _identity_matches_team(
-    our_home, our_away, home_team, away_team, *, sport_key=None
+    our_home, our_away, home_team, away_team, *, sport_key=None, allow_token_overlap=False
 ) -> bool:
-    """Form-aware :func:`_identity_matches`: oriented, per side.
-
-    Same contract as the string variant — a side with no name matches
-    nothing — over team OBJECTS, so the comparison can read the abbreviation
-    the display string swallowed. The string variant is kept intact: every
-    guard it pins (#1980, #8190) survives verbatim.
-    """
+    """Match both sides using provider name forms and known aliases."""
     if not (_espn_team_name(home_team) and _espn_team_name(away_team)):
         return False
     from app.utils.name_normalization import names_match
 
+    predicate = names_match if allow_token_overlap else _names_match_strict
     return _side_matches_team(
-        our_home, home_team, names_match, sport_key
-    ) and _side_matches_team(our_away, away_team, names_match, sport_key)
+        our_home, home_team, predicate, sport_key
+    ) and _side_matches_team(our_away, away_team, predicate, sport_key)
 
 
 def _identity_orientation_team(
-    our_home, our_away, home_team, away_team, *, sport_key=None
+    our_home, our_away, home_team, away_team, *, sport_key=None, allow_token_overlap=False
 ) -> str | None:
     """Return ``'same'``, ``'swapped'``, or ``None`` for an ESPN event's teams (#14918).
 
@@ -795,11 +792,13 @@ def _identity_orientation_team(
     :func:`_oriented_espn_scores` before comparing or writing them.
     """
     if _identity_matches_team(
-        our_home, our_away, home_team, away_team, sport_key=sport_key
+        our_home, our_away, home_team, away_team, sport_key=sport_key,
+        allow_token_overlap=allow_token_overlap,
     ):
         return "same"
     if _identity_matches_team(
-        our_home, our_away, away_team, home_team, sport_key=sport_key
+        our_home, our_away, away_team, home_team, sport_key=sport_key,
+        allow_token_overlap=allow_token_overlap,
     ):
         return "swapped"
     return None
@@ -865,6 +864,7 @@ def espn_date_matches(our_game_date, espn_dt) -> bool:
 SCORE_DRIFTED = "score_drifted"
 ESPN_ID_DRIFTED = "espn_id_drifted"
 ESPN_ID_UNRESOLVABLE = "espn_id_unresolvable"
+NAME_NOT_PROVEN_SAME = "name_not_proven_same"
 LINK_PROVEN = "proven"
 #: The reader-facing class: the event row is right and the PAGE is still wrong,
 #: because a score observation stamped after full time outranks it in the hero's
@@ -883,14 +883,11 @@ DEFECT_REMEDY = {
     ESPN_ID_DRIFTED: (
         "LINKAGE repair, NOT a score repair: POST /api/admin/repairs/event-espn-id"
         "?probe=true (x3, >300s) then ?apply=false then attended "
-        "?apply=true&plan_hash=... . Running the score repair on this row writes "
-        "ANOTHER GAME'S final onto it"
+        "?apply=true&plan_hash=... . The score repair refuses this row"
     ),
     ESPN_ID_UNRESOLVABLE: (
-        "NO remedy is proven — adjudicate by hand. The espn_id is absent from "
-        "this row's own slate and no single game on that slate is provably ours "
-        "(doubleheader / postponement). An empty read is not a fact (gotcha #53). "
-        "Explicitly NOT the score repair"
+        "NO remedy is proven — adjudicate by hand. The stored ID could not be "
+        "verified as this fixture. Confirm the game before repairing the link or score"
     ),
     POST_FINAL_SNAPSHOT: (
         "SNAPSHOT repair, on score_snapshots and not on the event row: the same "
@@ -952,36 +949,38 @@ def _nearest_by_start(commence_time, games):
 
 
 def _names_match_strict(a: str, b: str) -> bool:
-    """Exact-or-suffix name equality — ``names_match`` WITHOUT its fuzzy stage.
+    """Recognize aliases and suffixes, without treating a shared city as proof."""
+    from app.utils.name_normalization import names_match
 
-    WHY A SECOND, STRICTER PREDICATE EXISTS. ``names_match`` falls back to a
-    >= 0.5 token-overlap score, and two teams that share a city clear it:
+    return names_match(a, b, allow_token_overlap=False)
 
-        names_match("New York Mets", "New York Yankees")        -> True
-        names_match("Los Angeles Dodgers", "Los Angeles Angels") -> True
 
-    So the rail's ``_identity_matches`` guard — the one whose whole job is to
-    stop a score being imported off the wrong game — passes on a Mets row
-    pointed at a Yankees game. ev15173316 is the live specimen (measured
-    2026-08-19): our row is Dodgers @ METS on 2026-07-24, its ``espn_id``
-    401816142 is Dodgers @ YANKEES on 2026-07-17. That is not a near miss, it is
-    a different fixture, and the loose predicate cannot see it.
+def _names_could_describe_same_team(ours: str, espn: str) -> bool:
+    """Containment can explain a refusal in the report, but cannot prove a team."""
+    from app.utils.name_normalization import normalize_team_name_for_matching
 
-    ``_identity_matches`` is deliberately left alone — its tolerance is what lets
-    "Bruins" match "Boston Bruins" and it guards a write that already works. This
-    stricter predicate is used only to ELECT a target and to detect a
-    same-city impostor, never to widen what may be written.
-    """
-    from app.utils.name_normalization import normalize_name
-
-    na, nb = normalize_name(a or ""), normalize_name(b or "")
-    if not na or not nb:
-        return False
-    if na == nb:
+    if _names_match_strict(ours, espn):
         return True
-    shorter, longer = (na, nb) if len(na) <= len(nb) else (nb, na)
-    sw, lw = shorter.split(), longer.split()
-    return len(shorter) >= 4 and len(sw) < len(lw) and lw[-len(sw):] == sw
+    ours_words = set(normalize_team_name_for_matching(ours).split())
+    espn_words = set(normalize_team_name_for_matching(espn).split())
+    return bool(ours_words and espn_words) and (
+        ours_words.issubset(espn_words) or espn_words.issubset(ours_words)
+    )
+
+
+def _name_refusal_report_class(row, game, sport_key: str) -> str:
+    """Classify only same-date name refusals, independently of the repair verdict."""
+    for home_team, away_team in (
+        (game.home_team, game.away_team),
+        (game.away_team, game.home_team),
+    ):
+        if _side_matches_team(
+            row.home_team_name, home_team, _names_could_describe_same_team, sport_key
+        ) and _side_matches_team(
+            row.away_team_name, away_team, _names_could_describe_same_team, sport_key
+        ):
+            return NAME_NOT_PROVEN_SAME
+    return ESPN_ID_DRIFTED
 
 
 def same_fixture_games(
@@ -1015,17 +1014,9 @@ def same_fixture_games(
             continue
         home_team = getattr(g, "home_team", None)
         away_team = getattr(g, "away_team", None)
-        same_order = _side_matches_team(
-            home_team_name, home_team, _names_match_strict, sport_key
-        ) and _side_matches_team(
-            away_team_name, away_team, _names_match_strict, sport_key
-        )
-        swapped_order = _side_matches_team(
-            home_team_name, away_team, _names_match_strict, sport_key
-        ) and _side_matches_team(
-            away_team_name, home_team, _names_match_strict, sport_key
-        )
-        if same_order or swapped_order:
+        if _identity_orientation_team(
+            home_team_name, away_team_name, home_team, away_team, sport_key=sport_key
+        ) is not None:
             out.append(g)
     return out
 
@@ -1087,8 +1078,7 @@ def classify_espn_link(
     Only ``LINK_PROVEN`` may proceed to a score comparison. Everything else is a
     linkage finding and is reported with the linkage remedy.
 
-    ``sport_key`` enables the soccer identity reading (#8190); ``None`` keeps the
-    exact legacy predicate.
+    ``sport_key`` enables the soccer identity reading (#8190).
 
     THE DOUBLEHEADER ARM IS NOT DECORATION. Both games of a doubleheader sit on
     the same slate with the same two teams, so ``espn_date_matches`` passes and
@@ -1135,16 +1125,30 @@ def classify_espn_link(
             "espn_id resolves to a game on a DIFFERENT date than this row's own",
         )
 
-    if _identity_orientation_team(
-        home_team_name,
-        away_team_name,
-        getattr(held, "home_team", None),
-        getattr(held, "away_team", None),
-        sport_key=sport_key,
-    ) is None:
+    teams = (
+        home_team_name, away_team_name,
+        getattr(held, "home_team", None), getattr(held, "away_team", None),
+    )
+    if _identity_orientation_team(*teams, sport_key=sport_key) is None:
+        target = sibs[0] if len(sibs) == 1 else None
+        if _identity_orientation_team(
+            *teams, sport_key=sport_key, allow_token_overlap=True
+        ) is not None:
+            if target is None:
+                return (
+                    ESPN_ID_UNRESOLVABLE,
+                    None,
+                    "the teams match only by word overlap and no fixture is proven",
+                )
+            return (
+                ESPN_ID_DRIFTED,
+                target,
+                "espn_id resolves to an IMPOSTOR fixture on this row's slate "
+                "(the names only overlap and a strictly matching game has another id)",
+            )
         return (
             ESPN_ID_DRIFTED,
-            sibs[0] if len(sibs) == 1 else None,
+            target,
             "espn_id resolves to a DIFFERENT fixture on this row's own slate",
         )
 
@@ -1160,21 +1164,6 @@ def classify_espn_link(
             None,
             "this row's names fit games of DIFFERENT ESPN teams on its own slate "
             "only through ESPN's abbreviation form — no single team is proven",
-        )
-
-    # THE SAME-CITY IMPOSTOR. ``_identity_matches`` just passed, but it accepts a
-    # >= 0.5 token overlap, so a Mets row pointed at a Yankees game clears it.
-    # Fires ONLY when the slate holds exactly one STRICT candidate and it is not
-    # the id we hold — i.e. only when there is a demonstrably better answer. With
-    # no strict alternative this stays silent and the loose match stands, so a
-    # source with unusual naming still gets its score repaired.
-    if len(sibs) == 1 and str(getattr(sibs[0], "espn_id", "")) != str(espn_id):
-        return (
-            ESPN_ID_DRIFTED,
-            sibs[0],
-            "espn_id resolves to a same-city IMPOSTOR fixture on this row's own "
-            "slate (it clears the fuzzy name guard but a strictly-matching game "
-            "on the same slate is a different id)",
         )
 
     if len(sibs) > 1:
@@ -1325,6 +1314,7 @@ async def repair(
         "snapshot_backup_refused": 0,
     }
     ledger: list[dict] = []
+    name_not_proven_same_by_sport: dict[str, int] = {}
     groups_scanned = 0
     stopped_on_deadline = False
 
@@ -1415,6 +1405,13 @@ async def repair(
                     "reason": reason,
                     "remedy": DEFECT_REMEDY[verdict],
                 }
+                if action == "skip_identity_mismatch":
+                    report_class = _name_refusal_report_class(r, held, sport_key)
+                    entry["report_class"] = report_class
+                    if report_class == NAME_NOT_PROVEN_SAME:
+                        name_not_proven_same_by_sport[sport_key] = (
+                            name_not_proven_same_by_sport.get(sport_key, 0) + 1
+                        )
                 if held is not None:
                     entry["espn_for_stored_id"] = (
                         f"{_espn_team_name(held.away_team)} @ "
@@ -1434,6 +1431,11 @@ async def repair(
                     if verdict == ESPN_ID_DRIFTED:
                         stats["espn_id_drifted_with_target"] += 1
                 ledger.append(entry)
+                if apply:
+                    logger.warning(
+                        "Score repair refused event %s (ESPN ID %s, %s): %s",
+                        r.event_id, r.espn_id, action, reason,
+                    )
                 continue
 
             ee = target
@@ -1682,6 +1684,7 @@ async def repair(
             population=population,
         ),
         "ledger": ledger,
+        "name_not_proven_same_by_sport": name_not_proven_same_by_sport,
     }
 
 
@@ -1707,6 +1710,7 @@ async def run(apply: bool, limit: int, sport: str | None, offset: int = 0) -> No
     print(f"identity_blocked={res['identity_blocked']} date_blocked={res['date_blocked']} "
           f"doubleheader_ambiguous={res['doubleheader_ambiguous']} "
           f"not_final={res['espn_not_final']} not_found={res['espn_not_found']}")
+    print(f"name not proven the same (by sport): {res['name_not_proven_same_by_sport']}")
     print(f"post_final_snapshot_defects={res['post_final_snapshot_defects']} "
           f"(events) dropped={res['post_final_snapshots_dropped']} (rows) "
           f"refused={res['snapshot_backup_refused']}")

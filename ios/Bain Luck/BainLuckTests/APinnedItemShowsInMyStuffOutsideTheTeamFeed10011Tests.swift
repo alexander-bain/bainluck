@@ -317,6 +317,102 @@ final class APinnedItemShowsInMyStuffOutsideTheTeamFeed10011Tests: XCTestCase {
         XCTAssertTrue(vm.content.isEmpty)
     }
 
+    // MARK: - #15187: board + condition-twin container_member collapse to one row in My Stuff
+
+    func testBoardAndConditionTwinMemberCollapseToBoardRowOnly() throws {
+        let board = try decode(FuturesMarketDetail.self, #"""
+        {"id": 900101, "name": "Harbor Gulls win the 2027 cup?", "market_type": "field",
+         "group_id": "venue:harbor-gulls-2027", "status": "open", "outcome_count": 3,
+         "outcomes": [
+           {"id": 1, "name": "December 31, 2027", "probability": 0.795},
+           {"id": 2, "name": "June 30, 2027", "probability": 0.725},
+           {"id": 3, "name": "December 31, 2026", "probability": 0.26}
+         ]}
+        """#)
+        let memberA = try decode(FuturesMarketDetail.self, #"""
+        {"id": 900201, "name": "Harbor Gulls win before 2028?", "market_type": "container_member",
+         "group_id": "venue:harbor-gulls-2027",
+         "parent_ladder": {"id": 900101, "name": "Harbor Gulls win the 2027 cup"},
+         "status": "open", "outcome_count": 2,
+         "outcomes": [{"id": 11, "name": "Yes", "probability": 0.795}, {"id": 12, "name": "No", "probability": 0.205}]}
+        """#)
+        let memberB = try decode(FuturesMarketDetail.self, #"""
+        {"id": 900202, "name": "Harbor Gulls win before 2027?", "market_type": "container_member",
+         "group_id": "venue:harbor-gulls-2027",
+         "parent_ladder": {"id": 900101, "name": "Harbor Gulls win the 2027 cup"},
+         "status": "open", "outcome_count": 2,
+         "outcomes": [{"id": 21, "name": "Yes", "probability": 0.26}, {"id": 22, "name": "No", "probability": 0.74}]}
+        """#)
+        let memberGroupOnly = try decode(FuturesMarketDetail.self, #"""
+        {"id": 900203, "name": "Harbor Gulls win regular season?", "market_type": "container_member",
+         "group_id": "venue:harbor-gulls-2027",
+         "status": "open", "outcome_count": 2,
+         "outcomes": [{"id": 31, "name": "Yes", "probability": 0.61}, {"id": 32, "name": "No", "probability": 0.39}]}
+        """#)
+        let memberOtherGroup = try decode(FuturesMarketDetail.self, #"""
+        {"id": 900204, "name": "Maple Falcons win the 2027 cup?", "market_type": "container_member",
+         "group_id": "venue:other-cup-2027",
+         "status": "open", "outcome_count": 2,
+         "outcomes": [{"id": 41, "name": "Yes", "probability": 0.33}, {"id": 42, "name": "No", "probability": 0.67}]}
+        """#)
+
+        XCTAssertEqual(board.groupId, "venue:harbor-gulls-2027")
+        XCTAssertEqual(memberA.parentLadder?.id, 900101)
+
+        let boardPin = SavedPin(type: "future", value: 900101)
+        let memberAPin = SavedPin(type: "future", value: 900201)
+        let memberBPin = SavedPin(type: "future", value: 900202)
+        let groupOnlyPin = SavedPin(type: "future", value: 900203)
+        let otherGroupPin = SavedPin(type: "future", value: 900204)
+        let content: [SavedPin: SavedPinContent] = [
+            boardPin: .market(FeedFuturesData(savedPinDetail: board)),
+            memberAPin: .market(FeedFuturesData(savedPinDetail: memberA)),
+            memberBPin: .market(FeedFuturesData(savedPinDetail: memberB)),
+            groupOnlyPin: .market(FeedFuturesData(savedPinDetail: memberGroupOnly)),
+            otherGroupPin: .market(FeedFuturesData(savedPinDetail: memberOtherGroup)),
+        ]
+
+        // 1. Board + member -> collapses to board row only
+        let bothSection = SavedPinContent.section(pins: [memberAPin, boardPin], feed: [], content: content)
+        XCTAssertEqual(bothSection.items.map(\.id), ["futures-900101"])
+
+        // 2. Member alone -> stays 1 row
+        let aloneSection = SavedPinContent.section(pins: [memberAPin], feed: [], content: content)
+        XCTAssertEqual(aloneSection.items.map(\.id), ["futures-900201"])
+
+        // 3. Two distinct members without board -> stay 2 rows
+        let twoMembersSection = SavedPinContent.section(pins: [memberAPin, memberBPin], feed: [], content: content)
+        XCTAssertEqual(twoMembersSection.items.map(\.id), ["futures-900201", "futures-900202"])
+
+        // 4. Member with no parent_ladder stays, even when group_id matches a pinned board
+        let groupOnlyMatch = SavedPinContent.section(pins: [groupOnlyPin, boardPin], feed: [], content: content)
+        XCTAssertEqual(groupOnlyMatch.items.map(\.id), ["futures-900203", "futures-900101"])
+        let groupOnlyKeep = SavedPinContent.section(pins: [otherGroupPin, boardPin], feed: [], content: content)
+        XCTAssertEqual(groupOnlyKeep.items.map(\.id), ["futures-900204", "futures-900101"])
+
+        // 5. Lesson 553: loaded member collapses immediately while its parentLadderId board pin is unloaded;
+        //    groupId-only member stays whether boardPin is unloaded or loaded
+        let partialParentLoaded: [SavedPin: SavedPinContent] = [
+            memberAPin: .market(FeedFuturesData(savedPinDetail: memberA)),
+        ]
+        XCTAssertEqual(
+            SavedPinContent.dedupePins([memberAPin, boardPin], content: partialParentLoaded),
+            [boardPin]
+        )
+
+        let partialGroupLoaded: [SavedPin: SavedPinContent] = [
+            groupOnlyPin: .market(FeedFuturesData(savedPinDetail: memberGroupOnly)),
+        ]
+        XCTAssertEqual(
+            SavedPinContent.dedupePins([groupOnlyPin, boardPin], content: partialGroupLoaded),
+            [groupOnlyPin, boardPin]
+        )
+        XCTAssertEqual(
+            SavedPinContent.dedupePins([groupOnlyPin, boardPin], content: content),
+            [groupOnlyPin, boardPin]
+        )
+    }
+
     private actor Flag {
         var value = false
         func set(_ v: Bool) { value = v }

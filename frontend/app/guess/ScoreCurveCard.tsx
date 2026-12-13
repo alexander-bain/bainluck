@@ -42,6 +42,7 @@ export function summarizeScoreCurve(
   scoreCurve: ScoreCurve | null | undefined,
   playerScore: number,
   excludedOwnScore?: number | null,
+  dayPossessive = "today's",
 ): ScoreCurveSummary | null {
   if (!scoreCurve) return null;
   const source: "random_games" | "players" = scoreCurve.source === "players" ? "players" : "random_games";
@@ -83,18 +84,18 @@ export function summarizeScoreCurve(
   // Ruling 715: A (#15176): Pure Luck reports beat counts ("strictly higher" only, no tie, no '%' or 'random').
   const headline =
     source === "players"
-      ? `You beat ${beatPercent}% of today's players`
+      ? `You beat ${beatPercent}% of ${dayPossessive} players`
       : (() => {
           const gamesCount = (
             scoreCurve.random_games_count > 0 ? scoreCurve.random_games_count : total
           ).toLocaleString("en-US");
           if (strictlyHigher === 0) {
-            return `Pure Luck played today's game ${gamesCount} times. It never beat your score.`;
+            return `Pure Luck played ${dayPossessive} game ${gamesCount} times. It never beat your score.`;
           }
           if (strictlyHigher === 1) {
-            return `Pure Luck played today's game ${gamesCount} times. It beat your score once.`;
+            return `Pure Luck played ${dayPossessive} game ${gamesCount} times. It beat your score once.`;
           }
-          return `Pure Luck played today's game ${gamesCount} times. It beat your score ${strictlyHigher.toLocaleString("en-US")} times.`;
+          return `Pure Luck played ${dayPossessive} game ${gamesCount} times. It beat your score ${strictlyHigher.toLocaleString("en-US")} times.`;
         })();
 
   const domainMinScore = Math.min(minScore, playerScore);
@@ -134,13 +135,15 @@ export default function ScoreCurveCard({
   scoreCurve,
   playerScore,
   excludedOwnScore = null,
+  dayPossessive = "today's",
 }: {
   scoreCurve: ScoreCurve | null | undefined;
   playerScore: number;
   excludedOwnScore?: number | null;
+  dayPossessive?: string;
 }) {
   const gradId = useId();
-  const summary = summarizeScoreCurve(scoreCurve, playerScore, excludedOwnScore);
+  const summary = summarizeScoreCurve(scoreCurve, playerScore, excludedOwnScore, dayPossessive);
   if (!summary) return null;
 
   const plotW = SVG_WIDTH - PAD_X * 2;

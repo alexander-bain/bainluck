@@ -21,7 +21,7 @@ interface CuratedConcept {
 
 const CURATED_CONCEPTS: CuratedConcept[] = [
   {
-    href: "/collections/midterms-2026",
+    href: "/containers/midterms-2026",
     text: "2026 Midterm Elections",
     aliases: [
       "midterm",

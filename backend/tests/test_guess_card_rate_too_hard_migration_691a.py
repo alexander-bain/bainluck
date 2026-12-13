@@ -45,7 +45,7 @@ def test_guess_card_rate_too_hard_model_and_alembic_single_head():
     cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["guess_card_rate_too_hard_691a"]
+    assert len(heads) == 1
     history_revs = {rev.revision for rev in script.walk_revisions(base="base", head=heads[0])}
     assert "guess_card_rate_too_hard_691a" in history_revs
     assert "guess_user_games_answers_15024" in history_revs

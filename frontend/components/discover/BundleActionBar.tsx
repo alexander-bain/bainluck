@@ -5,6 +5,7 @@ import { trackEvent } from "@/lib/analytics";
 import { getDiscoverItemAnalytics, recordDiscoverInteraction, sendDiscoverInteraction, type DiscoverItemAnalytics } from "@/lib/discoverInteractions";
 import { useDiscoverFeedbackAttempt } from "@/lib/discoverFeedbackGate";
 import { SHAPE_UNSHAPED } from "@/lib/marketShape";
+import { publicContainerSlug } from "@/lib/collections";
 import {
   buildBundleShareText,
   buildOutgoingShareUrl,
@@ -94,7 +95,9 @@ export function BundleActionBar({ items, title, sharedQuestion, storyKey, setId,
     ? (shareContentType ?? "collection")
     : "futures";
   const resolvedShareItemId = sharePath?.trim()
-    ? (shareItemId?.trim() || shareId)
+    ? resolvedShareContentType === "collection"
+      ? publicContainerSlug(String(shareItemId?.trim() || shareId))
+      : (shareItemId?.trim() || shareId)
     : shareId;
   const shareUrl = buildOutgoingShareUrl({
     path: resolvedSharePath,

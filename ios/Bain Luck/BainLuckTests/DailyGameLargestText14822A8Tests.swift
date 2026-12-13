@@ -349,8 +349,18 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
             let emptyGroup = DailyGameGroupBoardResponse12619(day: "2026-12-04", editionCode: "7Q", groupCode: "a8mockgrp", entries: [])
             let emptyPublic = DailyGamePublicBoardResponse12619(day: "2026-12-04", editionCode: "7Q", totalCount: 0, page: 1, pageSize: 20, totalPages: 1, entries: [], me: nil)
             let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in emptyGroup }, submitter: { _, _ in emptyGroup })
+            await groupVM.load(groupCode: "a8mockgrp", day: "2026-12-04")
             let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in emptyPublic })
+            await pubVM.load(day: "2026-12-04", page: 1, entryId: nil)
             let groupStore = DailyGameGroupStore12619(defaults: defaults)
+            groupStore.saveBoardName("Sam")
+            groupStore.saveKeptGroupCode("a8mockgrp")
+            groupStore.recordSubmitted(groupCode: "a8mockgrp", dayPT: "2026-12-04", nickname: "Sam")
+            let autoSender = DailyGameBoardAutoSenderCall211(
+                store: groupStore,
+                tracker: makeIsolatedTracker(),
+                submitter: { _, _ in emptyGroup }
+            )
 
             let vm = DailyGameViewModel12619(tracker: makeIsolatedTracker(), runClockLoop: false)
             let finishedAnswers = [0, 1, 0, 1, 1, 1, 0, 1, 0, 2, 64, 38, 70, 75, 80]
@@ -363,9 +373,11 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                         vm: vm,
                         isSignedIn: true,
                         playerName: "Sam",
+                        groupCode: "a8mockgrp",
                         groupBoardVM: groupVM,
                         groupStore: groupStore,
-                        publicBoardVM: pubVM
+                        publicBoardVM: pubVM,
+                        boardAutoSender: autoSender
                     )
                 },
                 fileName: "a8-5-result.png",
@@ -374,7 +386,7 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                 scrollFullContent: true,
                 inspectAccessibility: { host in
                     hasPureLuckAX5 = self.accessibilityElement(in: host, matchingLabel: { $0.contains("Pure Luck") }) != nil
-                    if let el = self.accessibilityElement(in: host, matchingLabel: { $0.contains("128") && $0.contains("225 pts") }) {
+                    if let el = self.accessibilityElement(in: host, matchingLabel: { $0.contains("128") && $0.contains("of 225") }) {
                         scoreHeightAX5 = el.accessibilityFrame.height
                     }
                 }
@@ -392,16 +404,18 @@ final class DailyGameLargestText14822A8Tests: XCTestCase {
                         vm: vm,
                         isSignedIn: true,
                         playerName: "Sam",
+                        groupCode: "a8mockgrp",
                         groupBoardVM: groupVM,
                         groupStore: groupStore,
-                        publicBoardVM: pubVM
+                        publicBoardVM: pubVM,
+                        boardAutoSender: autoSender
                     )
                 },
                 dynamicType: .large,
                 height: 1200,
                 scrollFullContent: false,
                 inspectAccessibility: { host in
-                    if let el = self.accessibilityElement(in: host, matchingLabel: { $0.contains("128") && $0.contains("225 pts") }) {
+                    if let el = self.accessibilityElement(in: host, matchingLabel: { $0.contains("128") && $0.contains("of 225") }) {
                         scoreHeightDefault = el.accessibilityFrame.height
                     }
                 }

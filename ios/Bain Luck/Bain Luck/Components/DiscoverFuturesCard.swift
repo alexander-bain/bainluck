@@ -331,85 +331,97 @@ struct NativeFuturesDiscoverCard: View {
 
                 if let leader {
                     let isResolved = data.status == "resolved"
-                    let heroParts = leaderPercentParts
-                    let heroNumber = MarketChanceLabel14518.heroPercentNumber(
-                        probability: leader.probability,
-                        renderedPercent: renderedPercents.first ?? nil,
-                        isResolved: isResolved,
-                        activeFallback: "\(heroParts.marker ?? "")\(heroParts.digits)"
+                    let heroVerdict = FuturesRungDisplay.verdict(
+                        isWinner: leader.isWinner,
+                        resolutionSource: leader.resolutionSource,
+                        marketResolved: isResolved
                     )
-                    let heroPercentGroup = HStack(alignment: .firstTextBaseline, spacing: isNarrowTwoColumn ? 4 : 6) {
-                        HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            Text(heroNumber)
-                                .font(.system(size: resolvedHeroNumeralSize, weight: .black).monospacedDigit())
-                                .fixedSize(horizontal: true, vertical: false)
-                            Text("%")
-                                .font(.system(size: resolvedHeroNumeralSize, weight: .black))
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        if !isResolved {
-                            Text(MarketChanceLabel14518.unitWord)
-                                .font(
-                                    isNarrowTwoColumn
-                                        ? .caption.weight(.bold)
-                                        : (dynamicTypeSize.isAccessibilitySize
-                                            ? .system(size: min(heroUnitSizeAX, 24), weight: .bold)
-                                            : .title3.weight(.bold))
-                                )
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundStyle(.white.opacity(0.92))
-                        }
-                    }
-                    .minimumScaleFactor(isNarrowTwoColumn ? 0.55 : 0.72)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(
-                        MarketChanceLabel14518.heroAccessibilityLabel(
+                    if let heroVerdict {
+                        Text(heroVerdict.label)
+                            .font(.system(size: min(resolvedHeroNumeralSize, 40), weight: .black))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                    } else {
+                        let heroParts = leaderPercentParts
+                        let heroNumber = MarketChanceLabel14518.heroPercentNumber(
                             probability: leader.probability,
                             renderedPercent: renderedPercents.first ?? nil,
-                            isResolved: isResolved
+                            isResolved: isResolved,
+                            activeFallback: "\(heroParts.marker ?? "")\(heroParts.digits)"
                         )
-                    )
-
-                    let leaderMark = data.resolvedSourceMark(for: leader)
-                    let movementAndMark = HStack(spacing: 8) {
-                        MovementBadge(movement: leader.movement)
-                        if let mark = SourceMarkButton(
-                            leaderMark,
-                            number: leaderMark?.state == .settled ? nil : leader.probability,
-                            renderedPercent: leaderMark?.state == .settled ? nil : (renderedPercents.first ?? nil),
-                            subject: leader.name,
-                            numberSize: 20,
-                            compactRow: true
-                        ) {
-                            Group {
-                                if colorScheme == .light {
-                                    mark.colorInvert()
-                                } else {
-                                    mark
-                                }
+                        let heroPercentGroup = HStack(alignment: .firstTextBaseline, spacing: isNarrowTwoColumn ? 4 : 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                Text(heroNumber)
+                                    .font(.system(size: resolvedHeroNumeralSize, weight: .black).monospacedDigit())
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text("%")
+                                    .font(.system(size: resolvedHeroNumeralSize, weight: .black))
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            .buttonStyle(.borderless)
+                            if !isResolved {
+                                Text(MarketChanceLabel14518.unitWord)
+                                    .font(
+                                        isNarrowTwoColumn
+                                            ? .caption.weight(.bold)
+                                            : (dynamicTypeSize.isAccessibilitySize
+                                                ? .system(size: min(heroUnitSizeAX, 24), weight: .bold)
+                                                : .title3.weight(.bold))
+                                    )
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(.white.opacity(0.92))
+                            }
                         }
-                    }
+                        .minimumScaleFactor(isNarrowTwoColumn ? 0.55 : 0.72)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(
+                            MarketChanceLabel14518.heroAccessibilityLabel(
+                                probability: leader.probability,
+                                renderedPercent: renderedPercents.first ?? nil,
+                                isResolved: isResolved
+                            )
+                        )
 
-                    // Keep percent + "chance" + movement/source on one row whenever
-                    // they fit horizontally; stack movement/source cleanly beneath at
-                    // AX5 when the 52pt scaled numeral + "chance" fill the card width
-                    // so "chance" never compresses to "...".
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .bottom, spacing: 10) {
-                            heroPercentGroup
-                            movementAndMark
-                                .padding(.bottom, 8)
+                        let leaderMark = data.resolvedSourceMark(for: leader)
+                        let movementAndMark = HStack(spacing: 8) {
+                            MovementBadge(movement: leader.movement)
+                            if let mark = SourceMarkButton(
+                                leaderMark,
+                                number: leaderMark?.state == .settled ? nil : leader.probability,
+                                renderedPercent: leaderMark?.state == .settled ? nil : (renderedPercents.first ?? nil),
+                                subject: leader.name,
+                                numberSize: 20,
+                                compactRow: true
+                            ) {
+                                Group {
+                                    if colorScheme == .light {
+                                        mark.colorInvert()
+                                    } else {
+                                        mark
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                            }
                         }
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            heroPercentGroup
-                            movementAndMark
+                        // Keep percent + "chance" + movement/source on one row whenever
+                        // they fit horizontally; stack movement/source cleanly beneath at
+                        // AX5 when the 52pt scaled numeral + "chance" fill the card width
+                        // so "chance" never compresses to "...".
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .bottom, spacing: 10) {
+                                heroPercentGroup
+                                movementAndMark
+                                    .padding(.bottom, 8)
+                            }
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                heroPercentGroup
+                                movementAndMark
+                            }
                         }
                     }
 
@@ -722,12 +734,18 @@ struct NativeFuturesDiscoverCard: View {
         }
         .frame(height: 7)
         .accessibilityHidden(true)
-        let printedPct = discoverFuturesCardPercentLabel(percent, probability: outcome.probability)
-        let percentLabel = Text(printedPct)
+        let graded = FuturesRungDisplay.verdict(
+            isWinner: outcome.isWinner,
+            resolutionSource: outcome.resolutionSource,
+            marketResolved: data.status == "resolved"
+        )
+        let printedValue = graded?.label ?? discoverFuturesCardPercentLabel(percent, probability: outcome.probability)
+        let percentLabel = Text(printedValue)
             .font(.caption.weight(.bold).monospacedDigit())
+            .foregroundStyle(graded == .won ? DS.emerald : (graded == .lost ? Color.secondary : .primary))
             .lineLimit(1)
             .frame(width: columns.percentWidth, alignment: .trailing)
-            .accessibilityLabel(spokenProbabilityText(printedPct))
+            .accessibilityLabel(graded?.label ?? spokenProbabilityText(printedValue))
 
         // #8213 / #13832 / #13914 — at accessibility text sizes and in
         // narrow two-column iPad mode (`225–299 pt`), stack the full outcome

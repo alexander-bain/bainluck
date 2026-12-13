@@ -307,6 +307,11 @@ export function stepMax(pack: GamePack, step: number): number {
   return pack.cards.slice(from, to).reduce((sum, card) => sum + fullPoints(card), 0);
 }
 
+/** The most points the whole set can pay (computed from `stepMax` across all steps). */
+export function packMax(pack: GamePack): number {
+  return pack.steps.reduce((sum, _, step) => sum + stepMax(pack, step), 0);
+}
+
 /** A step's score as a player reads it: "4 of 5" for taps, points for sliders, a dash when not played. */
 export function stepScoreLabel(pack: GamePack, entry: PlayerEntry, step: number): string {
   const score = stepScore(pack, entry, step);
@@ -454,12 +459,16 @@ export function cleanName(raw: string): string {
 }
 
 /**
- * What a line calls each player: the first word of their name, unless two
- * players would then be called the same thing, in which case everyone keeps
- * their whole name. "Sam Lee said 29%" reads like a summons.
+ * What a line calls each player: the first word of their name, unless the
+ * game generated it ("Player" + number, kept whole) or two players would
+ * be called the same thing, in which case everyone keeps their whole name.
+ * "Sam Lee said 29%" reads like a summons.
  */
 export function spokenNames(names: string[]): Map<string, string> {
-  const first = names.map((n) => n.split(" ")[0]);
+  const first = names.map((n) => {
+    const trimmed = n.trim();
+    return /^Player\s+\d+$/i.test(trimmed) ? trimmed : n.split(" ")[0];
+  });
   const clash = new Set(first.map((f) => f.toLowerCase())).size !== first.length;
   return new Map(names.map((n, i) => [n, clash ? n : first[i]]));
 }

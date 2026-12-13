@@ -192,6 +192,31 @@ actor WidgetAPIClient {
                 return nil
             }
 
+            if (futures.outcomeCount ?? futures.topOutcomes?.count) == 2,
+               let outcomes = futures.topOutcomes,
+               outcomes.count == 2,
+               let ordered = canonicalTwoOutcomeOrder15205(
+                names: outcomes.map(\.name),
+                probabilities: outcomes.map(\.probability),
+                renderedPercents: outcomes.map(\.renderedPercent)
+               ) {
+                let firstOutcome = outcomes[ordered.0.originalIndex]
+                return WidgetDiscoverItem(
+                    id: futures.id,
+                    name: futures.name,
+                    category: futures.llmSportCategory ?? futures.sport ?? "Prediction",
+                    leader: ordered.0.name,
+                    probability: ordered.0.renderedPercent,
+                    movement: firstOutcome.movement.map { Int(($0 * 100.0).rounded()) },
+                    hookDescription: futures.hookDescription,
+                    headline: item.headline,
+                    rawProbability: ordered.0.probability,
+                    secondaryLeader: ordered.1.name,
+                    secondaryProbability: ordered.1.renderedPercent,
+                    secondaryRawProbability: ordered.1.probability
+                )
+            }
+
             let pct = renderedPercent(probability) ?? Int((probability * 100.0).rounded())
             return WidgetDiscoverItem(
                 id: futures.id,

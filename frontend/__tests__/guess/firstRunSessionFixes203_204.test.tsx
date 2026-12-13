@@ -327,9 +327,30 @@ describe("first recorded session fixes (613: A, Call 203, Call 204)", () => {
     expect(board?.className).toContain("flex-wrap");
     expect(board?.className).not.toContain("overflow-x-auto");
 
-    const chips = Array.from(board?.querySelectorAll("li") ?? []);
-    expect(chips.length).toBeGreaterThanOrEqual(2);
-    for (const chip of chips) {
+    // Call 256: no "to win" estimate is shown at zero answered cards.
+    const chipsBefore = Array.from(board?.querySelectorAll("li") ?? []);
+    expect(chipsBefore.length).toBeGreaterThanOrEqual(2);
+    for (const chip of chipsBefore) {
+      expect(chip.textContent).not.toContain("to win");
+    }
+
+    // Answer card 1, then verify chips wrap and display "<N>% to win".
+    const choiceBtn = host.querySelector('[data-testid="card"] button') as HTMLButtonElement | null;
+    expect(choiceBtn).toBeTruthy();
+    await act(async () => {
+      choiceBtn?.click();
+    });
+    await flushUi();
+    const lockBtn = host.querySelector('[data-testid="lock-button"]') as HTMLButtonElement | null;
+    expect(lockBtn).toBeTruthy();
+    await act(async () => {
+      lockBtn?.click();
+    });
+    await flushUi();
+
+    const chipsAfter = Array.from(host.querySelectorAll('[data-testid="board"] li'));
+    expect(chipsAfter.length).toBeGreaterThanOrEqual(2);
+    for (const chip of chipsAfter) {
       expect(chip.textContent).toMatch(/\d+% to win/);
     }
   });

@@ -13,6 +13,7 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         static let keptGroupCode = "bl_12619_group_kept_code"
         static let submittedPairs = "bl_12619_group_submitted_pairs"
         static let submittedNicknames = "bl_12619_group_submitted_nicknames"
+        static let submittedEntryIds = "bl_12619_group_submitted_entry_ids"
         static let senderNicknames = "bl_12619_group_sender_nicknames"
     }
 
@@ -154,7 +155,22 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         return DailyGameChallengeLink639A.cleanNickname(raw)
     }
 
-    func recordSubmitted(groupCode: String, dayPT: String, nickname: String? = nil) {
+    func submittedEntryId(groupCode: String, dayPT: String) -> Int? {
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        let map = defaults.dictionary(forKey: DefaultsName.submittedEntryIds) as? [String: Int]
+        let raw = map?[token]
+        lock.unlock()
+        guard let raw, raw > 0 else { return nil }
+        return raw
+    }
+
+    func recordSubmitted(
+        groupCode: String,
+        dayPT: String,
+        nickname: String? = nil,
+        entryId: Int? = nil
+    ) {
         let token = "\(dayPT)|\(groupCode)"
         lock.lock()
         var stored = defaults.stringArray(forKey: DefaultsName.submittedPairs) ?? []
@@ -173,6 +189,15 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
                 map = map.filter { keep.contains($0.key) }
             }
             defaults.set(map, forKey: DefaultsName.submittedNicknames)
+        }
+        if let entryId, entryId > 0 {
+            var idMap = (defaults.dictionary(forKey: DefaultsName.submittedEntryIds) as? [String: Int]) ?? [:]
+            idMap[token] = entryId
+            if idMap.count > 60 {
+                let keep = Set(stored)
+                idMap = idMap.filter { keep.contains($0.key) }
+            }
+            defaults.set(idMap, forKey: DefaultsName.submittedEntryIds)
         }
         lock.unlock()
     }

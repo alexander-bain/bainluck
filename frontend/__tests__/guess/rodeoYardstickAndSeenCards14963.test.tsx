@@ -270,14 +270,19 @@ describe("a card played in one game is not dealt by the other while new ones rem
       host.parentNode?.removeChild?.(host);
     });
 
-    it("the first ten dealt are none of the cards the Rodeo dealt, and the device now remembers them", async () => {
+    it("counts a Showdown card as seen when it reaches the screen", async () => {
       await tap(host, "showdown-start");
-      const remembered = loadShowdownSeen();
-      const dealt = remembered.slice(-SHOWDOWN_CARDS);
-      expect(dealt).toHaveLength(SHOWDOWN_CARDS);
-      expect(new Set(dealt).size).toBe(SHOWDOWN_CARDS);
-      expect(dealt.filter((id) => playedInRodeo.includes(id))).toEqual([]);
-      expect(dealt.every((id) => ids.includes(id))).toBe(true);
+      const shown: string[] = [];
+      for (let i = 0; i < SHOWDOWN_CARDS; i += 1) {
+        const text = byTestId(host, "showdown-card")!.textContent;
+        const current = RODEO_BANK.find((card) => text.includes(card.prompt))!;
+        shown.push(current.id);
+        expect(playedInRodeo).not.toContain(current.id);
+        expect(loadShowdownSeen().filter((id) => !playedInRodeo.includes(id))).toEqual(shown);
+        await tap(host, "showdown-show");
+        await tap(host, "showdown-next");
+      }
+      expect(new Set(shown).size).toBe(SHOWDOWN_CARDS);
     });
   });
 

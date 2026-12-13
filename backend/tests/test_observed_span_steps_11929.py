@@ -186,7 +186,7 @@ class TestWiring:
         src = _routes()
         freeze = src.index("_apply_settled_loser_freeze(\n        market, outcome_history, _settle_ts")
         coverage = src.index("_history_coverage = _measure_history_coverage(outcome_history)")
-        hook = src.index("await add_history_steps(db, outcome_history")
+        hook = src.index("await add_history_steps(", coverage)
         assert freeze < coverage < hook
         assert "**_history_coverage," in src[hook:hook + 2000]
         assert "total_data_points +=" not in src[coverage:hook]

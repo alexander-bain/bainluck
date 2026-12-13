@@ -36,7 +36,11 @@ from app.models.models import (
 )
 from app.services.llm_request import complete_chat_detailed
 from app.utils.discover_llm_view import get_discover_llm_view
-from app.utils.futures_price_screen import withheld_price_outcome_ids_for_markets
+from app.utils.futures_price_screen import (
+    MarketPriceScreen,
+    dated_trade_points,
+    withheld_price_outcome_ids_for_markets,
+)
 from app.utils.graded_card import rendered_percent as graded_rendered_percent
 from app.utils.guess_daily import MAX_OUTCOME_AGE, PT_TZ, SCHEDULE_PATH, _is_draft_edition
 from app.utils.guess_daily_writer import _extract_response_text
@@ -256,16 +260,17 @@ def _market_route_outcome_percents(
 
     from app.routes.futures import _format_market_detail  # noqa: PLC0415
 
-    stale_or_unpriced_ids: set[int] = set()
+    withheld_ids = MarketPriceScreen(
+        extra_withheld_ids if extra_withheld_ids is not None else ()
+    )
+    trades = dated_trade_points(withheld_ids)
     for out in outcomes:
+        if out.id in trades:
+            continue  # The dated trade already passed the shared age check.
         updated = _as_utc(getattr(out, "last_updated", None))
         raw_prob = getattr(out, "current_probability", None)
         if updated is None or (now - updated) > MAX_OUTCOME_AGE or raw_prob is None:
-            stale_or_unpriced_ids.add(int(out.id))
-
-    withheld_ids = stale_or_unpriced_ids | {
-        int(oid) for oid in (extra_withheld_ids or ())
-    }
+            withheld_ids.add(int(out.id))
 
     set_committed_value(market, "outcomes", list(outcomes))
     detail = _format_market_detail(

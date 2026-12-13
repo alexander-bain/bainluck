@@ -217,9 +217,10 @@ describe("#14726 /guess desktop width layout and phone-free copy", () => {
       await flushUi();
     };
 
-    // 1. Legacy pack home copy
+    // 1. Legacy pack home copy (Call 268 removes the trailing "Names stay on ..." sentence)
     await remount(<ChanceGame pack={GUESS_PACK} isLegacyPack={true} isToday={true} />);
-    expect(container.textContent).toContain("Names stay on this device and in the link you send.");
+    expect(container.textContent).toContain("One name to play alone. Add more to take turns.");
+    expect(container.textContent).not.toContain("Names stay on");
     expect(container.textContent).not.toMatch(/phone/i);
 
     // 2. Saved-game banner (multi-player)

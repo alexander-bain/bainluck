@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app.models.models import GuessGroupEntry
@@ -110,9 +112,12 @@ async def test_submit_returns_entry_key_only_on_201_and_patch_renames_without_st
     assert case_res.status_code == 200
     assert case_res.json()["entries"][0]["nickname"] == "devon"
 
-    # Public board reflects renamed entry cleanly and has no duplicate.
+    # Public board reflects renamed entry cleanly and has no duplicate, without exposing the typed name.
     public_after = (await client.get(f"/api/guess/board?day={day}")).json()
-    assert [e["nickname"] for e in public_after["entries"]] == ["devon"]
+    assert len(public_after["entries"]) == 1
+    assert public_after["entries"][0]["entry_id"] == entry_id
+    assert public_after["entries"][0]["nickname"] != "devon"
+    assert "devon" not in json.dumps(public_after)
 
     db.expire_all()
 

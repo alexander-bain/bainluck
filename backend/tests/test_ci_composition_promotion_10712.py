@@ -188,7 +188,13 @@ STEP_ENV_KEYS[("fast-gate", "Python 3.11 syntax, smoke test and change-scope sel
 STEP_ENV_KEYS[
     ("backend-tests", "Native candidate — the full shard is replaced by native-backend-readers")
 ] = {"NATIVE_RESULT"}
+STEP_ENV_KEYS[
+    ("backend-tests", "Verify cross-tier website reader tests (#15349)")
+] = {"WEB_READERS_RESULT"}
 STEP_ENV_KEYS[("native-backend-readers", "Run the native backend readers")] = {"NATIVE_TESTS"}
+STEP_ENV_KEYS[
+    ("website-backend-readers", "Run website Jest tests for changed backend files (#15349)")
+] = {"BACKEND_WEB_TESTS"}
 
 # Receipt values are data, never workflow-expression interpolation in shell.
 for _receipt_job in (
@@ -370,7 +376,7 @@ def _validate_current_composed_promotion(
     assert backend["steps"].index(_step(backend, "Install dependencies")) < backend[
         "steps"
     ].index(command)
-    assert len(backend["steps"]) == 13, "new source preparation needs review"  # #12797: download + adopt
+    assert len(backend["steps"]) == 14, "new source preparation needs review"  # #12797 + #15349
     # #3497 (Nov 16), the second reviewed addition: the newest master shard
     # timings. It rewrites only `scripts/ci_shard_durations.json`, the balance
     # hints; the partition is total and disjoint whatever the weights say
@@ -418,7 +424,7 @@ def _validate_current_composed_promotion(
     # 75-A: only the explicitly labelled never-merge study skips this runner.
     # Keep the ordinary scope/live predicates and every master promotion gate.
     assert aggregate["if"] == SEARCH_RECALL
-    for name in ("frontend-build", "e2e-contract", "release-required", "deploy-after-full", "native-backend-readers"):
+    for name in ("frontend-build", "e2e-contract", "release-required", "deploy-after-full", "native-backend-readers", "website-backend-readers"):
         _current_checkout(jobs[name])
     assert jobs["frontend-build"].get("if") == (
         f"{LIVE} && needs.change-scope.outputs.scope != 'native' && "

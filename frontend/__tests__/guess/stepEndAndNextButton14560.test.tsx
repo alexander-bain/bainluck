@@ -242,7 +242,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     expect(ratingCalls.some((c) => c.target === "roast" && c.vote === "good")).toBe(true);
   });
 
-  it("hides winner headline and trophy when someone on the day's board is ahead or tied while keeping the solo Coin line", async () => {
+  it("keeps solo Jordan beat Pure Luck heading when someone on the day's board is ahead while keeping the solo Coin line (Call 297)", async () => {
     const jordan = {
       ...emptyEntry(DAILY_PACK, "Jordan", "here"),
       guesses: DAILY_PACK.cards.map((c) => fullGuess(c)),
@@ -322,13 +322,12 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     await flushUi(6);
 
     expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain("LeaderPat");
-    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
-    expect(host.textContent).not.toContain("🏆");
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("Jordan beat Pure Luck.");
     expect(host.textContent).not.toContain("🪙");
     expect(host.textContent).toMatch(/beat Pure Luck by|Pure Luck beat you|You tied Pure Luck/);
   });
 
-  it("hides winner headline and trophy when tied at top with another board player while keeping 1st of N place line", async () => {
+  it("keeps solo Jordan beat Pure Luck heading when tied at top with another board player while keeping 1st of N place line (Call 297)", async () => {
     const jordan = {
       ...emptyEntry(DAILY_PACK, "Jordan", "here"),
       entryId: 203,
@@ -410,8 +409,7 @@ describe("#14560 step-end clarity, overall 15 progress, and Call 124 Next card b
     await flushUi(6);
 
     expect(host.querySelector('[data-testid="public-board-place"]')?.textContent).toBe("You finished 1st of 2.");
-    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
-    expect(host.textContent).not.toContain("🏆");
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("Jordan beat Pure Luck.");
     expect(host.textContent).not.toContain("🪙");
   });
 

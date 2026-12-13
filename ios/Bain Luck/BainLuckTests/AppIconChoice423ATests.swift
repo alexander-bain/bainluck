@@ -24,6 +24,8 @@ final class AppIconChoice423ATests: XCTestCase {
         "0f87bcc997f80f914c8753949affc65edaef74fffb9a6ce752805302e811b9d6"
     static let expectedHappyRGBASHA256 =
         "7c097ea288cb5c9d1ed21547d96e966fb4ec21571c4e281e802a3373d1f37d8d"
+    static let expectedLucyRGBASHA256 =
+        "b78a880ab7c924668776f7e04074e4c6dcf4a2298a45c5b04b2b94d17ca8d82c"
     static let expectedCrownWinnerRGBASHA256 =
         "66a5f970bac469cda28c4f560732286dab95d71307d2ec003e2056c333285d62"
 
@@ -44,7 +46,7 @@ final class AppIconChoice423ATests: XCTestCase {
         let pbxproj = try String(contentsOf: pbxprojURL, encoding: .utf8)
 
         let expectedChoiceNames = AppIconChoice423A.alternateIconNames
-        XCTAssertEqual(expectedChoiceNames, ["AppIconWinter", "AppIconNewYearsEve", "AppIconHappy"])
+        XCTAssertEqual(expectedChoiceNames, ["AppIconWinter", "AppIconNewYearsEve", "AppIconHappy", "AppIconLucy"])
         let expectedAllAlternateNames = expectedChoiceNames + [DailyGameWinnerCrownIcon640A.alternateIconName]
 
         for configMarker in ["A7869E362F525C6C000542D3 /* Debug */ = {", "A7869E372F525C6C000542D3 /* Release */ = {"] {
@@ -77,6 +79,7 @@ final class AppIconChoice423ATests: XCTestCase {
             ("AppIconWinter.appiconset", Self.expectedWinterRGBASHA256),
             ("AppIconNewYearsEve.appiconset", Self.expectedNewYearsEveRGBASHA256),
             ("AppIconHappy.appiconset", Self.expectedHappyRGBASHA256),
+            ("AppIconLucy.appiconset", Self.expectedLucyRGBASHA256),
             ("AppIconCrownWinner.appiconset", Self.expectedCrownWinnerRGBASHA256),
         ]
 
@@ -115,13 +118,14 @@ final class AppIconChoice423ATests: XCTestCase {
     func testReaderFacingNamesMatchRuling423A() {
         XCTAssertEqual(
             AppIconChoice423A.allCases.map(\.displayName),
-            ["Original", "Winter", "New Year's Eve", "Happy"]
+            ["Original", "Winter", "New Year's Eve", "Happy", "Lucy"]
         )
         XCTAssertNil(AppIconChoice423A.original.alternateIconName)
         XCTAssertEqual(AppIconChoice423A.from(alternateIconName: nil), .original)
         XCTAssertEqual(AppIconChoice423A.from(alternateIconName: "AppIconWinter"), .winter)
         XCTAssertEqual(AppIconChoice423A.from(alternateIconName: "AppIconNewYearsEve"), .newYearsEve)
         XCTAssertEqual(AppIconChoice423A.from(alternateIconName: "AppIconHappy"), .happy)
+        XCTAssertEqual(AppIconChoice423A.from(alternateIconName: "AppIconLucy"), .lucy)
         XCTAssertEqual(AppIconChoice423A.from(alternateIconName: "UnknownSet"), .original)
     }
 
@@ -154,16 +158,18 @@ final class AppIconChoice423ATests: XCTestCase {
         XCTAssertEqual(same, .original)
         XCTAssertTrue(calls.isEmpty)
 
-        // Switch Original -> Winter -> New Year's Eve -> Happy -> Original (nil)
+        // Switch Original -> Winter -> New Year's Eve -> Happy -> Lucy -> Original (nil)
         let winterSelected = try await switcher.select(.winter)
         let nyeSelected = try await switcher.select(.newYearsEve)
         let happySelected = try await switcher.select(.happy)
+        let lucySelected = try await switcher.select(.lucy)
         let originalRestored = try await switcher.select(.original)
         XCTAssertEqual(winterSelected, .winter)
         XCTAssertEqual(nyeSelected, .newYearsEve)
         XCTAssertEqual(happySelected, .happy)
+        XCTAssertEqual(lucySelected, .lucy)
         XCTAssertEqual(originalRestored, .original)
-        XCTAssertEqual(calls, ["AppIconWinter", "AppIconNewYearsEve", "AppIconHappy", nil])
+        XCTAssertEqual(calls, ["AppIconWinter", "AppIconNewYearsEve", "AppIconHappy", "AppIconLucy", nil])
 
         // Error preserves prior active choice
         struct SwitchFailure: Error {}
@@ -187,8 +193,8 @@ final class AppIconChoice423ATests: XCTestCase {
             ("390_light", 390, .light, .light, .large, .large, 844),
             ("390_dark", 390, .dark, .dark, .large, .large, 844),
             ("390_ax5_light", 390, .light, .light, .accessibility5, .accessibilityExtraExtraExtraLarge, 1850),
-            ("320_ax5_light", 320, .light, .light, .accessibility5, .accessibilityExtraExtraExtraLarge, 1850),
-            ("320_ax5_dark", 320, .dark, .dark, .accessibility5, .accessibilityExtraExtraExtraLarge, 1850),
+            ("320_ax5_light", 320, .light, .light, .accessibility5, .accessibilityExtraExtraExtraLarge, 2080),
+            ("320_ax5_dark", 320, .dark, .dark, .accessibility5, .accessibilityExtraExtraExtraLarge, 2080),
         ]
 
         let signedOutAuth = AuthManager()
@@ -236,7 +242,7 @@ final class AppIconChoice423ATests: XCTestCase {
             .environment(\.horizontalSizeClass, .compact)
             .environment(\.colorScheme, v.scheme)
 
-            let pickerHeight: CGFloat = v.dynamicType.isAccessibilitySize ? 920 : 560
+            let pickerHeight: CGFloat = v.dynamicType.isAccessibilitySize ? 1160 : 640
             let pickerImg = Self.renderPhoneView(
                 pickerView,
                 width: v.width,
@@ -247,7 +253,7 @@ final class AppIconChoice423ATests: XCTestCase {
             )
             let pickerOCR = try Self.recognizeText(in: XCTUnwrap(pickerImg.cgImage))
             let flatPickerOCR = pickerOCR.replacingOccurrences(of: " | ", with: " ")
-            for name in ["Original", "Winter", "New Year's Eve", "Happy"] {
+            for name in ["Original", "Winter", "New Year's Eve", "Happy", "Lucy"] {
                 if name == "Winter" && v.dynamicType.isAccessibilitySize {
                     // Vision OCR occasionally reads giant AX5 'W' as 'N' ("Ninter").
                     XCTAssertTrue(
@@ -274,6 +280,62 @@ final class AppIconChoice423ATests: XCTestCase {
                 try XCTUnwrap(prefsImg.pngData()).write(to: dirURL.appendingPathComponent("row_\(v.name).png"))
                 try XCTUnwrap(pickerImg.pngData()).write(to: dirURL.appendingPathComponent("picker_\(v.name).png"))
             }
+        }
+
+        let mockLucySwitcher = AppIconSwitcher423A(
+            supportsAlternateIcons: { true },
+            currentIconName: { "AppIconLucy" },
+            setIconName: { _ in }
+        )
+        let lucyRowImg = Self.renderPhoneView(
+            NavigationStack {
+                PreferencesView(appIconSwitcherForTest: mockLucySwitcher)
+            }
+            .environmentObject(signedOutAuth)
+            .environmentObject(nav)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.colorScheme, .light),
+            width: 390,
+            height: 844,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        let lucyRowOCR = try Self.recognizeText(in: XCTUnwrap(lucyRowImg.cgImage))
+        let flatLucyRowOCR = lucyRowOCR.replacingOccurrences(of: " | ", with: " ")
+        XCTAssertTrue(flatLucyRowOCR.localizedCaseInsensitiveContains("App icon"), "Lucy row missing 'App icon': \(lucyRowOCR)")
+        XCTAssertTrue(flatLucyRowOCR.localizedCaseInsensitiveContains("Lucy"), "Lucy row missing active 'Lucy': \(lucyRowOCR)")
+        XCTAssertFalse(lucyRowOCR.contains("…") || lucyRowOCR.contains("..."), "Lucy row truncated: \(lucyRowOCR)")
+
+        let lucySuite = "AppIconLucy423ATest.\(UUID().uuidString)"
+        let lucyDefaults = UserDefaults(suiteName: lucySuite)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: lucySuite) }
+        let lockedLucyCrownStore = DailyGameWinnerCrownSwitch640A(
+            defaults: lucyDefaults,
+            supportsAlternateIcons: { false },
+            isArtworkInstalled: { false },
+            currentIconName: { nil },
+            setIconName: { _ in }
+        )
+        let lucyPickerImg = Self.renderPhoneView(
+            NavigationStack {
+                AppIconPickerView423A(switcher: mockLucySwitcher, crownStore: lockedLucyCrownStore)
+            }
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.colorScheme, .light),
+            width: 390,
+            height: 640,
+            style: .light,
+            dynamicType: .large,
+            contentSize: .large
+        )
+        let lucyPickerOCR = try Self.recognizeText(in: XCTUnwrap(lucyPickerImg.cgImage))
+        XCTAssertTrue(lucyPickerOCR.localizedCaseInsensitiveContains("Lucy"), "Lucy picker missing 'Lucy': \(lucyPickerOCR)")
+        if let outDir, !outDir.isEmpty {
+            let dirURL = URL(fileURLWithPath: outDir)
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            try XCTUnwrap(lucyRowImg.pngData()).write(to: dirURL.appendingPathComponent("row_lucy_390_light.png"))
+            try XCTUnwrap(lucyPickerImg.pngData()).write(to: dirURL.appendingPathComponent("picker_lucy_390_light.png"))
         }
     }
     #endif

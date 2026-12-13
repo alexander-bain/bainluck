@@ -445,6 +445,8 @@ def bug_report_fields(event: FeedbackEvent, fetched: dict) -> dict:
         "os_version": a.get("osVersion") or "?",
         "current_page": "TestFlight feedback",
         "network": a.get("connectionType") or "?",
+        "app_version": a.get("appVersion") or a.get("cfBundleShortVersion"),
+        "build": a.get("buildNumber") or a.get("cfBundleVersion") or a.get("build"),
         "submitted_at": a.get("createdDate"),
         "locale": a.get("locale"),
         "app_uptime_ms": a.get("appUptimeInMilliseconds"),

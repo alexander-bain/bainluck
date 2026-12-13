@@ -118,7 +118,11 @@ async def test_all_seven_preview_sets_remain_preview_and_every_row_reads_as_sent
     for slug in SEVEN_PREVIEW_SLUGS:
         defn = load_machinery_definition(paths_by_slug[slug])
         assert defn["stage"] == "public", f"{slug} must be stage='public' under 324: A"
-        sec = defn["rule"]["sections"][0]
+        sec = next(
+            s
+            for s in defn["rule"]["sections"]
+            if str((s.get("atom_query") or {}).get("fun_sub_tag") or "").strip()
+        )
         sub_tag = sec["atom_query"]["fun_sub_tag"]
         cat = str(defn.get("category") or "tech")
 
@@ -155,6 +159,13 @@ async def test_all_seven_preview_sets_remain_preview_and_every_row_reads_as_sent
                     markets_case1.append(
                         _mk_market(f_mid, f_t, [(o[0], 0.05) for o in _sample_outcomes(f_mid, f_t, slug)], category=cat)
                     )
+            if slug == "machinery-game-awards-2026":
+                markets_case1.extend(
+                    [
+                        {**_mk_market(109614, "The Game Awards: Game of the Year", [("Studio Alpha", 0.62), ("Studio Beta", 0.22)], category=cat), "external_id": "KXGAMEAWARDS-2026"},
+                        {**_mk_market(58321581, "The Game Awards: Game of the Year", [("Studio Alpha", 0.66), ("Studio Beta", 0.20), ("Studio Gamma", 0.08)], category=cat), "source": "polymarket", "external_id": "797729"},
+                    ]
+                )
             res1 = await produce_container_machinery(
                 {"events": [], "markets": markets_case1, "paired_sets": {}, "market_histories": {}},
                 defn,
@@ -173,6 +184,13 @@ async def test_all_seven_preview_sets_remain_preview_and_every_row_reads_as_sent
                     markets_case2.append(
                         _mk_market(f_mid, f_t, [(o[0], 0.05) for o in _sample_outcomes(f_mid, f_t, slug)], category=cat)
                     )
+            if slug == "machinery-game-awards-2026":
+                markets_case2.extend(
+                    [
+                        {**_mk_market(109614, "The Game Awards: Game of the Year", [("Studio Alpha", 0.62), ("Studio Beta", 0.22)], category=cat), "external_id": "KXGAMEAWARDS-2026"},
+                        {**_mk_market(58321581, "The Game Awards: Game of the Year", [("Studio Alpha", 0.66), ("Studio Beta", 0.20), ("Studio Gamma", 0.08)], category=cat), "source": "polymarket", "external_id": "797729"},
+                    ]
+                )
             res2 = await produce_container_machinery(
                 {"events": [], "markets": markets_case2, "paired_sets": {}, "market_histories": {}},
                 defn,
@@ -187,13 +205,17 @@ async def test_game_awards_never_names_same_game_twice_even_when_all_rows_share_
     defn = load_machinery_definition(paths_by_slug["machinery-game-awards-2026"])
 
     all_gta_markets = [
-        _mk_market(mid, name, [("Grand Theft Auto VI", prob), ("Other", 0.05)], category="entertainment")
-        for mid, name, prob in (
-            (58399979, "Best Game Direction", 0.84),
-            (58399941, "Best Narrative", 0.79),
-            (58399980, "Best Audio Design", 0.72),
-            (58399978, "Best Multiplayer", 0.68),
-        )
+        {**_mk_market(109614, "The Game Awards: Game of the Year", [("Studio Alpha", 0.62), ("Studio Beta", 0.22)], category="entertainment"), "external_id": "KXGAMEAWARDS-2026"},
+        {**_mk_market(58321581, "The Game Awards: Game of the Year", [("Studio Alpha", 0.66), ("Studio Beta", 0.20), ("Studio Gamma", 0.08)], category="entertainment"), "source": "polymarket", "external_id": "797729"},
+        *(
+            _mk_market(mid, name, [("Grand Theft Auto VI", prob), ("Other", 0.05)], category="entertainment")
+            for mid, name, prob in (
+                (58399979, "Best Game Direction", 0.84),
+                (58399941, "Best Narrative", 0.79),
+                (58399980, "Best Audio Design", 0.72),
+                (58399978, "Best Multiplayer", 0.68),
+            )
+        ),
     ]
     res_all = await produce_container_machinery(
         {"events": [], "markets": all_gta_markets, "paired_sets": {}, "market_histories": {}},

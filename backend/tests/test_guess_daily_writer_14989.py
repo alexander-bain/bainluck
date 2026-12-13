@@ -91,6 +91,8 @@ def test_neutral_context_passes_even_when_leader_prompt_asks_who_leads_14989():
 def test_leader_and_versus_context_naming_only_one_option_is_turned_away_14989():
     now = _fixed_now()
     details = _market_details_for_sample(now)
+    details[900002]["description"] = "Dune holds nine technical guild nods."
+    details[900003]["description"] = "Severance holds seven television guild nods."
     cards = _sample_written_cards()
 
     versus_card = dict(next(c for c in cards if c["kind"] == "versus"))

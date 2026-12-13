@@ -24,6 +24,7 @@ import { posterImageIdentityKey, verifiedFilmPosterUrl } from "@/lib/discover/fi
 import { FilmPosterThumb } from "./FilmPosterThumb";
 import { formatProbabilityPercent, formatMovementPointsLikeSentence, movementPoints } from "@/lib/probabilityDisplay";
 import { renderedLeaderPercent } from "@/lib/renderedPercent";
+import { twoOutcomePair } from "@/lib/twoOutcomeDisplay";
 import type { FeedItem, FeedFuturesData } from "@/lib/types";
 import { CATEGORY_GRADIENTS, getCat } from "./constants";
 import { compactOutcomeName, feedContextSnippet, feedExpandedContext, resolvesLabel } from "./utils";
@@ -38,6 +39,15 @@ import QuantityGroup from "../QuantityGroup";
 import type { ActionBarProps, CardActionCallbacks } from "./types";
 import { HERO_PROBABILITY_HINT } from "@/lib/discoverFirstRun";
 import { normalizeTier, probabilityAuthorityClass } from "@/lib/confidence";
+
+function hasThresholdLadder(data: FeedFuturesData): boolean {
+  const card = (
+    data as FeedFuturesData & {
+      discover_card?: { threshold_points?: unknown[] | null } | null;
+    }
+  ).discover_card;
+  return (card?.threshold_points?.length ?? 0) >= 2;
+}
 
 // Deterministic exposure hash — the same char-fold the card has always used,
 // factored out so the SSR/first-render seed and the post-mount session
@@ -764,6 +774,10 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
   // served 0 over a live 0.003 prints `<1%` and not `0%`. That composition lives
   // in `formatProbabilityPercent`; passing `{ rendered }` does not opt out of it.
   const pctDisplay = prob != null ? formatProbabilityPercent(prob, { rendered: heroPercent }) : null;
+  const twoPair = twoOutcomePair(data.top_outcomes, leader, {
+    outcomeCount: data.outcome_count,
+    isThresholdLadder: hasThresholdLadder(data),
+  });
   // #9876 — "Will AOC announce a run for Senate or President …?" headlined
   // 48% over "Senate" and printed President nowhere. The other choice the
   // title offers rides the leader's name line with its own served number.
@@ -895,6 +909,21 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
             <div className="flex h-[7px] gap-0.5 mb-3.5">
               <div className="rounded-full bg-accent-brand shadow-inner" style={{ width: `${Math.round(prob * 100)}%` }} />
               <div className="rounded-full bg-text-muted/30 flex-1" />
+            </div>
+          )}
+          {twoPair && (
+            <div
+              className="-mt-1.5 mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs font-medium text-text-primary"
+              data-testid="futures-two-outcome-pair"
+            >
+              <span>
+                {twoPair[0].name}{" "}
+                <span className="font-mono font-bold tabular-nums">{twoPair[0].percentText}</span>
+              </span>
+              <span>
+                {twoPair[1].name}{" "}
+                <span className="font-mono font-bold tabular-nums">{twoPair[1].percentText}</span>
+              </span>
             </div>
           )}
 
@@ -1030,6 +1059,21 @@ export function FuturesCard({ item, data, liked, setLiked, onDismiss, trending, 
               )}
             </div>
             <div className="text-[12px] font-medium text-white/85 mt-0.5 line-clamp-1" data-testid="futures-hero-outcome">{heroNameLine}</div>
+            {twoPair && (
+              <div
+                className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs font-medium text-white"
+                data-testid="futures-hero-second-outcome"
+              >
+                <span>
+                  {twoPair[0].name}{" "}
+                  <span className="font-mono font-bold tabular-nums">{twoPair[0].percentText}</span>
+                </span>
+                <span>
+                  {twoPair[1].name}{" "}
+                  <span className="font-mono font-bold tabular-nums">{twoPair[1].percentText}</span>
+                </span>
+              </div>
+            )}
             {/* Queue 309 Item 2 — this hero sits on a photo scrim, so it uses the
                 same white/opacity treatment as the leader name above rather than
                 a surface token. */}
@@ -1545,6 +1589,10 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
   // own `FuturesCard`, so leaving it on raw rounding would have moved the
   // disagreement one component sideways instead of removing it.
   const compactPercent = renderedLeaderPercent(data.top_outcomes, leader);
+  const compactTwoPair = twoOutcomePair(data.top_outcomes, leader, {
+    outcomeCount: data.outcome_count,
+    isThresholdLadder: hasThresholdLadder(data),
+  });
   const context = feedContextSnippet(item);
   // #4396 — and that "no outcome label at all" was still true a week later, on
   // 7 of the 22 rows page one served. `rowAnswerLabel` fills the CAPTION'S gap:
@@ -1611,8 +1659,8 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
     );
   }
   return (
-    <Link href={detailHref} className="flex items-center gap-3 group">
-      <div className="flex-1 min-w-0">
+    <Link href={detailHref} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 group">
+      <div className="flex-1 min-w-[min(100%,11rem)]">
         <div className="text-sm font-semibold break-words group-hover:text-accent-brand transition-colors" data-testid="compact-row-title">{data.name}</div>
         {/* UX-P248 / CERT-678 repair — a path the BLOCK did not name and this
             queue found anyway. `_public_member_item` (backend/app/utils/
@@ -1643,7 +1691,7 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
         {rowCue && <div className="mt-1"><ForYouChip cue={rowCue} /></div>}
       </div>
       {leader && (
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 ml-auto">
           <MovementBadge m={leader.movement} prob={leader.probability} />
           {/* 🔴 THE WORD SITS UNDER THE NUMBER, NOT BESIDE IT. Inline reads fine
               in isolation and breaks the thing a bundle is for: five rows with
@@ -1664,15 +1712,32 @@ export function FuturesCompactRow({ item, data }: { item: FeedItem; data: FeedFu
                 so it is the largest type on the row.
                 #12714 — quiet proportional fill behind grouped-card numbers. */}
             {leader.probability != null && leader.probability > 0 ? (
-              <QuietFillPercentBox
-                percent={compactPercent ?? Math.round(leader.probability * 100)}
-                tone="emerald"
-                widthClass="min-w-[3.5rem]"
-              >
-                <span className="font-mono tabular-nums text-base font-bold" data-testid="compact-row-percent">
-                  {formatProbabilityPercent(leader.probability, { rendered: compactPercent })}
+              compactTwoPair ? (
+                <span className="flex flex-col items-end gap-0.5 leading-tight text-right" data-testid="compact-row-two-outcome">
+                  <span className="inline-flex items-baseline gap-1.5 text-xs font-medium text-text-primary">
+                    <span>{compactTwoPair[0].name}</span>
+                    <span className="font-mono tabular-nums text-base font-bold" data-testid="compact-row-percent">
+                      {compactTwoPair[0].percentText}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-baseline gap-1.5 text-xs font-medium text-text-primary">
+                    <span>{compactTwoPair[1].name}</span>
+                    <span className="font-mono tabular-nums text-sm font-bold" data-testid="compact-row-second-percent">
+                      {compactTwoPair[1].percentText}
+                    </span>
+                  </span>
                 </span>
-              </QuietFillPercentBox>
+              ) : (
+                <QuietFillPercentBox
+                  percent={compactPercent ?? Math.round(leader.probability * 100)}
+                  tone="emerald"
+                  widthClass="min-w-[3.5rem]"
+                >
+                  <span className="font-mono tabular-nums text-base font-bold" data-testid="compact-row-percent">
+                    {formatProbabilityPercent(leader.probability, { rendered: compactPercent })}
+                  </span>
+                </QuietFillPercentBox>
+              )
             ) : (
               <span className="font-mono tabular-nums text-base font-bold" data-testid="compact-row-percent">
                 {"—"}

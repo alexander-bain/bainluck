@@ -30,6 +30,7 @@ import {
   insightLines,
   isSafe,
   MIN_CARDS_FOR_A_LEAN,
+  MIN_CARDS_FOR_A_LINE,
   missOf,
   oneDecimal,
   resumeRodeo,
@@ -40,9 +41,23 @@ import {
 } from "@/lib/guess/rodeo";
 import { isServedRodeoCardId } from "@/lib/guess/api";
 import { useRodeoDeck } from "@/lib/guess/rodeoServed";
-import { clearRodeo, loadRodeo, loadShowdownSeen, saveRodeo } from "@/lib/guess/rodeoStorage";
+import {
+  clearRodeo,
+  loadRodeo,
+  loadShowdownSeen,
+  saveRodeo,
+  saveShowdownSeen,
+  type RodeoCardInProgress,
+} from "@/lib/guess/rodeoStorage";
 import { pacificTodayPackId } from "@/lib/guess/storage";
-import { buildRodeoRunSyncPayload, newClientGameToken, saveMyGuessGame } from "@/lib/guess/sync";
+import {
+  ACCOUNT_SAVE_RETRY_COPY,
+  buildRodeoRunSyncPayload,
+  flushPendingGuessSaves,
+  loadPendingGuessSaves,
+  newClientGameToken,
+  saveOrQueueGuessGame,
+} from "@/lib/guess/sync";
 
 import CardRatingBar from "../CardRatingBar";
 import SignInGate from "../SignInGate";
@@ -87,7 +102,7 @@ function WindowTrack({ answer, guess }: { answer: number; guess: number }) {
           style={{ left: `${low}%`, width: `${high - low}%` }}
         />
         <div className="absolute -top-2 h-8 w-1 -translate-x-1/2 rounded bg-accent-brand" style={{ left: `${answer}%` }} />
-        <div className="absolute -top-2 h-8 w-1 -translate-x-1/2 rounded bg-text-primary" style={{ left: `${guess}%` }} />
+        <div className="absolute -top-1 h-6 w-1 -translate-x-1/2 rounded bg-text-primary" style={{ left: `${guess}%` }} />
       </div>
       <span className="absolute bottom-0 whitespace-nowrap text-sm font-black tabular-nums text-text-primary" style={side(guess)}>
         You {guess}%
@@ -99,16 +114,54 @@ function WindowTrack({ answer, guess }: { answer: number; guess: number }) {
 /** The game itself, on one deck for the whole visit. */
 function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: string; served: boolean }) {
   const auth = useOptionalAuthContext();
+  const authUserKey = auth?.user?.uid ?? null;
   const [order, setOrder] = useState<number[]>(() => bank.map((_, i) => i));
   const [position, setPosition] = useState(0);
+  const [dealt, setDealt] = useState(false);
+  const [restored, setRestored] = useState<RodeoCardInProgress | null>(null);
+  const [readyToSave, setReadyToSave] = useState(false);
+  const cleared = useRef(false);
   const [guess, setGuess] = useState(50);
   const [phase, setPhase] = useState<Phase>("guess");
   const [plays, setPlays] = useState<RodeoPlay[]>([]);
   const [runPlays, setRunPlays] = useState<RodeoPlay[]>([]);
   const [best, setBest] = useState(0);
   const [run, setRun] = useState(0);
+  const [accountSyncPending, setAccountSyncPending] = useState(false);
   const runIdRef = useRef<string>(newClientGameToken("r"));
   const ratingDay = useMemo(() => pacificTodayPackId(), []);
+
+  const flushRodeoPending = useCallback(async () => {
+    if (!auth?.isAuthenticated || auth.isLoading || !authUserKey) return;
+    if (loadPendingGuessSaves(authUserKey).filter((item) => item.game_kind === "rodeo").length === 0) {
+      setAccountSyncPending(false);
+      return;
+    }
+    const res = await flushPendingGuessSaves(authUserKey, {
+      gameKind: "rodeo",
+      getToken: auth.getToken,
+    });
+    setAccountSyncPending(res.remaining.length > 0);
+  }, [auth, authUserKey]);
+
+  useEffect(() => {
+    if (!auth?.isAuthenticated || auth.isLoading || !authUserKey) {
+      setAccountSyncPending(false);
+      return;
+    }
+    setAccountSyncPending(
+      loadPendingGuessSaves(authUserKey).some((item) => item.game_kind === "rodeo"),
+    );
+    void flushRodeoPending();
+    if (typeof window === "undefined") return;
+    const onOnline = () => {
+      void flushRodeoPending();
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+    };
+  }, [auth?.isAuthenticated, auth?.isLoading, authUserKey, flushRodeoPending]);
 
   // What the device remembers arrives after the first paint, so the server's
   // page and the browser's first page are the same page.
@@ -122,18 +175,77 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
       bank.map((c) => c.id),
       Math.random,
       loadShowdownSeen(),
+      saved.run,
     );
     setPlays(saved.plays);
     setBest(resumed.best);
-    setRun(resumed.run);
-    setOrder(resumed.order);
+    const frame = saved.current;
+    const index = frame ? bank.findIndex((c) => c.id === frame.card.id) : -1;
+    if (frame) {
+      setOrder(index < 0 ? resumed.order : [index, ...resumed.order.filter((i) => i !== index)]);
+      setRun(frame.run);
+    } else {
+      setRun(resumed.run);
+      setOrder(resumed.order);
+    }
+    setPhase(frame?.phase ?? "guess");
+    setGuess(frame?.guess ?? 50);
+    setRestored(frame ?? null);
+    setReadyToSave(true);
+    setDealt(true);
   }, [bank]);
 
-  const card: RodeoCard = bank[order[position % order.length]];
+  const card: RodeoCard = restored?.card ?? bank[order[position % order.length]];
+  const currentRead = restored?.readLabel ?? readLabel;
+  const currentServed = restored?.served ?? served;
+  const occupiesDeckPosition = !restored || bank[order[position % order.length]].id === restored.card.id;
+
+  useEffect(() => {
+    if (!readyToSave) return;
+    if (cleared.current && plays.length === 0 && guess === 50) return;
+    cleared.current = false;
+    const missNow = phase === "reveal" && plays.length > 0 ? missOf(plays[plays.length - 1]) : null;
+    const persistedRun = missNow !== null && !isSafe(missNow) ? 0 : run;
+    saveRodeo({
+      plays,
+      best,
+      run: persistedRun,
+      current: { card, phase, guess, run, readLabel: currentRead, served: currentServed },
+    });
+  }, [readyToSave, plays, best, card, phase, guess, run, currentRead, currentServed]);
+
   // A reveal is drawn from the play behind it, and only when there is one.
   const lastMiss = phase === "reveal" && plays.length > 0 ? missOf(plays[plays.length - 1]) : null;
   const revealing = lastMiss !== null;
   const safe = revealing && isSafe(lastMiss);
+
+  const playsRef = useRef(plays);
+  playsRef.current = plays;
+
+  useEffect(() => {
+    if (!dealt || revealing) return;
+    function remember() {
+      // A locked card is already known to both games through its scored play.
+      if (
+        playsRef.current.some((play) => play.cardId === card.id) ||
+        loadRodeo().plays.some((play) => play.cardId === card.id)
+      ) {
+        return;
+      }
+      const seen = loadShowdownSeen();
+      if (!seen.includes(card.id)) saveShowdownSeen([...seen, card.id]);
+    }
+    function onVisibility() {
+      if (document.visibilityState === "hidden") remember();
+    }
+    window.addEventListener?.("pagehide", remember);
+    document.addEventListener?.("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener?.("pagehide", remember);
+      document.removeEventListener?.("visibilitychange", onVisibility);
+      remember();
+    };
+  }, [card.id, dealt, revealing]);
 
   const lock = useCallback(() => {
     const play: RodeoPlay = { cardId: card.id, topic: card.topic, answer: card.answer, guess };
@@ -143,12 +255,12 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     const nextRunPlays = [...runPlays, play];
     const nextRun = cardSafe ? run + 1 : run;
     const nextBest = Math.max(best, nextRun);
+    playsRef.current = nextPlays;
     setPlays(nextPlays);
     setRunPlays(nextRunPlays);
     setRun(nextRun);
     setBest(nextBest);
     setPhase("reveal");
-    saveRodeo({ plays: nextPlays, best: nextBest });
     trackGuessRodeoCardLock({
       topic: card.topic,
       miss,
@@ -162,36 +274,48 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
         cards_played: nextPlays.length,
         handicap: currentHandicap !== null ? Math.round(currentHandicap * 10) / 10 : miss,
       });
-      if (auth?.isAuthenticated && !auth.isLoading) {
+      if (auth?.isAuthenticated && !auth.isLoading && authUserKey) {
         const finishedRunId = runIdRef.current;
-        void saveMyGuessGame(
+        void saveOrQueueGuessGame(
+          authUserKey,
           buildRodeoRunSyncPayload(nextRunPlays, run, finishedRunId, {
             dayPt: pacificTodayPackId(),
             source: "live",
           }),
           { getToken: auth.getToken },
-        ).catch(() => {});
+        ).then((res) => {
+          setAccountSyncPending(!res.saved);
+        });
       }
       setRunPlays([]);
       runIdRef.current = newClientGameToken("r");
     }
-  }, [auth, best, card, guess, plays, run, runPlays]);
+  }, [auth, authUserKey, best, card, guess, plays, run, runPlays]);
 
   const next = useCallback(() => {
     if (!safe) {
       setRun(0);
       setRunPlays([]);
     }
-    const nextPosition = position + 1;
-    if (nextPosition % order.length === 0) setOrder(dealOrder(bank.length));
+    setRestored(null);
+    const nextPosition = occupiesDeckPosition ? position + 1 : position;
+    if (occupiesDeckPosition && nextPosition % order.length === 0) {
+      const shuffled = dealOrder(bank.length);
+      if (shuffled.length > 1 && shuffled[0] === order[position % order.length]) {
+        const other = 1 + Math.floor(Math.random() * (shuffled.length - 1));
+        [shuffled[0], shuffled[other]] = [shuffled[other], shuffled[0]];
+      }
+      setOrder(shuffled);
+    }
     setPosition(nextPosition);
     setGuess(50);
     setPhase("guess");
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-  }, [bank.length, order.length, position, safe]);
+  }, [bank.length, occupiesDeckPosition, order, position, safe]);
 
   const startOver = useCallback(() => {
     const cardsPlayed = plays.length;
+    cleared.current = true;
     clearRodeo();
     setPlays([]);
     setRunPlays([]);
@@ -201,15 +325,19 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
     // Starting over while a card's answer is showing: that card is spent and
     // there is no play behind it any more, so deal the next one. Left in
     // "reveal" the page had a verdict to print and nothing to print it from.
-    if (phase === "reveal") setPosition((at) => at + 1);
+    if (phase === "reveal") {
+      setRestored(null);
+      if (occupiesDeckPosition) setPosition((at) => at + 1);
+    }
     setGuess(50);
     setPhase("guess");
     trackGuessRodeoStartOver({ cards_played: cardsPlayed, run_length: run });
-  }, [phase, plays.length, run]);
+  }, [occupiesDeckPosition, phase, plays.length, run]);
 
   const score = useMemo(() => handicap(plays), [plays]);
-  const topics = useMemo(() => byTopic(plays), [plays]);
-  const insights = useMemo(() => insightLines(plays), [plays]);
+  const recent = useMemo(() => plays.slice(-HANDICAP_CARDS), [plays]);
+  const topics = useMemo(() => byTopic(recent), [recent]);
+  const insights = useMemo(() => insightLines(recent), [recent]);
   const yardstick = useMemo(() => yardstickLine(plays), [plays]);
   const counted = Math.min(HANDICAP_CARDS, plays.length);
 
@@ -234,18 +362,40 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
               <div className="text-center text-6xl font-black tabular-nums text-text-primary" data-testid="rodeo-guess" aria-live="polite">
                 {guess}%
               </div>
-              <input
-                id="rodeo-slider"
-                type="range"
-                min={1}
-                max={99}
-                step={1}
-                value={guess}
-                onChange={(e) => setGuess(Number(e.target.value))}
-                aria-label="Your guess, in percent"
-                data-testid="rodeo-slider"
-                className="h-10 w-full touch-none accent-accent-brand"
-              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setGuess((g) => Math.max(1, Math.min(99, g - 1)))}
+                  aria-label="Down 1"
+                  disabled={guess <= 1}
+                  data-testid="rodeo-step-down"
+                  className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
+                >
+                  −1
+                </button>
+                <input
+                  id="rodeo-slider"
+                  type="range"
+                  min={1}
+                  max={99}
+                  step={1}
+                  value={guess}
+                  onChange={(e) => setGuess(Number(e.target.value))}
+                  aria-label="Your guess, in percent"
+                  data-testid="rodeo-slider"
+                  className="h-10 min-w-0 flex-1 touch-none accent-accent-brand"
+                />
+                <button
+                  type="button"
+                  onClick={() => setGuess((g) => Math.max(1, Math.min(99, g + 1)))}
+                  aria-label="Up 1"
+                  disabled={guess >= 99}
+                  data-testid="rodeo-step-up"
+                  className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
+                >
+                  +1
+                </button>
+              </div>
               <div className="flex justify-between text-sm font-semibold text-text-secondary">
                 <span>1%</span>
                 <span>50% even chance</span>
@@ -272,10 +422,31 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
               <button type="button" className={PRIMARY} onClick={next} data-testid="rodeo-next">
                 {safe ? "Next card" : "Ride again"}
               </button>
+              {auth?.isAuthenticated && accountSyncPending && (
+                <button
+                  type="button"
+                  onClick={() => void flushRodeoPending()}
+                  data-testid="rodeo-account-sync-retry"
+                  className="min-h-[44px] text-xs font-bold text-accent-danger underline underline-offset-2"
+                >
+                  {ACCOUNT_SAVE_RETRY_COPY}
+                </button>
+              )}
               {isServedRodeoCardId(card.id) && <CardRatingBar day={ratingDay} cardId={card.id} />}
             </>
           )}
         </div>
+
+        {!revealing && auth?.isAuthenticated && accountSyncPending && (
+          <button
+            type="button"
+            onClick={() => void flushRodeoPending()}
+            data-testid="rodeo-account-sync-retry"
+            className="min-h-[44px] text-xs font-bold text-accent-danger underline underline-offset-2"
+          >
+            {ACCOUNT_SAVE_RETRY_COPY}
+          </button>
+        )}
 
         <div className={`${PANEL} space-y-3`} data-testid="rodeo-scorecard">
           <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">Your handicap</h2>
@@ -305,7 +476,7 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
               ) : (
                 <p className="text-base text-text-secondary" data-testid="rodeo-no-insight">
                   {plays.length < MIN_CARDS_FOR_A_LEAN
-                    ? `After ${MIN_CARDS_FOR_A_LEAN} cards this card can start saying what you do well and what costs you.`
+                    ? `Tips can start after ${MIN_CARDS_FOR_A_LINE} similar cards.`
                     : "Nothing stands out yet. Keep playing and this card says so when something does."}
                 </p>
               )}
@@ -335,10 +506,9 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
         </div>
 
         <p className="text-sm text-text-secondary" data-testid="rodeo-footnote">
-          {served
-            ? `The numbers on these cards were read at ${readLabel}.`
-            : `A prototype. The numbers on these cards were read at ${readLabel} and do not update.`}{" "}
-          Your runs and your handicap are saved on this device. Plays are counted with no name on them.
+          {currentServed
+            ? `The numbers on these cards were read at ${currentRead}.`
+            : `A prototype. The numbers on these cards were read at ${currentRead} and do not update.`}
         </p>
     </>
   );

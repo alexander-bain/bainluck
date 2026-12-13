@@ -702,7 +702,10 @@ struct FirstRunLookupStepView364A: View {
                     // Fix d: show examples ONLY when the query is empty; once typing/example-tapped, the list IS the search result.
                     if trimmedQuery.isEmpty && !examples.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Try tonight\u{2019}s examples")
+                            let examplesTitle = examples.contains(where: { $0.kind == .game && $0.badgeText == "Tonight" })
+                                ? "Try tonight\u{2019}s examples"
+                                : "Try what\u{2019}s next"
+                            Text(examplesTitle)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(DS.textSecondaryReadable)
 
@@ -1573,6 +1576,7 @@ struct FirstRunAlertsStepView364A: View {
     var alertsAlreadyOn: Bool = false
     var alertsDenied: Bool = false
     var isBusy: Bool = false
+    var isPadOverride: Bool? = nil
     var onTurnOnAlerts: (() -> Void)? = nil
     var onOpenSettings: (() -> Void)? = nil
     var onNotNow: (() -> Void)? = nil
@@ -1584,6 +1588,19 @@ struct FirstRunAlertsStepView364A: View {
 
     private var solidButtonForeground: Color {
         colorScheme == .dark ? Color(hex: "#0F172A") : .white
+    }
+
+    private var isPadDevice: Bool {
+        if let isPadOverride { return isPadOverride }
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        return false
+        #endif
+    }
+
+    private var deviceSettingsName: String {
+        isPadDevice ? "iPad Settings" : "iPhone Settings"
     }
 
     private var amberAccent: Color {
@@ -1686,7 +1703,7 @@ struct FirstRunAlertsStepView364A: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     if alertsDenied && !alertsAlreadyOn {
-                        Text("Alerts stay off because notifications aren\u{2019}t allowed in iPhone Settings. You can allow them in Settings anytime, or tap Not now.")
+                        Text("Alerts stay off because notifications aren\u{2019}t allowed in \(deviceSettingsName). You can allow them in Settings anytime, or tap Not now.")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(amberAccent)
                             .padding(12)
@@ -1710,7 +1727,7 @@ struct FirstRunAlertsStepView364A: View {
                                 onDone()
                             }
                         } label: {
-                            Text(alertsAlreadyOn ? "Heads-up is on \u{2014} back" : (alertsDenied ? "Open iPhone Settings" : "Turn on heads-up"))
+                            Text(alertsAlreadyOn ? "Heads-up is on \u{2014} back" : (alertsDenied ? "Open \(deviceSettingsName)" : "Turn on heads-up"))
                                 .font(.headline)
                                 .foregroundStyle(solidButtonForeground)
                                 .frame(maxWidth: .infinity, minHeight: 50)

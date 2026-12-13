@@ -31,6 +31,7 @@ import { useOptionalAuthContext } from "@/components/AuthProvider";
 import BainLuckMark from "@/components/BainLuckMark";
 import { SIGNED_IN_MARKER } from "@/hooks/useAuth";
 import { hasStoredAccountSession } from "@/lib/adminAccountSession";
+import { fetchUserPreferences, updateEmailPreferences } from "@/lib/api";
 import { BACKEND_AUTH_KEY } from "@/lib/firebase";
 import {
   cleanName,
@@ -46,6 +47,8 @@ import {
   joinNames,
   kindLabel,
   MAX_CARD_SECONDS,
+  missFor,
+  packMax,
   pointsByCard,
   pointsFor,
   standings,
@@ -94,9 +97,12 @@ import {
 } from "@/lib/guess/api";
 import { decodeGroup, encodeGroup, mergeFromLink, shareMessage, uniqueName } from "@/lib/guess/link";
 import {
+  CARD_RATING_QUEUE_CHANGED,
   clearFailedCardRating,
   enqueueFailedCardRating,
   flushPendingCardRatings,
+  getUnsavedCardRatingDropCount,
+  pendingCardRatingCount,
 } from "@/lib/guess/ratingRetry";
 import { formatNextRoundInstruction } from "@/lib/guess/stepInstruction";
 import { roastHistory } from "@/lib/guess/roast";
@@ -112,6 +118,17 @@ import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "./FirstScreenHer
  */
 export const GAME_STICKY_CTA_CLASS =
   "sticky bottom-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+8px)] z-40 mt-3 md:bottom-4";
+import {
+  BACK_TOMORROW_CHECKLIST_COPY,
+  BackTomorrowChecklist,
+  ManualChallengeLink,
+  SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
+  SoloBoardInviteCard,
+  loadChecklistDone,
+  saveChecklistDone,
+  type ChecklistDoneState,
+  type ReminderEmailStatus,
+} from "./BackTomorrowChecklist";
 import CardRatingBar from "./CardRatingBar";
 import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
@@ -126,6 +143,7 @@ import {
 } from "@/lib/guess/analytics";
 import {
   dailyCheckInForPack,
+  dailyCheckInPrompt,
   loadDailyCheckInState,
   saveDailyCheckInState,
   type DailyCheckInState,
@@ -133,13 +151,16 @@ import {
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
 import { buildOutgoingShareUrl } from "@/lib/share";
 import {
+  ACCOUNT_SAVE_RETRY_COPY,
   buildDailySyncPayload,
   carryInMyGuessGames,
   fetchMyGuessGames,
+  flushPendingGuessSaves,
   hasCarriedInDay,
   hydrateDailyFromSyncedGame,
+  loadPendingGuessSaves,
   markCarriedInDay,
-  saveMyGuessGame,
+  saveOrQueueGuessGame,
 } from "@/lib/guess/sync";
 import {
   clearGame,
@@ -147,19 +168,26 @@ import {
   loadGame,
   loadLastPlayerName,
   loadOrCreateDeviceDefaultPlayerName,
+  loadOwnBoardEntryIds,
   loadReportedBoardEntryIds,
   pickAvailableDefaultBoardName,
   saveBetCheckAnswer,
   saveGame,
   saveLastPlayerName,
+  saveOwnBoardEntryId,
   saveReportedBoardEntryId,
+  withSavedGroupBoardEntry,
   type Phase,
   type SavedGame,
+  type SavedGroupBoardEntry,
 } from "@/lib/guess/storage";
 import {
   defaultReturnForecastConfig,
   evaluateReturnForecast,
   fetchReturnForecast,
+  flushPendingReturnForecastSelection,
+  loadPendingReturnForecastSelection,
+  markLocalReturnGradeShown,
   readFirstSessionSelections,
   recordReturnForecastPlayActivity,
   recordReturnForecastSelection,
@@ -178,7 +206,7 @@ import { winChanceHistory, winChances } from "@/lib/guess/winChance";
 import { checkAndRecordFunnelReturn, recordFunnelStep } from "@/lib/funnelCount";
 
 import CardFace, { tintFor } from "./CardFace";
-import CardReveal, { type RevealSlot } from "./CardReveal";
+import CardReveal, { RevealVerdictBar, type RevealSlot } from "./CardReveal";
 import { LineChart, type ChartSeries } from "./GameCharts";
 
 const DOTS = [
@@ -227,7 +255,7 @@ interface Game {
 const FRESH: Game = { phase: "home", index: 0, turn: 0, here: [], link: [] };
 
 const PRIMARY =
-  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95 disabled:opacity-40";
+  "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white disabled:opacity-40";
 const QUIET =
   "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95";
 const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
@@ -236,13 +264,19 @@ function ReturnForecastCard({
   forecast,
   selfForecast,
   onChooseSelf,
+  selfForecastPending = false,
+  onRetrySelfForecast,
   showSelfForecast = false,
+  checklist = null,
   className = PANEL,
 }: {
   forecast: { pct: number | null; basis: string };
   selfForecast: ReturnSelfForecast | null;
   onChooseSelf: (val: ReturnSelfForecast) => void;
+  selfForecastPending?: boolean;
+  onRetrySelfForecast?: () => void;
   showSelfForecast?: boolean;
+  checklist?: React.ReactNode;
   className?: string;
 }) {
   const hasNumber = forecast.pct !== null;
@@ -280,6 +314,16 @@ function ReturnForecastCard({
           );
         })}
       </div>
+      {selfForecastPending && onRetrySelfForecast && (
+        <button
+          type="button"
+          onClick={onRetrySelfForecast}
+          data-testid="return-forecast-sync-retry"
+          className="mt-2 min-h-[44px] text-xs font-bold text-accent-danger underline underline-offset-2"
+        >
+          {ACCOUNT_SAVE_RETRY_COPY}
+        </button>
+      )}
     </>
   );
 
@@ -287,6 +331,7 @@ function ReturnForecastCard({
     return (
       <section className={className} data-testid="return-self-forecast">
         {selfPrompt}
+        {selfForecast === "yes" ? checklist : null}
       </section>
     );
   }
@@ -305,6 +350,7 @@ function ReturnForecastCard({
       {showSelfForecast && (
         <div className="mt-3 border-t border-surface-border pt-3" data-testid="return-self-forecast">
           {selfPrompt}
+          {selfForecast === "yes" ? checklist : null}
         </div>
       )}
     </section>
@@ -441,21 +487,30 @@ function Board({
       aria-label="The board"
     >
       {rows.map((row, idx) => {
+        const isLong = row.name.length > 14;
         const chipContent = twoUp ? (
           <>
-            <span className="flex w-full items-center justify-between gap-1.5">
-              <span className="flex min-w-0 items-center gap-1.5">
+            <span className="flex w-full flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5">
+              <span className={isLong ? "flex min-w-0 items-center gap-1.5" : "flex items-center gap-1.5"}>
                 {row.pureLuckPose ? (
                   <PureLuckFace pose={row.pureLuckPose} size={22} />
                 ) : (
                   <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
                 )}
-                <span className="truncate text-sm font-bold text-text-primary">{row.name}</span>
+                <span
+                  className={
+                    isLong
+                      ? "min-w-0 [overflow-wrap:anywhere] text-sm font-bold text-text-primary"
+                      : "text-sm font-bold text-text-primary"
+                  }
+                >
+                  {row.name}
+                </span>
               </span>
               <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
             </span>
             {row.chance !== null && (
-              <span className="whitespace-nowrap pl-4 text-xs font-bold tabular-nums text-text-secondary">
+              <span className="pl-4 text-xs font-bold tabular-nums text-text-secondary">
                 {percent(row.chance)} to win
               </span>
             )}
@@ -465,12 +520,26 @@ function Board({
             {row.pureLuckPose ? (
               <PureLuckFace pose={row.pureLuckPose} size={22} />
             ) : (
-              <span className={`h-2.5 w-2.5 rounded-full ${row.dot}`} aria-hidden="true" />
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
             )}
-            <span className="max-w-[84px] truncate text-sm font-bold text-text-primary">{row.name}</span>
-            <span className="text-sm font-black tabular-nums text-text-primary">{row.points}</span>
+            <span
+              className={
+                isLong
+                  ? "min-w-0 [overflow-wrap:anywhere] text-sm font-bold text-text-primary"
+                  : "text-sm font-bold text-text-primary"
+              }
+            >
+              {row.name}
+            </span>
+            <span className="shrink-0 text-sm font-black tabular-nums text-text-primary">{row.points}</span>
             {row.chance !== null && (
-              <span className="whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary">
+              <span
+                className={
+                  isLong
+                    ? "text-xs font-bold tabular-nums text-text-secondary"
+                    : "whitespace-nowrap text-xs font-bold tabular-nums text-text-secondary"
+                }
+              >
                 {percent(row.chance)} to win
               </span>
             )}
@@ -478,13 +547,16 @@ function Board({
         );
         const chipBase = twoUp
           ? "flex min-h-[44px] flex-col items-start justify-center gap-0.5 rounded-2xl border-2 bg-surface-card px-2.5 py-1.5 text-left"
-          : "flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3";
+          : isLong
+            ? "flex min-h-[44px] min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border-2 bg-surface-card py-1.5 pl-2.5 pr-3"
+            : "flex shrink-0 items-center gap-1.5 rounded-full border-2 bg-surface-card py-1 pl-2 pr-3";
         const borderTone = row.turn ? "border-text-primary" : "border-surface-border";
+        const itemLayout = twoUp ? "flex-1 basis-0 min-w-0" : isLong ? "min-w-0 max-w-full" : "shrink-0";
         if (onToggleGraphs) {
           return (
             <li
               key={row.name}
-              className={twoUp ? "flex-1 basis-0 min-w-0" : "shrink-0"}
+              className={itemLayout}
               data-turn={row.turn ? "yes" : undefined}
             >
               <button
@@ -492,7 +564,7 @@ function Board({
                 onClick={onToggleGraphs}
                 aria-expanded={Boolean(graphsOpen)}
                 data-testid={idx === 0 ? "board-chip-toggle" : `board-chip-${idx}`}
-                className={`${chipBase} ${twoUp ? "w-full " : ""}${borderTone} cursor-pointer transition-transform active:scale-95`}
+                className={`${chipBase} ${twoUp ? "w-full " : ""}${borderTone} cursor-pointer`}
               >
                 {chipContent}
               </button>
@@ -792,6 +864,7 @@ function BoardReportConfirmStrip({
 interface StepRow {
   entryId: number | null;
   isMine: boolean;
+  isHouse: boolean;
   name: string;
   dot: string;
   /** True for someone whose game came in the link. */
@@ -861,18 +934,18 @@ function StepTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => {
-            const isMineRow = !row.earlier && row.name !== COIN_NAME;
+          {rows.map((row, rowIdx) => {
+            const isMineRow = !row.earlier && !row.isHouse;
             return (
               <tr
-                key={row.name}
+                key={row.isHouse ? "house-row" : row.entryId !== null ? `entry-${row.entryId}` : `player-${row.name}-${rowIdx}`}
                 data-testid={isMineRow ? "step-table-row-me" : undefined}
                 data-sender={row.isSender ? "yes" : undefined}
                 className={`border-t border-surface-border align-top ${isMineRow ? "bg-surface-elevated" : ""}`}
               >
               <td className="py-1.5 pr-1">
                 <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                  {row.name === COIN_NAME ? (
+                  {row.isHouse ? (
                     <PureLuckFace pose="idle" size={22} />
                   ) : (
                     <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${row.dot}`} aria-hidden="true" />
@@ -887,7 +960,7 @@ function StepTable({
                   </span>
                 )}
                 {row.chance !== null && <span className="block pl-4 text-xs tabular-nums text-text-secondary">{percent(row.chance)} to win</span>}
-                {boardReport && row.entryId !== null && !row.isMine && (
+                {boardReport && !row.isHouse && row.entryId !== null && !row.isMine && (
                   boardReport.reportedEntryIds.has(row.entryId) ? (
                     <p
                       className="mt-1 pl-4 text-xs font-semibold text-text-secondary-strong"
@@ -914,7 +987,7 @@ function StepTable({
                     </button>
                   )
                 )}
-                {adminModeration && row.entryId !== null && (
+                {adminModeration && row.entryId !== null && !row.isMine && !row.isHouse && (
                   <button
                     type="button"
                     className="mt-1 ml-4 rounded-lg border border-surface-border px-2 py-0.5 text-xs font-bold text-text-secondary hover:text-text-primary"
@@ -967,7 +1040,7 @@ function SharePanel({
   testId: string;
   onShared?: (method: "native_share" | "copy") => void;
 }) {
-  const [copied, setCopied] = useState<"" | "yes" | "select">("");
+  const [copied, setCopied] = useState<"" | "yes" | "select" | "share-failed">("");
   const [sent, setSent] = useState(false);
   const copy = async () => {
     try {
@@ -979,15 +1052,18 @@ function SharePanel({
     }
   };
   const share = async () => {
+    setSent(false);
+    setCopied("");
     try {
       await navigator.share({
         url: shareUrl,
         text: shareText ?? "Play today's Oddly Fun.",
       });
+      setCopied("");
       setSent(true);
       onShared?.("native_share");
-    } catch {
-      // The person closed the share sheet. Nothing to do.
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "AbortError")) setCopied("share-failed");
     }
   };
   const linkHasGroup = /[?&]group=[^&#]+/.test(shareUrl);
@@ -1010,7 +1086,14 @@ function SharePanel({
         >
           {copied === "yes" ? "Link copied" : "Copy link"}
         </button>
-        {copied === "select" && <p className="mt-1 text-center text-xs text-text-secondary">Copying is blocked here.</p>}
+        {(copied === "select" || copied === "share-failed") && (
+          <div role="status">
+            <p className="mt-1 text-xs text-text-secondary">
+              {copied === "select" ? "Copying is blocked here." : "The share sheet couldn’t send the link."}
+            </p>
+            <ManualChallengeLink url={shareUrl} />
+          </div>
+        )}
       </div>
     );
   }
@@ -1040,14 +1123,18 @@ function SendTodaysGame({
   message,
   shareUrl,
   shareText,
+  dayPossessive,
   canShare,
+  carriesOwnAnswers,
   testId,
   onShared,
 }: {
   message: string;
   shareUrl: string;
   shareText?: string;
+  dayPossessive: string;
   canShare: boolean;
+  carriesOwnAnswers: boolean;
   testId: string;
   onShared: (method: "native_share" | "copy") => void;
 }) {
@@ -1056,10 +1143,38 @@ function SendTodaysGame({
       className="rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary"
       data-testid={testId}
     >
-      <summary className="min-h-[28px] cursor-pointer font-bold">Send today&apos;s game</summary>
-      <p className="mt-1 text-text-secondary">They play the same cards and see your answers if you have played any so far.</p>
+      <summary className="min-h-[28px] cursor-pointer font-bold">Send {dayPossessive} game</summary>
+      <p className="mt-1 text-text-secondary">
+        {carriesOwnAnswers
+          ? "They play the same cards and see your answers if you have played any so far."
+          : "They play the same cards."}
+      </p>
       <SharePanel message={message} shareUrl={shareUrl} shareText={shareText} canShare={canShare} testId={`${testId}-panel`} onShared={onShared} />
     </details>
+  );
+}
+
+function RatingDeliveryStatus({ day }: { day: string }) {
+  const [counts, setCounts] = useState({ pending: 0, dropped: 0 });
+  useEffect(() => {
+    const refresh = () => setCounts({ pending: pendingCardRatingCount(day), dropped: getUnsavedCardRatingDropCount(day) });
+    refresh();
+    window.addEventListener(CARD_RATING_QUEUE_CHANGED, refresh);
+    return () => window.removeEventListener(CARD_RATING_QUEUE_CHANGED, refresh);
+  }, [day]);
+  if (!counts.pending && !counts.dropped) return null;
+  return (
+    <div role="status" className="text-sm text-text-secondary" data-testid="rating-delivery">
+      {counts.pending > 0 && (
+        <>
+          Some feedback is waiting to send.{" "}
+          <button type="button" className={QUIET} onClick={() => void flushPendingCardRatings(day)}>
+            Try again
+          </button>
+        </>
+      )}
+      {counts.dropped > 0 && <p>Some feedback from this game didn’t reach us.</p>}
+    </div>
   );
 }
 
@@ -1088,6 +1203,9 @@ function PublicBoardPanel({
   herePlayerCount,
   onPageChange,
   onRetry,
+  onSendChallenge,
+  challengeCopied = false,
+  checklistOpen = false,
   adminModeration,
   boardReport,
 }: {
@@ -1101,23 +1219,34 @@ function PublicBoardPanel({
   herePlayerCount: number;
   onPageChange: (nextPage: number) => void;
   onRetry: () => void;
+  onSendChallenge?: () => void;
+  challengeCopied?: boolean;
+  checklistOpen?: boolean;
   adminModeration?: BoardAdminModerationProps;
   boardReport?: BoardReportProps;
 }) {
   const stepNames = pack.steps.map((s) => s.name);
   const dayLabel = formatDayLabel(pack.id);
   const dayPossessive = isToday ? "today's" : `${dayLabel}'s`;
-  const headingText = isToday ? "Everyone who played today" : `Everyone who played on ${dayLabel}`;
+  const headingText = isToday ? "Today's saved scores" : `Saved scores for ${dayLabel}`;
   const readyBoard =
     board && typeof board.total_count === "number" && Array.isArray(board.entries) ? board : null;
+  const isSoloBoard = Boolean(readyBoard && readyBoard.total_count === 1 && readyBoard.entries.length === 1);
   const confirmHere = adminModeration?.confirmTarget?.board === "public" ? adminModeration.confirmTarget : null;
   const reportConfirmHere = boardReport?.confirmTarget?.board === "public" ? boardReport.confirmTarget : null;
-  const multiHere = herePlayerCount > 1 || myEntryIds.size > 1;
+  const effectivePrimaryId = readyBoard?.me?.entry_id ?? primaryEntryId ?? null;
+  const effectiveMyEntryIds = useMemo(() => {
+    const ids = new Set(myEntryIds);
+    if (typeof readyBoard?.me?.entry_id === "number" && readyBoard.me.entry_id > 0) {
+      ids.add(readyBoard.me.entry_id);
+    }
+    return ids;
+  }, [myEntryIds, readyBoard?.me?.entry_id]);
   const myRankedEntries = useMemo(() => {
     if (!readyBoard) return [];
     const seen = new Map<number, (typeof readyBoard.entries)[number]>();
     for (const entry of readyBoard.entries) {
-      if (myEntryIds.has(entry.entry_id)) {
+      if (effectiveMyEntryIds.has(entry.entry_id)) {
         seen.set(entry.entry_id, entry);
       }
     }
@@ -1125,9 +1254,10 @@ function PublicBoardPanel({
       seen.set(readyBoard.me.entry_id, readyBoard.me);
     }
     return Array.from(seen.values()).sort((a, b) => a.rank - b.rank || a.nickname.localeCompare(b.nickname));
-  }, [readyBoard, myEntryIds]);
+  }, [readyBoard, effectiveMyEntryIds]);
+  const multiHere = herePlayerCount > 1 || myRankedEntries.length > 1;
   const placeSummary = useMemo(() => {
-    if (!readyBoard) return null;
+    if (!readyBoard || isSoloBoard) return null;
     if (multiHere && myRankedEntries.length > 0) {
       return `${myRankedEntries.map((e) => `${e.nickname} finished ${formatOrdinal(e.rank)}`).join(", ")} of ${readyBoard.total_count}.`;
     }
@@ -1135,7 +1265,7 @@ function PublicBoardPanel({
       return `You finished ${formatOrdinal(readyBoard.me.rank)} of ${readyBoard.total_count}.`;
     }
     return null;
-  }, [readyBoard, multiHere, myRankedEntries]);
+  }, [readyBoard, isSoloBoard, multiHere, myRankedEntries]);
   const visibleBoardRows = useMemo(() => {
     if (!readyBoard) return [];
     const items: Array<
@@ -1231,9 +1361,19 @@ function PublicBoardPanel({
         </p>
       )}
 
-      {readyBoard && (readyBoard.entries.length > 0 || Boolean(readyBoard.pure_luck)) && (
-        <div className="overflow-x-auto" data-testid="public-board-scroll">
-          <table className="w-full text-left" data-testid="public-board-table">
+      {readyBoard && isSoloBoard ? (
+        <SoloBoardInviteCard
+          onSendChallenge={onSendChallenge}
+          challengeCopied={challengeCopied}
+          checklistOpen={checklistOpen}
+          dayPossessive={dayPossessive}
+          ownScore={myRankedEntries.some((entry) => entry.entry_id === readyBoard.entries[0]?.entry_id)}
+        />
+      ) : (
+        readyBoard &&
+        (readyBoard.entries.length > 0 || Boolean(readyBoard.pure_luck)) && (
+          <div className="overflow-x-auto" data-testid="public-board-scroll">
+            <table className="w-full text-left" data-testid="public-board-table">
             <thead>
               <tr className="text-xs font-bold min-[390px]:font-black min-[390px]:uppercase tracking-normal min-[390px]:tracking-wide text-text-secondary">
                 <th className="pb-1 pr-1 font-bold min-[390px]:font-black">#</th>
@@ -1289,8 +1429,8 @@ function PublicBoardPanel({
                   );
                 }
                 const entry = row.entry;
-                const isPrimary = primaryEntryId !== null && entry.entry_id === primaryEntryId;
-                const isMine = myEntryIds.has(entry.entry_id);
+                const isPrimary = effectivePrimaryId !== null && entry.entry_id === effectivePrimaryId;
+                const isMine = effectiveMyEntryIds.has(entry.entry_id);
                 return (
                   <tr
                     key={entry.entry_id}
@@ -1316,7 +1456,7 @@ function PublicBoardPanel({
                           </span>
                         )}
                       </span>
-                      {boardReport && !isMine && (
+                      {boardReport && row.kind === "human" && !isMine && (
                         boardReport.reportedEntryIds.has(entry.entry_id) ? (
                           <p
                             className="mt-1 text-xs font-semibold text-text-secondary-strong"
@@ -1343,7 +1483,7 @@ function PublicBoardPanel({
                           </button>
                         )
                       )}
-                      {adminModeration && (
+                      {adminModeration && row.kind === "human" && !isMine && (
                         <button
                           type="button"
                           className="mt-1 rounded-lg border border-surface-border px-2 py-0.5 text-xs font-bold text-text-secondary hover:text-text-primary"
@@ -1377,6 +1517,7 @@ function PublicBoardPanel({
             </tbody>
           </table>
         </div>
+        )
       )}
 
       {readyBoard && readyBoard.total_pages > 1 && (
@@ -1475,7 +1616,7 @@ function EditionNotices({
       {earlierDayNotice && (
         <div className={PANEL} data-testid="earlier-day-banner">
           <p className="text-sm font-semibold text-text-primary">{earlierDayNotice}</p>
-          <a href="/guess" className="mt-1 inline-block text-sm font-black text-text-primary underline" data-testid="today-link">
+          <a href="/guess?from=start" className="mt-1 inline-block text-sm font-black text-text-primary underline" data-testid="today-link">
             Play today&apos;s cards
           </a>
         </div>
@@ -1529,17 +1670,37 @@ export function useIsDesktopGuess(): boolean {
   );
 }
 
-function replaceGroupShareAddress(group: string, day: string): void {
+function replaceGroupShareAddress(group: string, day: string, includeDay: boolean): void {
   if (typeof window === "undefined") return;
   const { pathname, search, hash } = new URL(buildOutgoingShareUrl({
     path: "/guess",
     surface: "game",
     contentType: "game",
     itemId: day,
-    params: { group, day },
+    params: includeDay ? { group, day } : { group },
     hash: window.location.hash,
   }));
   window.history.replaceState(null, "", `${pathname}${search}${hash}`);
+}
+
+export function formatBetCheckReply(
+  answer: "yes" | "no",
+  betCheckYesPct?: number | null,
+): string {
+  if (answer === "yes") {
+    const yesPct =
+      typeof betCheckYesPct === "number" &&
+      Number.isInteger(betCheckYesPct) &&
+      betCheckYesPct >= 10 &&
+      betCheckYesPct <= 100
+        ? betCheckYesPct
+        : null;
+    if (yesPct !== null) {
+      return `Many people say yes (${yesPct}% so far). Nope: nothing to bet, nothing to buy. You just guess.`;
+    }
+    return "Nope: nothing to bet, nothing to buy. You just guess.";
+  }
+  return "Right: nothing to bet, nothing to buy. You just guess.";
 }
 
 export default function ChanceGame({
@@ -1551,7 +1712,9 @@ export default function ChanceGame({
   initialGroupError = null,
   earlierDayNotice = null,
   expiredDayNotice = null,
+  betCheckYesPct = null,
   examples,
+  showDailyEmailReminder = SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
 }: {
   pack: GamePack;
   initialGroupCode?: string | null;
@@ -1561,7 +1724,9 @@ export default function ChanceGame({
   initialGroupError?: string | null;
   earlierDayNotice?: string | null;
   expiredDayNotice?: string | null;
+  betCheckYesPct?: number | null;
   examples?: readonly GuessFirstScreenExample[] | null;
+  showDailyEmailReminder?: boolean;
 }) {
   const isDesktop = useIsDesktopGuess();
   const [hydrated, setHydrated] = useState(!autoStartFromDoor);
@@ -1575,6 +1740,7 @@ export default function ChanceGame({
   const [canShare, setCanShare] = useState(false);
   const [groupCode, setGroupCode] = useState<string | null>(initialGroupCode);
   const [joinedGroups, setJoinedGroups] = useState<string[]>([]);
+  const [groupEntries, setGroupEntries] = useState<Record<string, SavedGroupBoardEntry>>({});
   const [pendingJoinBoard, setPendingJoinBoard] = useState<boolean>(false);
   const [storedEntries, setStoredEntries] = useState<PlayerEntry[]>([]);
   const [savedEntryIds, setSavedEntryIds] = useState<Record<string, number>>({});
@@ -1589,6 +1755,7 @@ export default function ChanceGame({
   const [boardEntryId, setBoardEntryId] = useState<number | null>(null);
   const [boardEntryKey, setBoardEntryKey] = useState<string | null>(null);
   const [linkSenderName, setLinkSenderName] = useState<string | null>(null);
+  const [linkSenderEntryId, setLinkSenderEntryId] = useState<number | null>(null);
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [publicBoard, setPublicBoard] = useState<PublicBoardResponse | null>(null);
@@ -1608,6 +1775,9 @@ export default function ChanceGame({
   const [reportedEntryIds, setReportedEntryIds] = useState<number[]>(() =>
     isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id),
   );
+  const [ownBoardEntryIds, setOwnBoardEntryIds] = useState<number[]>(() =>
+    isLegacyPack ? [] : loadOwnBoardEntryIds(pack.id),
+  );
   const [pendingReport, setPendingReport] = useState<BoardReportTarget | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
@@ -1619,6 +1789,13 @@ export default function ChanceGame({
   });
   const [returnSelfForecast, setReturnSelfForecast] = useState<ReturnSelfForecast | null>(null);
   const [returnAsksAccepted, setReturnAsksAccepted] = useState<ReturnAskKind[]>([]);
+  const [checklistDoneState, setChecklistDoneState] = useState<ChecklistDoneState>({});
+  const [manualChallengeLink, setManualChallengeLink] = useState<string | undefined>();
+  const [checklistLinkCopied, setChecklistLinkCopied] = useState(false);
+  const [reminderStatus, setReminderStatus] = useState<ReminderEmailStatus>("unknown");
+  const [reminderError, setReminderError] = useState<string | null>(null);
+  const pendingRemindOptInRef = useRef(false);
+  const reminderBusyRef = useRef(false);
   const [settledOnHomeThisVisit, setSettledOnHomeThisVisit] = useState(false);
   const resolvedPackRef = useRef<string | null>(null);
   const returnActivityRef = useRef<Set<string>>(new Set());
@@ -1631,6 +1808,38 @@ export default function ChanceGame({
   const resultAnnouncedRef = useRef(false);
   const groupCodeRef = useRef<string | null>(initialGroupCode);
   groupCodeRef.current = groupCode;
+  const joinedGroupsRef = useRef<string[]>([]);
+  joinedGroupsRef.current = joinedGroups;
+  const groupEntriesRef = useRef<Record<string, SavedGroupBoardEntry>>({});
+  groupEntriesRef.current = groupEntries;
+  const isTodayRef = useRef(isToday);
+  isTodayRef.current = isToday;
+
+  const rememberOwnEntryIds = useCallback(
+    (ids: Array<number | null | undefined>) => {
+      const valid = ids.filter((id): id is number => typeof id === "number" && Number.isInteger(id) && id > 0);
+      if (valid.length === 0) return;
+      if (!isLegacyPack) {
+        for (const id of valid) {
+          saveOwnBoardEntryId(pack.id, id);
+        }
+      }
+      setOwnBoardEntryIds((prev) => {
+        let changed = false;
+        const next = [...prev];
+        for (const id of valid) {
+          if (!next.includes(id)) {
+            next.push(id);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    },
+    [isLegacyPack, pack.id],
+  );
+  const rememberOwnEntryIdsRef = useRef(rememberOwnEntryIds);
+  rememberOwnEntryIdsRef.current = rememberOwnEntryIds;
 
   const dayLabel = useMemo(() => formatDayLabel(pack.id), [pack.id]);
   const dayPossessive = isToday ? "today's" : `${dayLabel}'s`;
@@ -1643,15 +1852,35 @@ export default function ChanceGame({
   const dailyCheckIn = useMemo(() => dailyCheckInForPack(pack.id), [pack.id]);
   const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
   const auth = useOptionalAuthContext();
+  const latestAuthRef = useRef(auth);
+  latestAuthRef.current = auth;
   const authUserKey = auth?.isAuthenticated ? (auth.user?.uid || "signed-in") : null;
   const [hydratedFromAccount, setHydratedFromAccount] = useState(false);
   const [accountHydrateDone, setAccountHydrateDone] = useState(false);
   const [accountStreak, setAccountStreak] = useState<number>(0);
+  const refreshAccountStreak = useCallback(async () => {
+    if (!auth?.isAuthenticated || !authUserKey) return;
+    try {
+      const current = await fetchMyGuessGames(pack.id, { includeAnswers: false, getToken: auth.getToken });
+      const latest = latestAuthRef.current;
+      if (current && latest?.isAuthenticated && (latest.user?.uid || "signed-in") === authUserKey) {
+        setAccountStreak(current.daily_streak ?? 0);
+      }
+    } catch {
+      // The game is already saved. Keep the last confirmed streak if this read fails.
+    }
+  }, [auth, authUserKey, pack.id]);
+  const [dailyAccountSyncPending, setDailyAccountSyncPending] = useState(false);
+  const [returnForecastSyncPending, setReturnForecastSyncPending] = useState(false);
   const syncedDailyKeyRef = useRef<string | null>(null);
   const gameRef = useRef(game);
   gameRef.current = game;
   const boardEntryIdRef = useRef(boardEntryId);
   boardEntryIdRef.current = boardEntryId;
+  const boardEntryKeyRef = useRef(boardEntryKey);
+  boardEntryKeyRef.current = boardEntryKey;
+  const boardNicknameRef = useRef(boardNickname);
+  boardNicknameRef.current = boardNickname;
   const initialGroupCodeRef = useRef(initialGroupCode);
   initialGroupCodeRef.current = initialGroupCode;
   const [betCheckStage, setBetCheckStage] = useState<"hidden" | "ask">("hidden");
@@ -1674,11 +1903,21 @@ export default function ChanceGame({
   }, [pack.id, dailyCheckIn]);
 
   useEffect(() => {
-    if (isLegacyPack) return;
+    if (isLegacyPack || !isToday) return;
     let cancelled = false;
     const localSel = readFirstSessionSelections(pack.id);
     setReturnSelfForecast(localSel.selfForecast);
     setReturnAsksAccepted(localSel.asksAccepted);
+    setReturnForecastSyncPending(Boolean(loadPendingReturnForecastSelection(pack.id)));
+    setChecklistDoneState(loadChecklistDone(pack.id));
+    if (auth?.isAuthenticated) {
+      void flushPendingReturnForecastSelection(pack.id, {
+        isAuthenticated: true,
+        getToken: auth.getToken,
+      }).then((res) => {
+        if (!cancelled) setReturnForecastSyncPending(res.pending);
+      });
+    }
     void fetchReturnForecast(pack.id).then((cfg) => {
       if (cancelled) return;
       setReturnConfig(cfg);
@@ -1696,12 +1935,15 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [pack.id, isLegacyPack]);
+  }, [pack.id, isToday, isLegacyPack, auth?.isAuthenticated, auth?.getToken]);
 
   useEffect(() => {
     recordFunnelStep("G", "arrived");
     checkAndRecordFunnelReturn("G");
   }, [pack.id]);
+
+  const saveInFlightRef = useRef(false);
+  const [browserSaved, setBrowserSaved] = useState(false);
 
   const doneCardsCount = game.here[0]?.guesses.filter((g) => g !== null).length ?? 0;
   const liveReturnForecast = useMemo(
@@ -1716,7 +1958,7 @@ export default function ChanceGame({
   );
 
   useEffect(() => {
-    if (isLegacyPack) return;
+    if (isLegacyPack || !isToday) return;
     if (resolvedPackRef.current !== pack.id) {
       resolvedPackRef.current = pack.id;
       setSettledOnHomeThisVisit(false);
@@ -1724,25 +1966,21 @@ export default function ChanceGame({
     } else if (localReturnState.stage === "first_session") {
       updateFirstSessionReturnPct(pack.id, liveReturnForecast.pct);
     }
-  }, [isLegacyPack, pack.id, liveReturnForecast.pct, localReturnState.stage]);
+  }, [isLegacyPack, isToday, pack.id, liveReturnForecast.pct, localReturnState.stage]);
 
   const effectiveReturnStage: ReturnForecastStage =
-    localReturnState.stage === "done"
+    !isToday
       ? "done"
-      : returnConfig.mode === "account"
-        ? (returnConfig.stage ?? "first_session")
-        : localReturnState.stage;
+      : returnConfig.mode === "account" && returnConfig.stage === "first_return"
+        ? "first_return"
+        : localReturnState.stage === "done"
+          ? "done"
+          : returnConfig.mode === "account"
+            ? (returnConfig.stage ?? "first_session")
+            : localReturnState.stage;
 
   useEffect(() => {
-    if (isLegacyPack) return;
-    if (returnConfig.mode === "account" && returnConfig.stage === "first_return") {
-      const ackKey = `${pack.id}:grade_shown`;
-      if (!returnActivityRef.current.has(ackKey)) {
-        returnActivityRef.current.add(ackKey);
-        void recordReturnForecastPlayActivity(pack.id, "grade_shown");
-      }
-      return;
-    }
+    if (isLegacyPack || !isToday) return;
     if (effectiveReturnStage !== "first_session") return;
     const stages: Array<"started" | "easy_finished" | "all_finished"> = [];
     if (doneCardsCount >= 1) stages.push("started");
@@ -1757,6 +1995,7 @@ export default function ChanceGame({
     }
   }, [
     isLegacyPack,
+    isToday,
     pack.id,
     pack.perRound,
     total,
@@ -1774,15 +2013,54 @@ export default function ChanceGame({
         ? (returnConfig.yesterday?.line ?? null)
         : localReturnState.line;
 
+  const showingReturnLine =
+    hydrated &&
+    Boolean(returnSettlementLine) &&
+    !isLegacyPack &&
+    (game.phase === "home" || (game.phase === "results" && !settledOnHomeThisVisit));
+  useEffect(() => {
+    if (!showingReturnLine) return;
+    const acknowledge = () => {
+      if (document.visibilityState === "hidden") return;
+      markLocalReturnGradeShown(pack.id);
+      const key = `${pack.id}:grade_shown`;
+      if (returnConfig.mode === "account" && !returnActivityRef.current.has(key)) {
+        returnActivityRef.current.add(key);
+        void recordReturnForecastPlayActivity(pack.id, "grade_shown");
+      }
+    };
+    acknowledge();
+    document.addEventListener("visibilitychange", acknowledge);
+    return () => document.removeEventListener("visibilitychange", acknowledge);
+  }, [showingReturnLine, pack.id, returnConfig.mode]);
+
   const chooseReturnSelfForecast = useCallback(
     (choice: ReturnSelfForecast) => {
       if (isLegacyPack || effectiveReturnStage !== "first_session") return;
       setReturnSelfForecast(choice);
       saveFirstSessionSelfForecast(pack.id, choice);
-      void recordReturnForecastSelection(pack.id, { self_forecast: choice });
+      void recordReturnForecastSelection(
+        pack.id,
+        { self_forecast: choice },
+        { isAuthenticated: Boolean(auth?.isAuthenticated), getToken: auth?.getToken },
+      ).then((res) => {
+        if (res.mode === "account") {
+          setReturnForecastSyncPending(!res.ok);
+        }
+      });
     },
-    [isLegacyPack, effectiveReturnStage, pack.id],
+    [isLegacyPack, effectiveReturnStage, pack.id, auth],
   );
+
+  const retryReturnForecastSync = useCallback(() => {
+    if (isLegacyPack) return;
+    void flushPendingReturnForecastSelection(pack.id, {
+      isAuthenticated: Boolean(auth?.isAuthenticated),
+      getToken: auth?.getToken,
+    }).then((res) => {
+      setReturnForecastSyncPending(res.pending);
+    });
+  }, [isLegacyPack, pack.id, auth]);
 
   const acceptReturnAsk = useCallback(
     (ask: ReturnAskKind) => {
@@ -1863,43 +2141,88 @@ export default function ChanceGame({
     const validSender =
       cleanedSender && cleanedSender.toLowerCase() !== "you" ? cleanedSender : null;
     setInviteSenderFromUrl(validSender);
+    const rawSenderEntry = searchParams.get("e");
+    const parsedSenderEntry =
+      rawSenderEntry && /^\d+$/.test(rawSenderEntry.trim()) ? Number(rawSenderEntry.trim()) : null;
+    const validSenderEntryId =
+      parsedSenderEntry !== null && Number.isSafeInteger(parsedSenderEntry) && parsedSenderEntry > 0
+        ? parsedSenderEntry
+        : null;
     if (!decoded.ok && decoded.reason !== "none") setLinkNote(decoded.reason);
     const urlSender = initialGroupCode ? validSender : null;
+    const urlSenderEntryId = initialGroupCode ? validSenderEntryId : null;
     const local = loadGame(pack);
-    const priorJoined = Array.from(new Set(local?.joinedGroups ?? []));
+    const restoredGroupEntries = local?.groupEntries ?? {};
+    const priorJoined = Array.from(new Set([...(local?.joinedGroups ?? []), ...Object.keys(restoredGroupEntries)]));
     setJoinedGroups(priorJoined);
+    joinedGroupsRef.current = priorJoined;
+    setGroupEntries(restoredGroupEntries);
+    groupEntriesRef.current = restoredGroupEntries;
     setShowStartBoard(false);
 
+    if (local) {
+      rememberOwnEntryIdsRef.current([
+        local.boardEntryId,
+        ...Object.values(restoredGroupEntries).map((e) => e.entryId),
+        ...local.here.map((p) => p.entryId),
+        ...local.link.map((p) => p.entryId),
+      ]);
+    }
     if (local && local.phase !== "home") {
       const extra = mergeFromLink([...local.here, ...local.link], fromLink);
       const localLinks = [...local.link, ...extra];
       const visit = evaluateGroupVisitOnResults(isLegacyPack, local, initialGroupCode);
       if (visit.restoreResults) {
+        const targetGroupCode = initialGroupCode ?? local.groupCode ?? null;
+        const targetGroupMeta = targetGroupCode ? restoredGroupEntries[targetGroupCode] : undefined;
+        const matchesSingleGroupFallback =
+          Boolean(targetGroupCode) && (!local.groupCode || local.groupCode === targetGroupCode);
+        const restoredNick =
+          targetGroupMeta?.nickname ?? (matchesSingleGroupFallback ? (local.boardNickname ?? null) : null);
+        const restoredEntryId =
+          targetGroupMeta?.entryId ?? (matchesSingleGroupFallback ? (local.boardEntryId ?? null) : null);
+        const restoredEntryKey =
+          targetGroupMeta?.entryKey ?? (matchesSingleGroupFallback ? (local.boardEntryKey ?? null) : null);
         setGame({ phase: "results", index: local.index, turn: local.turn, here: local.here, link: localLinks });
         setPendingJoinBoard(visit.needsAddTap);
-        setBoardNickname(local.boardNickname ?? null);
-        setBoardEntryId(local.boardEntryId ?? null);
-        setBoardEntryKey(local.boardEntryKey ?? null);
-        if (local.boardEntryId && local.boardNickname) {
+        setBoardNickname(restoredNick);
+        boardNicknameRef.current = restoredNick;
+        setBoardEntryId(restoredEntryId);
+        boardEntryIdRef.current = restoredEntryId;
+        setBoardEntryKey(restoredEntryKey);
+        boardEntryKeyRef.current = restoredEntryKey;
+        if (restoredEntryId) {
+          const nickKey = restoredNick?.trim().toLowerCase();
           setSavedEntryIds((prev) => ({
             ...prev,
-            you: local.boardEntryId as number,
-            [local.boardNickname!.trim().toLowerCase()]: local.boardEntryId as number,
+            you: restoredEntryId,
+            ...(nickKey ? { [nickKey]: restoredEntryId } : {}),
           }));
         }
-        setLinkSenderName(urlSender ?? local.linkSenderName ?? null);
+        const nextSenderName = urlSender ?? (urlSenderEntryId ? null : (local.linkSenderName ?? null));
+        const nextSenderEntryId =
+          urlSenderEntryId ??
+          (urlSender && urlSender !== local.linkSenderName ? null : (local.linkSenderEntryId ?? null));
+        setLinkSenderName(nextSenderName);
+        setLinkSenderEntryId(nextSenderEntryId);
         if (!initialGroupCode && local.groupCode) {
           setGroupCode(local.groupCode);
-          replaceGroupShareAddress(local.groupCode, pack.id);
+          replaceGroupShareAddress(local.groupCode, pack.id, !isTodayRef.current);
           void loadBoard(local.groupCode);
         }
       } else {
         setSaved({ ...local, link: localLinks });
-        setLinkSenderName(urlSender ?? local.linkSenderName ?? null);
+        const nextSenderName = urlSender ?? (urlSenderEntryId ? null : (local.linkSenderName ?? null));
+        const nextSenderEntryId =
+          urlSenderEntryId ??
+          (urlSender && urlSender !== local.linkSenderName ? null : (local.linkSenderEntryId ?? null));
+        setLinkSenderName(nextSenderName);
+        setLinkSenderEntryId(nextSenderEntryId);
         setGame((g) => ({ ...g, link: fromLink }));
       }
     } else {
       setLinkSenderName(urlSender);
+      setLinkSenderEntryId(urlSenderEntryId);
       if (autoStartFromDoor && !initialGroupCode && fromLink.length === 0) {
         setBetCheckAnswer(null);
         setBetCheckStage(hasAnsweredBetCheck() ? "hidden" : "ask");
@@ -1942,40 +2265,183 @@ export default function ChanceGame({
 
   useEffect(() => {
     if (game.phase !== "home") {
-      saveGame({
-        packId: pack.id,
-        groupCode: pendingJoinBoard ? (joinedGroups[0] ?? null) : groupCode,
-        joinedGroups,
-        boardNickname,
-        boardEntryId,
-        boardEntryKey,
-        linkSenderName,
-        ...game,
-      });
+      setBrowserSaved(
+        saveGame({
+          packId: pack.id,
+          groupCode: pendingJoinBoard ? (joinedGroups[0] ?? null) : groupCode,
+          joinedGroups,
+          groupEntries,
+          boardNickname,
+          boardEntryId,
+          boardEntryKey,
+          linkSenderName,
+          linkSenderEntryId,
+          ...game,
+        }),
+      );
+    } else {
+      setBrowserSaved(false);
     }
-  }, [game, pack.id, groupCode, joinedGroups, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName]);
+  }, [game, pack.id, groupCode, joinedGroups, groupEntries, pendingJoinBoard, boardNickname, boardEntryId, boardEntryKey, linkSenderName, linkSenderEntryId]);
 
   const card: PackCard = pack.cards[Math.min(game.index, total - 1)];
   const step = stepOf(pack, Math.min(game.index, total - 1));
   const isUnnamedSolo = !isLegacyPack && game.here.length === 1 && game.here[0]?.name === "You";
   const hiddenIdSet = useMemo(() => new Set(hiddenEntries.map((e) => e.entry_id)), [hiddenEntries]);
+  const entriesShareAllGuesses = useCallback(
+    (a: PlayerEntry | undefined, b: PlayerEntry): boolean =>
+      Boolean(
+        a &&
+          a.guesses.length > 0 &&
+          a.guesses.length === b.guesses.length &&
+          a.guesses.every((g, idx) => typeof g === "number" && g === b.guesses[idx]),
+      ),
+    [],
+  );
+  const legacyMatchedOwnServerIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const l of game.link) {
+      if (l.from !== "link" || l.name.trim().toLowerCase() !== "you") continue;
+      for (const s of storedEntries) {
+        if (typeof s.entryId === "number" && s.entryId > 0 && entriesShareAllGuesses(l, s)) {
+          ids.add(s.entryId);
+        }
+      }
+    }
+    return ids;
+  }, [game.link, storedEntries, entriesShareAllGuesses]);
+  const { accountMatchedOwnServerIds, accountMatchedOwnNames } = useMemo(() => {
+    const ids = new Set<number>();
+    const names = new Set<string>();
+    const primary = game.here[0];
+    if (!primary) return { accountMatchedOwnServerIds: ids, accountMatchedOwnNames: names };
+    const knownPrimaryId =
+      primary.entryId ?? (isUnnamedSolo && typeof boardEntryId === "number" && boardEntryId > 0 ? boardEntryId : null);
+    const storedHasKnownPrimaryId =
+      typeof knownPrimaryId === "number" &&
+      knownPrimaryId > 0 &&
+      storedEntries.some((s) => s.entryId === knownPrimaryId);
+    // Only fall back to exact-answer matching when the restored ID is absent from this group board,
+    // and require a unique match so another player with identical guesses is never absorbed.
+    const shouldRecoverByGuesses =
+      (!knownPrimaryId || !storedHasKnownPrimaryId) &&
+      (hydratedFromAccount || (isUnnamedSolo && !boardNickname));
+    const exactGuessMatches = shouldRecoverByGuesses
+      ? storedEntries.filter((s) => entriesShareAllGuesses(primary, s))
+      : [];
+    const uniqueGuessMatch = exactGuessMatches.length === 1 ? exactGuessMatches[0] : null;
+
+    for (const s of storedEntries) {
+      const idMatch = typeof s.entryId === "number" && typeof knownPrimaryId === "number" && s.entryId === knownPrimaryId;
+      const nickMatch =
+        isUnnamedSolo && Boolean(boardNickname) && s.name.trim().toLowerCase() === boardNickname!.trim().toLowerCase();
+      const guessMatch = uniqueGuessMatch !== null && s === uniqueGuessMatch;
+      if (idMatch || nickMatch || guessMatch) {
+        if (typeof s.entryId === "number" && s.entryId > 0) ids.add(s.entryId);
+        const cleanName = s.name.trim().toLowerCase();
+        if (cleanName) names.add(cleanName);
+      }
+    }
+    return { accountMatchedOwnServerIds: ids, accountMatchedOwnNames: names };
+  }, [game.here, storedEntries, hydratedFromAccount, isUnnamedSolo, boardEntryId, boardNickname, entriesShareAllGuesses]);
+  const ownEntryIdSet = useMemo(() => {
+    const ids = new Set<number>(ownBoardEntryIds);
+    for (const id of legacyMatchedOwnServerIds) ids.add(id);
+    for (const id of accountMatchedOwnServerIds) ids.add(id);
+    if (typeof boardEntryId === "number" && boardEntryId > 0) ids.add(boardEntryId);
+    for (const p of game.here) {
+      const key = p.name.trim().toLowerCase();
+      const id = key === "you" && boardEntryId ? boardEntryId : (p.entryId ?? savedEntryIds[key]);
+      if (typeof id === "number" && id > 0) ids.add(id);
+    }
+    return ids;
+  }, [ownBoardEntryIds, legacyMatchedOwnServerIds, accountMatchedOwnServerIds, boardEntryId, game.here, savedEntryIds]);
   const people = useMemo(() => {
+    const hereIds = new Set<number>(accountMatchedOwnServerIds);
+    for (const p of game.here) {
+      if (typeof p.entryId === "number" && p.entryId > 0) hereIds.add(p.entryId);
+    }
+    if (isUnnamedSolo && typeof boardEntryId === "number" && boardEntryId > 0) {
+      hereIds.add(boardEntryId);
+    }
+    const priorFilteredStored = storedEntries.filter((s) => {
+      if (typeof s.entryId === "number" && hereIds.has(s.entryId)) return false;
+      if (isUnnamedSolo && boardNickname && s.name.trim().toLowerCase() === boardNickname.trim().toLowerCase()) {
+        return false;
+      }
+      return true;
+    });
+    const orderedStored =
+      linkSenderEntryId !== null
+        ? [
+            ...priorFilteredStored.filter((s) => s.entryId === linkSenderEntryId),
+            ...priorFilteredStored.filter((s) => s.entryId !== linkSenderEntryId),
+          ]
+        : priorFilteredStored;
+    const storedIds = new Set(
+      orderedStored.map((s) => s.entryId).filter((id): id is number => typeof id === "number" && id > 0),
+    );
+    const filteredLink = game.link.filter((l) => {
+      if (typeof l.entryId === "number" && (hereIds.has(l.entryId) || storedIds.has(l.entryId))) {
+        return false;
+      }
+      if (l.from === "link" && l.name.trim().toLowerCase() === "you") {
+        const sameGuessesOnServer = orderedStored.some((s) => entriesShareAllGuesses(s, l));
+        if (sameGuessesOnServer) return false;
+      }
+      if (
+        (hydratedFromAccount || isUnnamedSolo) &&
+        accountMatchedOwnNames.has(l.name.trim().toLowerCase()) &&
+        entriesShareAllGuesses(game.here[0], l)
+      ) {
+        return false;
+      }
+      return true;
+    });
+    // When a board loads late, do not let an earlier stored entry with the same nickname
+    // replace a `#g=` link entry unless it matches the sender's `entry_id` or answered picks.
+    const shadowedNickKeys = new Set<string>();
+    for (const l of filteredLink) {
+      const lKey = l.name.trim().toLowerCase();
+      if (!lKey) continue;
+      const sameNickStored = orderedStored.find((s) => s.name.trim().toLowerCase() === lKey);
+      if (!sameNickStored) continue;
+      const storedMatchesLinkByEntry =
+        linkSenderEntryId !== null && sameNickStored.entryId === linkSenderEntryId;
+      const storedMatchesLinkByPicks =
+        linkSenderEntryId === null &&
+        l.guesses.every((val, idx) => typeof val !== "number" || val === sameNickStored.guesses[idx]);
+      if (!storedMatchesLinkByEntry && !storedMatchesLinkByPicks) {
+        shadowedNickKeys.add(lKey);
+      }
+    }
     const filteredStored =
-      isUnnamedSolo && (boardEntryId || boardNickname)
-        ? storedEntries.filter((s) => {
-            if (boardEntryId && s.entryId === boardEntryId) return false;
-            if (boardNickname && s.name.trim().toLowerCase() === boardNickname.trim().toLowerCase()) return false;
-            return true;
-          })
-        : storedEntries;
-    const merged = mergeGroupPlayers(game.here, filteredStored, game.link);
+      shadowedNickKeys.size > 0
+        ? orderedStored.filter((s) => !shadowedNickKeys.has(s.name.trim().toLowerCase()))
+        : orderedStored;
+    const merged = mergeGroupPlayers(game.here, filteredStored, filteredLink);
     if (!adminToken || hiddenIdSet.size === 0) return merged;
     return merged.filter((p) => {
       if (p.from === "house") return true;
       const eid = p.entryId ?? savedEntryIds[p.name.trim().toLowerCase()];
       return !(typeof eid === "number" && hiddenIdSet.has(eid));
     });
-  }, [game.here, storedEntries, game.link, isUnnamedSolo, boardEntryId, boardNickname, adminToken, hiddenIdSet, savedEntryIds]);
+  }, [
+    game.here,
+    storedEntries,
+    game.link,
+    isUnnamedSolo,
+    boardEntryId,
+    boardNickname,
+    linkSenderEntryId,
+    hydratedFromAccount,
+    accountMatchedOwnServerIds,
+    accountMatchedOwnNames,
+    entriesShareAllGuesses,
+    adminToken,
+    hiddenIdSet,
+    savedEntryIds,
+  ]);
   const coinOn = people.length <= 2;
   const board = useMemo(() => (coinOn ? [...people, coin] : people), [coinOn, people, coin]);
   const done = game.phase === "play" || game.phase === "home" ? game.index : game.phase === "results" ? total : game.index + 1;
@@ -2006,7 +2472,7 @@ export default function ChanceGame({
       return {
         name: s.entry.name,
         points: s.points,
-        chance: board.length > 1 && done < total ? (chanceOf.get(s.entry.name) ?? null) : null,
+        chance: done > 0 && board.length > 1 && done < total ? (chanceOf.get(s.entry.name) ?? null) : null,
         dot: s.entry.from === "house" ? HOUSE_DOT : dotOf(s.entry.name),
         pureLuckPose,
         turn: game.phase === "play" && game.here.length > 1 && game.here[game.turn]?.name === s.entry.name,
@@ -2028,18 +2494,22 @@ export default function ChanceGame({
             : (s.entry.entryId ?? savedEntryIds[s.entry.name.trim().toLowerCase()] ?? null);
       const isMine =
         s.entry.from === "here" ||
-        (resolvedId !== null &&
-          ((isMeUnnamed && boardEntryId === resolvedId) ||
-            game.here.some((p) => (savedEntryIds[p.name.trim().toLowerCase()] ?? p.entryId) === resolvedId)));
+        (resolvedId !== null && ownEntryIdSet.has(resolvedId));
       const isEarlier = s.entry.from === "link" || s.entry.from === "server";
       const isSender = Boolean(
         isEarlier &&
-          linkSenderName &&
-          displayName.trim().toLowerCase() === linkSenderName.trim().toLowerCase(),
+          (linkSenderEntryId !== null
+            ? resolvedId === linkSenderEntryId ||
+              (s.entry.from === "link" &&
+                Boolean(linkSenderName) &&
+                displayName.trim().toLowerCase() === linkSenderName!.trim().toLowerCase())
+            : linkSenderName &&
+              displayName.trim().toLowerCase() === linkSenderName.trim().toLowerCase()),
       );
       return {
         entryId: resolvedId,
         isMine,
+        isHouse: s.entry.from === "house",
         name: displayName,
         dot: s.entry.from === "house" ? HOUSE_DOT : dotOf(s.entry.name),
         earlier: isEarlier,
@@ -2050,7 +2520,7 @@ export default function ChanceGame({
         chance: chanceOf.get(s.entry.name) ?? null,
       };
     });
-  }, [pack, board, done, dotOf, rows, savedEntryIds, game.here, boardNickname, boardEntryId, linkSenderName]);
+  }, [pack, board, done, dotOf, rows, savedEntryIds, ownEntryIdSet, boardNickname, boardEntryId, linkSenderName, linkSenderEntryId]);
 
   const line: RoastLine | null = useMemo(() => {
     if (game.phase !== "reveal") return null;
@@ -2138,8 +2608,13 @@ export default function ChanceGame({
     setNameDraft("");
     setBoardNameDraft("");
     setBoardNickname(null);
+    boardNicknameRef.current = null;
     setBoardEntryId(null);
+    boardEntryIdRef.current = null;
     setBoardEntryKey(null);
+    boardEntryKeyRef.current = null;
+    setGroupEntries({});
+    groupEntriesRef.current = {};
     setRenameBusy(false);
     setRenameError(null);
     savedKeysRef.current.clear();
@@ -2189,6 +2664,9 @@ export default function ChanceGame({
     setSaved(null);
     setNames([]);
     setJoinedGroups([]);
+    joinedGroupsRef.current = [];
+    setGroupEntries({});
+    groupEntriesRef.current = {};
     setSavedEntryIds({});
     setPublicBoard(null);
     setShowStartBoard(false);
@@ -2211,10 +2689,17 @@ export default function ChanceGame({
   // From the results: the people who just played become "played earlier", so a
   // second group at the same table plays against the first.
   const playAgain = useCallback(() => {
+    if (!isToday && !isLegacyPack) return;
+    const prevNickname = boardNickname;
+    const prevEntryId = boardEntryId;
+    rememberOwnEntryIds([prevEntryId, ...game.here.map((p) => p.entryId)]);
     clearGame(pack.id);
     setSaved(null);
     setNames([]);
     setJoinedGroups([]);
+    joinedGroupsRef.current = [];
+    setGroupEntries({});
+    groupEntriesRef.current = {};
     setSavedEntryIds({});
     setPublicBoard(null);
     setShowStartBoard(false);
@@ -2231,10 +2716,23 @@ export default function ChanceGame({
     setSaveError(null);
     setGame((g) => ({
       ...FRESH,
-      link: [...g.link, ...g.here.filter((p) => p.guesses.some((v) => v !== null)).map((p) => ({ ...p, from: "link" as const }))],
+      link: [
+        ...g.link,
+        ...g.here
+          .filter((p) => p.guesses.some((v) => v !== null))
+          .map((p) => {
+            const isUnnamed = p.name.trim().toLowerCase() === "you";
+            return {
+              ...p,
+              name: isUnnamed && prevNickname ? prevNickname : p.name,
+              entryId: p.entryId ?? (isUnnamed ? (prevEntryId ?? undefined) : undefined),
+              from: "link" as const,
+            };
+          }),
+      ],
     }));
     window.scrollTo(0, 0);
-  }, [pack.id]);
+  }, [isToday, isLegacyPack, boardNickname, boardEntryId, game.here, rememberOwnEntryIds, pack.id]);
 
   const lockIn = useCallback(() => {
     if (draft === null || !isValidGuess(card, draft)) return;
@@ -2301,44 +2799,52 @@ export default function ChanceGame({
     [cardVotes, isLegacyPack, pack.id, voteKey],
   );
 
+  const recordAllFifteenFinished = useCallback(() => {
+    const primary = game.here[0];
+    const scorePoints = primary ? totalPoints(pack, primary) : 0;
+    const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
+    justFinishedRef.current = true;
+    recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
+    trackGuessGameFinish({
+      guess_day: pack.id,
+      total_cards: total,
+      total_seconds: totalSeconds,
+      score_points: scorePoints,
+      player_count: game.here.length,
+      has_group: Boolean(groupCode),
+      is_legacy_pack: isLegacyPack,
+    });
+  }, [total, game.here, pack, groupCode, isLegacyPack]);
+
   const next = useCallback(
     (rating: number) => {
       if (game.index + 1 === pack.perRound) {
         recordFunnelStep("G", "easy_finished", { flushImmediately: true });
       }
+      if (game.index + 1 >= total) {
+        recordAllFifteenFinished();
+      }
       setGame((g) => {
         const here = g.here.map((p, i) => (i === 0 && rating > 0 ? { ...p, ratings: p.ratings.map((v, c) => (c === g.index ? rating : v)) } : p));
+        if (g.index + 1 >= total) return { ...g, here, phase: "results" };
         if ((g.index + 1) % pack.perRound === 0) return { ...g, here, phase: "round" };
         return { ...g, here, index: g.index + 1, phase: "play", turn: 0 };
       });
       window.scrollTo(0, 0);
     },
-    [game.index, pack.perRound],
+    [game.index, pack.perRound, total, recordAllFifteenFinished],
   );
 
   const leaveRound = useCallback(() => {
     if (game.index + 1 >= total) {
-      const primary = game.here[0];
-      const scorePoints = primary ? totalPoints(pack, primary) : 0;
-      const totalSeconds = primary ? Math.round(primary.times.reduce((sum, t) => sum + t, 0)) : 0;
-      justFinishedRef.current = true;
-      recordFunnelStep("G", "all_fifteen_finished", { flushImmediately: true });
-      trackGuessGameFinish({
-        guess_day: pack.id,
-        total_cards: total,
-        total_seconds: totalSeconds,
-        score_points: scorePoints,
-        player_count: game.here.length,
-        has_group: Boolean(groupCode),
-        is_legacy_pack: isLegacyPack,
-      });
+      recordAllFifteenFinished();
     }
     setGame((g) => {
       if (g.index + 1 >= total) return { ...g, phase: "results" };
       return { ...g, index: g.index + 1, phase: "play", turn: 0 };
     });
     window.scrollTo(0, 0);
-  }, [total, game.index, game.here, pack, groupCode, isLegacyPack]);
+  }, [total, game.index, recordAllFifteenFinished]);
 
   useEffect(() => {
     if (game.phase !== "results") {
@@ -2360,158 +2866,252 @@ export default function ChanceGame({
 
   const submitFinishedPlayers = useCallback(
     async (code: string, herePlayers: PlayerEntry[]) => {
+      if (saveInFlightRef.current) return;
       const complete = herePlayers.filter(
         (p) => p.guesses.length === pack.cards.length && p.guesses.every((g) => typeof g === "number"),
       );
       if (complete.length === 0) return;
 
+      const codeSavedEntry = groupEntriesRef.current[code];
+      const codeAlreadyJoined = joinedGroupsRef.current.includes(code);
+      const answersMatch = (guessesA: (number | null)[], guessesB?: number[]): boolean =>
+        Boolean(
+          guessesB &&
+            guessesA.length === guessesB.length &&
+            guessesA.every((val, idx) => typeof val === "number" && val === guessesB[idx]),
+        );
+
       const unsaved = complete.filter((p) => {
         const key = p.name.toLowerCase();
-        if (savedKeysRef.current.has(key)) return false;
+        const perGroupKey = `${code}:${key}`;
+        if (savedKeysRef.current.has(perGroupKey)) return false;
         const isUnnamed = key === "you";
+        const effectiveEntryId = isUnnamed
+          ? (codeSavedEntry?.entryId ?? (groupCodeRef.current === code ? boardEntryIdRef.current : null))
+          : p.entryId;
+        const effectiveNickname = isUnnamed
+          ? (codeSavedEntry?.nickname ?? (groupCodeRef.current === code ? boardNicknameRef.current : null))
+          : p.name;
+        if (
+          isUnnamed &&
+          (codeAlreadyJoined || Boolean(codeSavedEntry?.entryId || codeSavedEntry?.nickname)) &&
+          (!codeSavedEntry?.answers || answersMatch(p.guesses, codeSavedEntry.answers))
+        ) {
+          savedKeysRef.current.add(perGroupKey);
+          return false;
+        }
         const alreadyStored = storedEntries.find((s) =>
-          isUnnamed && (boardEntryId || boardNickname)
-            ? (boardEntryId && s.entryId === boardEntryId) ||
-              (boardNickname && s.name.toLowerCase() === boardNickname.toLowerCase())
+          isUnnamed && (effectiveEntryId || effectiveNickname)
+            ? (effectiveEntryId && s.entryId === effectiveEntryId) ||
+              (effectiveNickname && s.name.toLowerCase() === effectiveNickname.toLowerCase())
             : s.name.toLowerCase() === key,
         );
-        if (
-          alreadyStored &&
-          (!isUnnamed || (boardEntryId && boardEntryKey)) &&
-          alreadyStored.guesses.every((val, idx) => val === p.guesses[idx])
-        ) {
-          savedKeysRef.current.add(key);
+        if (alreadyStored && alreadyStored.guesses.every((val, idx) => val === p.guesses[idx])) {
+          savedKeysRef.current.add(perGroupKey);
           return false;
         }
         return true;
       });
       if (unsaved.length === 0) {
-        setJoinedGroups((prev) => (prev.includes(code) ? prev : [...prev, code]));
+        if (!joinedGroupsRef.current.includes(code)) {
+          const nextJoined = [...joinedGroupsRef.current, code];
+          joinedGroupsRef.current = nextJoined;
+          setJoinedGroups(nextJoined);
+        }
         setPendingJoinBoard(false);
         setSaveStatus("saved");
         return;
       }
 
+      saveInFlightRef.current = true;
       setSaveStatus("saving");
       setSaveError(null);
-      for (const player of unsaved) {
-        const isUnnamed = player.name.trim().toLowerCase() === "you";
-        const roundedTimes = pack.steps.map((_, s) =>
-          Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(player.times[s] ?? 0))),
-        );
-        const answers = player.guesses.map((g) => (typeof g === "number" ? g : 0));
+      try {
+        for (const player of unsaved) {
+          const isUnnamed = player.name.trim().toLowerCase() === "you";
+          const roundedTimes = pack.steps.map((_, s) =>
+            Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(player.times[s] ?? 0))),
+          );
+          const answers = player.guesses.map((g) => (typeof g === "number" ? g : 0));
 
-        if (isUnnamed) {
-          const taken = new Set(
-            [
-              ...storedEntries.map((p) => p.name),
-              ...game.link.map((p) => p.name),
-              COIN_NAME,
-              TOGETHER_NAME,
-              "you",
-            ].map((n) => n.toLowerCase()),
-          );
-          let candidateNick = pickAvailableDefaultBoardName(
-            boardNickname ?? loadOrCreateDeviceDefaultPlayerName(),
-            taken,
-          );
-          let savedOk = false;
-          for (let attempt = 0; attempt < 5; attempt += 1) {
-            try {
-              const resp = await submitGroupEntry(code, {
-                day: pack.id,
-                nickname: candidateNick,
-                answers,
-                step_times: roundedTimes,
-              });
-              setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-              recordSavedEntryIds(resp.entries);
-              const matched =
-                resp.entries.find((e) => typeof resp.entry_id === "number" && e.entry_id === resp.entry_id) ??
-                resp.entries.find((e) => e.nickname.toLowerCase() === candidateNick.toLowerCase());
-              const finalNick = matched?.nickname ?? candidateNick;
-              const finalId = resp.entry_id ?? matched?.entry_id ?? null;
-              setBoardNickname(finalNick);
-              setBoardEntryId(finalId);
-              setBoardEntryKey(resp.entry_key ?? null);
-              if (finalId) {
-                setSavedEntryIds((prev) => ({
-                  ...prev,
-                  you: finalId,
-                  [finalNick.trim().toLowerCase()]: finalId,
-                }));
+          if (isUnnamed) {
+            const existingGroupEntry = groupEntriesRef.current[code];
+            const taken = new Set(
+              [
+                ...storedEntries.map((p) => p.name),
+                ...game.link.map((p) => p.name),
+                COIN_NAME,
+                TOGETHER_NAME,
+                "you",
+              ].map((n) => n.toLowerCase()),
+            );
+            let candidateNick = pickAvailableDefaultBoardName(
+              existingGroupEntry?.nickname ?? boardNicknameRef.current ?? loadOrCreateDeviceDefaultPlayerName(),
+              taken,
+            );
+            let savedOk = false;
+            for (let attempt = 0; attempt < 5; attempt += 1) {
+              try {
+                const resp = await submitGroupEntry(code, {
+                  day: pack.id,
+                  nickname: candidateNick,
+                  answers,
+                  step_times: roundedTimes,
+                });
+                setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
+                recordSavedEntryIds(resp.entries);
+                const matched =
+                  resp.entries.find((e) => typeof resp.entry_id === "number" && e.entry_id === resp.entry_id) ??
+                  resp.entries.find((e) => e.nickname.toLowerCase() === candidateNick.toLowerCase());
+                const finalNick = matched?.nickname ?? candidateNick;
+                const finalId = resp.entry_id ?? matched?.entry_id ?? null;
+                const incomingKey =
+                  typeof resp.entry_key === "string" && resp.entry_key.trim() ? resp.entry_key.trim() : null;
+                const prevGroupMeta = groupEntriesRef.current[code];
+                const sameGroupStoredKey =
+                  prevGroupMeta && (prevGroupMeta.entryId === null || finalId === null || prevGroupMeta.entryId === finalId)
+                    ? prevGroupMeta.entryKey
+                    : null;
+                const sameActiveGroupKey =
+                  groupCodeRef.current === code &&
+                  (boardEntryIdRef.current === null || finalId === null || boardEntryIdRef.current === finalId)
+                    ? boardEntryKeyRef.current
+                    : null;
+                const preservedKey = incomingKey ?? sameGroupStoredKey ?? sameActiveGroupKey ?? null;
+                const nextGroupMeta: SavedGroupBoardEntry = {
+                  entryId: finalId,
+                  entryKey: preservedKey,
+                  nickname: finalNick,
+                  answers,
+                };
+                const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, nextGroupMeta);
+                groupEntriesRef.current = nextGroupEntries;
+                setGroupEntries(nextGroupEntries);
+                setBoardNickname(finalNick);
+                boardNicknameRef.current = finalNick;
+                setBoardEntryId(finalId);
+                boardEntryIdRef.current = finalId;
+                setBoardEntryKey(preservedKey);
+                boardEntryKeyRef.current = preservedKey;
+                const nextJoined = joinedGroupsRef.current.includes(code)
+                  ? joinedGroupsRef.current
+                  : [...joinedGroupsRef.current, code];
+                joinedGroupsRef.current = nextJoined;
+                setJoinedGroups(nextJoined);
+                if (finalId) {
+                  rememberOwnEntryIds([finalId]);
+                  setSavedEntryIds((prev) => ({
+                    ...prev,
+                    you: finalId,
+                    [finalNick.trim().toLowerCase()]: finalId,
+                  }));
+                  setGame((g) => ({
+                    ...g,
+                    here: g.here.map((p, idx) => (idx === 0 && !p.entryId ? { ...p, entryId: finalId } : p)),
+                  }));
+                }
+                if (!isLegacyPack && gameRef.current.phase === "results") {
+                  saveGame({
+                    packId: pack.id,
+                    groupCode: code,
+                    joinedGroups: nextJoined,
+                    groupEntries: nextGroupEntries,
+                    boardNickname: finalNick,
+                    boardEntryId: finalId,
+                    boardEntryKey: preservedKey,
+                    linkSenderName,
+                    linkSenderEntryId,
+                    ...gameRef.current,
+                  });
+                }
+                savedKeysRef.current.add(`${code}:you`);
+                savedOk = true;
+                break;
+              } catch (err) {
+                if (err instanceof GuessApiError && err.status === 409 && attempt < 4) {
+                  taken.add(candidateNick.toLowerCase());
+                  candidateNick = pickAvailableDefaultBoardName(candidateNick, taken);
+                  continue;
+                }
+                setSaveStatus("error");
+                setSaveError(readerSafeBoardError(err, "Could not save your finished game right now."));
+                return;
               }
-              savedKeysRef.current.add("you");
-              savedOk = true;
-              break;
-            } catch (err) {
-              if (err instanceof GuessApiError && err.status === 409 && attempt < 4) {
-                taken.add(candidateNick.toLowerCase());
-                candidateNick = pickAvailableDefaultBoardName(candidateNick, taken);
-                continue;
-              }
+            }
+            if (!savedOk) {
               setSaveStatus("error");
-              setSaveError(readerSafeBoardError(err, "Could not save your finished game right now."));
+              setSaveError("Could not save your finished game right now.");
               return;
             }
+            continue;
           }
-          if (!savedOk) {
-            setSaveStatus("error");
-            setSaveError("Could not save your finished game right now.");
+
+          try {
+            const resp = await submitGroupEntry(code, {
+              day: pack.id,
+              nickname: player.name,
+              answers,
+              step_times: roundedTimes,
+            });
+            setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
+            recordSavedEntryIds(resp.entries);
+            if (typeof resp.entry_id === "number" && resp.entry_id > 0) {
+              const savedEntryId = resp.entry_id;
+              const savedKey = player.name.trim().toLowerCase();
+              rememberOwnEntryIds([savedEntryId]);
+              setSavedEntryIds((prev) =>
+                prev[savedKey] === savedEntryId ? prev : { ...prev, [savedKey]: savedEntryId },
+              );
+              setGame((g) => ({
+                ...g,
+                here: g.here.map((p) =>
+                  p.name.trim().toLowerCase() === savedKey ? { ...p, entryId: savedEntryId } : p,
+                ),
+              }));
+            }
+            savedKeysRef.current.add(`${code}:${player.name.toLowerCase()}`);
+          } catch (err) {
+            if (err instanceof GuessApiError && (err.status === 409 || err.reason === "nickname_refused")) {
+              setSaveStatus("conflict");
+              setSaveError(err.message);
+              setConflictOldName(player.name);
+              setConflictName("");
+            } else {
+              setSaveStatus("error");
+              setSaveError(readerSafeBoardError(err, "Could not save your finished game right now."));
+            }
             return;
           }
-          continue;
         }
-
-        try {
-          const resp = await submitGroupEntry(code, {
-            day: pack.id,
-            nickname: player.name,
-            answers,
-            step_times: roundedTimes,
-          });
-          setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-          recordSavedEntryIds(resp.entries);
-          savedKeysRef.current.add(player.name.toLowerCase());
-        } catch (err) {
-          if (err instanceof GuessApiError && (err.status === 409 || err.reason === "nickname_refused")) {
-            setSaveStatus("conflict");
-            setSaveError(err.message);
-            setConflictOldName(player.name);
-            setConflictName("");
-          } else {
-            setSaveStatus("error");
-            setSaveError(readerSafeBoardError(err, "Could not save your finished game right now."));
-          }
-          return;
+        if (!joinedGroupsRef.current.includes(code)) {
+          const nextJoined = [...joinedGroupsRef.current, code];
+          joinedGroupsRef.current = nextJoined;
+          setJoinedGroups(nextJoined);
         }
+        setPendingJoinBoard(false);
+        setSaveStatus("saved");
+        setPublicRefreshTick((t) => t + 1);
+      } finally {
+        saveInFlightRef.current = false;
       }
-      setJoinedGroups((prev) => (prev.includes(code) ? prev : [...prev, code]));
-      setPendingJoinBoard(false);
-      setSaveStatus("saved");
-      setPublicRefreshTick((t) => t + 1);
     },
-    [pack, storedEntries, game.link, boardEntryId, boardNickname, boardEntryKey, recordSavedEntryIds],
+    [pack, storedEntries, game.link, isLegacyPack, linkSenderName, linkSenderEntryId, recordSavedEntryIds, rememberOwnEntryIds],
   );
 
   const primaryEntryId = useMemo(() => {
-    const first = game.here[0]?.name.trim().toLowerCase();
+    const firstEntry = game.here[0];
+    if (!firstEntry) return null;
+    const first = firstEntry.name.trim().toLowerCase();
     if (first === "you" && boardEntryId) return boardEntryId;
-    return first ? (savedEntryIds[first] ?? game.here[0]?.entryId ?? null) : null;
-  }, [game.here, savedEntryIds, boardEntryId]);
+    const direct = firstEntry.entryId ?? savedEntryIds[first] ?? null;
+    if (direct) return direct;
+    const firstMatchedAccountId = accountMatchedOwnServerIds.values().next().value;
+    return typeof firstMatchedAccountId === "number" && firstMatchedAccountId > 0
+      ? firstMatchedAccountId
+      : null;
+  }, [game.here, savedEntryIds, boardEntryId, accountMatchedOwnServerIds]);
 
-  const myEntryIds = useMemo(() => {
-    const ids = new Set<number>();
-    for (const p of game.here) {
-      const key = p.name.trim().toLowerCase();
-      const id =
-        key === "you" && boardEntryId
-          ? boardEntryId
-          : (savedEntryIds[key] ?? p.entryId);
-      if (typeof id === "number" && id > 0) ids.add(id);
-    }
-    return ids;
-  }, [game.here, savedEntryIds, boardEntryId]);
+  const myEntryIds = ownEntryIdSet;
 
   const publicBoardRequestEntryId = game.phase === "results" ? primaryEntryId : null;
 
@@ -2607,6 +3207,7 @@ export default function ChanceGame({
 
   useEffect(() => {
     setReportedEntryIds(isLegacyPack ? [] : loadReportedBoardEntryIds(pack.id));
+    setOwnBoardEntryIds(isLegacyPack ? [] : loadOwnBoardEntryIds(pack.id));
     setPendingReport(null);
     setReportError(null);
   }, [pack.id, isLegacyPack]);
@@ -2637,17 +3238,27 @@ export default function ChanceGame({
   // If the stored board already contains this phone's identical answers, no add button is needed.
   useEffect(() => {
     if (isLegacyPack || !pendingJoinBoard || !groupCode || storedEntries.length === 0) return;
+    const codeSavedMeta = groupEntries[groupCode];
     const allStored =
       game.here.length > 0 &&
       game.here.every((p) => {
-        const match = storedEntries.find((s) => s.name.toLowerCase() === p.name.toLowerCase());
+        const key = p.name.trim().toLowerCase();
+        const isUnnamed = key === "you";
+        const targetEntryId = p.entryId ?? (isUnnamed ? (codeSavedMeta?.entryId ?? boardEntryId) : null);
+        const targetNickname = isUnnamed ? (codeSavedMeta?.nickname ?? boardNickname) : p.name;
+        const match = storedEntries.find((s) =>
+          isUnnamed && (targetEntryId || targetNickname)
+            ? (targetEntryId && s.entryId === targetEntryId) ||
+              (targetNickname && s.name.toLowerCase() === targetNickname.trim().toLowerCase())
+            : s.name.toLowerCase() === key,
+        );
         return Boolean(match && match.guesses.every((val, idx) => val === p.guesses[idx]));
       });
     if (allStored) {
       setJoinedGroups((prev) => (prev.includes(groupCode) ? prev : [...prev, groupCode]));
       setPendingJoinBoard(false);
     }
-  }, [isLegacyPack, pendingJoinBoard, groupCode, storedEntries, game.here]);
+  }, [isLegacyPack, pendingJoinBoard, groupCode, groupEntries, boardEntryId, boardNickname, storedEntries, game.here]);
 
   useEffect(() => {
     if (!hydrated || isLegacyPack || !auth || auth.isLoading) return;
@@ -2666,11 +3277,14 @@ export default function ChanceGame({
       setSaved(null);
       setPendingJoinBoard(false);
       setSaveStatus("saved");
-      savedKeysRef.current.add("you");
+      if (hydratedDaily.groupCode) {
+        savedKeysRef.current.add(`${hydratedDaily.groupCode}:you`);
+      }
       setBoardNickname(null);
       setBoardEntryKey(null);
       setBoardEntryId(hydratedDaily.boardEntryId);
       if (hydratedDaily.boardEntryId) {
+        rememberOwnEntryIds([hydratedDaily.boardEntryId]);
         setSavedEntryIds((prev) => ({ ...prev, you: hydratedDaily.boardEntryId as number }));
       }
       setGame((g) => ({
@@ -2685,7 +3299,7 @@ export default function ChanceGame({
         setJoinedGroups((prev) =>
           prev.includes(hydratedDaily.groupCode as string) ? prev : [...prev, hydratedDaily.groupCode as string],
         );
-        replaceGroupShareAddress(hydratedDaily.groupCode, pack.id);
+        replaceGroupShareAddress(hydratedDaily.groupCode, pack.id, !isTodayRef.current);
         void loadBoard(hydratedDaily.groupCode);
       }
       setPublicRefreshTick((t) => t + 1);
@@ -2693,6 +3307,25 @@ export default function ChanceGame({
 
     (async () => {
       try {
+        const pendingDaily = loadPendingGuessSaves(authUserKey).filter(
+          (item) => item.game_kind === "daily" && item.day_pt === pack.id,
+        );
+        if (pendingDaily.length > 0) {
+          setDailyAccountSyncPending(true);
+          const flushRes = await flushPendingGuessSaves(authUserKey, {
+            gameKind: "daily",
+            getToken: auth.getToken,
+          });
+          if (!cancelled) {
+            const stillPending = flushRes.remaining.some((item) => item.day_pt === pack.id);
+            setDailyAccountSyncPending(stillPending);
+            if (stillPending) {
+              syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:pending`;
+            } else if (flushRes.flushed.some((g) => g.day_pt === pack.id)) {
+              markCarriedInDay(authUserKey, pack.id);
+            }
+          }
+        }
         const resp = await fetchMyGuessGames(pack.id, {
           includeAnswers: true,
           getToken: auth.getToken,
@@ -2701,6 +3334,7 @@ export default function ChanceGame({
         setAccountStreak(resp.daily_streak ?? 0);
         if (resp.daily_played && resp.daily_game) {
           syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${resp.daily_game.board_entry_id ?? 0}`;
+          setDailyAccountSyncPending(false);
           const localMatches =
             gameRef.current.phase === "results" &&
             resp.daily_game.board_entry_id !== null &&
@@ -2734,7 +3368,7 @@ export default function ChanceGame({
               applyAccountDaily(refreshed.daily_game);
             }
           } else if (item?.status === "saved") {
-            setAccountStreak((s) => Math.max(s, 1));
+            void refreshAccountStreak();
           }
         }
       } catch {
@@ -2747,14 +3381,52 @@ export default function ChanceGame({
     return () => {
       cancelled = true;
     };
-  }, [hydrated, isLegacyPack, auth, authUserKey, pack, loadBoard]);
+  }, [hydrated, isLegacyPack, auth, authUserKey, pack, loadBoard, refreshAccountStreak, rememberOwnEntryIds]);
+
+  const flushDailyAndForecastPending = useCallback(async () => {
+    if (isLegacyPack || !auth?.isAuthenticated || !authUserKey) return;
+    const flushRes = await flushPendingGuessSaves(authUserKey, {
+      gameKind: "daily",
+      getToken: auth.getToken,
+    });
+    const stillPending = flushRes.remaining.some((item) => item.day_pt === pack.id);
+    setDailyAccountSyncPending(stillPending);
+    if (flushRes.flushed.some((g) => g.day_pt === pack.id)) {
+      markCarriedInDay(authUserKey, pack.id);
+      syncedDailyKeyRef.current = `${authUserKey}:${pack.id}:${boardEntryIdRef.current ?? 0}`;
+      void refreshAccountStreak();
+    }
+    if (!isToday) return;
+    const rfRes = await flushPendingReturnForecastSelection(pack.id, {
+      isAuthenticated: true,
+      getToken: auth.getToken,
+    });
+    setReturnForecastSyncPending(rfRes.pending);
+  }, [isLegacyPack, isToday, auth, authUserKey, pack.id, refreshAccountStreak]);
+
+  useEffect(() => {
+    if (isLegacyPack || !auth?.isAuthenticated || !authUserKey || typeof window === "undefined") return;
+    const onOnline = () => {
+      void flushDailyAndForecastPending();
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+    };
+  }, [isLegacyPack, auth?.isAuthenticated, authUserKey, flushDailyAndForecastPending]);
 
   useEffect(() => {
     if (!hydrated || isLegacyPack || !auth || auth.isLoading || !auth.isAuthenticated || !authUserKey) return;
     if (!accountHydrateDone || hydratedFromAccount || game.phase !== "results") return;
     const primary = game.here[0];
     if (!primary) return;
-    if (!pendingJoinBoard && saveStatus !== "saved" && saveStatus !== "error" && saveStatus !== "conflict") {
+    if (
+      saveStatus === "saving" ||
+      (!pendingJoinBoard && saveStatus !== "saved" && saveStatus !== "error" && saveStatus !== "conflict")
+    ) {
+      return;
+    }
+    if (loadPendingGuessSaves(authUserKey).some((item) => item.game_kind === "daily" && item.day_pt === pack.id)) {
       return;
     }
     const syncKey = `${authUserKey}:${pack.id}:${boardEntryId ?? 0}`;
@@ -2766,26 +3438,22 @@ export default function ChanceGame({
       groupCode,
       source: "live",
     });
-    void saveMyGuessGame(payload, { getToken: auth.getToken })
-      .then((res) => {
-        if (!res) {
-          if (syncedDailyKeyRef.current === syncKey) syncedDailyKeyRef.current = null;
-          return;
-        }
+    void saveOrQueueGuessGame(authUserKey, payload, { getToken: auth.getToken }).then((res) => {
+      if (res.saved) {
         markCarriedInDay(authUserKey, pack.id);
-        if (res.status === "saved") {
-          setAccountStreak((s) => Math.max(s, 1));
-        }
-      })
-      .catch(() => {
-        if (syncedDailyKeyRef.current === syncKey) syncedDailyKeyRef.current = null;
-      });
+        setDailyAccountSyncPending(false);
+        void refreshAccountStreak();
+      } else {
+        setDailyAccountSyncPending(true);
+      }
+    });
   }, [
     hydrated,
     isLegacyPack,
     auth,
     authUserKey,
     accountHydrateDone,
+    refreshAccountStreak,
     hydratedFromAccount,
     game.phase,
     game.here,
@@ -2796,19 +3464,99 @@ export default function ChanceGame({
     groupCode,
   ]);
 
+  const persistOddlyFunReminder = useCallback(async (enabled: boolean) => {
+    if (!showDailyEmailReminder || reminderBusyRef.current) return;
+    reminderBusyRef.current = true;
+    setReminderError(null);
+    setReminderStatus("saving");
+    try {
+      const token = (await latestAuthRef.current?.getToken?.()) ?? null;
+      const resp = await updateEmailPreferences({ oddly_fun: enabled }, token);
+      if (enabled) {
+        if (resp?.email_preferences?.oddly_fun === true) {
+          setReminderStatus("on");
+        } else {
+          setReminderStatus("off");
+          setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.failedError);
+        }
+      } else if (resp?.email_preferences?.oddly_fun === false) {
+        setReminderStatus("off");
+      } else {
+        setReminderStatus("on");
+        setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.failedError);
+      }
+    } catch {
+      setReminderStatus(enabled ? "off" : "on");
+      setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.failedError);
+    } finally {
+      reminderBusyRef.current = false;
+    }
+  }, [showDailyEmailReminder]);
+
+  const startReminderSignIn = useCallback(async (provider: "apple" | "google") => {
+    const activeAuth = latestAuthRef.current;
+    if (!showDailyEmailReminder || !activeAuth || reminderBusyRef.current || pendingRemindOptInRef.current) return;
+    setReminderError(null);
+    setReminderStatus("saving");
+    pendingRemindOptInRef.current = true;
+    try {
+      await (provider === "apple" ? activeAuth.signInWithApple() : activeAuth.signInWithGoogle());
+      await Promise.resolve();
+      await Promise.resolve();
+      if (pendingRemindOptInRef.current && !latestAuthRef.current?.isAuthenticated) {
+        pendingRemindOptInRef.current = false;
+        setReminderStatus("off");
+        setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.cancelledError);
+      }
+    } catch {
+      pendingRemindOptInRef.current = false;
+      setReminderStatus("off");
+      setReminderError(BACK_TOMORROW_CHECKLIST_COPY.reminder.cancelledError);
+    }
+  }, [showDailyEmailReminder]);
+
+  useEffect(() => {
+    if (!showDailyEmailReminder || isLegacyPack || game.phase !== "results") return;
+    if (!auth?.isAuthenticated) {
+      if (!pendingRemindOptInRef.current) {
+        setReminderStatus("off");
+      }
+      return;
+    }
+    if (pendingRemindOptInRef.current) {
+      pendingRemindOptInRef.current = false;
+      void persistOddlyFunReminder(true);
+      return;
+    }
+    let cancelled = false;
+    fetchUserPreferences()
+      .then((prefs) => {
+        if (cancelled) return;
+        setReminderStatus(prefs?.email_preferences?.oddly_fun === true ? "on" : "off");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setReminderStatus((prev) => (prev === "unknown" ? "off" : prev));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showDailyEmailReminder, isLegacyPack, game.phase, auth?.isAuthenticated, persistOddlyFunReminder]);
+
   // Wait for any initial group board read to settle before picking a default
   // `Player NNNN` nickname, so we avoid collisions with names already on that board.
   useEffect(() => {
     if (isLegacyPack || hydratedFromAccount || game.phase !== "results" || pendingJoinBoard) return;
     if (initialGroupCode && boardLoading) return;
-    if (groupCode && joinedGroups.includes(groupCode) && (!isUnnamedSolo || (boardNickname && boardEntryKey))) {
+    if (groupCode && (joinedGroups.includes(groupCode) || Boolean(groupEntries[groupCode]))) {
       return;
     }
     let code = groupCode;
     if (!code) {
       code = generateGroupCode();
       setGroupCode(code);
-      replaceGroupShareAddress(code, pack.id);
+      replaceGroupShareAddress(code, pack.id, !isToday);
     }
     const key = `${code}:${game.here.map((p) => p.name).join(",")}`;
     if (autoSubmittedRef.current === key) return;
@@ -2816,16 +3564,16 @@ export default function ChanceGame({
     void submitFinishedPlayers(code, game.here);
   }, [
     isLegacyPack,
+    isToday,
+    hydratedFromAccount,
     game.phase,
     game.here,
     groupCode,
     joinedGroups,
+    groupEntries,
     pendingJoinBoard,
     initialGroupCode,
     boardLoading,
-    isUnnamedSolo,
-    boardNickname,
-    boardEntryKey,
     pack.id,
     submitFinishedPlayers,
   ]);
@@ -2844,14 +3592,24 @@ export default function ChanceGame({
       const updatedNick =
         resp.entries.find((e) => e.entry_id === boardEntryId)?.nickname ?? nextName;
       saveLastPlayerName(updatedNick);
-      savedKeysRef.current.delete("you");
-      savedKeysRef.current.add(updatedNick.toLowerCase());
+      savedKeysRef.current.delete(`${groupCode}:you`);
+      savedKeysRef.current.add(`${groupCode}:${updatedNick.toLowerCase()}`);
       autoSubmittedRef.current = `${groupCode}:${updatedNick}`;
       setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
       recordSavedEntryIds(resp.entries);
+      const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, groupCode, {
+        entryId: boardEntryId,
+        entryKey: null,
+        nickname: updatedNick,
+      });
+      groupEntriesRef.current = nextGroupEntries;
+      setGroupEntries(nextGroupEntries);
       setBoardNickname(null);
+      boardNicknameRef.current = null;
       setBoardEntryId(null);
+      boardEntryIdRef.current = null;
       setBoardEntryKey(null);
+      boardEntryKeyRef.current = null;
       setBoardNameDraft("");
       setSavedEntryIds((prev) => ({ ...prev, [updatedNick.trim().toLowerCase()]: boardEntryId }));
       setGame((g) => ({
@@ -2889,7 +3647,7 @@ export default function ChanceGame({
   }, [cleanDraftName, conflictName, conflictOldName, storedEntries, game.link]);
 
   const retrySave = useCallback(() => {
-    if (!groupCode) return;
+    if (!groupCode || saveInFlightRef.current) return;
     autoSubmittedRef.current = null;
     setSaveStatus("idle");
     setSaveError(null);
@@ -2906,6 +3664,22 @@ export default function ChanceGame({
   const hashPart = shareablePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
     ? `#${encodeGroup(pack, shareablePeople)}`
     : "";
+  const shareCarriesOwnAnswers =
+    game.here.some(
+      (p) => p.name.trim().toLowerCase() !== "you" && p.guesses.some((g) => g !== null),
+    ) ||
+    (!isLegacyPack &&
+      game.phase === "results" &&
+      groupCode !== null &&
+      groupCode.length > 0 &&
+      !pendingJoinBoard &&
+      saveStatus !== "saving" &&
+      saveStatus !== "conflict" &&
+      saveStatus !== "error" &&
+      (joinedGroups.includes(groupCode) ||
+        saveStatus === "saved" ||
+        myEntryIds.size > 0 ||
+        Boolean(boardEntryId)));
   const finishedNamedPlayer =
     game.phase === "results"
       ? game.here.find((p) => {
@@ -2919,6 +3693,13 @@ export default function ChanceGame({
       ? boardNickname
       : undefined;
   const shareSenderScorePlayer = finishedNamedPlayer ?? (shareSenderName ? game.here[0] : null);
+  const shareSenderEntryId = finishedNamedPlayer
+    ? (finishedNamedPlayer.entryId ??
+      savedEntryIds[cleanDraftName(finishedNamedPlayer.name).toLowerCase()] ??
+      null)
+    : !isLegacyPack && game.phase === "results" && isUnnamedSolo
+      ? boardEntryId
+      : null;
   const url = (() => {
     if (typeof window === "undefined") return "";
     return buildOutgoingShareUrl({
@@ -2927,12 +3708,17 @@ export default function ChanceGame({
       contentType: "game",
       itemId: pack.id,
       params: {
+        c: "invite",
         group: !isLegacyPack && groupCode ? groupCode : undefined,
-        day: !isLegacyPack && groupCode ? pack.id : undefined,
+        day: !isLegacyPack ? pack.id : undefined,
         n: shareSenderName,
+        e:
+          !isLegacyPack && groupCode && typeof shareSenderEntryId === "number" && shareSenderEntryId > 0
+            ? String(shareSenderEntryId)
+            : undefined,
         s: shareSenderScorePlayer ? String(totalPoints(pack, shareSenderScorePlayer)) : undefined,
       },
-      hash: !isLegacyPack && groupCode && game.phase === "results" ? undefined : hashPart,
+      hash: !isLegacyPack && groupCode && game.phase === "results" ? undefined : hashPart || (isLegacyPack ? `#g=${pack.code}` : undefined),
     });
   })();
 
@@ -3028,7 +3814,7 @@ export default function ChanceGame({
           {isLegacyPack && pack.id !== LATEST_PACK.id && (
             <p className={`${PANEL} text-sm font-semibold text-text-primary`} data-testid="set-note">
               You are playing the set this link was made on, so you can compare with everyone in it.{" "}
-              <a href="/guess" className="font-black text-accent-brand underline">
+              <a href="/guess?from=start" className="font-black text-accent-brand underline">
                 Play today&apos;s cards
               </a>
             </p>
@@ -3101,7 +3887,9 @@ export default function ChanceGame({
                   <div className={PANEL} data-testid="start-panel">
                     <div>
                       <label htmlFor="guess-name" className="block text-sm font-bold text-text-secondary">
-                        Your name on the board (optional)
+                        {!isLegacyPack && groupCode
+                          ? "Your name on this group's board (optional)"
+                          : "Your name on the board (optional)"}
                       </label>
                     {names.length > 0 && (
                       <ul className="mt-2 flex flex-wrap gap-2">
@@ -3152,11 +3940,15 @@ export default function ChanceGame({
                     <p className="mt-2 text-sm text-text-primary" data-testid="name-board-notice">
                       {isLegacyPack
                         ? isDesktop
-                          ? "One name to play alone. Add more to take turns. Names stay on this device and in the link you send."
-                          : "One name to play alone. Add more to pass one phone around. Names stay on this phone and in the link you send."
-                        : isDesktop
-                          ? "A nickname is fine. Add more names to take turns."
-                          : "A nickname is fine. Add more names to pass one phone around."}
+                          ? "One name to play alone. Add more to take turns."
+                          : "One name to play alone. Add more to pass one phone around."
+                        : groupCode
+                          ? isDesktop
+                            ? "Finishing adds your score to this group's board. A nickname is fine. Add more names to take turns."
+                            : "Finishing adds your score to this group's board. A nickname is fine. Add more names to pass one phone around."
+                          : isDesktop
+                            ? "A nickname is fine. Add more names to take turns."
+                            : "A nickname is fine. Add more names to pass one phone around."}
                     </p>
                     {!isLegacyPack && nameDraft.trim().length > 0 && !isAllowedNicknameChars(nameDraft) && (
                       <p className="mt-1 text-xs font-semibold text-accent-danger" data-testid="name-char-hint">
@@ -3173,8 +3965,10 @@ export default function ChanceGame({
               <SendTodaysGame
                 message={shareMessage([], 0, url)}
                 shareUrl={url}
-                shareText="Think you can beat Pure Luck today?"
+                dayPossessive={dayPossessive}
+                shareText={isToday ? "Think you can beat Pure Luck today?" : `Think you can beat Pure Luck on ${dayPossessive} game?`}
                 canShare={canShare}
+                carriesOwnAnswers={shareCarriesOwnAnswers}
                 testId="home-send-game"
                 onShared={(method) => {
                   recordFunnelStep("G", "invite_sent", { flushImmediately: true });
@@ -3271,7 +4065,13 @@ export default function ChanceGame({
             </li>
             <li className="flex gap-2 lg:rounded-2xl lg:border-2 lg:border-surface-border lg:bg-surface-card lg:p-4">
               <span aria-hidden="true">🔗</span>
-              <span>After any step you can send a link. Whoever opens it plays the same cards against you.</span>
+              <span>
+                {names.length > 0
+                  ? "After any step you can send a link. Whoever opens it plays the same cards against you."
+                  : isLegacyPack
+                    ? "Add your name above, then send a link so whoever opens it plays the same cards against you."
+                    : "After you finish you can send a link. Whoever opens it plays the same cards against you."}
+              </span>
             </li>
           </ul>
           <p className="pb-6 text-center text-sm text-text-secondary">Numbers as of {pack.asOf}.</p>
@@ -3375,7 +4175,7 @@ export default function ChanceGame({
             currentPlayed={false}
             stepLabel={`${game.index + 1} of ${total}`}
           />
-          {game.index === 0 && (
+          {game.index === 0 && (betCheckAnswer !== null || coinOn) && (
             <div
               className="rounded-2xl border-2 border-surface-border bg-surface-card px-4 py-3 space-y-1"
               data-testid="card1-intro-box"
@@ -3385,18 +4185,18 @@ export default function ChanceGame({
                   className="text-base font-bold text-text-primary"
                   data-testid="bet-check-reply"
                 >
-                  {betCheckAnswer === "yes"
-                    ? "Nope. Nothing to bet, nothing to buy."
-                    : "Right. Nothing to bet, nothing to buy."}
+                  {formatBetCheckReply(betCheckAnswer, betCheckYesPct)}
                 </p>
               )}
-              <p
-                className="flex items-center gap-2 text-sm font-normal text-text-primary"
-                data-testid="pure-luck-intro"
-              >
-                <PureLuckFace pose="idle" size={24} />
-                <span>You&apos;re up against Pure Luck, which picks at random. Beat it.</span>
-              </p>
+              {coinOn && (
+                <p
+                  className="flex items-center gap-2 text-sm font-normal text-text-primary"
+                  data-testid="pure-luck-intro"
+                >
+                  <PureLuckFace pose="idle" size={24} />
+                  <span>You&apos;re up against Pure Luck, which picks at random. Beat it.</span>
+                </p>
+              )}
             </div>
           )}
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="card" data-kind={card.kind} data-flavor={card.flavor}>
@@ -3436,6 +4236,8 @@ export default function ChanceGame({
               forecast={liveReturnForecast}
               selfForecast={returnSelfForecast}
               onChooseSelf={chooseReturnSelfForecast}
+              selfForecastPending={returnForecastSyncPending}
+              onRetrySelfForecast={retryReturnForecastSync}
               className={`${PANEL} mt-2`}
             />
           )}
@@ -3461,8 +4263,9 @@ export default function ChanceGame({
             : undefined,
       }))
       .sort((a, b) => b.points - a.points);
+    const lastOfGame = game.index + 1 >= total;
     const lastOfRound = (game.index + 1) % pack.perRound === 0;
-    const nextWord = lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
+    const nextWord = lastOfGame ? `See ${dayPossessive} result` : lastOfRound ? `See how ${pack.steps[step].name} went` : "Next card";
     const answered = people.filter((p) => p.guesses[game.index] !== null);
     const note = isTap(card)
       ? tapNote(
@@ -3470,6 +4273,18 @@ export default function ChanceGame({
           answered.map((p) => pointsFor(card, p.guesses[game.index]) === fullPoints(card)),
         )
       : "";
+    const selfEntry = game.here[0];
+    const selfGuess = selfEntry?.guesses[game.index] ?? null;
+    const selfVerdictOutcome = cardMarkOutcome(card, selfGuess) === "right" ? "right" : "wrong";
+    const selfVerdictPoints = pointsFor(card, selfGuess);
+    const selfVerdictMiss =
+      card.kind === "chance" && isValidGuess(card, selfGuess) ? missFor(card, selfGuess) : null;
+    const selfVerdictMissLabel =
+      selfVerdictMiss === null || selfVerdictMiss === 0
+        ? undefined
+        : selfVerdictMiss === 1
+          ? "1 point away."
+          : `${selfVerdictMiss} points away.`;
     return (
       <div className="px-1 pb-[calc(57px+env(safe-area-inset-bottom)+var(--consent-banner-height,0px)+1.5rem)] md:pb-4">
         <div className="mx-auto max-w-md space-y-2">
@@ -3500,6 +4315,7 @@ export default function ChanceGame({
             stepLabel={`${game.index + 1} of ${total}`}
           />
           <section className={`${PANEL} mt-2 space-y-3`} data-testid="reveal" data-kind={card.kind} data-flavor={card.flavor}>
+            <RevealVerdictBar outcome={selfVerdictOutcome} points={selfVerdictPoints} label={selfVerdictMissLabel} />
             {cardHead(true)}
             <CardReveal card={card} slots={slots} />
             {note && (
@@ -3532,7 +4348,7 @@ export default function ChanceGame({
               </button>
             </div>
             <CardRatingBar day={pack.id} cardId={card.id} skipNetwork={isLegacyPack} />
-            {!isLegacyPack && game.index === 0 && (
+            {!isLegacyPack && browserSaved && game.index === 0 && (
               <p className="text-center text-sm text-text-primary" data-testid="in-progress-browser-save-note">
                 Your answers are saved in this browser. Come back here to finish.
               </p>
@@ -3564,8 +4380,10 @@ export default function ChanceGame({
             <SendTodaysGame
               message={shareMessage([], 0, url)}
               shareUrl={url}
-              shareText="Think you can beat Pure Luck today?"
+              dayPossessive={dayPossessive}
+              shareText={isToday ? "Think you can beat Pure Luck today?" : `Think you can beat Pure Luck on ${dayPossessive} game?`}
               canShare={canShare}
+              carriesOwnAnswers={shareCarriesOwnAnswers}
               testId="reveal-send-game"
               onShared={(method) => {
                 recordFunnelStep("G", "invite_sent", { flushImmediately: true });
@@ -3659,11 +4477,6 @@ export default function ChanceGame({
               {formatNextRoundInstruction(pack.steps[step + 1])}
             </p>
           )}
-          {!isLegacyPack && !last && (
-            <p className="text-center text-sm text-text-primary" data-testid="in-progress-browser-save-note">
-              Your answers are saved in this browser. Come back here to finish.
-            </p>
-          )}
           {!last && (() => {
             const chartData = buildChartData(pack, people, board, game.index + 1);
             return (
@@ -3683,6 +4496,8 @@ export default function ChanceGame({
               forecast={liveReturnForecast}
               selfForecast={returnSelfForecast}
               onChooseSelf={chooseReturnSelfForecast}
+              selfForecastPending={returnForecastSyncPending}
+              onRetrySelfForecast={retryReturnForecastSync}
             />
           )}
         </div>
@@ -3723,6 +4538,13 @@ export default function ChanceGame({
     me ? pack.steps.map((info, i) => `${info.name} ${stepScoreLabel(pack, me, i)}`) : [],
   );
 
+  const resultShareText =
+    solo && me
+      ? `I scored ${challengeScore} on Oddly Fun. Can you beat me?`
+      : winners.length === 1
+        ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
+        : `Play ${dayPossessive} Oddly Fun.`;
+
   const together = report.together;
   const togetherLine =
     report.together > report.best
@@ -3742,20 +4564,131 @@ export default function ChanceGame({
       }`
     : "";
 
-    const inviteSenderName =
-      people.filter((p) => p.from !== "here").map((p) => p.name)[0] ?? inviteSenderFromUrl;
+    const cleanUrlInviteSender = inviteSenderFromUrl?.trim().toLowerCase() ?? null;
+    const urlSenderMatchesAccountName = Boolean(
+      cleanUrlInviteSender &&
+        auth?.user?.displayName &&
+        cleanUrlInviteSender === cleanDailyNickname(auth.user.displayName).toLowerCase(),
+    );
+    const safeUrlInviteSender =
+      inviteSenderFromUrl &&
+      cleanUrlInviteSender &&
+      Boolean(groupCode) &&
+      !boardLoading &&
+      !(linkSenderEntryId !== null && ownEntryIdSet.has(linkSenderEntryId)) &&
+      !accountMatchedOwnNames.has(cleanUrlInviteSender) &&
+      !(boardNickname && cleanUrlInviteSender === boardNickname.trim().toLowerCase()) &&
+      !urlSenderMatchesAccountName &&
+      !hydratedFromAccount
+        ? inviteSenderFromUrl
+        : null;
+    const otherPeople = people.filter((p) => p.from !== "here" && p.from !== "house");
+    const cleanLinkSender = linkSenderName?.trim().toLowerCase() ?? null;
+    const linkSenderIsSelf = Boolean(
+      (linkSenderEntryId !== null && ownEntryIdSet.has(linkSenderEntryId)) ||
+        (cleanLinkSender &&
+          (accountMatchedOwnNames.has(cleanLinkSender) ||
+            (boardNickname && cleanLinkSender === boardNickname.trim().toLowerCase()) ||
+            (auth?.user?.displayName &&
+              cleanLinkSender === cleanDailyNickname(auth.user.displayName).toLowerCase()))),
+    );
+    const hasNamedInviteSender = Boolean((linkSenderName || linkSenderEntryId !== null) && !linkSenderIsSelf);
+    const matchedInviteSender =
+      linkSenderEntryId !== null
+        ? (otherPeople.find((p) => p.entryId === linkSenderEntryId) ??
+          otherPeople.find(
+            (p) =>
+              p.from === "link" &&
+              (p.entryId == null) &&
+              (!cleanLinkSender || p.name.trim().toLowerCase() === cleanLinkSender),
+          ) ??
+          null)
+        : linkSenderName
+          ? (otherPeople.find(
+              (p) => p.name.trim().toLowerCase() === linkSenderName.trim().toLowerCase(),
+            ) ?? null)
+          : null;
+    const senderEntry =
+      game.here.length === 1 && me
+        ? hasNamedInviteSender
+          ? matchedInviteSender
+          : (game.link[0] ?? null)
+        : null;
+    const inviteSenderName = hasNamedInviteSender
+      ? (matchedInviteSender?.name ?? safeUrlInviteSender)
+      : (senderEntry?.name ?? game.link[0]?.name ?? otherPeople[0]?.name ?? safeUrlInviteSender);
+    const handleSendChallenge = async () => {
+      setManualChallengeLink(undefined);
+      let method: "native_share" | "copy" | null = null;
+      if (canShare && typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        try {
+          await navigator.share({
+            url,
+            text: resultShareText,
+          });
+          method = "native_share";
+        } catch (error) {
+          if (!(error instanceof Error && error.name === "AbortError")) setManualChallengeLink(url);
+          return;
+        }
+      } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(url);
+          method = "copy";
+          setChecklistLinkCopied(true);
+        } catch {
+          setManualChallengeLink(url);
+          return;
+        }
+      } else {
+        setManualChallengeLink(url);
+        return;
+      }
+
+      setChecklistDoneState(saveChecklistDone(pack.id, { challenge: true }));
+      acceptReturnAsk("challenge");
+      recordFunnelStep("G", "invite_sent", { flushImmediately: true });
+      trackGuessLinkShare({
+        guess_day: pack.id,
+        share_method: method,
+        share_surface: "results",
+        has_group: Boolean(groupCode),
+        is_legacy_pack: isLegacyPack,
+      });
+    };
+    const selfConfirmedOnBoard =
+      !isLegacyPack &&
+      !pendingJoinBoard &&
+      saveStatus !== "saving" &&
+      saveStatus !== "conflict" &&
+      saveStatus !== "error" &&
+      (Boolean(publicBoard?.me) || (saveStatus === "saved" && (myEntryIds.size > 0 || Boolean(boardEntryId))));
     const boardContextLine = inviteSenderName
       ? `See how you and ${inviteSenderName} did.`
-      : isToday
-        ? "Your score is on today's board."
-        : `Your score is on ${dayPossessive} board.`;
+      : selfConfirmedOnBoard
+        ? isToday
+          ? "Your score is on today's board."
+          : `Your score is on ${dayPossessive} board.`
+        : null;
 
   return (
     <div className="px-1 pb-4">
       <div className="mx-auto max-w-md space-y-4" data-testid="results">
+        {!isToday && !isLegacyPack && (
+          <div className={PANEL} data-testid="earlier-day-banner">
+            <p className="text-base font-black text-text-primary">This is {dayLabel}&apos;s game.</p>
+            <a
+              href="/guess?from=start"
+              className={`mt-3 flex items-center justify-center ${PRIMARY}`}
+              data-testid="today-link"
+            >
+              Play today&apos;s cards
+            </a>
+          </div>
+        )}
         <Header pack={pack} right="" />
         <EditionNotices
-          earlierDayNotice={earlierDayNotice}
+          earlierDayNotice={isToday || isLegacyPack ? earlierDayNotice : null}
           expiredDayNotice={expiredDayNotice}
         />
         {boardError && (
@@ -3818,26 +4751,18 @@ export default function ChanceGame({
                 </button>
               </div>
             ) : (
-              <button type="button" onClick={retrySave} data-testid="save-retry-button" className={`${QUIET} mt-3`}>
+              <button
+                type="button"
+                onClick={retrySave}
+                data-testid="save-retry-button"
+                className={`${QUIET} mt-3`}
+              >
                 Try saving again
               </button>
             )}
           </section>
         )}
         {(() => {
-          const senderEntry =
-            game.here.length === 1 && me
-              ? ((linkSenderName
-                  ? people.find(
-                      (p) =>
-                        p.from !== "here" &&
-                        p.from !== "house" &&
-                        p.name.trim().toLowerCase() === linkSenderName.trim().toLowerCase(),
-                    )
-                  : null) ??
-                  game.link[0] ??
-                  null)
-              : null;
           if (senderEntry && me) {
             const myTotal = totalPoints(pack, me);
             const senderTotal = totalPoints(pack, senderEntry);
@@ -3877,58 +4802,76 @@ export default function ChanceGame({
               </div>
             );
           }
-          if (!(!boardLeaderAhead || (solo && me))) return null;
+          if (solo && me) {
+            const myTotal = totalPoints(pack, me);
+            const dayMax = packMax(pack);
+            const soloSubject = me.name === "You" ? "You" : me.name;
+            const soloHeadline =
+              myTotal > coinPoints
+                ? `${soloSubject} beat Pure Luck.`
+                : myTotal < coinPoints
+                  ? "Pure Luck wins. Ouch."
+                  : `${soloSubject} tied Pure Luck.`;
+            const marginCopy =
+              myTotal > coinPoints
+                ? `You beat Pure Luck by ${myTotal - coinPoints}.`
+                : myTotal < coinPoints
+                  ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
+                  : "You tied Pure Luck.";
+            return (
+              <div className="text-center">
+                {myTotal > coinPoints ? (
+                  <div className="text-5xl" aria-hidden="true">
+                    🏆
+                  </div>
+                ) : (
+                  <div className="flex justify-center">
+                    <PureLuckFace
+                      pose={myTotal < coinPoints ? "right" : "idle"}
+                      size={56}
+                    />
+                  </div>
+                )}
+                <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
+                  {soloHeadline}
+                </h2>
+                <p className="mt-1 text-base text-text-primary" data-testid="results-totals-line">
+                  You {myTotal} of {dayMax}, Pure Luck {coinPoints}. {marginCopy}
+                </p>
+              </div>
+            );
+          }
+          if (boardLeaderAhead) return null;
           return (
             <div className="text-center">
-              {!boardLeaderAhead && (
-                <>
-                  {winners.includes(COIN_NAME) ? (
-                    <div className="flex justify-center">
-                      <PureLuckFace
-                        pose={winners.length === 1 && winners[0] === COIN_NAME ? "right" : "idle"}
-                        size={56}
-                      />
-                    </div>
-                  ) : (
-                    <div className="text-5xl" aria-hidden="true">
-                      🏆
-                    </div>
-                  )}
-                  <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
-                    {winners.length === 1 && winners[0] === COIN_NAME
-                      ? "Pure Luck wins. Ouch."
-                      : winners.length === 1 && winners[0] === "You"
-                        ? "You win."
-                        : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
-                  </h2>
-                </>
+              {winners.includes(COIN_NAME) ? (
+                <div className="flex justify-center">
+                  <PureLuckFace
+                    pose={winners.length === 1 && winners[0] === COIN_NAME ? "right" : "idle"}
+                    size={56}
+                  />
+                </div>
+              ) : (
+                <div className="text-5xl" aria-hidden="true">
+                  🏆
+                </div>
               )}
-              {solo && me && (() => {
-                const myTotal = totalPoints(pack, me);
-                const marginCopy =
-                  myTotal > coinPoints
-                    ? `You beat Pure Luck by ${myTotal - coinPoints}.`
-                    : myTotal < coinPoints
-                      ? `Pure Luck beat you by ${coinPoints - myTotal}. It happens to the best.`
-                      : "You tied Pure Luck.";
-                const totalsLuckPose =
-                  boardLeaderAhead && myTotal < coinPoints
-                    ? "right"
-                    : boardLeaderAhead && myTotal === coinPoints
-                      ? "idle"
-                      : null;
-                return (
-                  <div className={totalsLuckPose ? "mt-1 flex items-center justify-center gap-2" : "mt-1"}>
-                    {totalsLuckPose && <PureLuckFace pose={totalsLuckPose} size={24} />}
-                    <p className="text-base text-text-primary" data-testid="results-totals-line">
-                      You {myTotal}, Pure Luck {coinPoints}. {marginCopy}
-                    </p>
-                  </div>
-                );
-              })()}
+              <h2 className="mt-1 text-3xl font-black text-text-primary" data-testid="winner">
+                {winners.length === 1 && winners[0] === COIN_NAME
+                  ? "Pure Luck wins. Ouch."
+                  : winners.length === 1 && winners[0] === "You"
+                    ? "You win."
+                    : `${joinNames(winners)} ${winners.length === 1 ? "wins" : "tie for first"}.`}
+              </h2>
             </div>
           );
         })()}
+
+        {!isLegacyPack && isToday && (
+          <p className="text-center text-sm font-semibold text-text-primary" data-testid="daily-next-cards-note">
+            New cards at midnight Pacific.
+          </p>
+        )}
 
         {!isLegacyPack && effectiveReturnStage === "first_return" && returnSettlementLine && !settledOnHomeThisVisit && (
           <section className={PANEL} data-testid="return-settlement">
@@ -3942,7 +4885,9 @@ export default function ChanceGame({
           </div>
           <p className="mt-1 text-sm text-text-secondary">
             {isLegacyPack
-              ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
+              ? hashPart
+                ? "Whoever opens the link plays the same cards and sees your guess after each one. They can send it on, and the link keeps everyone."
+                : "Whoever opens the link plays the same cards."
               : isUnnamedSolo && !boardNickname
                 ? `Whoever opens this link plays ${dayPossessive} cards.`
                 : `Whoever opens this link plays ${dayPossessive} cards against this group board and lands on the same standings when finished.`}
@@ -3950,14 +4895,11 @@ export default function ChanceGame({
           <SharePanel
             message={message}
             shareUrl={url}
-            shareText={
-              winners.length === 1
-                ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
-                : "Play today's Oddly Fun."
-            }
+            shareText={resultShareText}
             canShare={canShare}
             testId="share-panel"
             onShared={(method) => {
+              setChecklistDoneState(saveChecklistDone(pack.id, { challenge: true }));
               acceptReturnAsk("challenge");
               recordFunnelStep("G", "invite_sent", { flushImmediately: true });
               trackGuessLinkShare({
@@ -3971,13 +4913,25 @@ export default function ChanceGame({
           />
         </section>
 
-        <p className="px-1 text-sm font-black text-text-primary" data-testid="results-board-context">
-          {boardContextLine}
-        </p>
+        {boardContextLine && (
+          <p className="px-1 text-sm font-black text-text-primary" data-testid="results-board-context">
+            {boardContextLine}
+          </p>
+        )}
         {!isLegacyPack && auth?.isAuthenticated && accountStreak > 0 && (
           <p className="px-1 text-xs font-bold text-text-secondary" data-testid="account-daily-streak">
             {accountStreak === 1 ? "1-day streak on your account." : `${accountStreak}-day streak on your account.`}
           </p>
+        )}
+        {!isLegacyPack && auth?.isAuthenticated && dailyAccountSyncPending && (
+          <button
+            type="button"
+            onClick={() => void flushDailyAndForecastPending()}
+            data-testid="daily-account-sync-retry"
+            className="min-h-[44px] px-1 text-xs font-bold text-accent-danger underline underline-offset-2"
+          >
+            {ACCOUNT_SAVE_RETRY_COPY}
+          </button>
         )}
 
         <StepTable
@@ -3991,7 +4945,10 @@ export default function ChanceGame({
         {!isLegacyPack && isUnnamedSolo && boardNickname && groupCode && boardEntryId && boardEntryKey && (
           <section className={PANEL} data-testid="unnamed-board-rename">
             <p className="text-sm font-bold text-text-primary">
-              You are on {dayPossessive} board as {boardNickname}
+              You are on this group&apos;s board as {boardNickname}
+            </p>
+            <p className="mt-0.5 text-xs text-text-secondary">
+              {isToday ? "Today's public board" : `${dayPossessive} public board`} assigns a separate name.
             </p>
             <div className="mt-2 flex gap-2">
               <input
@@ -4040,9 +4997,11 @@ export default function ChanceGame({
           <>
             <ScoreCurveCard
               scoreCurve={publicBoard?.score_curve}
+              dayPossessive={dayPossessive}
               playerScore={challengeScore}
               excludedOwnScore={publicBoard?.me?.points ?? null}
             />
+            {manualChallengeLink && returnSelfForecast !== "yes" && <ManualChallengeLink url={manualChallengeLink} />}
             <PublicBoardPanel
               pack={pack}
               isToday={isToday}
@@ -4054,6 +5013,14 @@ export default function ChanceGame({
               herePlayerCount={game.here.length}
               onPageChange={(nextPage) => setPublicPage(nextPage)}
               onRetry={() => setPublicRefreshTick((t) => t + 1)}
+              onSendChallenge={() => {
+                void handleSendChallenge();
+              }}
+              challengeCopied={checklistLinkCopied}
+              checklistOpen={
+                effectiveReturnStage === "first_session" &&
+                returnSelfForecast === "yes"
+              }
               adminModeration={boardAdminModeration}
               boardReport={boardReport}
             />
@@ -4065,7 +5032,46 @@ export default function ChanceGame({
             forecast={liveReturnForecast}
             selfForecast={returnSelfForecast}
             onChooseSelf={chooseReturnSelfForecast}
+            selfForecastPending={returnForecastSyncPending}
+            onRetrySelfForecast={retryReturnForecastSync}
             showSelfForecast
+            checklist={
+              returnSelfForecast === "yes" ? (
+                <BackTomorrowChecklist
+                  isAuthenticated={Boolean(auth?.isAuthenticated)}
+                  challengeDone={Boolean(checklistDoneState.challenge) || returnAsksAccepted.includes("challenge")}
+                  challengeCopied={checklistLinkCopied}
+                  manualLink={manualChallengeLink}
+                  showDailyEmailReminder={showDailyEmailReminder}
+                  reminderStatus={reminderStatus}
+                  reminderError={reminderError}
+                  signInError={auth?.authError ?? null}
+                  onSignInWithApple={() => {
+                    acceptReturnAsk("account");
+                    void auth?.signInWithApple();
+                  }}
+                  onSignInWithGoogle={() => {
+                    acceptReturnAsk("account");
+                    void auth?.signInWithGoogle();
+                  }}
+                  onSendChallenge={() => {
+                    void handleSendChallenge();
+                  }}
+                  onRemindWithApple={() => {
+                    void startReminderSignIn("apple");
+                  }}
+                  onRemindWithGoogle={() => {
+                    void startReminderSignIn("google");
+                  }}
+                  onTurnOnReminder={() => {
+                    void persistOddlyFunReminder(true);
+                  }}
+                  onTurnOffReminder={() => {
+                    void persistOddlyFunReminder(false);
+                  }}
+                />
+              ) : null
+            }
           />
         )}
 
@@ -4080,7 +5086,16 @@ export default function ChanceGame({
           />
         )}
 
-        <ResultsMoreWaysPanel onBeforeSignIn={() => acceptReturnAsk("account")} />
+        <ResultsMoreWaysPanel
+          onBeforeSignIn={() => acceptReturnAsk("account")}
+          dayPossessive={isToday ? "today's" : isLegacyPack ? "this game's" : dayPossessive}
+          hideSignInAsk={
+            showDailyEmailReminder &&
+            !isLegacyPack &&
+            effectiveReturnStage === "first_session" &&
+            returnSelfForecast === "yes"
+          }
+        />
 
         <section className={PANEL} data-testid="fun-vote">
           <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>
@@ -4103,13 +5118,15 @@ export default function ChanceGame({
               );
             })}
           </div>
-          <p className="mt-2 text-sm text-text-secondary">Your pick travels with the link you send.</p>
+          {Boolean(hashPart) && !(!isLegacyPack && groupCode && game.phase === "results") && (
+            <p className="mt-2 text-sm text-text-secondary">Your pick travels with the link you send.</p>
+          )}
         </section>
 
         {checkInState.status !== "skipped" && (
           <section className={PANEL} data-testid="daily-check-in">
             <div className="flex items-start justify-between gap-2">
-              <div className="text-sm font-black text-text-primary">{dailyCheckIn.prompt}</div>
+              <div className="text-sm font-black text-text-primary">{dailyCheckInPrompt(dailyCheckIn, isToday)}</div>
               {checkInState.status === "open" && (
                 <button
                   type="button"
@@ -4147,7 +5164,9 @@ export default function ChanceGame({
             </div>
             <p className="mt-2 text-sm text-text-secondary" data-testid="daily-check-in-note">
               {checkInState.status === "answered"
-                ? "Thanks — noted for today."
+                ? isToday
+                  ? "Thanks — noted for today."
+                  : "Thanks — noted."
                 : "One quick tap, optional."}
             </p>
           </section>
@@ -4214,11 +5233,13 @@ export default function ChanceGame({
           showChance={board.length > 1}
         />
 
+        {!isLegacyPack && <RatingDeliveryStatus day={pack.id} />}
         <section className={PANEL} data-testid="good-cards">
           <div className="text-sm font-black text-text-primary">Which of these were good? Tap any you liked.</div>
           <div className="mt-2 flex flex-wrap gap-2">
             {pack.cards.map((c, i) => {
-              const on = me?.good[i] === true;
+              const savedVote = cardVotes[voteKey(c.id, "card")] ?? loadCardVote(pack.id, c.id, "card");
+              const on = savedVote === "up" || (savedVote === null && me?.good[i] === true);
               return (
                 <button
                   key={c.id}
@@ -4226,14 +5247,13 @@ export default function ChanceGame({
                   aria-pressed={on}
                   data-testid={`good-card-${c.id}`}
                   onClick={() => {
-                    const nextOn = !on;
-                    if (nextOn) {
-                      submitRating(c.id, "card", "up");
-                    }
+                    // Saved card votes are one-way; once a card has a vote, never clear its liked state or imply an un-vote.
+                    if (on || savedVote !== null) return;
+                    submitRating(c.id, "card", "up");
                     setGame((g) => ({
                       ...g,
                       here: g.here.map((p, idx) =>
-                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? nextOn : v)) } : p,
+                        idx === 0 ? { ...p, good: p.good.map((v, k) => (k === i ? true : v)) } : p,
                       ),
                     }));
                   }}
@@ -4248,9 +5268,11 @@ export default function ChanceGame({
           </div>
         </section>
 
-        <button type="button" className={QUIET} onClick={playAgain} data-testid="again-button">
-          {isDesktop ? "Someone else's turn" : "Someone else's turn on this phone"}
-        </button>
+        {(isToday || isLegacyPack) && (
+          <button type="button" className={QUIET} onClick={playAgain} data-testid="again-button">
+            {isDesktop ? "Someone else's turn" : "Someone else's turn on this phone"}
+          </button>
+        )}
         <p className="pb-6 text-center text-sm text-text-secondary">Numbers as of {pack.asOf}.</p>
       </div>
     </div>

@@ -232,7 +232,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     const card = host.querySelector('[data-testid="card"]');
     const reply = host.querySelector('[data-testid="bet-check-reply"]');
     expect(card).not.toBeNull();
-    expect(reply?.textContent).toBe("Right. Nothing to bet, nothing to buy.");
+    expect(reply?.textContent).toBe("Right: nothing to bet, nothing to buy. You just guess.");
     expect((reply!.compareDocumentPosition(card!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
 
     // Lock in card 1 -> reply disappears, funnel steps recorded
@@ -361,17 +361,11 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     });
     await flushUi();
 
-    // Hard step (cards 10..14)
+    // Hard step (cards 10..14) — Call 257 jumps straight from card 15 reveal ("See today's result") to results.
     for (let i = 10; i < 15; i += 1) {
       await answerWithGuessAndAdvanceCard(host, isTap(DAY_PACK.cards[i]) ? 0 : 50);
     }
-    expect(host.querySelector('[data-testid="step-headline"]')?.textContent).toMatch(/^Hard: \d+ of 100 points\.$/);
-    const hardSummary = host.querySelector('[data-testid="step-running-totals"]');
-    expect(hardSummary?.textContent).toMatch(/^(?:You beat Pure Luck, \d+ to \d+\.|Pure Luck beat you, \d+ to \d+\.|You and Pure Luck tied at \d+\.)$/);
-
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-testid="round-button"]')?.click();
-    });
+    expect(host.querySelector('[data-testid="step-end"]')).toBeNull();
     await flushUi(8);
 
     const coinPts = totalPoints(DAY_PACK, coin);
@@ -379,7 +373,7 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
     if (!resultLine) {
       throw new Error(`Missing results-totals-line; html: ${host.innerHTML.slice(450, 1400)}`);
     }
-    expect(resultLine).toMatch(new RegExp(`^You \\d+, Pure Luck ${coinPts}\\.`));
+    expect(resultLine).toMatch(new RegExp(`^You \\d+ of 225, Pure Luck ${coinPts}\\.`));
 
     // 702: A: liked-cards picker appears once on results for all 15 cards
     const goodCardsSections = host.querySelectorAll('[data-testid="good-cards"]');
@@ -494,9 +488,10 @@ describe("699: A (two taps to card 1) + Call 206 (totals on result and step summ
       host.querySelector<HTMLButtonElement>('[data-testid="round-button"]')?.click();
     });
     await flushUi(2);
-    for (let i = 10; i < 15; i += 1) {
+    for (let i = 10; i < 14; i += 1) {
       await answerWithGuessAndAdvanceCard(host, guesses[i]);
     }
+    await answerWithGuessAndAdvanceCard(host, guesses[14], true);
     for (let i = 0; i < 15; i += 1) {
       const m = host.querySelector(`[data-testid="card-progress-mark-${i + 1}"]`) as HTMLElement;
       expect(m.getAttribute("data-state")).toBe(expectedOutcomes[i]);
