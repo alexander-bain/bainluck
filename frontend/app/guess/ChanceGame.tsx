@@ -5751,6 +5751,41 @@ export default function ChanceGame({
           }}
         />
 
+        {!isLegacyPack && (
+          <div data-testid="you-over-time-slot">
+            <SignedInStatsPanel
+              isAuthenticated={Boolean(auth?.isAuthenticated)}
+              stats={myStats}
+              loading={myStatsLoading}
+              error={myStatsError}
+              onRetry={() => void refreshMyStats()}
+              signedOutAsk={{
+                visible: Boolean(
+                  auth &&
+                    auth.isAuthAvailable &&
+                    !auth.isLoading &&
+                    !auth.isAuthenticated &&
+                    !(
+                      showDailyEmailReminder &&
+                      effectiveReturnStage === "first_session" &&
+                      returnSelfForecast === "yes"
+                    ),
+                ),
+                dayPossessive: isToday ? "today's" : dayPossessive,
+                authError: auth?.authError ?? null,
+                onApple: () => {
+                  acceptReturnAsk("account");
+                  void auth?.signInWithApple();
+                },
+                onGoogle: () => {
+                  acceptReturnAsk("account");
+                  void auth?.signInWithGoogle();
+                },
+              }}
+            />
+          </div>
+        )}
+
         {!isLegacyPack && SHOW_WEBSITE_GET_APP_ROW && (
           <ComeBackAskCard
             done={
@@ -5831,16 +5866,7 @@ export default function ChanceGame({
           />
         )}
 
-        <ResultsMoreWaysPanel
-          onBeforeSignIn={() => acceptReturnAsk("account")}
-          dayPossessive={isToday ? "today's" : isLegacyPack ? "this game's" : dayPossessive}
-          hideSignInAsk={
-            showDailyEmailReminder &&
-            !isLegacyPack &&
-            effectiveReturnStage === "first_session" &&
-            returnSelfForecast === "yes"
-          }
-        />
+        <ResultsMoreWaysPanel />
 
         <section className={PANEL} data-testid="what-bain-luck-is">
           <div className="text-sm font-black text-text-primary">Every card was a live number</div>
@@ -5943,16 +5969,6 @@ export default function ChanceGame({
           <button type="button" className={QUIET} onClick={playAgain} data-testid="again-button">
             {isDesktop ? "Someone else's turn" : "Someone else's turn on this phone"}
           </button>
-        )}
-
-        {!isLegacyPack && (
-          <SignedInStatsPanel
-            isAuthenticated={Boolean(auth?.isAuthenticated)}
-            stats={myStats}
-            loading={myStatsLoading}
-            error={myStatsError}
-            onRetry={() => void refreshMyStats()}
-          />
         )}
 
         <details

@@ -81,7 +81,21 @@ describe("#15594 — SignedInStatsPanel", () => {
     expect(host.innerHTML).toBe("");
   });
 
-  it("renders streaks, best/average scores, sorted topic accuracy, and expandable recent plays when signed in", async () => {
+  it("renders fixed-height loading placeholder, leading finding, sorted topic bars, and three small numbers when signed in, plus signed-out ask when provided", async () => {
+    await act(async () => {
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated
+          stats={null}
+          loading
+          error={null}
+        />,
+      );
+    });
+    const loadingCard = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
+    expect(loadingCard).not.toBeNull();
+    expect(loadingCard.className).toContain("h-[328px]");
+
     await act(async () => {
       root.render(
         <SignedInStatsPanel
@@ -94,8 +108,12 @@ describe("#15594 — SignedInStatsPanel", () => {
     });
     await flush();
 
+    const loadedCard = host.querySelector('[data-testid="signed-in-stats"]') as HTMLElement;
+    expect(loadedCard.className).toContain("h-[328px]");
+    expect(host.querySelector('[data-testid="stats-finding"]')?.textContent).toBe(
+      "Strongest on Politics at 90% (18 of 20).",
+    );
     expect(host.querySelector('[data-testid="stats-current-streak"]')?.textContent).toBe("4 days");
-    expect(host.querySelector('[data-testid="stats-best-streak"]')?.textContent).toBe("5 days");
     expect(host.querySelector('[data-testid="stats-best-score"]')?.textContent).toBe("215");
     expect(host.querySelector('[data-testid="stats-average-score"]')?.textContent).toBe("185");
     expect(host.querySelector('[data-testid="stats-days-played"]')?.textContent).toBe("6 days played");
@@ -112,18 +130,29 @@ describe("#15594 — SignedInStatsPanel", () => {
     ]);
     expect(host.querySelector('[data-testid="stats-topic-Politics"]')?.textContent).toContain("90% (18 of 20)");
 
-    expect(host.querySelectorAll('[data-testid^="stats-recent-2025"]')).toHaveLength(5);
-    expect(host.querySelector('[data-testid="stats-recent-2025-11-15"]')?.textContent).toContain("Nov 15");
-    expect(host.querySelector('[data-testid="stats-recent-2025-11-15"]')?.textContent).toContain("215 pts (11 right)");
-    expect(host.querySelector('[data-testid="stats-recent-2025-11-09"]')).toBeNull();
-
-    const toggle = host.querySelector('[data-testid="stats-recent-toggle"]') as HTMLButtonElement;
-    expect(toggle.textContent).toBe("Show all (6)");
     await act(async () => {
-      toggle.click();
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated={false}
+          stats={null}
+          loading={false}
+          error={null}
+          signedOutAsk={{
+            visible: true,
+            dayPossessive: "today's",
+            authError: null,
+            onApple: jest.fn(),
+            onGoogle: jest.fn(),
+          }}
+        />,
+      );
     });
-    expect(host.querySelectorAll('[data-testid^="stats-recent-2025"]')).toHaveLength(6);
-    expect(host.querySelector('[data-testid="stats-recent-2025-11-09"]')?.textContent).toContain("Nov 9");
+    expect(host.querySelector('[data-testid="results-sign-in-ask"]')?.textContent).toContain(
+      "You, over time",
+    );
+    expect(host.querySelector('[data-testid="results-sign-in-profile-line"]')?.textContent).toBe(
+      "Add today's answers to your profile. Free.",
+    );
   });
 
   it("explains single-day/sparse stats cleanly without hiding or fabricating numbers", async () => {

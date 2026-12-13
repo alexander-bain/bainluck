@@ -313,6 +313,9 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     expect(funVoteIndexBefore).toBeGreaterThan(-1);
     expect(checkInIndexBefore).toBeGreaterThan(funVoteIndexBefore);
     expect(host.querySelector('[data-testid="signed-in-stats"]')).toBeNull();
+    const loadingStatsEl = host.querySelector('[data-testid="signed-in-stats-loading"]') as HTMLElement;
+    expect(loadingStatsEl).not.toBeNull();
+    expect(loadingStatsEl.className).toContain("h-[328px]");
 
     await act(async () => {
       resolveStats(
@@ -335,8 +338,9 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
 
     const childrenAfter = Array.from(resultsEl.children);
     const funVoteEl = host.querySelector('[data-testid="fun-vote"]') as HTMLElement;
-    const checkInEl = host.querySelector('[data-testid="daily-check-in"]') as HTMLElement;
     const statsEl = host.querySelector('[data-testid="signed-in-stats"]') as HTMLElement;
+    const yourCardsEl = host.querySelector('[data-testid="your-cards-panel"]') as HTMLElement;
+    const comeBackEl = host.querySelector('[data-testid="come-back-ask-card"]') as HTMLElement;
     const funVoteIndexAfter = childrenAfter.findIndex((el) =>
       el.querySelector('[data-testid="fun-vote"]') || el.getAttribute("data-testid") === "fun-vote",
     );
@@ -351,11 +355,15 @@ describe("#15594 — ChanceGame signed-in stats & public board badge integration
     expect(siblingsAfterFunVote).toEqual(siblingsBeforeFunVote);
     expect(funVoteIndexAfter).toBe(funVoteIndexBefore);
     expect(checkInIndexAfter).toBe(checkInIndexBefore);
+    expect(statsEl.className).toContain("h-[328px]");
     expect(
-      Boolean(checkInEl.compareDocumentPosition(statsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+      Boolean(yourCardsEl.compareDocumentPosition(statsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
     expect(
-      Boolean(funVoteEl.compareDocumentPosition(statsEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+      Boolean(statsEl.compareDocumentPosition(comeBackEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(
+      Boolean(statsEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
   });
 });
