@@ -10,6 +10,7 @@ struct DailyGameBoardReportControl15010: View {
     let entryId: Int
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var menuOpen = false
 
     var state: DailyGameBoardReportController15010.RowState {
         controller.state(for: entryId, day: day)
@@ -18,16 +19,53 @@ struct DailyGameBoardReportControl15010: View {
     var body: some View {
         switch state {
         case .idle:
-            Button(DailyGameCopy12619.boardReportButton) {
-                controller.beginConfirm(entryId: entryId, day: day)
+            if menuOpen {
+                HStack(spacing: 4) {
+                    Button(DailyGameCopy12619.boardReportButton) {
+                        menuOpen = false
+                        controller.beginConfirm(entryId: entryId, day: day)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DS.textPrimary)
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(DS.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(DS.border, lineWidth: 1))
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("\(DailyGameCopy12619.boardReportButton) name")
+                    .accessibilityIdentifier("dailyGame.boardReport.trigger.\(entryId)")
+
+                    Button {
+                        menuOpen = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(DS.textSecondaryReadable)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("Close row actions")
+                    .accessibilityIdentifier("dailyGame.boardReport.menuClose.\(entryId)")
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dailyGame.boardReport.menuPanel.\(entryId)")
+            } else {
+                Button {
+                    menuOpen = true
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DS.textSecondaryReadable)
+                }
+                .buttonStyle(.plain)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityLabel("More row actions")
+                .accessibilityIdentifier("dailyGame.boardReport.menu.\(entryId)")
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(DS.textSecondaryReadable)
-            .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-            .accessibilityLabel("\(DailyGameCopy12619.boardReportButton) name")
-            .accessibilityIdentifier("dailyGame.boardReport.trigger.\(entryId)")
 
         case .confirming:
             confirmationView

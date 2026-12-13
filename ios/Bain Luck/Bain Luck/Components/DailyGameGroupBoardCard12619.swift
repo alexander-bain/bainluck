@@ -61,7 +61,7 @@ struct DailyGameGroupBoardCard12619: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Group standings")
+                Text(DailyGameCopy12619.groupBoardHeading)
                     .font(.headline.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -285,30 +285,45 @@ struct DailyGameGroupBoardCard12619: View {
                     )
                 }
             } else {
-                HStack(alignment: .center, spacing: 8) {
-                    Text("\(row.ranked.rank).")
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(DS.textSecondaryReadable)
-                    if showCrown {
-                        Image(systemName: "crown.fill")
-                            .font(.caption)
-                            .foregroundStyle(DS.amber)
-                            .accessibilityHidden(true)
-                    }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(nameText)
-                            .font(.subheadline.weight(row.isLeader ? .bold : .medium))
-                            .foregroundStyle(DS.textPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if row.isSender {
-                            senderBadge
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("\(row.ranked.rank).")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(DS.textSecondaryReadable)
+                        if showCrown {
+                            Image(systemName: "crown.fill")
+                                .font(.caption)
+                                .foregroundStyle(DS.amber)
+                                .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(nameText)
+                                .font(.subheadline.weight(row.isLeader ? .bold : .medium))
+                                .foregroundStyle(DS.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if row.isSender {
+                                senderBadge
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Text(pointsText)
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(row.isLeader ? DS.greenReadable : DS.textPrimary)
+                        if canReport && reportState == .idle {
+                            DailyGameBoardReportControl15010(
+                                controller: reportController,
+                                day: day,
+                                board: .group,
+                                groupCode: groupCode,
+                                entryId: entry.entryId
+                            )
                         }
                     }
-                    Spacer(minLength: 8)
-                    Text(pointsText)
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(row.isLeader ? DS.greenReadable : DS.textPrimary)
-                    if canReport && reportState == .idle {
+                    if !entry.stepPoints.isEmpty {
+                        stepBreakdownRow(stepPoints: entry.stepPoints, stepLabels: entry.stepLabels)
+                            .padding(.leading, showCrown ? 42 : 22)
+                    }
+                    if canReport && reportState != .idle {
                         DailyGameBoardReportControl15010(
                             controller: reportController,
                             day: day,
@@ -318,18 +333,32 @@ struct DailyGameGroupBoardCard12619: View {
                         )
                     }
                 }
-                if canReport && reportState != .idle {
-                    DailyGameBoardReportControl15010(
-                        controller: reportController,
-                        day: day,
-                        board: .group,
-                        groupCode: groupCode,
-                        entryId: entry.entryId
-                    )
-                }
             }
         }
         .accessibilityIdentifier(isSelf ? "dailyGame12619.groupBoard.row.me" : "dailyGame12619.groupBoard.row.\(entry.entryId)")
+    }
+
+    @ViewBuilder
+    private func stepBreakdownRow(stepPoints: [Int], stepLabels: [String]) -> some View {
+        let names = ["Easy", "Medium", "Hard"]
+        HStack(spacing: 12) {
+            ForEach(Array(stepPoints.enumerated()), id: \.offset) { idx, stepScore in
+                let lbl = stepLabels.indices.contains(idx) ? stepLabels[idx] : ""
+                let showCount = !lbl.isEmpty && lbl != "\(stepScore)"
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(names.indices.contains(idx) ? names[idx] : "Step \(idx + 1)") \(stepScore)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if showCount {
+                        Text(lbl)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
     }
 
     private var senderBadge: some View {

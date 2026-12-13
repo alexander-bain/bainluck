@@ -719,20 +719,21 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
         let groupVM = DailyGameGroupBoardViewModel12619(loader: { _, _ in groupResponse }, submitter: { _, _ in groupResponse })
         await groupVM.load(groupCode: "grp15493", day: day)
 
-        let mePublic = DailyGamePublicBoardEntry12619(entryId: 901, rank: 2, nickname: "Quiet Harbor", points: 152, totalTimeSeconds: 47)
+        let mePublic = DailyGamePublicBoardEntry12619(entryId: 901, rank: 3, nickname: "Quiet Harbor", points: 152, totalTimeSeconds: 47)
         let publicResponse = DailyGamePublicBoardResponse12619(
             day: day,
             editionCode: "4M",
-            totalCount: 2,
+            totalCount: 3,
             page: 1,
             pageSize: 20,
             totalPages: 1,
             entries: [
-                DailyGamePublicBoardEntry12619(entryId: 902, rank: 1, nickname: "Calm Beacon", points: 165, totalTimeSeconds: 42),
+                DailyGamePublicBoardEntry12619(entryId: 903, rank: 1, nickname: "Amber Pier", points: 170, totalTimeSeconds: 39),
+                DailyGamePublicBoardEntry12619(entryId: 902, rank: 2, nickname: "Calm Beacon", points: 165, totalTimeSeconds: 42),
                 mePublic,
             ],
             me: mePublic,
-            pureLuck: DailyGamePublicBoardPureLuck12619(rank: 3, points: 100)
+            pureLuck: DailyGamePublicBoardPureLuck12619(rank: 4, points: 100)
         )
         let pubVM = DailyGamePublicBoardViewModel12619(loader: { _, _, _, _ in publicResponse })
         await pubVM.load(day: day, page: 1, entryId: 901)
@@ -750,7 +751,8 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
                 groupBoardVM: groupVM,
                 groupStore: groupStore,
                 publicBoardVM: pubVM,
-                accountSyncController: syncController
+                accountSyncController: syncController,
+                initialMoreDetailsExpanded15642: true
             )
         }
         .environment(\.followManager295A, FollowManager295A(defaults: defaults))
@@ -774,13 +776,13 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.03))
         }
 
-        let strings = DailyGameAXTreeCall227.strings(in: host)
+        let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
         let flat = strings.joined(separator: " ")
         XCTAssertTrue(flat.contains("Mara (You)"), "Restored player's group row must show (You): \(flat)")
         XCTAssertFalse(flat.contains("See how you and Mara did."), "Must never say 'See how you and <own name> did.': \(flat)")
         XCTAssertTrue(flat.contains(DailyGameCopy12619.postResultBoardSoloContext), "Expected solo board context line when sender matches own row: \(flat)")
         XCTAssertFalse(flat.contains("sent the link"), "Restored player's own row must not carry sender badge: \(flat)")
-        XCTAssertEqual(strings.filter { $0 == "Report name" }.count, 2, "Report must appear only on Devon + Calm Beacon (not Mara or Quiet Harbor): \(strings)")
+        XCTAssertEqual(strings.filter { $0 == "More row actions" }.count, 3, "Row menu must appear only on rival rows (Devon on group; Amber Pier and Calm Beacon on Everyone today), never on own rows: \(strings)")
         XCTAssertTrue(flat.contains("Quiet Harbor"), "Expected Public Board assigned name: \(flat)")
 
         window.isHidden = true
@@ -858,7 +860,7 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
         let flat2 = strings2.joined(separator: " ")
         XCTAssertTrue(flat2.contains("Mara (You)"), "Recovered row without board_entry_id must still show (You): \(flat2)")
         XCTAssertFalse(flat2.contains("See how you and Mara did."), "Recovered row must not say 'See how you and Mara did.': \(flat2)")
-        XCTAssertEqual(strings2.filter { $0 == "Report name" }.count, 2, "Recovered row must suppress Report on Mara + Quiet Harbor: \(strings2)")
+        XCTAssertEqual(strings2.filter { $0 == "More row actions" }.count, 1, "Recovered row must suppress Report menu on Mara: \(strings2)")
     }
 
     func testRestoredAccountGameWithMissingBoardEntryIdDoesNotClaimRivalWithIdenticalPicks() async throws {
@@ -966,11 +968,11 @@ final class DailyGameAccountSync15290Tests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.03))
         }
 
-        let strings = DailyGameAXTreeCall227.strings(in: host)
+        let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: host)
         let flat = strings.joined(separator: " ")
         XCTAssertFalse(flat.contains("(You)"), "Must never mark rival as (You) when authoritative boardEntryId 901 is absent: \(flat)")
         XCTAssertFalse(flat.contains("Your score is on today's board."), "Must not claim own row is on a board lacking entryId 901: \(flat)")
-        XCTAssertEqual(strings.filter { $0 == "Report name" }.count, 3, "Devon, Calm Beacon, and rival Mara must all offer Report: \(strings)")
+        XCTAssertEqual(strings.filter { $0 == "More row actions" }.count, 2, "Devon and rival Mara must both offer Report row menu on group board: \(strings)")
     }
 
     func testSaveFinishedDailyDoesNotResendWhenServerKeepsDifferentBoardEntryId() async throws {

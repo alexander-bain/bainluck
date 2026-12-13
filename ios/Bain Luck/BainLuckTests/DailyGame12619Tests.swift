@@ -599,10 +599,9 @@ final class DailyGame12619Tests: XCTestCase {
             let ocr = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h.host)
             XCTAssertTrue(ocr.contains { $0.contains("Today's Result") }, "Missing finished headline: \(ocr)")
             XCTAssertTrue(ocr.contains { $0.contains("Played today") }, "Missing Played today pill: \(ocr)")
-            XCTAssertEqual(DailyGameCopy12619.newCardsMidnightPacificLine, "New cards at midnight Pacific.")
             XCTAssertTrue(
-                ocr.contains { $0.contains(DailyGameCopy12619.newCardsMidnightPacificLine) },
-                "Missing D4 midnight Pacific line: \(ocr)"
+                ocr.contains { $0.contains("New cards in ") && !$0.contains("Pacific") },
+                "Missing #15642 hours countdown line: \(ocr)"
             )
             let finishedEllipses = try DailyGameAXTreeCall227.drawnEllipsisLines(in: img)
             XCTAssertTrue(finishedEllipses.isEmpty, "Unexpected truncation on finished summary: \(finishedEllipses)")
@@ -703,8 +702,8 @@ final class DailyGame12619Tests: XCTestCase {
         XCTAssertTrue(strings1.contains { $0.contains("This is an earlier Daily.") }, "Expected earlier-Daily banner: \(strings1)")
         XCTAssertTrue(strings1.contains { $0.contains("Play today") }, "Expected Play today CTA: \(strings1)")
         XCTAssertFalse(
-            strings1.contains { $0.contains(DailyGameCopy12619.newCardsMidnightPacificLine) },
-            "Recap after midnight rollover must omit '\(DailyGameCopy12619.newCardsMidnightPacificLine)': \(strings1)"
+            strings1.contains { $0.contains("New cards in ") },
+            "Recap after midnight rollover must omit hours countdown line: \(strings1)"
         )
         h1.tearDown()
 
@@ -723,8 +722,8 @@ final class DailyGame12619Tests: XCTestCase {
         let h2 = mountHarness(NavigationStack { DailyGameView12619(vm: vm2) }, scheme: .light)
         let strings2 = DailyGameAXTreeCall227.collectScrollAwareStrings(in: h2.host)
         XCTAssertFalse(
-            strings2.contains { $0.contains(DailyGameCopy12619.newCardsMidnightPacificLine) },
-            "Server-marked non-today recap must omit '\(DailyGameCopy12619.newCardsMidnightPacificLine)': \(strings2)"
+            strings2.contains { $0.contains("New cards in ") },
+            "Server-marked non-today recap must omit hours countdown line: \(strings2)"
         )
         h2.tearDown()
     }

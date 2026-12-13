@@ -8,6 +8,8 @@ struct DailyGamePublicBoardCard12619: View {
     let onPageChange: (Int) -> Void
     let onRetry: () -> Void
     @ObservedObject var reportController: DailyGameBoardReportController15010
+    let isToday: Bool
+    let groupEntryIds: Set<Int>
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -16,13 +18,17 @@ struct DailyGamePublicBoardCard12619: View {
         currentPlayerEntryId: Int?,
         onPageChange: @escaping (Int) -> Void,
         onRetry: @escaping () -> Void,
-        reportController: DailyGameBoardReportController15010 = .shared
+        reportController: DailyGameBoardReportController15010 = .shared,
+        isToday: Bool = true,
+        groupEntryIds: Set<Int> = []
     ) {
         self.vm = vm
         self.currentPlayerEntryId = currentPlayerEntryId
         self.onPageChange = onPageChange
         self.onRetry = onRetry
         self.reportController = reportController
+        self.isToday = isToday
+        self.groupEntryIds = groupEntryIds
     }
 
     var body: some View {
@@ -62,6 +68,11 @@ struct DailyGamePublicBoardCard12619: View {
 
     @ViewBuilder
     private var headerView: some View {
+        let loadedDay: String? = {
+            guard case .loaded(let board) = vm.state else { return nil }
+            return board.day
+        }()
+        let headingText = DailyGameCopy12619.publicBoardHeading(isToday: isToday, dayPT: loadedDay)
         let countText: String? = {
             guard case .loaded(let board) = vm.state else { return nil }
             return DailyGameCopy12619.publicBoardGamesCount(board.totalCount)
@@ -69,7 +80,7 @@ struct DailyGamePublicBoardCard12619: View {
 
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 4) {
-                Text(DailyGameCopy12619.publicBoardHeading)
+                Text(headingText)
                     .font(.headline.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -83,7 +94,7 @@ struct DailyGamePublicBoardCard12619: View {
             }
         } else {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(DailyGameCopy12619.publicBoardHeading)
+                Text(headingText)
                     .font(.headline.weight(.bold))
                     .foregroundStyle(DS.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -234,7 +245,12 @@ struct DailyGamePublicBoardCard12619: View {
                             .fixedSize(horizontal: false, vertical: true)
                         if isMine {
                             youBadge
+                        } else if groupEntryIds.contains(entry.entryId) {
+                            yourGroupBadge
                         }
+                    }
+                    if !entry.stepPoints.isEmpty {
+                        stepBreakdownRow(stepPoints: entry.stepPoints, stepLabels: entry.stepLabels)
                     }
                     Text(pointsText)
                         .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -256,12 +272,16 @@ struct DailyGamePublicBoardCard12619: View {
                     Text("\(entry.rank).")
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
-                    Text(entry.nickname)
-                        .font(.subheadline.weight(isMine ? .bold : .medium))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if isMine {
-                        youBadge
+                    HStack(spacing: 6) {
+                        Text(entry.nickname)
+                            .font(.subheadline.weight(isMine ? .bold : .medium))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if isMine {
+                            youBadge
+                        } else if groupEntryIds.contains(entry.entryId) {
+                            yourGroupBadge
+                        }
                     }
                     Spacer(minLength: 8)
                     Text(pointsText)
@@ -276,6 +296,10 @@ struct DailyGamePublicBoardCard12619: View {
                             entryId: entry.entryId
                         )
                     }
+                }
+                if !entry.stepPoints.isEmpty {
+                    stepBreakdownRow(stepPoints: entry.stepPoints, stepLabels: entry.stepLabels)
+                        .padding(.leading, 22)
                 }
                 if canReport && reportState != .idle {
                     DailyGameBoardReportControl15010(
@@ -309,6 +333,9 @@ struct DailyGamePublicBoardCard12619: View {
                             .fixedSize(horizontal: false, vertical: true)
                         randomPillBadge
                     }
+                    if !pureLuck.stepPoints.isEmpty {
+                        stepBreakdownRow(stepPoints: pureLuck.stepPoints, stepLabels: pureLuck.stepLabels)
+                    }
                     Text(pointsText)
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
@@ -318,15 +345,21 @@ struct DailyGamePublicBoardCard12619: View {
             } else {
                 HStack(alignment: .center, spacing: 8) {
                     PureLuckFaceView716A(pose: .idle, size: 22)
-                    Text(pureLuck.nickname)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DS.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    randomPillBadge
+                    HStack(spacing: 6) {
+                        Text(pureLuck.nickname)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DS.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        randomPillBadge
+                    }
                     Spacer(minLength: 8)
                     Text(pointsText)
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(DS.textSecondaryReadable)
+                }
+                if !pureLuck.stepPoints.isEmpty {
+                    stepBreakdownRow(stepPoints: pureLuck.stepPoints, stepLabels: pureLuck.stepLabels)
+                        .padding(.leading, 30)
                 }
             }
         }
@@ -357,6 +390,41 @@ struct DailyGamePublicBoardCard12619: View {
             .padding(.vertical, 2)
             .background(DS.blueReadable)
             .clipShape(Capsule())
+    }
+
+    private var yourGroupBadge: some View {
+        Text(DailyGameCopy12619.yourGroupRowPill)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(DS.textSecondaryReadable)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(DS.surface)
+            .overlay(Capsule().stroke(DS.border, lineWidth: 1))
+            .clipShape(Capsule())
+            .accessibilityIdentifier("dailyGame.publicBoardYourGroupPill")
+    }
+
+    @ViewBuilder
+    private func stepBreakdownRow(stepPoints: [Int], stepLabels: [String]) -> some View {
+        let names = ["Easy", "Medium", "Hard"]
+        HStack(spacing: 10) {
+            ForEach(Array(stepPoints.enumerated()), id: \.offset) { idx, pts in
+                let lbl = stepLabels.indices.contains(idx) ? stepLabels[idx] : ""
+                let showCount = !lbl.isEmpty && lbl != "\(pts)"
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(names.indices.contains(idx) ? names[idx] : "Step \(idx + 1)") \(pts)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(DS.textSecondaryReadable)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if showCount {
+                        Text(lbl)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder

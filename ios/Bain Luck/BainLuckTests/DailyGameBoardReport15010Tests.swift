@@ -238,7 +238,7 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
             let ocr = rendered.strings.joined(separator: " | ")
             let flat = ocr.replacingOccurrences(of: " | ", with: " ")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report this name?"), "\(v.name): \(ocr)")
-            XCTAssertTrue(flat.localizedCaseInsensitiveContains("Report name"), "\(v.name): \(ocr)")
+            XCTAssertTrue(flat.localizedCaseInsensitiveContains("More row actions"), "\(v.name): \(ocr)")
             XCTAssertTrue(flat.localizedCaseInsensitiveContains("Reported. Hidden on this device."), "\(v.name): \(ocr)")
             XCTAssertFalse(flat.localizedCaseInsensitiveContains("Morgan"), "\(v.name) must hide reported entry Morgan: \(ocr)")
             XCTAssertFalse(flat.localizedCaseInsensitiveContains("Drew"), "\(v.name) must hide reported entry Drew: \(ocr)")
@@ -348,9 +348,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         XCTAssertTrue(twoGroupFlat.contains("Pure Luck"), twoGroupFlat)
         XCTAssertTrue(twoGroupFlat.contains("140 points"), twoGroupFlat)
         XCTAssertEqual(
-            renderedTwoGroup.strings.filter { $0 == "Report name" }.count,
+            renderedTwoGroup.strings.filter { $0 == "More row actions" }.count,
             1,
-            "Human row named Pure Luck gets Report; Maya's own row keeps 666: A: \(renderedTwoGroup.strings)"
+            "Human row named Pure Luck gets row menu; Maya's own row keeps 666: A: \(renderedTwoGroup.strings)"
         )
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedTwoGroup.image).isEmpty)
 
@@ -378,9 +378,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         XCTAssertTrue(pubFlat.contains("Random"), pubFlat)
         XCTAssertTrue(pubFlat.contains("95 points"), pubFlat)
         XCTAssertEqual(
-            renderedPub.strings.filter { $0 == "Report name" }.count,
+            renderedPub.strings.filter { $0 == "More row actions" }.count,
             1,
-            "Public board shows Report once (for human row named Pure Luck, never house or own): \(renderedPub.strings)"
+            "Public board shows row menu once (for human row named Pure Luck, never house or own): \(renderedPub.strings)"
         )
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedPub.image).isEmpty)
 
@@ -407,9 +407,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         let pubHouseOnlyFlat = renderedPubHouseOnly.strings.joined(separator: " ")
         XCTAssertTrue(pubHouseOnlyFlat.contains("Random"), pubHouseOnlyFlat)
         XCTAssertEqual(
-            renderedPubHouseOnly.strings.filter { $0 == "Report name" }.count,
+            renderedPubHouseOnly.strings.filter { $0 == "More row actions" }.count,
             0,
-            "Own row + house Pure Luck row must show 0 Report buttons: \(renderedPubHouseOnly.strings)"
+            "Own row + house Pure Luck row must show 0 Report menus: \(renderedPubHouseOnly.strings)"
         )
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedPubHouseOnly.image).isEmpty)
 
@@ -440,9 +440,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         XCTAssertTrue(soloOtherFlat.contains("Pure Luck"), soloOtherFlat)
         XCTAssertTrue(soloOtherFlat.contains("130 points"), soloOtherFlat)
         XCTAssertEqual(
-            renderedSoloOther.strings.filter { $0 == "Report name" }.count,
+            renderedSoloOther.strings.filter { $0 == "More row actions" }.count,
             1,
-            "1-player group row of another human named Pure Luck must show Report: \(renderedSoloOther.strings)"
+            "1-player group row of another human named Pure Luck must show Report menu: \(renderedSoloOther.strings)"
         )
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedSoloOther.image).isEmpty)
 
@@ -473,9 +473,9 @@ final class DailyGameBoardReport15010Tests: XCTestCase {
         XCTAssertTrue(soloSelfFlat.contains("Maya (You)"), soloSelfFlat)
         XCTAssertTrue(soloSelfFlat.contains("150 points"), soloSelfFlat)
         XCTAssertEqual(
-            renderedSoloSelf.strings.filter { $0 == "Report name" }.count,
+            renderedSoloSelf.strings.filter { $0 == "More row actions" }.count,
             0,
-            "1-player own row must never show Report: \(renderedSoloSelf.strings)"
+            "1-player own row must never show Report menu: \(renderedSoloSelf.strings)"
         )
         XCTAssertTrue(try DailyGameAXTreeCall227.drawnEllipsisLines(in: renderedSoloSelf.image).isEmpty)
 

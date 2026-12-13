@@ -112,7 +112,12 @@ nonisolated struct DailyGameResultGraphsModelCall213: Equatable, Sendable {
         completedCount: Int? = nil
     ) -> DailyGameResultGraphsModelCall213 {
         let trimmedName = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = trimmedName.isEmpty ? "You" : trimmedName
+        let resolvedName: String = {
+            if trimmedName.isEmpty || trimmedName.range(of: #"^Player\s+\d+$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                return "You"
+            }
+            return trimmedName
+        }()
         let total = pack.cards.count
         let resolvedDone = max(0, min(completedCount ?? total, total))
 
