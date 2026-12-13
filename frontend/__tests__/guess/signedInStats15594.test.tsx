@@ -222,4 +222,42 @@ describe("#15594 — SignedInStatsPanel", () => {
       }).map(([k]) => k),
     ).toEqual(["A", "B"]);
   });
+
+  it("places topics with fewer than 5 cards below established topics even at 100%", async () => {
+    const ordered = sortTopicAccuracy({
+      Finance: { hits: 1, cards: 1, earned_points: 20, max_points: 20, accuracy: 1.0 },
+      Science: { hits: 4, cards: 4, earned_points: 80, max_points: 80, accuracy: 1.0 },
+      Sports: { hits: 5, cards: 5, earned_points: 100, max_points: 100, accuracy: 1.0 },
+      Culture: { hits: 6, cards: 10, earned_points: 120, max_points: 200, accuracy: 0.6 },
+    }).map(([k]) => k);
+    expect(ordered).toEqual(["Sports", "Culture", "Science", "Finance"]);
+
+    await act(async () => {
+      root.render(
+        <SignedInStatsPanel
+          isAuthenticated
+          stats={{
+            available: true,
+            error: null,
+            days_played: 3,
+            current_streak: 2,
+            best_streak: 2,
+            best_score: 210,
+            average_score: 185,
+            accuracy_by_topic: {
+              Finance: { hits: 1, cards: 1, earned_points: 20, max_points: 20, accuracy: 1.0 },
+              Sports: { hits: 6, cards: 10, earned_points: 120, max_points: 200, accuracy: 0.6 },
+            },
+            recent_plays: [],
+          }}
+          loading={false}
+          error={null}
+        />,
+      );
+    });
+    const rows = Array.from(host.querySelectorAll('[data-testid^="stats-topic-"]')).map((el) =>
+      el.getAttribute("data-testid"),
+    );
+    expect(rows).toEqual(["stats-topic-Sports", "stats-topic-Finance"]);
+  });
 });

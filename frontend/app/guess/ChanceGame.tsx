@@ -5210,16 +5210,6 @@ export default function ChanceGame({
           }
         />
 
-        {!isLegacyPack && (
-          <SignedInStatsPanel
-            isAuthenticated={Boolean(auth?.isAuthenticated)}
-            stats={myStats}
-            loading={myStatsLoading}
-            error={myStatsError}
-            onRetry={() => void refreshMyStats()}
-          />
-        )}
-
         <section className={PANEL} data-testid="fun-vote">
           <div className="text-sm font-black text-text-primary">Which step was the most fun?</div>
           <div className="mt-2 grid grid-cols-3 gap-2">
@@ -5424,6 +5414,17 @@ export default function ChanceGame({
             {isDesktop ? "Someone else's turn" : "Someone else's turn on this phone"}
           </button>
         )}
+
+        {!isLegacyPack && (
+          <SignedInStatsPanel
+            isAuthenticated={Boolean(auth?.isAuthenticated)}
+            stats={myStats}
+            loading={myStatsLoading}
+            error={myStatsError}
+            onRetry={() => void refreshMyStats()}
+          />
+        )}
+
         <p className="pb-6 text-center text-sm text-text-secondary">Numbers as of {pack.asOf}.</p>
       </div>
     </div>
