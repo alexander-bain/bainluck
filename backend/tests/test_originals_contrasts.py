@@ -527,3 +527,156 @@ def test_business_subject_still_requires_an_exact_screened_role(title):
     assert Registry([e], [binding]).identify(r)["subject"]["qid"] == "Q1"
     assert not Registry([e], []).identify(r)["subject"]
     assert not Registry([e], [dict(binding, role="option")]).identify(r)["subject"]
+
+
+def source_sample():
+    from app.utils.originals_engine.originals import digest
+
+    entries = [
+        person(1, "1992-01-01"),
+        person(2, "1997-04-01"),
+        person(3, "2006-03-02"),
+        person(4, "1994-01-01"),
+    ]
+    for n, entry in enumerate(entries):
+        entry["facts"].update(
+            birthplace=dict(pid="P19", id="Q91", label="Quarry Bay"),
+            educated_at=[dict(pid="P69", id="Q501", label="Harbor College")],
+            height_cm=dict(pid="P2048", value=140 + 25 * n),
+        )
+    rows = [record(n) for n in range(1, 5)] + [
+        game(5, 5, 4),
+        game(6, 8, 6),
+        game(7, 9, 6),
+    ]
+    book = Registry(entries, [])
+    raw = Engine(instant(NOW)).generate(
+        rows, {r["ref"]: book.identify(r) for r in rows}
+    )
+    return (
+        rows,
+        book,
+        raw,
+        dict(
+            batch=digest(raw),
+            rejected=[],
+            blocked=[],
+            claims={
+                digest(f): dict(
+                    entity=f["entity"],
+                    property=f["source"].split("#")[-1],
+                    revision=9,
+                    modified="2026-02-01T12:30:00Z",
+                    read=NOW,
+                    sha256="b" * 64,
+                    citation="a" * 40,
+                )
+                for r in raw
+                for f in r["facts"]
+            },
+        ),
+    )
+
+
+def test_unreviewed_facts_withheld_before_ranking_and_dependent_sets():
+    rows, book, raw, checks = source_sample()
+    args = (dict(as_of=NOW, rows=rows), book, {}, START, set())
+    initial = nightly(*args)
+    assert initial["receipt"]["source_review"]["batch"] == checks["batch"]
+    assert initial["pool"] and not any(x["facts"] for x in initial["pool"])
+    assert any(x["kind"].startswith("birthday.") for x in raw)
+    assert any(x["kind"].endswith(".height_cm") for x in raw)
+    assert any(x["kind"].startswith("catalog.distinct_") for x in raw)
+    screened = nightly(*args, checks=checks)
+    audit = screened["receipt"]["source_review"]
+    assert (
+        audit["before"]
+        == len(raw)
+        == sum(audit["removed"].values()) + len(screened["pool"])
+    )
+    assert audit["removed"]["held property"] > 0
+    assert audit["removed"]["rejected kind"] > 0
+    assert any(x["facts"] for x in screened["pool"])
+    assert any(g["kind"].startswith("set.finals.") for g in screened["collections"])
+    for x in chain(
+        screened["pool"],
+        screened["preview"],
+        screened["search"],
+        screened["collections"],
+        (
+            r
+            for pack in screened["game"].values()
+            for group in pack.values()
+            for r in group
+        ),
+        (r for g in screened["collections"] for r in g["items"]),
+    ):
+        assert "birthday" not in x["kind"]
+        assert all(
+            f["property"] not in {"height_cm", "educated_at"}
+            and f["proof"]["revision"] == 9
+            for f in x["facts"]
+        )
+    assert not screened["receipt"]["publish"]
+
+
+def test_whole_candidate_requires_all_facts_and_disputed_aliases_stay_out():
+    from app.utils.originals_engine.originals import digest
+    from app.utils.originals_engine.source_checks import screen
+
+    _, _, pool, checks = source_sample()
+    kept, _ = screen(pool, instant(NOW), checks)
+    sample = next(x for x in kept if x["kind"] == "catalog.distinct_birthplace")
+    original = next(x for x in pool if x["id"] == sample["id"])
+    assert len(original["facts"]) == 4
+    incomplete = dict(checks, claims=dict(checks["claims"]))
+    del incomplete["claims"][digest(original["facts"][0])]
+    reduced, report = screen(pool, instant(NOW), incomplete)
+    assert report["removed"]["missing cited evidence"] > 0
+    assert all(x["id"] != sample["id"] for x in reduced)
+    for tag in ("m1", "q:Q1"):
+        safe, audit = screen(pool, instant(NOW), dict(checks, blocked=[tag]))
+        assert audit["removed"]["disputed source or identity"] > 0
+        assert all(tag not in tokens(x) for x in safe)
+    kind = "catalog.distinct_birthplace"
+    safe, audit = screen(pool, instant(NOW), dict(checks, rejected=[kind]))
+    assert all(x["kind"] != kind for x in safe)
+    assert digest(pool) == checks["batch"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(revision=True),
+        dict(property="P999"),
+        dict(entity="Q919"),
+        dict(read="2026-01-01T00:00:00Z"),
+        dict(modified="2026-05-06T00:00:00Z", read="2026-05-07T00:00:00Z"),
+        dict(citation=""),
+        dict(sha256="bad"),
+    ],
+)
+def test_source_evidence_is_bound_to_a_dated_record(change):
+    from app.utils.originals_engine.source_checks import screen
+
+    _, _, pool, checks = source_sample()
+    next(iter(checks["claims"].values())).update(change)
+    with pytest.raises(ValueError, match="source proof"):
+        screen(pool, instant(NOW), checks)
+
+
+def test_reject_foreign_proof_or_stale_batch():
+    from app.utils.originals_engine.source_checks import screen
+
+    _, _, pool, checks = source_sample()
+    for change in (
+        dict(batch="a" * 64),
+        dict(rejected=["unknown"]),
+        dict(blocked=["m98765"]),
+        dict(claims={"x": {}}),
+    ):
+        with pytest.raises(ValueError):
+            screen(pool, instant(NOW), dict(checks, **change))
+    pool[0]["number"] = "changed"
+    with pytest.raises(ValueError, match="source batch"):
+        screen(pool, instant(NOW), checks)

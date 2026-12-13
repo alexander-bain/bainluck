@@ -13,6 +13,7 @@ import os
 from .originals import Engine, PT, digest, instant
 from .originals_identity import Registry
 from .originals_shelves import learn, shelves
+from .source_checks import screen
 
 
 def nightly(
@@ -23,6 +24,7 @@ def nightly(
     reserved: set[int],
     previous: dict | None = None,
     embargo: dict | None = None,
+    checks: dict | None = None,
 ) -> dict:
     at = instant(snapshot["as_of"])
     if not at:
@@ -51,7 +53,7 @@ def nightly(
     links = {row["ref"]: registry.identify(row) for row in rows}
     # Input labels and numbers never appear in the job summary.
     engine = Engine(at)
-    pool = engine.generate(rows, links, prior)
+    pool, audit = screen(engine.generate(rows, links, prior), at, checks)
     if not pool:
         raise ValueError("no supported originals")
     if any(date.fromisoformat(day) >= at.astimezone(PT).date() for day in votes):
@@ -92,6 +94,7 @@ def nightly(
         "options": sum(len(v["options"]) for v in links.values()),
         "withheld": dict(engine.held),
         "originals": len(pool),
+        "source_review": audit,
         "with_sourced_properties": sum(bool(r["facts"]) for r in pool),
         "kinds": dict(Counter(r["kind"] for r in pool)),
         "collections": len(trays["collections"]),
@@ -145,6 +148,9 @@ def main() -> None:
         parser.add_argument(name, type=Path)
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--embargo", type=Path)
+    parser.add_argument(
+        "--checks", type=Path, help="Private source checks for this batch"
+    )
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     args = parser.parse_args()
     os.umask(0o077)
@@ -162,6 +168,7 @@ def main() -> None:
         set(read(args.reserved)),
         read(args.previous) if args.previous else None,
         read(args.embargo) if args.embargo else None,
+        read(args.checks) if args.checks else None,
     )
     write_batch(args.output, result)
     print(
