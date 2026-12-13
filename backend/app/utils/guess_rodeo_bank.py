@@ -88,9 +88,8 @@ RODEO_WRITER_MAX_OUTPUT_TOKENS: int = 4096
 DAILY_STOCK_TAG_SOURCE = "daily_stock"
 DEFAULT_MACHINE_CARD_SOURCE = "machine"
 PROPOSER_VERSION = 1
-#: Named switch gating machine-written Rodeo cards on GET /api/guess/rodeo/cards (#14919).
-#: Remains False until machine cards pass Call 175 / Call 177 Checker clearance.
-RODEO_MACHINE_CARDS_CLEARED: bool = False
+#: Named switch gating machine-written Rodeo cards on GET /api/guess/rodeo/cards (#14919, Decision 782 / Call 308).
+RODEO_MACHINE_CARDS_CLEARED: bool = True
 
 
 def _is_daily_stock_row(row: GuessRodeoCard) -> bool:
