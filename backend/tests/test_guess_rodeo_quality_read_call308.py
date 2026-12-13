@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import sessionmaker
 
 from app.main import app
-from app.models.models import Base, GuessDailyEdition, GuessGroupEntry, GuessRodeoCard
+from app.models.models import GuessDailyEdition, GuessGroupEntry, GuessRodeoCard
 from app.services.database import get_db
 from app.utils.guess_quality import build_rodeo_bank_quality_summary
 
@@ -149,8 +149,49 @@ async def test_admin_quality_endpoint_exposes_rodeo_bank_without_card_wording(mo
     GuessGroupEntry.__table__.create(engine)
     GuessRodeoCard.__table__.create(engine)
     with engine.begin() as conn:
-        for tbl_name in ("guess_card_ratings", "guess_card_user_ratings", "users"):
-            Base.metadata.tables[tbl_name].create(conn)
+        conn.execute(
+            text(
+                """
+                CREATE TABLE guess_card_ratings (
+                    day_pt TEXT NOT NULL,
+                    card_id TEXT NOT NULL,
+                    card_up INTEGER NOT NULL DEFAULT 0,
+                    card_down INTEGER NOT NULL DEFAULT 0,
+                    roast_no INTEGER NOT NULL DEFAULT 0,
+                    roast_okay INTEGER NOT NULL DEFAULT 0,
+                    roast_good INTEGER NOT NULL DEFAULT 0,
+                    roast_funny INTEGER NOT NULL DEFAULT 0,
+                    roast_too_good INTEGER NOT NULL DEFAULT 0,
+                    down_unknown_subject INTEGER NOT NULL DEFAULT 0,
+                    down_too_hard INTEGER NOT NULL DEFAULT 0,
+                    down_too_obvious INTEGER NOT NULL DEFAULT 0,
+                    down_confusing INTEGER NOT NULL DEFAULT 0,
+                    down_not_interesting INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE users (
+                    id INTEGER PRIMARY KEY,
+                    email TEXT,
+                    access_level TEXT
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE guess_card_user_ratings (
+                    day_pt TEXT NOT NULL,
+                    user_id INTEGER
+                )
+                """
+            )
+        )
     maker = sessionmaker(bind=engine, expire_on_commit=False)
 
     class _SyncDbWrapper:
