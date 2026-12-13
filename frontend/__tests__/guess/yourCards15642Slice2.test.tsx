@@ -137,7 +137,6 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
   let host: HTMLDivElement;
   let root: Root | null = null;
   let rateRequests: Array<Record<string, unknown>> = [];
-  let failNextRate = false;
   let holdRateDeferred: ((fail: boolean) => void) | null = null;
   let holdNextRate = false;
 
@@ -146,7 +145,6 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
     sessionStorage.clear();
     mockTrackEvent.mockClear();
     rateRequests = [];
-    failNextRate = false;
     holdRateDeferred = null;
     holdNextRate = false;
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -164,10 +162,6 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
             holdRateDeferred = (fail: boolean) =>
               resolve(fail ? mockJsonResponse(500, { detail: "fail" }) : mockJsonResponse(200, { ok: true }));
           });
-        }
-        if (failNextRate) {
-          failNextRate = false;
-          return mockJsonResponse(500, { detail: "fail" });
         }
         return mockJsonResponse(200, { ok: true });
       }
