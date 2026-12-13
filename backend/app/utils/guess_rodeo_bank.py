@@ -23,7 +23,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import func, or_, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -125,9 +125,14 @@ async def _load_thumbs_down_retired_card_ids(
 
     retired: set[int] = set()
     try:
-        rows = (await db.scalars(stmt)).all()
-    except OperationalError as exc:
-        if "no such table" in str(exc).lower():
+        if hasattr(db, "begin_nested"):
+            async with db.begin_nested():
+                rows = (await db.scalars(stmt)).all()
+        else:
+            rows = (await db.scalars(stmt)).all()
+    except (OperationalError, ProgrammingError) as exc:
+        msg = str(exc).lower()
+        if "no such table" in msg or "does not exist" in msg or "undefinedtable" in msg:
             return set()
         raise
     for raw_cid in rows:

@@ -197,3 +197,29 @@ async def test_machine_card_leaves_when_player_thumbs_down_outnumber_up(monkeypa
     finally:
         sync_db.close()
         sync_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_missing_ratings_table_programming_error_uses_savepoint_and_returns_empty():
+    from contextlib import asynccontextmanager
+    from sqlalchemy.exc import ProgrammingError
+
+    entered_savepoint = False
+
+    class _MinimalPgDb:
+        @asynccontextmanager
+        async def begin_nested(self):
+            nonlocal entered_savepoint
+            entered_savepoint = True
+            yield
+
+        async def scalars(self, _stmt):
+            raise ProgrammingError(
+                'SELECT guess_card_ratings.card_id',
+                {},
+                Exception('relation "guess_card_ratings" does not exist'),
+            )
+
+    retired = await bank_mod._load_thumbs_down_retired_card_ids(_MinimalPgDb(), [1, 2])
+    assert entered_savepoint is True
+    assert retired == set()
