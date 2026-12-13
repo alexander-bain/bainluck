@@ -1,0 +1,459 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import LabelTermsEditor, { type TermsEditor, validEditor } from "@/components/admin/LabelTermsEditor";
+import { useAdminAuth } from "@/components/admin/AdminAuthProvider";
+import { adminFetch, adminFetchJSON } from "@/lib/adminFetch";
+import type { FlaggedChange } from "@/lib/ranking/unifiedLabelSession";
+import type { LocalInbox } from "@/lib/ranking/localSearchLabel";
+
+const reviewDay = new Intl.DateTimeFormat("en-US", {
+  month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
+});
+
+// The snapshots establish sequence only. A card can leave Discover for other reasons.
+export function FlagUpdates({ changes }: { changes: FlaggedChange[] }) {
+  const rows = Array.isArray(changes) ? changes.filter((row) =>
+    row && typeof row.title === "string" && row.title.trim() &&
+    !/^(?:<[^<>]*>\s*)+$/.test(row.title.trim()) &&
+    (row.action === "fix" || row.action === "drop") &&
+    (row.change === "changed" || row.change === "removed") &&
+    typeof row.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.day) &&
+    Number.isFinite(Date.parse(row.day)) && new Date(row.day).toISOString().slice(0, 10) === row.day,
+  ) : [];
+  if (!rows.length) return null;
+  return (
+    <details className="mt-3 rounded-xl border border-surface-border bg-surface-card px-3 text-text-primary">
+      <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold">
+        Updates on cards you flagged ({rows.length})
+      </summary>
+      <ul className="max-h-64 divide-y divide-surface-border overflow-y-auto pb-1">
+        {rows.map((row, index) => (
+          <li key={index} className="py-2.5 text-sm [overflow-wrap:anywhere]">
+            <p className="font-medium">{row.title}</p>
+            <p className="mt-1 text-xs leading-relaxed text-text-secondary-strong">
+              You chose {row.action === "fix" ? "Fix" : "Drop"} on {reviewDay.format(new Date(row.day))}.
+              {" "}{row.change === "changed" ? "The card changed later." : "It later left Discover."}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+type Amount = { cents: number };
+type Score = { correct: number; total: number };
+interface Earnings {
+  today: Amount;
+  week: Amount;
+  all_time: Amount;
+  since_payment: Amount;
+  unpaid: Amount;
+  last_paid_at: string | null;
+  by_kind: { kind: string; count: number; useful: number; amount: Amount }[];
+}
+
+export interface ReviewSummary {
+  label: string;
+  facts: Score;
+  fact_windows?: { recent: number; previous: number } | null;
+  trial_counts?: { kept: number; discarded: number; waiting: number; excluded: number } | null;
+  consistency: Score;
+  pending: number;
+  held: number;
+  effects: { text: string; stage: "proposed" | "verified" }[];
+  earnings: Earnings | null;
+  settlement_id: string | null;
+  terms_editor?: TermsEditor;
+}
+
+interface Progress {
+  personal: ReviewSummary;
+  helpers: ReviewSummary[];
+}
+
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const day = new Intl.DateTimeFormat("en-US", {
+  month: "short", day: "numeric", year: "numeric", timeZone: "America/Los_Angeles",
+});
+const money = (value: Amount) => usd.format(value.cents / 100);
+const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
+const validScore = (s: Score) => count(s.correct) && count(s.total) && s.correct <= s.total;
+const validAmount = (a: Amount) => count(a.cents);
+
+function validPaidAt(value: string | null) {
+  if (value === null) return true;
+  if (typeof value !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) ||
+      !Number.isFinite(Date.parse(value))) return false;
+  // Date.parse rolls some impossible calendar dates into the next month.
+  const date = value.slice(0, 10);
+  return new Date(date).toISOString().slice(0, 10) === date;
+}
+
+function validReview(r: ReviewSummary) {
+  const e = r.earnings;
+  return typeof r.label === "string" && !!r.label.trim() &&
+    validScore(r.facts) && validScore(r.consistency) && count(r.pending) && count(r.held) &&
+    Array.isArray(r.effects) && r.effects.every((effect) => typeof effect.text === "string" &&
+      (effect.stage === "proposed" || effect.stage === "verified")) &&
+    (r.settlement_id === null || typeof r.settlement_id === "string") &&
+    (e === null || (
+      [e.today, e.week, e.all_time, e.since_payment, e.unpaid].every(validAmount) &&
+      validPaidAt(e.last_paid_at) && e.unpaid.cents === e.since_payment.cents &&
+      e.unpaid.cents <= e.all_time.cents &&
+      Array.isArray(e.by_kind) && e.by_kind.every((row) => typeof row.kind === "string" &&
+        count(row.count) && count(row.useful) && row.useful <= row.count && validAmount(row.amount))
+    ));
+}
+
+function Measure({ title, score, empty }: { title: string; score: Score; empty: string }) {
+  const percent = score.total ? Math.round(score.correct / score.total * 100) : null;
+  return (
+    <div className="rounded-lg bg-surface-elevated p-3">
+      <dt className="text-xs font-medium text-text-secondary-strong">{title}</dt>
+      <dd className="mt-0.5 text-sm font-semibold tabular-nums text-text-primary">
+        {percent === null ? empty : `${score.correct} of ${score.total} · ${percent}%`}
+      </dd>
+    </div>
+  );
+}
+
+function CompletedFactChecks({ review }: { review: ReviewSummary }) {
+  const { facts, fact_windows: windows } = review;
+  if (!windows || facts.total < 20) return null;
+  const { recent, previous } = windows;
+  if (!count(recent) || recent > 10 || !count(previous) || previous > 10) return null;
+  // Lifetime results must account for the hits and misses in both groups.
+  const correct = recent + previous;
+  if (correct > facts.correct || 20 - correct > facts.total - facts.correct) return null;
+  return (
+    <div>
+      <h3 className="font-semibold">Last two completed groups of 10 fact checks</h3>
+      <dl className="mt-1 grid grid-cols-2 gap-2 text-sm tabular-nums">
+        <div>
+          <dt className="text-xs text-text-secondary-strong">Most recent</dt>
+          <dd>{recent} of 10 correct</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-text-secondary-strong">Previous</dt>
+          <dd>{previous} of 10 correct</dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
+function OfflineTests({ counts }: { counts: ReviewSummary["trial_counts"] }) {
+  if (!counts) return null;
+  const rows = [
+    ["Kept for further review", counts.kept],
+    ["Discarded after testing", counts.discarded],
+    ["Still gathering votes", counts.waiting],
+    ["Excluded for overlapping examples", counts.excluded],
+  ] as const;
+  if (!rows.every(([, n]) => count(n)) || rows.every(([, n]) => n === 0)) return null;
+  return (
+    <div className="border-t border-surface-border pt-3">
+      <h3 className="font-semibold">Offline ranking and layout tests</h3>
+      <dl className="mt-2 space-y-1">
+        {rows.map(([label, n]) => (
+          <div key={label} className="flex flex-wrap justify-between gap-x-3">
+            <dt className="text-text-secondary-strong">{label}</dt>
+            <dd className="ml-auto font-semibold tabular-nums">{n.toLocaleString("en-US")}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function BalanceLine({ title, value }: { title: string; value: Amount }) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 py-1">
+      <dt>{title}</dt>
+      <dd className="ml-auto flex flex-wrap items-baseline justify-end gap-x-3 tabular-nums">
+        <strong className="font-semibold">{money(value)}</strong>
+      </dd>
+    </div>
+  );
+}
+
+function Review({ review, helper = false }: { review: ReviewSummary; helper?: boolean }) {
+  const e = review.earnings;
+  const verified = review.effects.filter((effect) => effect.stage === "verified");
+  const proposed = review.effects.filter((effect) => effect.stage === "proposed");
+  const misses = review.facts.total - review.facts.correct;
+  return (
+    <div className="space-y-3 text-sm text-text-primary">
+      <dl className="grid grid-cols-2 gap-2">
+        <Measure title="Facts correct" score={review.facts} empty="No checks yet" />
+        <Measure title="Repeat choices matched" score={review.consistency} empty="No repeats yet" />
+      </dl>
+      {!helper && <CompletedFactChecks review={review} />}
+      <p className="text-xs leading-relaxed text-text-secondary-strong">
+        {misses > 0 && <strong>{misses} {misses === 1 ? "miss" : "misses"} on checked facts. </strong>}
+        Preferences have no right answer. Repeat choices measure consistency and do not affect pay.
+      </p>
+      <p className="text-xs font-medium text-text-secondary-strong">
+        {review.pending} pending review · {review.held} held out of training
+      </p>
+      {!helper && misses > 0 && (
+        <p className="text-sm">Check the names, dates and numbers. If you can’t tell, skip the card.</p>
+      )}
+      <div className="border-t border-surface-border pt-3">
+        <h3 className="font-semibold">{helper ? "How these labels were tested" : "How your labels were tested"}</h3>
+        {verified.length > 0 && (
+          <p className="mt-1 text-xs text-text-secondary-strong">Verified results come from offline tests. They may still need review before going live.</p>
+        )}
+        {proposed.length > 0 && (
+          <p className="mt-1 text-xs text-text-secondary-strong">
+            {verified.length} verified · {proposed.length} awaiting verification
+          </p>
+        )}
+        {review.effects.length ? (
+          <ul className="mt-2 space-y-2">
+            {[...verified, ...proposed].map((effect, i) => (
+              <li key={i} className="text-sm [overflow-wrap:anywhere]">
+                <span className={`mr-1.5 inline-block rounded px-1.5 py-0.5 text-xs font-semibold ${effect.stage === "verified"
+                  ? "bg-accent-brand/10 text-text-primary" : "bg-surface-elevated text-text-secondary-strong"}`}>
+                  {effect.stage === "verified" ? "Verified" : "Proposed"}
+                </span>
+                {effect.text}
+              </li>
+            ))}
+          </ul>
+        ) : <p className="mt-1 text-xs text-text-secondary-strong">No changes to report yet.</p>}
+      </div>
+      {!helper && <OfflineTests counts={review.trial_counts} />}
+      <div className="border-t border-surface-border pt-3">
+        <h3 className="font-semibold">Earnings</h3>
+        {!e ? (
+          <p className="mt-1 text-xs text-text-secondary-strong">Earnings are unavailable.</p>
+        ) : (
+          <>
+            <div className="mt-2 rounded-lg bg-surface-elevated px-3 py-2">
+              <dl className="font-semibold">
+                <BalanceLine title={e.last_paid_at ? "Since last payment" : "Unpaid balance"} value={e.since_payment} />
+              </dl>
+              <p className="mt-1 text-xs text-text-secondary-strong">
+                {e.last_paid_at ? `Last payment recorded ${day.format(new Date(e.last_paid_at))} PT.` : "No payment recorded yet."}
+              </p>
+            </div>
+            <dl className="mt-2">
+              <BalanceLine title="Today" value={e.today} />
+              <BalanceLine title="This week" value={e.week} />
+              <BalanceLine title="All time" value={e.all_time} />
+            </dl>
+            <details className="mt-1">
+              <summary className="cursor-pointer py-3 text-sm font-semibold">How credit works</summary>
+              <p className="text-xs leading-relaxed text-text-secondary-strong">
+                Only hidden fact checks affect the accuracy multiplier. A confirmed catch can earn a bonus.
+                The balance shows earnings since the last payment recorded outside the app.
+              </p>
+            </details>
+            {e.by_kind.length > 0 && (
+              <details className="mt-1">
+                <summary className="cursor-pointer py-3 text-sm font-semibold">Earnings by type</summary>
+                <ul className="divide-y divide-surface-border">
+                  {e.by_kind.map((result) => (
+                    <li className="py-2" key={result.kind}>
+                      <dl><BalanceLine title={result.kind} value={result.amount} /></dl>
+                      <span className="text-xs text-text-secondary-strong">{result.useful} of {result.count} labels used</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function RecordPayment({ helper, onRefresh }: {
+  helper: ReviewSummary;
+  onRefresh: (message: string) => void;
+}) {
+  const { accessLevel, mode, secret } = useAdminAuth();
+  const [confirm, setConfirm] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const id = helper.settlement_id;
+  const balance = helper.earnings?.unpaid;
+  if (accessLevel !== "owner" || mode !== "account" || !id || !balance?.cents) return null;
+
+  async function save() {
+    if (!confirm || saving) return;
+    setSaving(true);
+    try {
+      const response = await adminFetch("/api/admin/ranking/label/paid", secret, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ settlement_id: id }),
+      });
+      if (response.status === 409) {
+        onRefresh("The balance changed. Check the latest amount before confirming.");
+      } else if (response.ok && (await response.json()).status === "ok") {
+        onRefresh("Payment recorded. No money was sent.");
+      } else {
+        onRefresh("Could not confirm the record. Check the latest balance.");
+      }
+    } catch {
+      onRefresh("Could not confirm the record. Check the latest balance.");
+    }
+  }
+
+  return confirm ? (
+    <div className="mt-3 rounded-lg bg-surface-deep p-3">
+      <p className="text-sm">Have you already paid <strong>{helper.label}</strong> the full <strong>{money(balance)}</strong>?</p>
+      <p className="mt-1 text-xs text-text-secondary-strong">This only updates the record. No money moves.</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" disabled={saving} onClick={() => setConfirm(false)}
+          className="min-h-11 rounded-lg border border-surface-border px-3 text-sm font-medium">Cancel</button>
+        <button type="button" disabled={saving} onClick={() => void save()}
+          className="min-h-11 grow rounded-lg bg-kit-accent px-3 text-sm font-semibold text-text-inverse disabled:opacity-50">
+          {saving ? "Recording…" : "Yes, record payment"}
+        </button>
+      </div>
+    </div>
+  ) : (
+    <button type="button" onClick={() => setConfirm(true)}
+      className="mt-3 min-h-11 w-full rounded-lg border border-surface-border bg-surface-elevated text-sm font-semibold">
+      Record as paid
+    </button>
+  );
+}
+
+/** Explicitly opened, read-only rehearsal. Never use the account provider or show helper records. */
+export function LocalLabelProgress({ local }: { local: LocalInbox }) {
+  const [open, setOpen] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ local: LocalInbox; review: ReviewSummary | null }>();
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    local.read<Progress>("/api/admin/ranking/label/progress?personal_only=true", "").then((response) => {
+      if (!active) return;
+      const review = { ...response.personal, settlement_id: null };
+      if (!validReview(review)) throw new Error("Invalid progress");
+      setResult({ local, review });
+    }).catch(() => { if (active) setResult({ local, review: null }); });
+    return () => { active = false; };
+  }, [open, local, attempt]);
+  const current = result?.local === local ? result.review : undefined;
+  return (
+    <section aria-label="Local progress" className="mb-3 rounded-xl border border-surface-border bg-surface-card px-4">
+      <button type="button" aria-expanded={open} className="min-h-11 w-full text-left text-sm font-semibold"
+        onClick={() => { setResult(undefined); setOpen(!open); }}>
+        {open ? "Hide local progress" : "View local progress"}
+      </button>
+      {open && <div className="pb-3">
+        <p className="mb-3 text-xs text-text-secondary-strong">Local practice only. Totals cover all tasks in this inbox. Times are Pacific.</p>
+        {current ? <Review review={current} /> : current === undefined
+          ? <p role="status">Checking local progress…</p>
+          : <p role="status">Local progress unavailable.</p>}
+        {current !== undefined && (
+          <button type="button" className="mt-2 min-h-11 text-sm font-semibold"
+            onClick={() => { setResult(undefined); setAttempt((n) => n + 1); }}>
+            Refresh local progress
+          </button>
+        )}
+      </div>}
+    </section>
+  );
+}
+
+/** Mount only in the account inbox. Discard the prior response on any account change. */
+export default function LabelProgress({ expanded = false }: { expanded?: boolean }) {
+  const { mode, accessLevel, secret } = useAdminAuth();
+  const [notice, setNotice] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [open, setOpen] = useState(expanded);
+  const owner = accessLevel === "owner";
+  const read = useMemo(() => async (signal: AbortSignal) => {
+    const data = await adminFetchJSON<Progress>("/api/admin/ranking/label/progress", secret, {
+      cache: "no-store", signal,
+    });
+    if (!validReview(data.personal) || !Array.isArray(data.helpers) ||
+        (owner && !data.helpers.every(validReview))) throw new Error("Invalid progress");
+    return { personal: data.personal, helpers: owner ? data.helpers : [] };
+  }, [secret, owner]);
+  const [result, setResult] = useState<{ read: typeof read; revision: number; data: Progress | null }>();
+  const eligible = mode === "account" && (owner || accessLevel === "admin" || accessLevel === "labeler");
+  useEffect(() => {
+    if (!eligible) return;
+    const controller = new AbortController();
+    const finish = (data: Progress | null) => {
+      if (!controller.signal.aborted) setResult({ read, revision, data });
+    };
+    read(controller.signal).then(finish, () => finish(null));
+    return () => controller.abort();
+  }, [eligible, read, revision]);
+
+  if (!eligible) return null;
+  const current = result?.read === read && result.revision === revision ? result.data : undefined;
+  const refresh = (message: string) => {
+    setNotice(message);
+    setRevision((v) => v + 1);
+  };
+  return (
+    <section aria-label="Your progress" className="mb-3 rounded-xl border border-surface-border bg-surface-card px-4 text-text-primary shadow-sm">
+      {notice && <p role="status" className="pt-3 text-sm font-semibold">{notice}</p>}
+      {current ? (
+        <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+          <summary className="cursor-pointer py-3 text-sm font-semibold">
+            {owner && current.helpers.length ? "Helper balances and your progress" : "Your progress"}
+            <span className="ml-2 text-xs font-normal text-text-secondary-strong">
+              {current.personal.facts.total > 0
+                ? `${current.personal.facts.correct} of ${current.personal.facts.total} facts correct`
+                : "No checks yet"}
+              {current.personal.pending > 0 && ` · ${current.personal.pending} pending`}
+              {current.personal.earnings &&
+                ` · ${money(current.personal.earnings.since_payment)} ${current.personal.earnings.last_paid_at ? "since last payment" : "unpaid"}`}
+            </span>
+          </summary>
+          <div className="pb-3">
+            <p className="mb-3 text-xs text-text-secondary-strong">Assigned reviews only. All times Pacific.</p>
+            {owner && current.helpers.length > 0 && (
+              <div className="mt-3 border-t border-surface-border pt-3">
+                <h3 className="mb-2 text-sm font-semibold">Helper balances</h3>
+                {current.helpers.map((helper, i) => (
+                  <details key={helper.terms_editor?.revision ?? i} className="border-t border-surface-border pb-2">
+                    <summary className="cursor-pointer py-3 text-sm font-medium [overflow-wrap:anywhere]">
+                      {helper.label}
+                      <span className="ml-2 text-xs font-semibold tabular-nums">
+                        {helper.earnings ? `${money(helper.earnings.unpaid)} ${helper.earnings.last_paid_at ? "since last payment" : "unpaid"}` : "Balance unavailable"}
+                      </span>
+                    </summary>
+                    <RecordPayment helper={helper} onRefresh={refresh} />
+                    {helper.terms_editor && (validEditor(helper.terms_editor) ? (
+                      <LabelTermsEditor editor={helper.terms_editor} onRefresh={refresh} />
+                    ) : <p role="status" className="mt-3 text-sm">Pay settings unavailable.</p>)}
+                    <details className="mt-2">
+                      <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Review activity and earnings</summary>
+                      <Review review={helper} helper />
+                    </details>
+                  </details>
+                ))}
+                <h3 className="mb-2 border-t border-surface-border pt-3 text-sm font-semibold">Your progress</h3>
+              </div>
+            )}
+            <Review review={current.personal} />
+            <button type="button" onClick={() => refresh("")} className="mt-2 min-h-11 w-full rounded-lg border border-surface-border text-sm font-semibold">
+              Refresh progress
+            </button>
+          </div>
+        </details>
+      ) : (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-x-3 py-3 text-sm">
+          {current === undefined ? "Checking your progress…" : (
+            <>Progress unavailable.<button type="button" className="min-h-11 font-semibold" onClick={() => refresh("")}>Try again</button></>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

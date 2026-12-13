@@ -5,6 +5,7 @@
 import { normalizeGraderName } from "@/lib/ranking/gradeSession";
 
 export type QuestionKind =
+  | "assigned_card"
   | "claim_truth"
   | "compare_pair"
   | "keep_fix_drop"
@@ -23,7 +24,7 @@ export interface ReaderCardRow {
   display_value?: string | null;
 }
 
-export type ReaderCardLayout = "binary" | "rows" | "bare";
+export type ReaderCardLayout = "binary" | "rows" | "bars" | "bare";
 
 export interface ClaimTruthCardData {
   market_id: number;
@@ -133,7 +134,15 @@ export interface UnifiedLabelAnswerResponse {
   daily_streak?: number;
 }
 
+export interface FlaggedChange {
+  title: string;
+  day: string;
+  action: "fix" | "drop";
+  change: "changed" | "removed";
+}
+
 export interface UnifiedBatchListResponse {
+  flagged_changes?: FlaggedChange[];
   grader: string | null;
   daily_status_message?: string | null;
   daily_streak?: number;
@@ -143,6 +152,7 @@ export interface UnifiedBatchListResponse {
 }
 
 export interface UnifiedBatchDetailResponse {
+  flagged_changes?: FlaggedChange[];
   batch_id: string;
   surface: string;
   question_kind: QuestionKind;
@@ -193,6 +203,9 @@ export interface LabelerSummaryRow extends CheckPerformance {
 }
 
 export interface UnifiedLabelSummaryResponse {
+  answered_count?: number;
+  skipped_count?: number;
+  flagged_changes?: FlaggedChange[];
   batch_id: string;
   surface: string;
   question_kind: QuestionKind;
@@ -320,8 +333,8 @@ export function normalizeLabelerName(raw: string): string {
   return normalizeGraderName(raw);
 }
 
-export function batchesPath(): string {
-  return "/api/admin/ranking/label/batches";
+export function batchesPath(withInbox = false): string {
+  return "/api/admin/ranking/label/batches" + (withInbox ? "?cu_inbox=1" : "");
 }
 
 export function batchDetailPath(batchId: string, includeCompleted = false): string {

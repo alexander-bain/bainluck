@@ -53,6 +53,8 @@ interface UnifiedLabelCardProps {
 
 function kindBadgeText(kind: QuestionKind): string {
   switch (kind) {
+    case "assigned_card":
+      return "Assigned review";
     case "discover_single":
       return "Discover card";
     case "grouping_judge":
@@ -81,7 +83,7 @@ export default function UnifiedLabelCard({ kind, prompt, card }: UnifiedLabelCar
 
       {kind === "claim_truth" && <ClaimTruthBody card={card as ClaimTruthCardData} />}
       {kind === "compare_pair" && <ComparePairBody card={card as ComparePairCardData} />}
-      {(kind === "keep_fix_drop" || kind === "discover_single" || kind === "grouping_judge") && (
+      {(kind === "assigned_card" || kind === "keep_fix_drop" || kind === "discover_single" || kind === "grouping_judge") && (
         <KeepFixDropBody card={card as KeepFixDropCardData} />
       )}
 
@@ -261,14 +263,14 @@ function DiscoverReaderCard({
         </div>
       )}
 
-      {cardStyle === "rows" && rows.length > 0 && (
+      {(cardStyle === "rows" || cardStyle === "bars") && rows.length > 0 && (
         <div className="mt-3 space-y-1.5">
           {rows.map((r) => (
             <div
               key={r.label}
-              className="flex items-center justify-between gap-2 rounded-lg border border-surface-border/70 bg-surface-card px-2.5 py-1.5"
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border border-surface-border/70 bg-surface-card px-2.5 py-1.5"
             >
-              <span className="truncate text-xs font-medium text-text-primary">
+              <span className="text-sm font-medium text-text-primary [overflow-wrap:anywhere]">
                 {r.label}
               </span>
               {typeof r.percent === "number" ? (
@@ -280,6 +282,12 @@ function DiscoverReaderCard({
               ) : (
                 <span className="inline-flex min-w-[3.5rem] justify-end rounded-md border border-surface-border bg-surface-elevated px-2 py-0.5 text-xs font-semibold tabular-nums text-text-primary">
                   {r.display_value ?? ""}
+                </span>
+              )}
+              {cardStyle === "bars" && typeof r.percent === "number" && (
+                <span aria-hidden="true" className="col-span-2 h-1.5 overflow-hidden rounded-full bg-surface-elevated">
+                  <span className="block h-full rounded-full bg-accent-brand"
+                    style={{ width: `${Math.max(0, Math.min(r.percent, 100))}%` }} />
                 </span>
               )}
             </div>
