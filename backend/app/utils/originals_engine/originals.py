@@ -13,12 +13,14 @@ from itertools import combinations
 import json
 import re
 from zoneinfo import ZoneInfo
+from .awards import nomination_boards
 from .contrasts import contrasts
+from .originals_identity import norm
+from .patterns import calendar_patterns, score_patterns
 from .finals import (
     unique_fixtures,
     comparisons,
     final_groups,
-    result_line,
     score_unit,
     score_story,
     amount,
@@ -510,6 +512,7 @@ class Engine:
                         (start, r, i, ids[side])
                     )
         self.relations(matched, "winners")
+        score_patterns(self, by_day, instant)
         final_groups(self, by_day)
         for (league, day), pool in sorted(by_day.items()):
             self._cohort(day, sorted(pool, key=lambda v: v["ref"]))
@@ -539,6 +542,11 @@ class Engine:
                     or not readable(name)
                 ):
                     continue
+                # Keep the named subject first on both dates, even after a loss.
+                explanation = " ".join(
+                    f"{day} PT · {name} {row['scores'][pos]}, {row['sides'][1-pos]} {row['scores'][1-pos]}."
+                    for day, row, pos in ((when[0], a, first), (when[1], b, second))
+                )
                 if before >= 0 or after <= 0:
                     story = score_story(a, b, first, second)
                     if not story:
@@ -548,7 +556,7 @@ class Engine:
                         "turnaround." + kind,
                         f"{when[0]} and {when[1]} PT · {name} {title}",
                         value,
-                        f"{result_line(a)}. {result_line(b)}. {proof}",
+                        f"{explanation} {proof}",
                         [a, b],
                         rule,
                         detail={
@@ -563,7 +571,7 @@ class Engine:
                     "turnaround.loss_to_win",
                     f"{name} lost on {when[0]} and won on {when[1]} PT. By how many {unit} did its margin improve?",
                     amount(after - before, unit),
-                    f"{result_line(a)}. {result_line(b)}. From {before} to +{after}.",
+                    f"{explanation} From {before} to +{after}.",
                     [a, b],
                     "positive improvement from a loss to a win for the same team, winning margin minus negative losing margin",
                     detail={
@@ -758,7 +766,55 @@ class Engine:
                         "compare one winning score to each other combined score",
                     )
 
-    def compare_facts(self, r: dict, members: list[tuple]) -> None:
+    def _linked_counts(self, r: dict, members: list[tuple], title: str) -> None:
+        # A short list can support a count of recorded matches within it.
+        # Neither the missing choices nor missing facts are negative evidence.
+        total = r.get("total")
+        options = r["options"]
+        shown = len(options)
+        linked = len(members)
+        if (
+            type(total) is not int
+            or total < shown
+            or not 2 <= linked <= shown
+            or any(type(o.get("id")) is not int or o["id"] <= 0 for o in options)
+            or len({o["id"] for o in options}) != shown
+        ):
+            self.held["unverified choice count"] += 1
+            return
+        scope = f"{shown} of {total} choices shown"
+        linked_names = sorted(x["label"] for _, x in members)
+        if not all(readable(label) for label in linked_names):
+            return
+        for (prop, _), parts in _traits(members).items():
+            if len(parts) < 2:
+                continue
+            labels = sorted({x["label"] for o, x, f in parts})
+            if len(labels) < 2 or len(labels) != len(parts):
+                continue
+            self.emit(
+                "lineup.common_" + prop,
+                f"{title} · {scope}. How many of the {linked} linked choices have a recorded match for {_short(parts[0][2])}?",
+                str(len(labels)),
+                "Linked choices · "
+                + ", ".join(linked_names)
+                + ". Recorded matches · "
+                + ", ".join(labels),
+                [r],
+                "count distinct recorded matches among the linked choices shown only",
+                facts=tuple(f for o, x, f in parts),
+                detail={
+                    "labels": labels,
+                    "linked_choices": linked_names,
+                    "shown": shown,
+                    "total": total,
+                    "linked_count": linked,
+                },
+            )
+
+    def compare_facts(
+        self, r: dict, members: list[tuple], *, unique_title: bool
+    ) -> None:
         if (
             len(members) < 2
             or not readable(r["name"])
@@ -770,22 +826,12 @@ class Engine:
         ) != len(members):
             return
         title = r["name"].rstrip("? ")
-        for (prop, value), parts in _traits(members).items():
-            if len(parts) < 2:
-                continue
-            labels = sorted({x["label"] for o, x, f in parts})
-            if len(labels) < 2 or len(labels) != len(parts):
-                continue
-            self.emit(
-                "lineup.common_" + prop,
-                f"{title} · How many linked entries share this connection ({_short(parts[0][2])})?",
-                str(len(labels)),
-                ", ".join(labels),
-                [r],
-                "count the distinct named entries with this sourced fact",
-                facts=tuple(f for o, x, f in parts),
-                detail={"labels": labels},
-            )
+        # Different slice sizes must not make two identically named markets
+        # look like distinct, unambiguous stories.
+        if unique_title:
+            self._linked_counts(r, members, title)
+        else:
+            self.held["ambiguous choice list"] += 1
         for prop, metric in [
             ("birth_year", "birth years"),
             ("height_cm", "recorded heights in cm"),
@@ -820,6 +866,11 @@ class Engine:
         if len({r["ref"] for r in rows}) != len(rows):
             raise ValueError("duplicate source reference")
         rows = unique_fixtures(rows, instant, self.held)
+        title_counts = Counter(
+            norm(r["name"])
+            for r in rows
+            if r["type"] == "market" and r["status"] == "open"
+        )
         members = []
         appearances = []
         winners = []
@@ -861,11 +912,15 @@ class Engine:
                 if not re.search(
                     r"\b(?:district|state house|state senate)\b", r["name"], re.I
                 ):
-                    self.compare_facts(r, linked)
+                    self.compare_facts(
+                        r, linked, unique_title=title_counts[norm(r["name"])] == 1
+                    )
                     appearances.extend((r, x) for o, x in linked)
             self.field(r, record, (prior or {}).get(r["ref"]))
         self.results_by_day(rows, identities)
         self.stakes(rows, identities)
+        nomination_boards(self, members, readable)
+        calendar_patterns(self, members, readable)
         contrasts(self, members + appearances, readable, show)
         self.bridges(members + appearances)
         self.discover(members + appearances)

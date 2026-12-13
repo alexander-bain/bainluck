@@ -98,7 +98,13 @@ def rank(r: dict, feedback: dict) -> float:
         score += 3 * (r["detail"]["join"] in ("educated_at", "birthplace"))
         score += 3 * (r["detail"]["join"] == "birthday")
         score += 2 * (int(float(r["detail"]["distance"])) >= 20)
-    if r["kind"] == "comparison.one_against_two" or angle == "turnaround":
+    if r["kind"] == "comparison.one_against_two" or angle in {
+        "turnaround",
+        "reversal",
+        "balance",
+        "clock",
+        "interval",
+    }:
         score += 24
     if angle in {
         "peer",
@@ -140,7 +146,9 @@ def tokens(r: dict) -> set[str]:
 def _playable(row):
     # Never ask someone to count hidden members or an unnamed cohort.
     k = row["kind"].split(".")[0]
-    if row["kind"] == "comparison.one_against_three":
+    if k == "nomination":
+        return False
+    if row["kind"] in {"comparison.one_against_three", "turnaround.one_shutout"}:
         return False
     if row["kind"].startswith("lineup.distance_") or row["detail"].get("quotes"):
         return True
@@ -232,11 +240,13 @@ def shelves(
         if not _playable(row):
             continue
         if not seen_sources.isdisjoint(row["refs"]) or not seen_people.isdisjoint(
-            row["detail"].get("people", [])
+            row["detail"].get("people") or row["detail"].get("interval_subjects", [])
         ):
             continue
         seen_sources.update(row["refs"])
-        seen_people.update(row["detail"].get("people", []))
+        seen_people.update(
+            row["detail"].get("people") or row["detail"].get("interval_subjects", [])
+        )
         pattern = row["kind"].split(".")[0]
         if counts[pattern] < 22 and len(shown) < 100:
             shown.append(row)
