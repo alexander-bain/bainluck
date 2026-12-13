@@ -96,10 +96,17 @@ TWO TTLs, WHICH IS A DECISION AND NOT AN OVERSIGHT.
 
 WHAT IS NOT DONE HERE, NAMED SO IT IS A DECISION.
 
-  * **No in-process L1.** The sibling tier keeps one, but that dict predates its
-    Redis layer and was carried across rather than chosen. Here it would buy a
-    ~1 ms round trip against a ~1,061 ms query while adding a second, per-worker
-    staleness horizon to reason about. Not worth the divergence.
+  * **In-process L1 shield (#14074).** Decided originally against an L1 dict
+    because the Redis round trip (~1 ms) is negligible beside a ~1 s query and
+    two caches create a second staleness horizon. Reversed when production
+    measured LRU `evicted-keys` on our 50 MB Redis dropping `TTL_FOUND`/`TTL_EMPTY`
+    discovery keys before their TTL expired, triggering repeated cold scans. Each
+    worker now keeps a small process-local OrderedDict copy (`L1_MAX_ENTRIES =
+    128`) keyed by Redis client instance via `WeakKeyDictionary` and guarded by
+    a `threading.Lock` (so concurrent thread calls stay safe). On `write`, the L1
+    entry mirrors the exact `TTL_FOUND`/`TTL_EMPTY` horizon; on `read`, it caps
+    to `min(L1_READ_CAP_S, remaining Redis PTTL)` so reads never extend a
+    key past its remaining Redis lifetime.
   * **No warmer.** A miss costs what today costs, and the first reader of each
     sport pays it — which is already how the tier behaves.
   * **The series-market query at the bottom of the build shares the same
@@ -146,6 +153,7 @@ import asyncio
 from collections import OrderedDict
 import json
 import logging
+import threading
 import time
 import weakref
 
@@ -167,10 +175,13 @@ TTL_FOUND = 300
 TTL_EMPTY = 60
 
 #: In-process L1 shield against Redis LRU evictions (`evicted-keys` on Heroku
-#: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY`. Keyed per
-#: Redis client via WeakKeyDictionary so distinct test clients stay isolated.
+#: Redis) while staying strictly inside `TTL_FOUND`/`TTL_EMPTY` (and inside
+#: Redis's remaining `PTTL` when seeding from `read`). Keyed per Redis client via
+#: WeakKeyDictionary so distinct test clients stay isolated, and serialized with
+#: `_L1_LOCK` because `read`/`write` run in worker threads.
 L1_MAX_ENTRIES = 128
 L1_READ_CAP_S = 120
+_L1_LOCK = threading.Lock()
 _L1_BY_CLIENT: weakref.WeakKeyDictionary[
     object, OrderedDict[str, tuple[float, list[int]]]
 ] = weakref.WeakKeyDictionary()
@@ -178,7 +189,8 @@ _L1_BY_CLIENT: weakref.WeakKeyDictionary[
 
 def _reset_l1_for_tests() -> None:
     """Clear in-process L1 discovery entries (test isolation helper)."""
-    _L1_BY_CLIENT.clear()
+    with _L1_LOCK:
+        _L1_BY_CLIENT.clear()
 
 
 def _l1_bucket(client: object, *, create: bool) -> OrderedDict[str, tuple[float, list[int]]] | None:
@@ -193,30 +205,51 @@ def _l1_bucket(client: object, *, create: bool) -> OrderedDict[str, tuple[float,
 
 
 def _l1_read(client: object, key: str) -> list[int] | None:
-    bucket = _l1_bucket(client, create=False)
-    if not bucket:
-        return None
-    entry = bucket.get(key)
-    if entry is None:
-        return None
-    expires_at, ids = entry
-    if time.monotonic() >= expires_at:
-        bucket.pop(key, None)
-        return None
-    bucket.move_to_end(key)
-    return list(ids)
+    with _L1_LOCK:
+        bucket = _l1_bucket(client, create=False)
+        if not bucket:
+            return None
+        entry = bucket.get(key)
+        if entry is None:
+            return None
+        expires_at, ids = entry
+        if time.monotonic() >= expires_at:
+            bucket.pop(key, None)
+            return None
+        if key in bucket:
+            bucket.move_to_end(key)
+        return list(ids)
 
 
-def _l1_write(client: object, key: str, ids: list[int], ttl_s: int) -> None:
+def _l1_write(client: object, key: str, ids: list[int], ttl_s: float) -> None:
     if ttl_s <= 0:
         return
-    bucket = _l1_bucket(client, create=True)
-    if bucket is None:
-        return
-    bucket[key] = (time.monotonic() + ttl_s, list(ids))
-    bucket.move_to_end(key)
-    while len(bucket) > L1_MAX_ENTRIES:
-        bucket.popitem(last=False)
+    with _L1_LOCK:
+        bucket = _l1_bucket(client, create=True)
+        if bucket is None:
+            return
+        bucket[key] = (time.monotonic() + ttl_s, list(ids))
+        if key in bucket:
+            bucket.move_to_end(key)
+        while len(bucket) > L1_MAX_ENTRIES:
+            bucket.popitem(last=False)
+
+
+def _read_l1_ttl_s(client: object, key: str, max_ttl_s: int) -> float:
+    """Bound read-seeded L1 TTL to Redis remaining PTTL (never outliving Redis)."""
+    cap = float(min(max_ttl_s, L1_READ_CAP_S))
+    pttl_fn = getattr(client, "pttl", None)
+    if callable(pttl_fn):
+        try:
+            rem_ms = pttl_fn(key)
+            if isinstance(rem_ms, (int, float)) and not isinstance(rem_ms, bool):
+                if rem_ms == -2:
+                    return 0.0
+                if rem_ms > 0:
+                    return min(cap, float(rem_ms) / 1000.0)
+        except Exception:
+            pass
+    return cap
 
 
 def cache_key(sport_key: str, event_is_finished: bool) -> str:
@@ -304,7 +337,7 @@ def read(sport_key: str, event_is_finished: bool, rc=None) -> list[int] | None:
         return None
     decoded = decode(raw)
     if decoded is not None:
-        _l1_write(client, key, decoded, min(ttl_for(decoded), L1_READ_CAP_S))
+        _l1_write(client, key, decoded, _read_l1_ttl_s(client, key, ttl_for(decoded)))
     return decoded
 
 

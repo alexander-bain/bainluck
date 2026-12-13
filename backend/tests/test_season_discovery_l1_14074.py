@@ -57,3 +57,69 @@ def test_l1_bounds_entries_at_l1_max_entries(monkeypatch):
     assert smd.read("sport_0", False, rc=rc) is None
     assert smd.read(f"sport_{smd.L1_MAX_ENTRIES + 9}", False, rc=rc) == [smd.L1_MAX_ENTRIES + 9]
     smd._reset_l1_for_tests()
+
+
+def test_l1_read_tolerates_key_removed_between_get_and_move_to_end(monkeypatch):
+    from collections import OrderedDict
+    import concurrent.futures
+
+    smd._reset_l1_for_tests()
+    monkeypatch.setattr(smd.time, "monotonic", lambda: 1_000.0)
+    rc = _FakeRedis()
+    key = smd.cache_key("hockey_nhl", False)
+
+    class _DroppingOrderedDict(OrderedDict):
+        def get(self, k, default=None):
+            val = super().get(k, default)
+            if k == key and k in self:
+                super().pop(k, None)
+            return val
+
+    bucket = _DroppingOrderedDict({key: (1_300.0, [42, 43])})
+    with smd._L1_LOCK:
+        smd._L1_BY_CLIENT[rc] = bucket
+
+    # Even if the key vanishes between `get` and `move_to_end`, `read()` must not raise KeyError.
+    assert smd._l1_read(rc, key) == [42, 43]
+    smd._reset_l1_for_tests()
+
+    # Concurrent multi-threaded read/write calls under _L1_LOCK never raise.
+    assert smd.write("basketball_nba", False, [1, 2, 3], rc=rc) is True
+
+    def _worker(idx: int) -> list[int] | None:
+        if idx % 3 == 0:
+            smd.write("basketball_nba", False, [1, 2, 3], rc=rc)
+        return smd.read("basketball_nba", False, rc=rc)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_worker, range(48)))
+    assert all(r == [1, 2, 3] for r in results)
+    smd._reset_l1_for_tests()
+
+
+def test_l1_read_seed_honors_redis_remaining_pttl(monkeypatch):
+    smd._reset_l1_for_tests()
+    now = [2_000.0]
+    monkeypatch.setattr(smd.time, "monotonic", lambda: now[0])
+
+    class _FakeRedisWithPttl(_FakeRedis):
+        def __init__(self, pttl_ms: int):
+            super().__init__()
+            self._pttl_ms = pttl_ms
+
+        def pttl(self, _key: str) -> int:
+            return self._pttl_ms
+
+    rc = _FakeRedisWithPttl(5_000)  # 5 seconds left on Redis key
+    key = smd.cache_key("soccer_epl", True)
+    rc.store[key] = "[7, 8]"
+
+    assert smd.read("soccer_epl", True, rc=rc) == [7, 8]
+    rc.store.clear()
+
+    # Still warm at +4s, expired at +6s (never extended to 120s).
+    now[0] += 4.0
+    assert smd.read("soccer_epl", True, rc=rc) == [7, 8]
+    now[0] += 2.0
+    assert smd.read("soccer_epl", True, rc=rc) is None
+    smd._reset_l1_for_tests()
