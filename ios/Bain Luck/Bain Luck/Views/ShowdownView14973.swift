@@ -47,8 +47,14 @@ struct ShowdownView14973: View {
 
     private func leaveSharePlayIfActive() {
         guard isSharePlaySessionViewActive else { return }
-        sharePlayVM.leaveGame()
-        sharePlayCoordinator.leaveSession()
+        if sharePlayVM.usesTransport(sharePlayCoordinator) {
+            let playerID = sharePlayVM.localPlayerID
+            sharePlayVM.leaveGame(notifyTransport: false)
+            sharePlayCoordinator.leaveSession(sending: .playerLeft(playerID: playerID))
+        } else {
+            sharePlayVM.leaveGame()
+            sharePlayCoordinator.leaveSession()
+        }
     }
 
     var body: some View {
@@ -72,9 +78,10 @@ struct ShowdownView14973: View {
                     if isSharePlaySessionViewActive {
                         ShowdownSharePlayGameView15250(
                             vm: sharePlayVM,
-                            errorMessage: sharePlayCoordinator.lastErrorMessage
+                            errorMessage: sharePlayCoordinator.lastErrorMessage,
+                            notifyTransportOnLeave: false
                         ) {
-                            sharePlayCoordinator.leaveSession()
+                            leaveSharePlayIfActive()
                         }
                     } else {
                         switch vm.phase {
@@ -156,8 +163,8 @@ struct ShowdownView14973: View {
         }
         #if os(iOS)
                 .sheet(isPresented: Binding(
-                    get: { sharePlayEnabled && sharePlayCoordinator.showingSharingSheet },
-                    set: { sharePlayCoordinator.showingSharingSheet = $0 }
+                    get: { sharePlayEnabled && sharePlayCoordinator.isPresentingSharingSheet(on: .showdown) },
+                    set: { sharePlayCoordinator.setPresentingSharingSheet($0, on: .showdown) }
                 )) {
                     GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
                 }
@@ -322,7 +329,7 @@ struct ShowdownView14973: View {
                 ShowdownSharePlayEntryCard15250(
                     errorMessage: sharePlayCoordinator.lastErrorMessage
                 ) {
-                    Task { await sharePlayCoordinator.startSharePlay() }
+                    Task { await sharePlayCoordinator.startSharePlay(from: .showdown) }
                 }
             }
 
