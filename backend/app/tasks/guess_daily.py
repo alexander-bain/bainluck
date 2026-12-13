@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from app.tasks.base import get_task_session
 from app.utils.guess_daily import (
@@ -27,6 +27,7 @@ from app.utils.guess_daily import (
 )
 from app.utils.guess_daily_writer import (
     collect_all_played_fingerprints,
+    collect_scheduled_main_market_ids_near_day,
     is_candidate_load_statement_timeout,
     load_candidate_markets_for_writer,
     write_guess_daily_day,
@@ -34,6 +35,15 @@ from app.utils.guess_daily_writer import (
 from app.utils.guess_rodeo_rules import (
     RODEO_MAX_NEW_CARDS_PER_RUN,
     RODEO_MAX_PER_TOPIC,
+)
+
+# 787: A — protect Dec 18, 20, 22 written main cards ONLY when writing the interleaved
+# Dec 17, 19, 21, 23 sets; all other server-written days keep 781: B alone.
+_TRANSITION_WRITTEN_DAYS = frozenset(
+    {date(2026, 12, 18), date(2026, 12, 20), date(2026, 12, 22)}
+)
+_TRANSITION_WRITER_DAYS = frozenset(
+    {date(2026, 12, 17), date(2026, 12, 19), date(2026, 12, 21), date(2026, 12, 23)}
 )
 
 try:
@@ -54,6 +64,7 @@ async def run_write_guess_daily_cards(
     second_look_client: Any = None,
     candidate_load_max_attempts: int = 2,
     candidate_load_retry_delay_s: float = 5.0,
+    avoid_main_market_ids: Optional[Sequence[int] | set[int]] = None,
 ) -> dict[str, Any]:
     """Write and stage tomorrow's PT /guess card draft under #14482 (574: A)."""
     now = now_utc or datetime.now(timezone.utc)
@@ -217,6 +228,20 @@ async def run_write_guess_daily_cards(
                     **load_timeout_metrics,
                 }
 
+        resolved_avoid_main_market_ids = (
+            list(avoid_main_market_ids)
+            if avoid_main_market_ids is not None
+            else (
+                collect_scheduled_main_market_ids_near_day(
+                    day,
+                    window_days=6,
+                    only_days=_TRANSITION_WRITTEN_DAYS,
+                )
+                if day in _TRANSITION_WRITER_DAYS
+                else None
+            )
+        )
+
         day_entry, metrics = await write_guess_daily_day(
             target_day=day,
             candidates=candidates,
@@ -227,6 +252,7 @@ async def run_write_guess_daily_cards(
             second_look_client=second_look_client,
             today=now.date(),
             reserved_stories=reserved_stories,
+            avoid_main_market_ids=resolved_avoid_main_market_ids,
         )
     except SoftTimeLimitExceeded:
         reason = "soft_time_limit_exceeded"
