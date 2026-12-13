@@ -37795,10 +37795,12 @@ async def get_event_odds_history_cached(
         lease, allow_stale = ehc.lease_and_stale_for(marks, payload)
         if publish:
             target_key = finished_key if marks.finished else key
+            if not marks.finished or lease <= 0:
+                # Never keep a stale finished copy alive once the game is no
+                # longer finished or no fresh lease may be written.
+                ehc.drop_stale(finished_key)
             if lease > 0:
                 ehc.write(target_key, body, cache_control, lease, allow_stale=allow_stale)
-            elif session is not None:
-                ehc.drop_stale(target_key)
         return body, cache_control, extra_headers
 
     async def _refresh_finished() -> tuple[bytes, Optional[str], dict[str, str]]:

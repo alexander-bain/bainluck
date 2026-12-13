@@ -174,3 +174,68 @@ async def test_late_settled_event_keeps_short_lease_despite_earlier_observed_pla
         ehc.FINISHED_TTL,
         False,
     )
+
+
+@pytest.mark.asyncio
+async def test_refresh_drops_finished_stale_copy_when_game_becomes_not_finished(monkeypatch):
+    ehc._reset_for_tests()
+    clock = [1_000.0]
+    monkeypatch.setattr(ehc.time, "time", lambda: clock[0])
+
+    calls = 0
+
+    async def fake_build(event_id, *, hours, chart_range, response, db, fresh):
+        nonlocal calls
+        calls += 1
+        # Game is no longer finished (e.g. mistakenly settled, now reopened/live).
+        ehc.mark_finished(False)
+        return {"event_id": event_id, "status": "live", "marker": calls}
+
+    class _DummySessionCtx:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(events_route, "get_event_odds_history", fake_build)
+    monkeypatch.setattr(
+        "app.services.database.async_session_maker",
+        lambda: _DummySessionCtx(),
+    )
+
+    k = ehc.finished_cache_key(78, "since_start")
+    body_stale = events_route._encode_history_payload(
+        {"event_id": 78, "status": "completed", "marker": 0}
+    )
+    ehc.write(
+        k,
+        body_stale,
+        "public, max-age=3600",
+        ehc.SETTLED_FINISHED_TTL,
+        now=clock[0],
+        allow_stale=True,
+    )
+
+    # Past 300s fresh TTL, inside stale grace: first read serves `stale_hit` and
+    # starts background refresh, which sees `finished=False` and drops `k`'s stale copy.
+    clock[0] = 1_400.0
+    resp1 = await events_route.get_event_odds_history_cached(
+        78, hours=48, chart_range="since_start", response=None, db=AsyncMock(), fresh=False
+    )
+    assert resp1.headers["x-feed-cache"] == "stale_hit"
+    assert json.loads(resp1.body)["marker"] == 0
+
+    await asyncio.sleep(0.05)
+    assert calls == 1
+    assert ehc.read(k, now=clock[0]) is None
+    assert ehc.read_stale(k, now=clock[0]) is None
+
+    # Next read cannot serve `stale_hit` from `finished_key`; it runs a fresh build.
+    resp2 = await events_route.get_event_odds_history_cached(
+        78, hours=48, chart_range="since_start", response=None, db=AsyncMock(), fresh=False
+    )
+    assert resp2.headers["x-feed-cache"] == "miss"
+    assert calls == 2
+    assert json.loads(resp2.body)["marker"] == 2
+    ehc._reset_for_tests()
