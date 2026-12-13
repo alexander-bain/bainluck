@@ -242,6 +242,7 @@ def _default_state() -> dict[str, Any]:
         "historical_tier_outcomes": 0,
         "historical_tier_with_history": 0,
         "live_fallback_to_historical": 0,
+        "opening_probabilities_set": 0,
         "fetch_errors": 0,
         "runs": 0,
         # Consecutive runs that examined exactly `limit` outcomes. A rail
@@ -895,6 +896,7 @@ async def run_cliff_drain(
         "historical_tier_outcomes": 0,
         "historical_tier_with_history": 0,
         "live_fallback_to_historical": 0,
+        "opening_probabilities_set": 0,
         "fetch_errors": 0,
     }
     # Cumulative totals as they stood BEFORE this run — the base every
@@ -1231,6 +1233,7 @@ async def run_cliff_drain(
             "historical_tier_outcomes": state["historical_tier_outcomes"],
             "historical_tier_with_history": state["historical_tier_with_history"],
             "live_fallback_to_historical": state["live_fallback_to_historical"],
+            "opening_probabilities_set": state["opening_probabilities_set"],
             "runs": state["runs"],
         },
         "fetched": state["outcomes_seen"],
@@ -1270,7 +1273,7 @@ async def run_cliff_drain(
     logger.info(
         "cliff drain: terminal=%s fetched=%s remaining=%s convergence=%s "
         "(%s/run) at_risk_ahead=%s expiring=%s hist_only=%s cutoff=%s (%s) "
-        "snapshots=%d skipped_dup=%d in %.1fs",
+        "snapshots=%d skipped_dup=%d opening_set=%d in %.1fs",
         summary["terminal"],
         summary["fetched"],
         _format_capped_count(remaining.get("count"), bool(remaining.get("capped"))),
@@ -1283,6 +1286,7 @@ async def run_cliff_drain(
         cutoff_source,
         run["snapshots_created"],
         run["snapshots_skipped_duplicate"],
+        run["opening_probabilities_set"],
         duration,
     )
     if include_diagnostics:
@@ -2000,7 +2004,7 @@ async def _drain_one(
         run["live_tier_with_history"] = run.get("live_tier_with_history", 0) + 1
 
     earliest = batch[0]
-    await session.execute(
+    opening_res = await session.execute(
         text(
             """
             UPDATE futures_outcomes
@@ -2011,6 +2015,9 @@ async def _drain_one(
         ),
         {"prob": earliest["probability"], "ts": earliest["captured_at"], "id": outcome_id},
     )
+    raw_opening_rc = getattr(opening_res, "rowcount", 0)
+    if isinstance(raw_opening_rc, int) and not isinstance(raw_opening_rc, bool) and raw_opening_rc > 0:
+        run["opening_probabilities_set"] = run.get("opening_probabilities_set", 0) + int(raw_opening_rc)
     return len(new_batch)
 
 
