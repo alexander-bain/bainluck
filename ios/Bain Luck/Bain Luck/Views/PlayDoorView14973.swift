@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -78,6 +79,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     let onClearAuthError: () -> Void
     let onAppleSignIn: () -> Void
     let onGoogleSignIn: () -> Void
+    let notificationAuthorizationStatus: UNAuthorizationStatus
+    let onRemindMeTomorrow: (() async -> Void)?
     let preloadedExamples: [GuessFirstScreenExample14966]?
     private let examplesStore: PlayDoorExamplesStore14966
     let sharePlayEnabled: Bool
@@ -90,6 +93,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showQuietSignInSheet = false
+    @State private var isReminderBusy15236 = false
     @State private var showSharePlayShowdown = false
     /// Locked once before the appearance's first frame so a late fetch never shifts this screen.
     @State private var examplesDay = DailyGameBadge625A.pacificDayString()
@@ -107,6 +111,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         onClearAuthError: @escaping () -> Void = {},
         onAppleSignIn: @escaping () -> Void = {},
         onGoogleSignIn: @escaping () -> Void = {},
+        notificationAuthorizationStatus: UNAuthorizationStatus = .authorized,
+        onRemindMeTomorrow: (() async -> Void)? = nil,
         preloadedExamples: [GuessFirstScreenExample14966]? = nil,
         examplesStore: PlayDoorExamplesStore14966 = .shared,
         sharePlayEnabled: Bool = ShowdownSharePlayFeature15250.isEnabled,
@@ -125,6 +131,8 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.onClearAuthError = onClearAuthError
         self.onAppleSignIn = onAppleSignIn
         self.onGoogleSignIn = onGoogleSignIn
+        self.notificationAuthorizationStatus = notificationAuthorizationStatus
+        self.onRemindMeTomorrow = onRemindMeTomorrow
         self.preloadedExamples = preloadedExamples
         self.examplesStore = examplesStore
         self.sharePlayEnabled = sharePlayEnabled
@@ -593,6 +601,41 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("playDoor14973.seeToday")
+
+                if !GameAlertsPreference13083.isNotificationAuthorized(notificationAuthorizationStatus) {
+                    VStack(spacing: 8) {
+                        Text(PlayDoorCopy14973.reminderPromptLine)
+                            .font(.subheadline)
+                            .foregroundStyle(DS.textSecondaryReadable)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity)
+                        Button {
+                            guard !isReminderBusy15236 else { return }
+                            isReminderBusy15236 = true
+                            Task {
+                                defer { isReminderBusy15236 = false }
+                                await onRemindMeTomorrow?()
+                            }
+                        } label: {
+                            Text(PlayDoorCopy14973.reminderButton)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(DS.textOnAccent)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(DS.blueReadable, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isReminderBusy15236)
+                        .accessibilityIdentifier("playDoor14973.remindMeTomorrow")
+                    }
+                    .padding(.top, 2)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("playDoor14973.reminderOffer")
+                }
             } else {
                 playTodayButtonView(isAccessibilityActive: !isButtonPinned)
                     .opacity(isButtonPinned ? 0 : 1)

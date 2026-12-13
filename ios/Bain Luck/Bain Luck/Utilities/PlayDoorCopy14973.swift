@@ -75,6 +75,8 @@ nonisolated enum PlayDoorCopy14973 {
     static let todayDonePill = "Today's game · Done"
     static let playTodayButton = "Play today's game"
     static let seeTodayButton = "See today's game"
+    static let reminderPromptLine = "Want to know when tomorrow's game is ready?"
+    static let reminderButton = DailyGameCopy12619.reminderAcceptCTA
     static let freeNoAccountNote = "Free. No account. A new set every day."
 
     static let moreWaysHeading = "More ways to play"
