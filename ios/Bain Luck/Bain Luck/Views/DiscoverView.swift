@@ -3169,7 +3169,7 @@ struct DiscoverView: View {
         }
         .onChange(of: priceScenePhase) { _, newPhase in
             switch newPhase {
-            case .background:
+            case .background, .inactive:
                 vm.didEnterBackground()
                 vm.setPriceDeliveryActive(shouldDeliverLivePrices)
             case .active:
@@ -3178,8 +3178,6 @@ struct DiscoverView: View {
                 Task { @MainActor in
                     _ = await model.didBecomeActive()
                 }
-            case .inactive:
-                vm.setPriceDeliveryActive(shouldDeliverLivePrices)
             @unknown default:
                 vm.setPriceDeliveryActive(shouldDeliverLivePrices)
             }

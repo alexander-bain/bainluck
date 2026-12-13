@@ -1710,8 +1710,9 @@ final class DiscoverViewModel: ObservableObject {
     @MainActor
     @discardableResult
     func didBecomeActive() async -> Bool {
-        defer { backgroundedAt = nil }
-        guard let departedAt = backgroundedAt else { return false }
+        let departedAt = backgroundedAt
+        backgroundedAt = nil
+        guard let departedAt else { return false }
         let awaySeconds = now().timeIntervalSince(departedAt)
         guard awaySeconds > CachedDiscoverFeed.maxLaunchFreshnessSeconds else { return false }
         _ = await resetDeckAndLoad(clearVisiblePriceCards: false, allowCacheSeed: false)

@@ -332,4 +332,83 @@ final class Call314SettledMarketTests: XCTestCase {
         )
         XCTAssertFalse(vm.loading)
     }
+
+    func testLeavingDuringSlowForegroundReloadStillRecordsNextThreeHourDepartureCall314() async throws {
+        let clockLock = NSLock()
+        let startNow = ISO8601DateFormatter().date(from: "2026-12-13T18:00:00Z")!
+        var currentNow = startNow
+
+        let feed1 = try decodeFeed(makeFeedData(
+            itemsJSON: [
+                rawOpenFuturesJSON(id: 59249431, name: "Who will win the Metro Cup Championship?", prob: 0.60),
+                rawOpenFuturesJSON(id: 7001, name: "Harbor Rate Cut?", prob: 0.42),
+            ],
+            edition: "ed-1"
+        ))
+        let feed2Slow = try decodeFeed(makeFeedData(
+            itemsJSON: [
+                rawOpenFuturesJSON(id: 7002, name: "North Cup Finals?", prob: 0.55),
+                rawOpenFuturesJSON(id: 7001, name: "Harbor Rate Cut?", prob: 0.45),
+            ],
+            edition: "ed-2"
+        ))
+        let feed3AfterThreeHours = try decodeFeed(makeFeedData(
+            itemsJSON: [
+                rawOpenFuturesJSON(id: 7003, name: "Valley Cup Finals?", prob: 0.51),
+            ],
+            edition: "ed-3"
+        ))
+
+        let gate2 = AsyncGate314()
+        let gateLock = NSLock()
+        var gateArmed = false
+        let client = ScriptedClient314([feed1, feed2Slow, feed3AfterThreeHours]) {
+            let shouldWait = gateLock.withLock { gateArmed }
+            if shouldWait {
+                gateLock.withLock { gateArmed = false }
+                await gate2.wait()
+            }
+        }
+        let vm = DiscoverViewModel(
+            client: client,
+            now: { clockLock.withLock { currentNow } },
+            lastGood: nil,
+            telemetry: nil
+        )
+        vm.openingEditionEnabled = false
+
+        _ = await DiscoverView.loadForInitialAppearance(vm)
+        XCTAssertEqual(vm.items.compactMap(\.futures?.id), [59249431, 7001])
+
+        // Background -> +31m -> return while slow feed awaits -> leave again before reload finishes.
+        vm.didEnterBackground()
+        clockLock.withLock { currentNow = currentNow.addingTimeInterval(31 * 60) }
+        gateLock.withLock { gateArmed = true }
+        let slowReturn = Task { await vm.didBecomeActive() }
+        try await Task.sleep(for: .milliseconds(80))
+
+        // Quick look and away again while slow reload is still awaiting: must record new departure time.
+        vm.didEnterBackground()
+        gate2.release()
+        _ = await slowReturn.value
+        XCTAssertEqual(vm.items.compactMap(\.futures?.id), [7002, 7001])
+
+        // Three hours later -> returning must see >30m away and replace the 3h-old deck.
+        clockLock.withLock { currentNow = currentNow.addingTimeInterval(3 * 3600) }
+        let reloadedAtThreeHours = await vm.didBecomeActive()
+        XCTAssertTrue(reloadedAtThreeHours, "Departure recorded during slow reload must survive until next activation")
+        XCTAssertEqual(vm.items.compactMap(\.futures?.id), [7003])
+    }
+
+    func testLeavingActiveForInactiveOrBackgroundTriggersFreshnessClockAcrossPlatformsCall314() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let viewPath = root.appendingPathComponent("Bain Luck/Views/DiscoverView.swift")
+        let source = try String(contentsOf: viewPath, encoding: .utf8)
+        XCTAssertTrue(
+            source.contains("case .background, .inactive:\n                vm.didEnterBackground()"),
+            "DiscoverView must record departure when leaving .active (.background or .inactive) so macOS behind-window periods count toward the 30-minute limit"
+        )
+    }
 }
