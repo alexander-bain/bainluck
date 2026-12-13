@@ -1,8 +1,8 @@
-// Rotating post-result check-in for `/guess` (471: A, #12619 Item 2).
+// Rotating post-result check-in for `/guess` (471: A, #12619 Item 2, #15585).
 // One tap per day, always skippable, counted in analytics with the day and
 // remembered only in this browser (no new server storage).
 
-export type DailyCheckInTopic = "length" | "difficulty" | "reminder";
+export type DailyCheckInTopic = "length" | "difficulty" | "notify_channel";
 
 export interface DailyCheckInOption {
   value: string;
@@ -40,16 +40,18 @@ export const DAILY_CHECK_INS: readonly DailyCheckInSpec[] = [
     ],
   },
   {
-    topic: "reminder",
-    prompt: "Would a reminder for tomorrow’s set be useful?",
+    topic: "notify_channel",
+    prompt: "How should we tell you when tomorrow's game is ready?",
     options: [
-      { value: "yes", label: "Yes" },
-      { value: "no", label: "No" },
+      { value: "app_notification", label: "App notification" },
+      { value: "email", label: "Email" },
+      { value: "dont", label: "Don't" },
     ],
   },
 ];
 
 const CHECK_IN_SLOT_PREFIX = "bainluck_guess_checkin_v1:";
+const NOTIFY_CHANNEL_ANSWERED_KEY = "bainluck_guess_notify_channel_answered_v1";
 const DAY_ID_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 function dayRotationIndex(packId: string): number {
@@ -69,6 +71,50 @@ function dayRotationIndex(packId: string): number {
 
 export function dailyCheckInForPack(packId: string): DailyCheckInSpec {
   return DAILY_CHECK_INS[dayRotationIndex(packId)];
+}
+
+export function hasAnsweredNotifyChannelCheckIn(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(NOTIFY_CHANNEL_ANSWERED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function markNotifyChannelCheckInAnswered(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(NOTIFY_CHANNEL_ANSWERED_KEY, "1");
+  } catch {
+    // Browser storage is best-effort; never block the results view.
+  }
+}
+
+/**
+ * #15585 / #15589: ask the notification-channel question first for any browser
+ * that has not answered or skipped it; keep that same question pinned on reloads
+ * of that pack day, then resume the calendar rotation afterward.
+ */
+export function dailyCheckInForBrowser(packId: string): DailyCheckInSpec {
+  const notifySpec = DAILY_CHECK_INS[2];
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.localStorage.getItem(`${CHECK_IN_SLOT_PREFIX}${packId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { topic?: unknown };
+        if (parsed.topic === notifySpec.topic) {
+          return notifySpec;
+        }
+      }
+    } catch {
+      // Ignore storage errors and fall through safely.
+    }
+    if (!hasAnsweredNotifyChannelCheckIn()) {
+      return notifySpec;
+    }
+  }
+  return dailyCheckInForPack(packId);
 }
 
 export function dailyCheckInPrompt(spec: DailyCheckInSpec, isToday = true): string {
@@ -111,6 +157,9 @@ export function saveDailyCheckInState(
       `${CHECK_IN_SLOT_PREFIX}${packId}`,
       JSON.stringify({ topic: spec.topic, ...state }),
     );
+    if (spec.topic === "notify_channel" && (state.status === "answered" || state.status === "skipped")) {
+      markNotifyChannelCheckInAnswered();
+    }
   } catch {
     // Browser storage is best-effort; never block the results view.
   }

@@ -12,6 +12,7 @@ import re
 from datetime import date, datetime
 from typing import Any
 
+from app.utils.feed_market_quality import is_non_price_commodity_market
 from app.utils.film_poster_art import (
     _extract_year,
     is_film_distribution_market,
@@ -1022,6 +1023,8 @@ def _comparison_theme(name: str, category: str | None) -> str | None:
     if _ROTTEN_TOMATOES_RE.search(name):
         return "rotten_tomatoes_scores"
     if _COMMODITY_RE.search(name):
+        if is_non_price_commodity_market(name):
+            return None
         return "commodity_ranges"
     if _MACRO_RANGE_RE.search(name) or category_lower == "economics":
         return "macro_ranges"

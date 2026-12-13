@@ -934,14 +934,14 @@ async def test_anti_flood_client_burst_group_burst_30_cap_and_503(guess_test_env
     for i in range(8):
         resp = await client.post(
             "/api/guess/groups/burstgrp01/entries",
-            json={"day": "2026-11-27", "nickname": f"P{i}", "answers": win, "step_times": [5, 5, 5]},
+            json={"day": "2026-11-27", "nickname": f"P{i}", "answers": win, "step_times": [5, 5, 5 + i]},
             headers={"X-Forwarded-For": f"198.51.100.{i + 50}, 203.0.113.9"},
         )
         assert resp.status_code == 201
     assert (
         await client.post(
             "/api/guess/groups/burstgrp01/entries",
-            json={"day": "2026-11-27", "nickname": "P99", "answers": win, "step_times": [5, 5, 5]},
+            json={"day": "2026-11-27", "nickname": "P99", "answers": win, "step_times": [5, 5, 99]},
             headers={"X-Forwarded-For": "198.51.100.244, 203.0.113.9"},
         )
     ).status_code == 429
@@ -949,14 +949,14 @@ async def test_anti_flood_client_burst_group_burst_30_cap_and_503(guess_test_env
     for i in range(12):
         resp = await client.post(
             "/api/guess/groups/burstgrp01/entries",
-            json={"day": "2026-11-27", "nickname": f"Q{i}", "answers": win, "step_times": [5, 5, 5]},
+            json={"day": "2026-11-27", "nickname": f"Q{i}", "answers": win, "step_times": [5, 5, 25 + i]},
             headers={"X-Forwarded-For": f"203.0.113.9, 198.51.100.{i + 10}"},
         )
         assert resp.status_code == 201
     assert (
         await client.post(
             "/api/guess/groups/burstgrp01/entries",
-            json={"day": "2026-11-27", "nickname": "Q99", "answers": win, "step_times": [5, 5, 5]},
+            json={"day": "2026-11-27", "nickname": "Q99", "answers": win, "step_times": [5, 5, 97]},
             headers={"X-Forwarded-For": "198.51.100.250"},
         )
     ).status_code == 429
@@ -970,7 +970,7 @@ async def test_anti_flood_client_burst_group_burst_30_cap_and_503(guess_test_env
                 nickname=f"Seed{i}",
                 nickname_lower=f"seed{i}",
                 answers=win,
-                step_times=[10, 10, 10],
+                step_times=[10, 10, 10 + i],
             )
         )
     db.commit()
@@ -978,7 +978,7 @@ async def test_anti_flood_client_burst_group_burst_30_cap_and_503(guess_test_env
     assert (
         await client.post(
             "/api/guess/groups/capgrp0001/entries",
-            json={"day": "2026-11-27", "nickname": "Seed30", "answers": win, "step_times": [10, 10, 10]},
+            json={"day": "2026-11-27", "nickname": "Seed30", "answers": win, "step_times": [10, 10, 99]},
             headers={"X-Forwarded-For": "192.0.2.30"},
         )
     ).status_code == 429
@@ -1002,13 +1002,13 @@ async def test_anti_flood_pinned_clock_holds_across_window_boundary_14136(guess_
     for i in range(8):
         resp = await client.post(
             "/api/guess/groups/bndgrp0001/entries",
-            json={"day": "2026-11-27", "nickname": f"B{i}", "answers": win, "step_times": [5, 5, 5]},
+            json={"day": "2026-11-27", "nickname": f"B{i}", "answers": win, "step_times": [5, 5, 5 + i]},
             headers={"X-Forwarded-For": "203.0.113.42"},
         )
         assert resp.status_code == 201
     blocked = await client.post(
         "/api/guess/groups/bndgrp0001/entries",
-        json={"day": "2026-11-27", "nickname": "B99", "answers": win, "step_times": [5, 5, 5]},
+        json={"day": "2026-11-27", "nickname": "B99", "answers": win, "step_times": [5, 5, 99]},
         headers={"X-Forwarded-For": "203.0.113.42"},
     )
     assert blocked.status_code == 429
@@ -1017,7 +1017,7 @@ async def test_anti_flood_pinned_clock_holds_across_window_boundary_14136(guess_
     clock["now"] = datetime(2026, 11, 27, 16, 30, 0, tzinfo=timezone.utc)
     reopened = await client.post(
         "/api/guess/groups/bndgrp0001/entries",
-        json={"day": "2026-11-27", "nickname": "Bnext", "answers": win, "step_times": [5, 5, 5]},
+        json={"day": "2026-11-27", "nickname": "Bnext", "answers": win, "step_times": [5, 5, 98]},
         headers={"X-Forwarded-For": "203.0.113.42"},
     )
     assert reopened.status_code == 201
@@ -1168,7 +1168,7 @@ async def test_shared_redis_salt_across_processes_and_daily_rotation(guess_test_
             guess_routes._CACHED_SALT = ("", "", False)
         r = await client.post(
             "/api/guess/groups/sharedsalt1/entries",
-            json={"day": "2026-11-27", "nickname": f"S{i}", "answers": win, "step_times": [5, 5, 5]},
+            json={"day": "2026-11-27", "nickname": f"S{i}", "answers": win, "step_times": [5, 5, 5 + i]},
             headers={"X-Forwarded-For": f"10.0.0.{i + 1}, 203.0.113.44"},
         )
         assert r.status_code == 201
@@ -1176,7 +1176,7 @@ async def test_shared_redis_salt_across_processes_and_daily_rotation(guess_test_
     guess_routes._CACHED_SALT = ("", "", False)
     blocked = await client.post(
         "/api/guess/groups/sharedsalt1/entries",
-        json={"day": "2026-11-27", "nickname": "S99", "answers": win, "step_times": [5, 5, 5]},
+        json={"day": "2026-11-27", "nickname": "S99", "answers": win, "step_times": [5, 5, 99]},
         headers={"X-Forwarded-For": "10.0.0.99, 203.0.113.44"},
     )
     assert blocked.status_code == 429

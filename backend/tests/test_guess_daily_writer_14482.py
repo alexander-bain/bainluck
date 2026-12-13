@@ -25,6 +25,7 @@ from app.utils import guess_daily as gd_mod
 from app.utils.guess_daily_writer import (
     MAX_WRITER_CALLS_PER_NIGHT,
     _extract_json_cards,
+    card_claim_fingerprint,
     collect_all_played_fingerprints,
     validate_written_card,
     write_guess_daily_day,
@@ -568,6 +569,105 @@ async def test_zero_repeat_rejects_card_played_on_any_earlier_day():
         )
         assert entry is None
         assert metrics["rejections"].get("already_played_card", 0) >= 1
+    finally:
+        db_sess.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_zero_repeat_rejects_future_scheduled_primary_spare_and_leader_781b():
+    """Decision 781: B — writer for an unscheduled day must refuse claims on future scheduled days."""
+    engine = create_engine("sqlite:///:memory:")
+    GuessDailyEdition.__table__.create(engine)
+    db_sess = sessionmaker(bind=engine)()
+    async_db = _SyncAsyncSession(db_sess)
+    try:
+        future_sched = {
+            "days": {
+                "2026-12-18": {
+                    "step_cards": {
+                        "easy": [
+                            {
+                                "id": "e1",
+                                "kind": "side",
+                                "topic": "Sports",
+                                "prompt": "Placeholder primary future claim",
+                                "short": "Future primary",
+                                "source": {"market_id": 900001, "outcome_name": "Yes"},
+                            }
+                        ],
+                        "medium": [
+                            {
+                                "id": "m1",
+                                "kind": "leader",
+                                "topic": "Sports",
+                                "market_id": 900003,
+                                "prompt": "Which team wins the placeholder future cup?",
+                                "short": "Future leader",
+                                "options": [
+                                    {"outcome_name": "Alpha", "label": "Alpha", "short": "Alpha", "emoji": "1"},
+                                    {"outcome_name": "Beta", "label": "Beta", "short": "Beta", "emoji": "2"},
+                                    {"outcome_name": "Gamma", "label": "Gamma", "short": "Gamma", "emoji": "3"},
+                                    {"outcome_name": "Delta", "label": "Delta", "short": "Delta", "emoji": "4"},
+                                ],
+                            }
+                        ],
+                    },
+                    "spares": {
+                        "easy": [
+                            {
+                                "id": "se1",
+                                "kind": "side",
+                                "topic": "Sports",
+                                "prompt": "Placeholder spare future claim",
+                                "short": "Future spare",
+                                "source": {"market_id": 900002, "outcome_name": "Yes"},
+                            }
+                        ]
+                    },
+                }
+            }
+        }
+        target_day = date(2026, 12, 17)
+        played = await collect_all_played_fingerprints(async_db, target_day, schedule=future_sched)
+        now = datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)
+        details = _market_details_for_sample(now)
+        cards = _sample_written_cards()
+
+        # Future primary claim refused
+        reasons_primary: list[str] = []
+        assert not validate_written_card(
+            dict(cards[0], prompt="Different wording for future primary claim"),
+            expected_step="easy",
+            market_details=details,
+            reference_time=now,
+            day_seed="2026-12-17",
+            played_fps=played,
+            reasons_out=reasons_primary,
+        )
+        assert reasons_primary == ["already_played_card"]
+
+        # Future spare claim refused
+        spare_cand = dict(
+            cards[0],
+            source={"market_id": 900002, "outcome_name": "Yes"},
+            prompt="Different wording for future spare claim",
+        )
+        reasons_spare: list[str] = []
+        assert not validate_written_card(
+            spare_cand,
+            expected_step="easy",
+            market_details=details,
+            reference_time=now,
+            day_seed="2026-12-17",
+            played_fps=played,
+            reasons_out=reasons_spare,
+        )
+        assert reasons_spare == ["already_played_card"]
+
+        # Individual outcome from a future leader card also refused
+        leader_fp = card_claim_fingerprint({"source": {"market_id": 900003, "outcome_name": "Alpha"}})
+        assert leader_fp in played
     finally:
         db_sess.close()
         engine.dispose()

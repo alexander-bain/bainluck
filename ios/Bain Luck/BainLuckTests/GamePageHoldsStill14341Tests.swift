@@ -340,6 +340,184 @@ final class GamePageHoldsStill14341Tests: XCTestCase {
         }
     }
 
+    func testSoccerThreeLineOddsChartLoadingToLoadedHoldsStill14341() throws {
+        // Synthetic 3-way soccer match matching EventDetailView's loading-to-loaded transition:
+        // EventDetailView previously gated `expectsLegendWhileLoading` on `drawProbability == nil`,
+        // leaving 0pt while `vm.loading == true`, then jumping ~23.3pt downward when `vm.history`
+        // arrived and rendered `SoccerThreeLineLegendView211A`.
+        let soccerEvent = try decodeEvent("""
+        {
+          "id": 9143412,
+          "sport": "soccer_spain_la_liga",
+          "home_team": "Harbor Athletic",
+          "away_team": "Coastal United",
+          "commence_time": "2026-11-13T16:30:00Z",
+          "status": "completed",
+          "home_score": 2,
+          "away_score": 2,
+          "home_team_data": { "slug": "harbor-athletic", "abbreviation": "HAB", "primary_color": "#0055AA" },
+          "away_team_data": { "slug": "coastal-united", "abbreviation": "COU", "primary_color": "#AA2200" },
+          "current_odds": {
+            "home_probability": 0.0,
+            "away_probability": 0.0,
+            "draw_probability": 1.0
+          },
+          "prematch_odds": {
+            "home_probability": 0.72,
+            "away_probability": 0.10,
+            "draw_probability": 0.18
+          },
+          "win_probability_sources": {
+            "betting": { "value": 0.72, "display_name": "Sportsbooks" },
+            "kalshi": { "value": 0.70, "display_name": "Kalshi" }
+          }
+        }
+        """)
+
+        let expectation = EventDetailView.loadingChartLegendExpectation14341(for: soccerEvent)
+        XCTAssertTrue(expectation.threeLineSoccer)
+        XCTAssertFalse(expectation.blendSources)
+
+        let nbaExpectation = EventDetailView.loadingChartLegendExpectation14341(
+            for: try nbaLiveEvent(includeSourceMark: false)
+        )
+        XCTAssertTrue(nbaExpectation.blendSources)
+        XCTAssertFalse(nbaExpectation.threeLineSoccer)
+
+        let loadingChart = OddsChartView(
+            eventId: soccerEvent.id,
+            commenceTime: soccerEvent.commenceTime,
+            status: soccerEvent.status,
+            homeTeamName: soccerEvent.homeTeam,
+            awayTeamName: soccerEvent.awayTeam,
+            homeTeamAbbrev: soccerEvent.homeTeamData?.abbreviation,
+            awayTeamAbbrev: soccerEvent.awayTeamData?.abbreviation,
+            sportKey: soccerEvent.sport,
+            servedHomeProbability: soccerEvent.currentOdds?.homeProbability,
+            servedAwayProbability: soccerEvent.currentOdds?.awayProbability,
+            preloadedHistory: nil,
+            preloadedHistoryGeneration: 0,
+            expectsLegendWhileLoading: expectation.blendSources,
+            expectsThreeLineLegendWhileLoading: expectation.threeLineSoccer
+        )
+        .frame(width: 390)
+
+        let loadedHistory = try decodeHistory("""
+        {
+          "event_id": 9143412,
+          "home_team": "Harbor Athletic",
+          "away_team": "Coastal United",
+          "status": "completed",
+          "history": [],
+          "aggregate_line": [
+            { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.72, "away_probability": 0.10, "draw_probability": 0.18 },
+            { "timestamp": "2026-11-13T18:10:00Z", "home_probability": 0.35, "away_probability": 0.25, "draw_probability": 0.40 }
+          ],
+          "win_prob_history": {
+            "betting": [
+              { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.72, "away_probability": 0.10, "draw_probability": 0.18 },
+              { "timestamp": "2026-11-13T18:10:00Z", "home_probability": 0.35, "away_probability": 0.25, "draw_probability": 0.40 }
+            ],
+            "kalshi": [
+              { "timestamp": "2026-11-13T16:35:00Z", "home_probability": 0.70, "away_probability": 0.11, "draw_probability": 0.19 },
+              { "timestamp": "2026-11-13T18:10:00Z", "home_probability": 0.36, "away_probability": 0.24, "draw_probability": 0.40 }
+            ]
+          },
+          "win_prob_sources": {
+            "betting": { "display_name": "Sportsbooks", "weight": 3.0 },
+            "kalshi": { "display_name": "Kalshi", "weight": 0.8 }
+          }
+        }
+        """)
+
+        let loadedChart = OddsChartView(
+            eventId: soccerEvent.id,
+            commenceTime: soccerEvent.commenceTime,
+            status: soccerEvent.status,
+            homeTeamName: soccerEvent.homeTeam,
+            awayTeamName: soccerEvent.awayTeam,
+            homeTeamAbbrev: soccerEvent.homeTeamData?.abbreviation,
+            awayTeamAbbrev: soccerEvent.awayTeamData?.abbreviation,
+            sportKey: soccerEvent.sport,
+            servedHomeProbability: soccerEvent.currentOdds?.homeProbability,
+            servedAwayProbability: soccerEvent.currentOdds?.awayProbability,
+            preloadedHistory: loadedHistory,
+            preloadedHistoryGeneration: 1,
+            expectsLegendWhileLoading: expectation.blendSources,
+            expectsThreeLineLegendWhileLoading: expectation.threeLineSoccer
+        )
+        .frame(width: 390)
+
+        for size in [DynamicTypeSize.large, .xxxLarge] {
+            let loadingH = try renderedHeight(loadingChart, size: size)
+            let loadedH = try renderedHeight(loadedChart, size: size)
+            XCTAssertEqual(loadingH, loadedH, accuracy: 1.0,
+                           "3-way soccer OddsChartView jumped from loading (\(loadingH)pt) to loaded (\(loadedH)pt) at \(size)")
+        }
+    }
+
+    func testHeadlineCardCrestHidesTransientBadgeLettersFromAX14341() async throws {
+        // When team crests are uncached on cold open, `TeamLogoView.initialsFallback`
+        // paints an abbreviation badge (e.g. "HAB", "COU", "ATM") right next to
+        // the team name. Without `.accessibilityHidden(true)` on the decorative crest,
+        // those transient badge letters leak into VoiceOver / XCUITest and disappear once
+        // the image loads (colliding with chart gutter keys like "ATM#1" in #14341).
+        let noSlugEvent = try decodeEvent("""
+        {
+          "id": 9143413,
+          "sport": "soccer_spain_la_liga",
+          "home_team": "Harbor Athletic",
+          "away_team": "Coastal United",
+          "commence_time": "2026-11-13T16:30:00Z",
+          "status": "completed",
+          "home_score": 1,
+          "away_score": 1,
+          "home_team_data": { "abbreviation": "HAB", "primary_color": "#0055AA" },
+          "away_team_data": { "abbreviation": "COU", "primary_color": "#AA2200" },
+          "prematch_odds": { "home_probability": 0.50, "away_probability": 0.25, "draw_probability": 0.25 }
+        }
+        """)
+        let model = EventSportHeadlines12472.resolve(
+            event: noSlugEvent,
+            awayFullName: noSlugEvent.awayTeam,
+            homeFullName: noSlugEvent.homeTeam,
+            liveStatusText: "Final",
+            hasScore: true,
+            numberStreams: false,
+            ladderHome: nil,
+            ladderAway: nil,
+            gameMarkets: nil,
+            now: fixedNow
+        )
+        let card = EventSportHeadlineCard12472(
+            model: model,
+            colors: (away: .red, home: .blue),
+            ekgTracker: .empty,
+            liveUpdateStatus: .hidden,
+            displayAsOf: nil,
+            updateStream: LiveUpdateStream(),
+            showUpdateStream: .constant(false),
+            showProbabilityDetails: .constant(false),
+            priceStreamingEligible: false,
+            lastReceivedAt: nil,
+            confirmedAt: nil,
+            revealForecast: nil
+        )
+        .padding(.horizontal, 16)
+        .frame(width: 390)
+
+        let hosted = try await hostInWindow(card)
+        defer {
+            hosted.window.isHidden = true
+            hosted.previous?.makeKeyAndVisible()
+        }
+        let strings = DailyGameAXTreeCall227.collectScrollAwareStrings(in: hosted.host)
+        XCTAssertFalse(
+            strings.contains { $0.contains("HAB") || $0.contains("COU") },
+            "Decorative crest badge letters leaked into headline AX strings: \(strings)"
+        )
+    }
+
     func testRenderLiveHeadlineBeforeAndAfterSourceMark390LightDark14341() throws {
         let outDir = URL(fileURLWithPath: "/tmp/renders_14341", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)

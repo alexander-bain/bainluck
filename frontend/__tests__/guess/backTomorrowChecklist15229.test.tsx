@@ -72,7 +72,11 @@ import {
   MAX_RATING_RETRY_ATTEMPTS,
 } from "@/lib/guess/ratingRetry";
 import ChanceGame from "@/app/guess/ChanceGame";
-import { BACK_TOMORROW_CHECKLIST_COPY, SHOW_WEBSITE_GET_APP_ROW } from "@/app/guess/BackTomorrowChecklist";
+import {
+  BACK_TOMORROW_CHECKLIST_COPY,
+  SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
+  SHOW_WEBSITE_GET_APP_ROW,
+} from "@/app/guess/BackTomorrowChecklist";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 
@@ -360,11 +364,14 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     expect(mockClipboardWriteText).toHaveBeenCalledTimes(1);
   });
 
-  it("opens 2-row checklist on Yes only, hides Get the app while flag is off, checks off and persists across reload", async () => {
-    expect(SHOW_WEBSITE_GET_APP_ROW).toBe(false);
+  it("switches Get the app on for Apple devices while leaving non-Apple devices at 2 rows", async () => {
+    expect(SHOW_WEBSITE_GET_APP_ROW).toBe(true);
+    expect(SHOW_WEBSITE_DAILY_EMAIL_REMINDER).toBe(false);
     mockPublicBoard(2);
     await finishGameToResults();
 
+    // Non-Apple device (default jsdom): stays unchanged — no standalone card, 2-row checklist on Yes.
+    expect(container!.querySelector('[data-testid="results-get-app-card"]')).toBeNull();
     expect(container!.querySelector('[data-testid="back-tomorrow-checklist"]')).toBeNull();
 
     // No does not open the checklist.
@@ -376,7 +383,7 @@ describe("#15229 Decision 728 checklist and #15234 solo board rule", () => {
     await flushUi();
     expect(container!.querySelector('[data-testid="back-tomorrow-checklist"]')).toBeNull();
 
-    // Yes opens the 2-row checklist ("0 of 2"), no Get the app row.
+    // Yes opens the 2-row checklist ("0 of 2"), no Get the app row on non-Apple devices.
     const yesBtn = container!.querySelector<HTMLButtonElement>('[data-testid="return-self-yes"]')!;
     await act(async () => {
       yesBtn.click();

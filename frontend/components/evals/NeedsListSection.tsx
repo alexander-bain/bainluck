@@ -11,6 +11,7 @@ import {
 } from "@/lib/evals/siblingFamilyExam";
 import { CARD_QUALITY_14_NIGHTS } from "@/lib/evals/cardQuality";
 import { KALSHI_NBA_COVERAGE } from "@/lib/evals/sourceCoverage";
+import { SPEED_LOG_SAMPLE } from "@/lib/evals/speed";
 import { issueRef, pacificDayLabel } from "@/lib/evals/truth";
 import { examTruth, PASSES, type TwinExam } from "@/lib/evals/twinExam";
 
@@ -241,6 +242,87 @@ function CoverageStatus() {
   );
 }
 
+function SpeedStatus() {
+  const sample = SPEED_LOG_SAMPLE;
+  const measuredDay = pacificDayLabel(sample.truth.asOf) ?? sample.truth.asOf;
+  const groups = [
+    { label: COPY.speedDiscoverLabel, group: sample.discover },
+    { label: COPY.speedSearchLabel, group: sample.search },
+    { label: COPY.speedSportsLabel, group: sample.sports },
+    { label: COPY.speedRelatedMarketsLabel, group: sample.relatedMarkets },
+  ] as const;
+
+  return (
+    <div
+      data-truth-scope={sample.truth.kind}
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-secondary"
+    >
+      <span className="font-semibold text-text-primary">{COPY.todayLabel}</span>
+      <span>
+        {COPY.speedLeadBefore}{" "}
+        {groups.map((item, idx) => (
+          <span key={item.group.key}>
+            {idx > 0 ? "; " : ""}
+            {item.label}{" "}
+            {item.group.sharePct !== null ? (
+              <>
+                <Figure
+                  truth={sample.truth}
+                  value={`${item.group.sharePct.toFixed(1)}%`}
+                  className="font-semibold text-text-primary"
+                >
+                  {`${item.group.sharePct.toFixed(1)}%`}
+                </Figure>{" "}
+                (
+                <Figure
+                  truth={sample.truth}
+                  value={String(item.group.overTwoSec)}
+                  className="font-semibold text-text-primary"
+                >
+                  {item.group.overTwoSec.toLocaleString("en-US")}
+                </Figure>{" "}
+                {COPY.speedOf}{" "}
+                <Figure
+                  truth={sample.truth}
+                  value={String(item.group.reads)}
+                  className="font-semibold text-text-primary"
+                >
+                  {item.group.reads.toLocaleString("en-US")}
+                </Figure>
+                )
+              </>
+            ) : (
+              <>
+                <Figure
+                  truth={sample.truth}
+                  value={String(item.group.overTwoSec)}
+                  className="font-semibold text-text-primary"
+                >
+                  {item.group.overTwoSec.toLocaleString("en-US")}
+                </Figure>{" "}
+                {COPY.speedOf}{" "}
+                <Figure
+                  truth={sample.truth}
+                  value={String(item.group.reads)}
+                  className="font-semibold text-text-primary"
+                >
+                  {item.group.reads.toLocaleString("en-US")}
+                </Figure>
+              </>
+            )}
+          </span>
+        ))}
+        . {COPY.coverageSourceBefore} {sample.truth.source.label}.
+      </span>
+      <time dateTime={sample.truth.asOf} className="text-micro text-text-secondary">
+        {measuredDay}
+      </time>
+      <TruthChip truth={sample.truth} />
+      <RepoRefLink repoRef={issueRef(14074)} />
+    </div>
+  );
+}
+
 export default function NeedsListSection({
   exam,
   siblingExam,
@@ -289,7 +371,7 @@ export default function NeedsListSection({
     {
       id: "speed",
       ...COPY.items.speed,
-      status: <UnmeasuredLine issues={[14074]} />,
+      status: <SpeedStatus />,
     },
   ] as const;
 
