@@ -4521,6 +4521,11 @@ export default function ChanceGame({
         {card.prompt}
       </h2>
       {card.sub && !answered && <p className="mt-1 text-sm font-semibold text-text-secondary">{card.sub}</p>}
+      {card.context && (
+        <p className="mt-1.5 text-sm leading-snug text-text-secondary" data-testid="context">
+          {card.context}
+        </p>
+      )}
     </div>
   );
 
@@ -4637,10 +4642,6 @@ export default function ChanceGame({
               <span data-testid="lock-label">{lockLabel}</span>
             </button>
           </div>
-          <details className="mt-3 rounded-2xl border-2 border-surface-border bg-surface-card px-3 py-2 text-sm text-text-primary">
-            <summary className="min-h-[28px] cursor-pointer font-bold">What is this about?</summary>
-            <p className="mt-1 text-text-secondary">{card.context}</p>
-          </details>
           {earlier.length > 0 && (
             <p className="mt-3 text-center text-sm text-text-secondary">
               {joinNames(earlier)} played this card earlier. You see {earlier.length === 1 ? "that guess" : "those guesses"} after you lock in.
@@ -4749,9 +4750,6 @@ export default function ChanceGame({
                 </li>
               ))}
             </ul>
-            <p className="text-sm leading-snug text-text-secondary" data-testid="context">
-              {card.context}
-            </p>
             {line && (
               <p className="rounded-2xl bg-text-primary px-4 py-3 text-base font-bold leading-snug text-white" data-testid="line" data-rule={line.rule}>
                 {line.text}
