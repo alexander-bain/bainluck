@@ -43,7 +43,7 @@ _RODEO_TABLES = [
     GuessCardRating.__table__,
 ]
 
-NOW = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2025, 1, 15, 18, 0, 0, tzinfo=timezone.utc)
 
 
 class _SyncAsyncSession:
@@ -147,14 +147,14 @@ def _seed_bank(s):
         )
 
     # Card 1: 1 down, 0 up -> out
-    s.add(GuessCardRating(day_pt=date(2026, 12, 13), card_id="srv-1", card_up=0, card_down=1))
+    s.add(GuessCardRating(day_pt=date(2025, 1, 15), card_id="srv-1", card_up=0, card_down=1))
     # Card 2: 1 down, 3 up -> stays
-    s.add(GuessCardRating(day_pt=date(2026, 12, 12), card_id="srv-2", card_up=2, card_down=1))
-    s.add(GuessCardRating(day_pt=date(2026, 12, 13), card_id="srv-2", card_up=1, card_down=0))
+    s.add(GuessCardRating(day_pt=date(2025, 1, 14), card_id="srv-2", card_up=2, card_down=1))
+    s.add(GuessCardRating(day_pt=date(2025, 1, 15), card_id="srv-2", card_up=1, card_down=0))
     # Card 3: 1 down, 1 up (tie) -> stays
-    s.add(GuessCardRating(day_pt=date(2026, 12, 13), card_id="srv-3", card_up=1, card_down=1))
+    s.add(GuessCardRating(day_pt=date(2025, 1, 15), card_id="srv-3", card_up=1, card_down=1))
     # Card 4: daily_stock with 1 down, 0 up -> stays (machine-card rule only)
-    s.add(GuessCardRating(day_pt=date(2026, 12, 13), card_id="srv-4", card_up=0, card_down=1))
+    s.add(GuessCardRating(day_pt=date(2025, 1, 15), card_id="srv-4", card_up=0, card_down=1))
     s.commit()
 
 
