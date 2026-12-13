@@ -14,7 +14,9 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         static let submittedPairs = "bl_12619_group_submitted_pairs"
         static let submittedNicknames = "bl_12619_group_submitted_nicknames"
         static let submittedEntryIds = "bl_12619_group_submitted_entry_ids"
+        static let submittedEntryKeys = "bl_12619_group_submitted_entry_keys"
         static let senderNicknames = "bl_12619_group_sender_nicknames"
+        static let sendNameAsked = "bainluck_guess_send_name_asked_v1"
     }
 
     private let defaults: UserDefaults
@@ -33,6 +35,19 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
 
     var hasExplicitBoardName: Bool {
         boardName != nil
+    }
+
+    var hasAnsweredSendNameAsk: Bool {
+        lock.lock()
+        let answered = defaults.bool(forKey: DefaultsName.sendNameAsked)
+        lock.unlock()
+        return answered
+    }
+
+    func markSendNameAskAnswered() {
+        lock.lock()
+        defaults.set(true, forKey: DefaultsName.sendNameAsked)
+        lock.unlock()
     }
 
     /// Stable device default (`"Player XXXX"`) reused across days when the player has not entered
@@ -165,11 +180,22 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
         return raw
     }
 
+    func submittedEntryKey(groupCode: String, dayPT: String) -> String? {
+        let token = "\(dayPT)|\(groupCode)"
+        lock.lock()
+        let map = defaults.dictionary(forKey: DefaultsName.submittedEntryKeys) as? [String: String]
+        let raw = map?[token]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.unlock()
+        guard let raw, !raw.isEmpty else { return nil }
+        return raw
+    }
+
     func recordSubmitted(
         groupCode: String,
         dayPT: String,
         nickname: String? = nil,
-        entryId: Int? = nil
+        entryId: Int? = nil,
+        entryKey: String? = nil
     ) {
         let token = "\(dayPT)|\(groupCode)"
         lock.lock()
@@ -198,6 +224,15 @@ final class DailyGameGroupStore12619: @unchecked Sendable {
                 idMap = idMap.filter { keep.contains($0.key) }
             }
             defaults.set(idMap, forKey: DefaultsName.submittedEntryIds)
+        }
+        if let cleanedKey = entryKey?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanedKey.isEmpty {
+            var keyMap = (defaults.dictionary(forKey: DefaultsName.submittedEntryKeys) as? [String: String]) ?? [:]
+            keyMap[token] = cleanedKey
+            if keyMap.count > 60 {
+                let keep = Set(stored)
+                keyMap = keyMap.filter { keep.contains($0.key) }
+            }
+            defaults.set(keyMap, forKey: DefaultsName.submittedEntryKeys)
         }
         lock.unlock()
     }

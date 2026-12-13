@@ -70,6 +70,10 @@ struct DailyGameView12619: View {
     @State private var comeBackAskDismissed15642: Bool
     @State private var comeBackAskAcceptedInSession15642 = false
     @State private var selectedMarketId15642: Int?
+    @State private var sendNameAsked15642: Bool
+    @State private var sendNameAskOrigin15642: SendNameAskOrigin15642?
+    @State private var sendNameDraft15642 = ""
+    @State private var sendNameError15642: String?
     @State private var keptGroupCodeState: String?
     @State private var savedBoardNameState: String?
     @State private var activeBoardNicknameState: String?
@@ -90,6 +94,11 @@ struct DailyGameView12619: View {
     @State private var gameOnScreen = false
     @State private var showPrePlayBoardSheet = false
     @State private var showInPlayGraphsCall218 = false
+
+    private enum SendNameAskOrigin15642: Equatable {
+        case hero
+        case ask
+    }
 
     private enum BoardNamePromptPurpose: String, Identifiable {
         case challenge
@@ -175,6 +184,7 @@ struct DailyGameView12619: View {
         self._moreDetailsExpanded15642 = State(initialValue: initialMoreDetailsExpanded15642)
         self._yourCardsExpanded15642 = State(initialValue: initialYourCardsExpanded15642)
         self._comeBackAskDismissed15642 = State(initialValue: initialComeBackReminderDismissed15642 ?? comeBackDismissStore.isDismissed())
+        self._sendNameAsked15642 = State(initialValue: groupStore.hasAnsweredSendNameAsk)
     }
 
     var body: some View {
@@ -2159,7 +2169,11 @@ struct DailyGameView12619: View {
                 .font(.subheadline)
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
-            challengeShareControl(fillWidth: true)
+            if sendNameAskOrigin15642 == .hero {
+                sendNameAskInlineCard15642
+            } else {
+                challengeShareControl(fillWidth: true, origin: .hero)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -3288,12 +3302,134 @@ struct DailyGameView12619: View {
             : "Couldn’t turn on the reminder. Try again."
     }
 
-    private func triggerChecklistChallengeSend() {
+    private var needsSendNameAsk15642: Bool {
+        !groupStore.hasExplicitBoardName
+            && savedBoardNameState == nil
+            && !sendNameAsked15642
+            && !groupStore.hasAnsweredSendNameAsk
+    }
+
+    private func openSendNameAsk15642(origin: SendNameAskOrigin15642) {
+        sendNameDraft15642 = groupStore.prefilledChangeName(signedInGivenName: playerName)
+        sendNameError15642 = nil
+        groupBoardVM.clearSubmissionError()
+        sendNameAskOrigin15642 = origin
+    }
+
+    private func handleChallengeSendTap15642(origin: SendNameAskOrigin15642) {
+        if needsSendNameAsk15642 {
+            openSendNameAsk15642(origin: origin)
+            return
+        }
         let shareName = activeBoardDisplayNickname()
             ?? groupStore.effectiveBoardName()
-        Task {
-            await runChallengeSend(usingName: shareName, persistExplicitName: groupStore.hasExplicitBoardName)
+        Task { await runChallengeSend(usingName: shareName, persistExplicitName: groupStore.hasExplicitBoardName) }
+    }
+
+    private func triggerChecklistChallengeSend() {
+        handleChallengeSendTap15642(origin: .hero)
+    }
+
+    private var sendNameAskInlineCard15642: some View {
+        DailyGameSendNameAskCard15642(
+            draft: $sendNameDraft15642,
+            isBusy: isPreparingChallenge || groupBoardVM.isSubmitting,
+            serverError: sendNameError15642,
+            onClearError: {
+                if sendNameError15642 != nil { sendNameError15642 = nil }
+                groupBoardVM.clearSubmissionError()
+            },
+            onSaveAndSend: {
+                Task { await saveNameAndSendChallenge15642() }
+            },
+            onSkip: {
+                skipNameAndSendChallenge15642()
+            }
+        )
+    }
+
+    @MainActor
+    private func saveNameAndSendChallenge15642() async {
+        guard !vm.isPracticeReplay else { return }
+        guard !isPreparingChallenge else { return }
+        guard let pack = vm.pack else { return }
+        guard DailyGameChallengeLink639A.isAllowedNicknameChars(sendNameDraft15642),
+              DailyGameChallengeLink639A.cleanNickname(sendNameDraft15642) != nil else {
+            sendNameError15642 = DailyGameCopy12619.sendNameInvalidError
+            return
         }
+
+        let dayPT = vm.edition?.day ?? pack.id
+        AnalyticsService.trackGuessResultsTap(
+            guessDay: dayPT,
+            tapTarget: "send_name_save",
+            hasGroup: activeGroupBoardCode != nil,
+            isLegacyPack: false
+        )
+
+        challengeShareFailed = false
+        isPreparingChallenge = true
+        defer { isPreparingChallenge = false }
+
+        let cleanAnswers = DailyGameScoring12619.submissionAnswers(pack: pack, answers: vm.answers)
+        let incoming = DailyGameGroupBoardLogic12619.isValidGroupCode(groupCode) ? groupCode : keptGroupCodeState
+        let result = await groupBoardVM.commitSendName15642(
+            dayPT: dayPT,
+            answers: cleanAnswers,
+            stepTimes: vm.submissionStepTimes,
+            incomingGroupCode: incoming,
+            rawName: sendNameDraft15642,
+            store: groupStore
+        )
+        if result.blockedByNameError {
+            sendNameError15642 = groupBoardVM.submissionError ?? DailyGameCopy12619.sendNameInvalidError
+            return
+        }
+
+        keptGroupCodeState = result.groupCode
+        savedBoardNameState = groupStore.boardName ?? result.nickname
+        activeBoardNicknameState = result.nickname
+        sendNameAsked15642 = true
+        sendNameError15642 = nil
+        sendNameAskOrigin15642 = nil
+        canReloadExistingBoard = true
+        lastLoadedBoardKey = "\(result.groupCode)|\(dayPT)"
+        syncWinnerCrownFromLoadedBoard()
+        syncBoardEntryIdToAccountIfNeeded(
+            pack: pack,
+            groupCode: result.groupCode,
+            entryId: groupStore.submittedEntryId(groupCode: result.groupCode, dayPT: dayPT)
+        )
+        await publicBoardVM.load(day: dayPT, page: 1, entryId: currentPlayerPublicBoardEntryId)
+
+        let shareText = DailyGameCopy12619.challengeShareText(
+            score: vm.totalPoints,
+            maxScore: vm.maxPossiblePoints,
+            playerName: result.nickname,
+            day: dayPT,
+            groupCode: result.groupCode
+        )
+        pendingShareItem = DailyGameShareItem12619(text: shareText, dayPT: dayPT)
+    }
+
+    @MainActor
+    private func skipNameAndSendChallenge15642() {
+        let dayPT = currentBoardDayPT ?? ""
+        groupStore.markSendNameAskAnswered()
+        sendNameAsked15642 = true
+        sendNameError15642 = nil
+        sendNameAskOrigin15642 = nil
+        if !dayPT.isEmpty {
+            AnalyticsService.trackGuessResultsTap(
+                guessDay: dayPT,
+                tapTarget: "send_name_skip",
+                hasGroup: activeGroupBoardCode != nil,
+                isLegacyPack: false
+            )
+        }
+        let shareName = activeBoardDisplayNickname()
+            ?? groupStore.effectiveBoardName()
+        Task { await runChallengeSend(usingName: shareName, persistExplicitName: false) }
     }
 
     nonisolated enum DailyGameShareOutcome12619: Equatable, Sendable {
@@ -3372,30 +3508,30 @@ struct DailyGameView12619: View {
                 .foregroundStyle(DS.textSecondaryReadable)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Group {
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 8) {
-                        challengeShareControl(fillWidth: true)
+            if sendNameAskOrigin15642 == .ask {
+                sendNameAskInlineCard15642
+            } else if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    challengeShareControl(fillWidth: true, origin: .ask)
 
-                        Button(DailyGameCopy12619.notNowCTA) {
-                            vm.advancePostResultAsk(isSignedIn: isSignedIn)
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(DS.textSecondaryReadable)
+                    Button(DailyGameCopy12619.notNowCTA) {
+                        vm.advancePostResultAsk(isSignedIn: isSignedIn)
                     }
-                } else {
-                    HStack(spacing: 10) {
-                        challengeShareControl(fillWidth: false)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(DS.textSecondaryReadable)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    challengeShareControl(fillWidth: false, origin: .ask)
 
-                        Button(DailyGameCopy12619.notNowCTA) {
-                            vm.advancePostResultAsk(isSignedIn: isSignedIn)
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(DS.textSecondaryReadable)
-                        .buttonStyle(.plain)
-
-                        Spacer()
+                    Button(DailyGameCopy12619.notNowCTA) {
+                        vm.advancePostResultAsk(isSignedIn: isSignedIn)
                     }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .buttonStyle(.plain)
+
+                    Spacer()
                 }
             }
         }
@@ -3410,11 +3546,12 @@ struct DailyGameView12619: View {
         .accessibilityIdentifier("dailyGame12619.ask.challenge")
     }
 
-    private func challengeShareControl(fillWidth: Bool) -> some View {
+    private func challengeShareControl(
+        fillWidth: Bool,
+        origin: SendNameAskOrigin15642 = .ask
+    ) -> some View {
         Button {
-            let shareName = activeBoardDisplayNickname()
-                ?? groupStore.effectiveBoardName()
-            Task { await runChallengeSend(usingName: shareName, persistExplicitName: groupStore.hasExplicitBoardName) }
+            handleChallengeSendTap15642(origin: origin)
         } label: {
             Text(DailyGameCopy12619.challengeShareCTA)
                 .font(.subheadline.weight(.semibold))
