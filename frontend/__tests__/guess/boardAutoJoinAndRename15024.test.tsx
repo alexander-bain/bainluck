@@ -339,20 +339,22 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     const resultsEl = host.querySelector('[data-testid="results"]') as HTMLElement;
     expect(resultsEl.textContent ?? "").not.toContain(`${assignedNick} wins`);
     expect(resultsEl.textContent ?? "").not.toContain(`${assignedNick} beat Pure Luck`);
-    expect(host.querySelector('[data-testid="public-board-place"]')?.textContent ?? "").toBe("You finished 2nd of 2.");
+    expect(host.querySelector('[data-testid="group-day-rank-line"]')?.textContent ?? "").toBe("You are 2nd of 2 today.");
+    expect(host.querySelector('[data-testid="public-board"]')).toBeNull();
 
     // One read of the board returns both entries, with Maya marked as the sender.
+    // Fable #15650 item 4: own unnamed row in Your group displays "You" instead of stand-in "Player NNNN".
     const stepTable = host.querySelector('[data-testid="step-table"]') as HTMLElement;
     const rows = Array.from(stepTable.querySelectorAll("tbody tr"));
     const mayaRow = rows.find((r) => (r.textContent ?? "").includes("Maya"));
-    const bRow = rows.find((r) => (r.textContent ?? "").includes(assignedNick));
+    const bRow = stepTable.querySelector('[data-testid="step-table-row-me"]') as HTMLElement | null;
     expect(mayaRow).toBeDefined();
-    expect(bRow).toBeDefined();
+    expect(bRow).not.toBeNull();
     expect(mayaRow?.getAttribute("data-sender")).toBe("yes");
     expect(mayaRow?.textContent).toContain("sent the link");
-    // B appears only once on the board (never duplicated as both "You" and "Player NNNN").
-    expect(rows.filter((r) => (r.textContent ?? "").includes(assignedNick))).toHaveLength(1);
-    expect(rows.filter((r) => (r.textContent ?? "").trim().startsWith("You"))).toHaveLength(0);
+    // B appears only once on the board as "You" (never duplicated with stand-in assignedNick).
+    expect(rows.filter((r) => (r.textContent ?? "").includes(assignedNick))).toHaveLength(0);
+    expect(rows.filter((r) => (r.textContent ?? "").trim().startsWith("You"))).toHaveLength(1);
 
     // Rename card appears directly under StepTable (NOT hidden inside Share), reading "You are on this group's board as Player NNNN".
     const renameBox = host.querySelector('[data-testid="unnamed-board-rename"]') as HTMLElement;
@@ -461,6 +463,9 @@ describe("#15024 promise 2 — auto-board Player NNNN, sender marking, and state
     const senderRow = rows.find((r) => (r.textContent ?? "").includes("Player 4821"));
     expect(senderRow?.getAttribute("data-sender")).toBe("yes");
     expect(senderRow?.textContent).toContain("sent the link");
-    expect(rows.some((r) => (r.textContent ?? "").includes(String(postCall?.body?.nickname)))).toBe(true);
+    expect(stepTable.querySelector('[data-testid="step-table-row-me"]')?.textContent ?? "").toContain("You");
+    expect(host.querySelector('[data-testid="unnamed-board-rename"]')?.textContent ?? "").toContain(
+      String(postCall?.body?.nickname),
+    );
   });
 });

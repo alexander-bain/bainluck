@@ -299,9 +299,9 @@ describe("Decision 613: A — Start without name, deferred consent banner, saved
     expect(Boolean(winnerEl.compareDocumentPosition(shareEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(shareEl.compareDocumentPosition(stepTableEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(stepTableEl.compareDocumentPosition(unnamedRenameEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(unnamedRenameEl.compareDocumentPosition(publicBoardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(Boolean(publicBoardEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(unnamedRenameEl.compareDocumentPosition(funVoteEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(funVoteEl.compareDocumentPosition(checkInEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(checkInEl.compareDocumentPosition(publicBoardEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
     // Call 136 copy & banned-word cleanup.
     expect(shareEl.textContent).toContain("against this group board");

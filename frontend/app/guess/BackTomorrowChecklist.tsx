@@ -454,15 +454,7 @@ export function GetAppAskCard({
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex min-w-[180px] flex-1 items-start gap-2.5">
-          {done ? (
-            <VerdictCircleMark outcome="right" testId="results-get-app-mark" />
-          ) : (
-            <span
-              aria-hidden="true"
-              data-testid="results-get-app-mark"
-              className="mt-[0.15em] inline-flex h-[1.15em] w-[1.15em] shrink-0 rounded-full border-2 border-surface-border bg-surface-card"
-            />
-          )}
+          {done && <VerdictCircleMark outcome="right" testId="results-get-app-mark" />}
           <div className="min-w-0 flex-1">
             <div className="text-sm font-black leading-snug text-text-primary">
               {BACK_TOMORROW_CHECKLIST_COPY.getApp.title}

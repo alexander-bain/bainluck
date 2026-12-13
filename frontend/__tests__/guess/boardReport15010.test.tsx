@@ -203,17 +203,30 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
     });
     await waitForCondition(
       () =>
-        host.querySelector('[data-testid="public-report-303"]') !== null &&
-        host.querySelector('[data-testid="group-report-202"]') !== null,
+        host.querySelector('[data-testid="public-row-menu-303"]') !== null &&
+        host.querySelector('[data-testid="public-row-menu-202"]') !== null &&
+        host.querySelector('[data-testid="group-row-menu-202"]') !== null,
     );
 
-    // 1. Present on other players' rows (public 202/303 and group 202), NOT on own row (101) or Pure Luck.
+    // 1. Report hidden behind compact row menu on other players' rows (public 202/303 and group 202), NOT on own row (101) or Pure Luck.
+    expect(host.querySelector('[data-testid="public-report-303"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-report-202"]')).toBeNull();
+    expect(host.querySelector('[data-testid="group-report-202"]')).toBeNull();
+    expect(host.querySelector('[data-testid="public-row-menu-101"]')).toBeNull();
+    expect(host.querySelector('[data-testid="group-row-menu-101"]')).toBeNull();
+    await act(async () => {
+      (host.querySelector('[data-testid="public-row-menu-303"]') as HTMLButtonElement).click();
+      (host.querySelector('[data-testid="group-row-menu-202"]') as HTMLButtonElement).click();
+    });
     const pubReport303 = host.querySelector('[data-testid="public-report-303"]') as HTMLButtonElement;
-    const pubReport202 = host.querySelector('[data-testid="public-report-202"]') as HTMLButtonElement;
     const grpReport202 = host.querySelector('[data-testid="group-report-202"]') as HTMLButtonElement;
     expect(pubReport303).not.toBeNull();
-    expect(pubReport202).not.toBeNull();
     expect(grpReport202).not.toBeNull();
+    await act(async () => {
+      (host.querySelector('[data-testid="public-row-menu-202"]') as HTMLButtonElement).click();
+    });
+    const pubReport202 = host.querySelector('[data-testid="public-report-202"]') as HTMLButtonElement;
+    expect(pubReport202).not.toBeNull();
     expect(host.querySelector('[data-testid="public-report-101"]')).toBeNull();
     expect(host.querySelector('[data-testid="group-report-101"]')).toBeNull();
     const pureLuckRow = host.querySelector('[data-testid="public-board-pure-luck-row"]');
@@ -231,7 +244,10 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
 
     // 2. Public board two-tap flow -> confirm strip -> submit anonymous report without reporter answers.
     await act(async () => {
-      pubReport303.click();
+      (host.querySelector('[data-testid="public-row-menu-303"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="public-report-303"]') as HTMLButtonElement).click();
     });
     await waitForCondition(() => host.querySelector('[data-testid="board-report-confirm"]') !== null);
     const confirmBox = host.querySelector('[data-testid="board-report-confirm"]');
@@ -388,8 +404,11 @@ describe("#15010 (Decision 666: A) — board name Report control on public & gro
     await act(async () => {
       root?.render(<ChanceGame pack={DAILY_PACK} initialGroupCode={groupCode} isToday={true} />);
     });
-    await waitForCondition(() => host.querySelector('[data-testid="public-report-404"]') !== null);
+    await waitForCondition(() => host.querySelector('[data-testid="public-row-menu-404"]') !== null);
 
+    await act(async () => {
+      (host.querySelector('[data-testid="public-row-menu-404"]') as HTMLButtonElement).click();
+    });
     await act(async () => {
       (host.querySelector('[data-testid="public-report-404"]') as HTMLButtonElement).click();
     });

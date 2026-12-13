@@ -269,6 +269,97 @@ export function totalPoints(pack: GamePack, entry: PlayerEntry, upTo: number = p
     .reduce((sum, p) => sum + p, 0);
 }
 
+/**
+ * Exact chance (0..100, rounded to whole times per 100) that a uniformly random
+ * player ("Pure Luck") finishes strictly ahead of `targetScore` on `pack`.
+ */
+export function pureLuckBeatChancePerHundred(pack: GamePack, targetScore: number): number {
+  if (!pack.cards.length) return 0;
+  let dist = new Map<number, number>([[0, 1]]);
+  for (const card of pack.cards) {
+    const cardDist = new Map<number, number>();
+    if (isTap(card)) {
+      const count = Math.max(1, optionCount(card));
+      const p = 1 / count;
+      for (let g = 0; g < count; g += 1) {
+        const pts = pointsFor(card, g);
+        cardDist.set(pts, (cardDist.get(pts) ?? 0) + p);
+      }
+    } else if (card.kind === "duo") {
+      const firstDist = new Map<number, number>();
+      const secondDist = new Map<number, number>();
+      const pSingle = 1 / 101;
+      for (let g = 0; g <= 100; g += 1) {
+        const p1 = Math.max(0, FULL_POINTS - Math.abs(g - card.parts[0].answer));
+        const p2 = Math.max(0, FULL_POINTS - Math.abs(g - card.parts[1].answer));
+        firstDist.set(p1, (firstDist.get(p1) ?? 0) + pSingle);
+        secondDist.set(p2, (secondDist.get(p2) ?? 0) + pSingle);
+      }
+      for (const [p1, w1] of firstDist) {
+        for (const [p2, w2] of secondDist) {
+          const pts = Math.round((p1 + p2) / 2);
+          cardDist.set(pts, (cardDist.get(pts) ?? 0) + w1 * w2);
+        }
+      }
+    } else {
+      const upper = maxGuess(card);
+      const count = upper + 1;
+      const p = 1 / count;
+      for (let g = 0; g <= upper; g += 1) {
+        const pts = pointsFor(card, g);
+        cardDist.set(pts, (cardDist.get(pts) ?? 0) + p);
+      }
+    }
+    const nextDist = new Map<number, number>();
+    for (const [totalSoFar, wTotal] of dist) {
+      for (const [pts, wCard] of cardDist) {
+        const nextScore = totalSoFar + pts;
+        nextDist.set(nextScore, (nextDist.get(nextScore) ?? 0) + wTotal * wCard);
+      }
+    }
+    dist = nextDist;
+  }
+  let beatProb = 0;
+  for (const [score, prob] of dist) {
+    if (score > targetScore) beatProb += prob;
+  }
+  return Math.min(100, Math.max(0, Math.round(beatProb * 100)));
+}
+
+/** One plain sentence giving Pure Luck's chance per 100 to beat `targetScore`. */
+export function pureLuckBeatSentence(pack: GamePack, targetScore: number): string {
+  const n = pureLuckBeatChancePerHundred(pack, targetScore);
+  if (n <= 0) {
+    return `Pure Luck beats ${targetScore} less than once in 100.`;
+  }
+  return `Pure Luck beats ${targetScore} about ${n} ${n === 1 ? "time" : "times"} in 100.`;
+}
+
+/** When the next Daily cards arrive, in whole hours (never a time zone). */
+export function hoursUntilNextDailyCards(now: Date = new Date()): string {
+  let hour = now.getUTCHours();
+  let minute = now.getUTCMinutes();
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Los_Angeles",
+      hourCycle: "h23",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).formatToParts(now);
+    const h = Number(parts.find((p) => p.type === "hour")?.value);
+    const m = Number(parts.find((p) => p.type === "minute")?.value);
+    if (Number.isInteger(h) && Number.isInteger(m)) {
+      hour = h;
+      minute = m;
+    }
+  } catch {
+    // Use UTC fallback in stripped test runtimes.
+  }
+  const minutesRemaining = Math.max(1, 24 * 60 - (hour * 60 + minute));
+  const hours = Math.max(1, Math.round(minutesRemaining / 60));
+  return hours === 1 ? "New cards in 1 hour." : `New cards in ${hours} hours.`;
+}
+
 export function answeredCount(entry: PlayerEntry): number {
   return entry.guesses.filter((g) => g !== null).length;
 }

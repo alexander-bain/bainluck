@@ -141,7 +141,7 @@ describe("#15273 Block 4 — saved scores only when the board confirms them", ()
       "Your score is on today's board.",
     );
     expect(host.querySelector('[data-testid="public-board"]')?.textContent).toContain(
-      "Today's saved scores",
+      "Everyone today",
     );
   });
 
