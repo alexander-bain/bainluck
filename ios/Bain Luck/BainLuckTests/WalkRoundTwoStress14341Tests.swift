@@ -484,13 +484,16 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
                 await hosted.layout()
                 let bgNodes = snapshotNodes(in: hosted.host.view)
                 let bgDiff = maxDiff(before: wave2Nodes, after: bgNodes)
+                await hosted.layout(loops: 6)
+                let postBgNodes = snapshotNodes(in: hosted.host.view)
+                let postBgDiff = maxDiff(before: bgNodes, after: postBgNodes)
                 rows.append(StressRow(
                     screen: "Sports (follows+pins)",
                     condition: "Background return (+5m)",
                     widthLabel: w.label,
-                    pass: bgDiff.shift <= 1.0,
-                    maxShiftPt: bgDiff.shift,
-                    notes: bgDiff.note
+                    pass: bgDiff.shift <= 1.0 && postBgDiff.shift <= 1.0,
+                    maxShiftPt: max(bgDiff.shift, postBgDiff.shift),
+                    notes: postBgDiff.shift > 1.0 ? "Post-return shift: \(postBgDiff.note)" : bgDiff.note
                 ))
                 hosted.tearDown()
             }
@@ -1125,14 +1128,57 @@ final class WalkRoundTwoStress14341Tests: XCTestCase {
                 let signDiff = maxDiff(before: si1, after: si2)
                 rows.append(StressRow(screen: "Sign-in sheet", condition: "Rendered settle", widthLabel: w.label, pass: signDiff.shift <= 1.0, maxShiftPt: signDiff.shift, notes: signDiff.note))
 
-                let hFirst = mount(WelcomeView(), width: w.width, height: 900, size: w.size)
-                await hFirst.layout()
-                let f1 = snapshotNodes(in: hFirst.host.view)
-                await hFirst.layout(loops: 4)
-                let f2 = snapshotNodes(in: hFirst.host.view)
-                hFirst.tearDown()
+                let dLaunch = makeDefaults()
+                let launchCoord = FirstRunChecklistCoordinatorVM364A(
+                    defaults: dLaunch,
+                    discoverLoader: { [] },
+                    sportsLoader: { [] }
+                )
+                let hFirstLaunch = mount(
+                    FirstRunChecklistRootView364A(
+                        entryPoint: "first_launch",
+                        coordinatorVM: launchCoord
+                    )
+                    .environment(\.followManager295A, FollowManager295A(defaults: dLaunch))
+                    .environment(\.firstRunChecklistStore364A, FirstRunChecklistStore364A(defaults: dLaunch))
+                    .environmentObject(AuthManager(restoreOnInit: false))
+                    .environmentObject(PinManager(defaults: dLaunch, allowLegacyGuestPins: false)),
+                    width: w.width,
+                    height: 900,
+                    size: w.size
+                )
+                await hFirstLaunch.layout()
+                let f1 = snapshotNodes(in: hFirstLaunch.host.view)
+                for _ in 0..<20 {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    await hFirstLaunch.layout(loops: 1)
+                }
+                let f2 = snapshotNodes(in: hFirstLaunch.host.view)
+                hFirstLaunch.tearDown()
                 let firstDiff = maxDiff(before: f1, after: f2)
-                rows.append(StressRow(screen: "First run", condition: "Rendered settle", widthLabel: w.label, pass: firstDiff.shift <= 1.0, maxShiftPt: firstDiff.shift, notes: firstDiff.note))
+                rows.append(StressRow(screen: "First run · launch sheet", condition: "10s no touch", widthLabel: w.label, pass: firstDiff.shift <= 1.0, maxShiftPt: firstDiff.shift, notes: firstDiff.note))
+
+                let dOnboard = makeDefaults()
+                let hOnboarding = mount(
+                    OnboardingView(entryPoint: "my_stuff")
+                        .environment(\.followManager295A, FollowManager295A(defaults: dOnboard))
+                        .environment(\.firstRunChecklistStore364A, FirstRunChecklistStore364A(defaults: dOnboard))
+                        .environmentObject(AuthManager(restoreOnInit: false))
+                        .environmentObject(PinManager(defaults: dOnboard, allowLegacyGuestPins: false)),
+                    width: w.width,
+                    height: 900,
+                    size: w.size
+                )
+                await hOnboarding.layout()
+                let o1 = snapshotNodes(in: hOnboarding.host.view)
+                for _ in 0..<20 {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    await hOnboarding.layout(loops: 1)
+                }
+                let o2 = snapshotNodes(in: hOnboarding.host.view)
+                hOnboarding.tearDown()
+                let onboardDiff = maxDiff(before: o1, after: o2)
+                rows.append(StressRow(screen: "First run · OnboardingView", condition: "10s no touch", widthLabel: w.label, pass: onboardDiff.shift <= 1.0, maxShiftPt: onboardDiff.shift, notes: onboardDiff.note))
             }
         }
 

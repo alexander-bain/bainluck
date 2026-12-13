@@ -35,6 +35,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         case league = "League page"
         case signInSheet = "Sign-in sheet"
         case firstRun = "First run"
+        case firstRunOnboarding = "First run · My Stuff"
 
         static var roundOneCore: [ScreenKind] {
             [.discover, .sports, .browse, .explore, .myStuff, .preferences, .search, .gamePage]
@@ -53,15 +54,16 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
                 .league,
                 .signInSheet,
                 .firstRun,
+                .firstRunOnboarding,
             ]
         }
 
         static var roundTwoAX5: [ScreenKind] {
-            [.discover, .sports, .browse, .playBefore, .search, .gamePage, .futuresMany, .team, .signInSheet]
+            [.discover, .sports, .browse, .playBefore, .search, .gamePage, .futuresMany, .team, .signInSheet, .firstRun, .firstRunOnboarding]
         }
 
         static var roundTwoIPad: [ScreenKind] {
-            [.discover, .sports, .browse, .playBefore, .search, .gamePage, .futuresMany, .collection, .team, .league]
+            [.discover, .sports, .browse, .playBefore, .search, .gamePage, .futuresMany, .collection, .team, .league, .firstRun, .firstRunOnboarding]
         }
 
         func minLoadedItems(for state: ReaderState) -> Int {
@@ -86,7 +88,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             case .team: return 6
             case .league: return 6
             case .signInSheet: return 3
-            case .firstRun: return 3
+            case .firstRun, .firstRunOnboarding: return 5
             }
         }
     }
@@ -299,9 +301,9 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         defer { app.terminate() }
 
         if screen == .firstRun {
-            // Wait directly for first-run Continue or Skip button without requiring tabBar to be unhittable.
-            let continueBtn = app.buttons.matching(NSPredicate(format: "label == 'Continue' OR label == 'Start Exploring'")).firstMatch
-            _ = continueBtn.waitForExistence(timeout: UITestLaunch.launchTimeout)
+            // Wait directly for FirstRunChecklistRootView364A's Skip or checklist content without requiring tabBar to be unhittable.
+            let skipBtn = app.buttons["Skip"].firstMatch
+            _ = skipBtn.waitForExistence(timeout: UITestLaunch.launchTimeout)
         } else if state == .iPadRegular {
             let navOrContent = app.navigationBars.firstMatch.waitForExistence(timeout: UITestLaunch.launchTimeout)
                 || app.scrollViews.firstMatch.waitForExistence(timeout: 3)
@@ -364,6 +366,15 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
                         for _ in 0..<3 where !rodeoBtn.exists { app.swipeUp() }
                         if rodeoBtn.waitForExistence(timeout: 6) { rodeoBtn.tap() }
                     }
+                case (.firstRunOnboarding, _):
+                    if tapTab("My Stuff", tabBar: tabBar, app: app) {
+                        let startBtn = app.buttons["Get Started"].firstMatch
+                        if startBtn.waitForExistence(timeout: 6) {
+                            startBtn.tap()
+                            let skipBtn = app.buttons["Skip"].firstMatch
+                            _ = skipBtn.waitForExistence(timeout: UITestLaunch.contentTimeout)
+                        }
+                    }
                 case (.signInSheet, _):
                     if tapTab("My Stuff", tabBar: tabBar, app: app) {
                         let signIn = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Continue with Google' OR label CONTAINS[c] 'Continue with Apple' OR label CONTAINS[c] 'Sign in'")).firstMatch
@@ -425,8 +436,10 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         _ = app.wait(for: .runningForeground, timeout: 10)
         Thread.sleep(forTimeInterval: 1.5)
         let tBg = captureVisibleSnapshot(label: "bg", in: app)
+        Thread.sleep(forTimeInterval: 2.5)
+        let tBgSettled = captureVisibleSnapshot(label: "bgSettled", in: app)
 
-        return evaluate(baseline: t0, samples: [t1, t3, t10], backgroundSample: tBg, screen: screen, state: state)
+        return evaluate(baseline: t0, samples: [t1, t3, t10], backgroundSample: tBg, postBackgroundSample: tBgSettled, screen: screen, state: state)
     }
 
     @discardableResult
@@ -508,6 +521,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         baseline: ScreenSnapshot,
         samples: [ScreenSnapshot],
         backgroundSample: ScreenSnapshot,
+        postBackgroundSample: ScreenSnapshot,
         screen: ScreenKind,
         state: ReaderState
     ) -> WalkRow {
@@ -516,6 +530,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         let maxItemsObserved = allSamples.map(\.items.count).max() ?? 0
         let steadyResult = compareSnapshots(baseline: baseline, samples: samples)
         let bgResult = compareSnapshots(baseline: baseline, samples: [backgroundSample])
+        let postBgResult = compareSnapshots(baseline: backgroundSample, samples: [postBackgroundSample])
 
         // 5a: Never grade PASS if screen remained unloaded or replaced a small skeleton late.
         var unloadedReason: String? = nil
@@ -534,10 +549,15 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
             if unloadedFirstAt == "—" { unloadedFirstAt = errSample.label }
         }
 
-        let pass = (unloadedReason == nil) && !steadyResult.hasDrift
+        // Call 324: a return passes with at most one rebuild and no movement after that one step.
+        let postReturnMoved = postBgResult.hasDrift
+        let pass = (unloadedReason == nil) && !steadyResult.hasDrift && !postReturnMoved
         var noteParts: [String] = []
         if let unloadedReason { noteParts.append(unloadedReason) }
         noteParts.append(contentsOf: steadyResult.notes)
+        if postReturnMoved {
+            noteParts.append("moved after return (\(postBgResult.notes.joined(separator: ", ")))")
+        }
         let detailText = noteParts.isEmpty
             ? "Held still 0–10s (\(baseline.items.count) items)"
             : noteParts.joined(separator: "; ")
@@ -545,7 +565,7 @@ final class ScreensHoldStillWalk14341Tests: XCTestCase {
         let rebuiltText: String
         if bgResult.hasDrift {
             let firstNote = bgResult.notes.first?.replacingOccurrences(of: "bg: ", with: "") ?? "layout changed"
-            rebuiltText = "Yes (\(firstNote))"
+            rebuiltText = postReturnMoved ? "Yes, moved after (\(firstNote))" : "Yes, held after (\(firstNote))"
         } else {
             rebuiltText = "No"
         }
