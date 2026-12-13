@@ -28,8 +28,68 @@ def test_effective_copy_resolution_date_prefers_earlier_upcoming_held_date():
     assert hfd.effective_copy_resolution_date(venue_dt, later_dt, now=NOW) == venue_dt
     assert hfd.effective_copy_resolution_date(None, final_dt, now=NOW) == final_dt
     assert hfd.effective_copy_resolution_date(venue_dt, None, now=NOW) == venue_dt
-    assert hfd.effective_copy_resolution_date(venue_dt, past_dt, now=NOW) == venue_dt
-    assert hfd.effective_copy_resolution_date(None, past_dt, now=NOW) is None
+    # Past held date stays past so copy emits nothing rather than falling back to padded venue_dt.
+    assert hfd.effective_copy_resolution_date(venue_dt, past_dt, now=NOW) == past_dt
+    assert hfd.effective_copy_resolution_date(None, past_dt, now=NOW) == past_dt
+
+
+def test_past_held_date_suppresses_resolving_soon_codes_instead_of_falling_back_to_venue():
+    venue_dt = NOW + timedelta(days=20)
+    past_dt = NOW - timedelta(hours=2)
+    copy_dt = hfd.effective_copy_resolution_date(venue_dt, past_dt, now=NOW)
+    assert copy_dt == past_dt
+
+    outcomes = [
+        {"name": "Team A", "probability": 0.60, "probability_change_24h": None},
+        {"name": "Team B", "probability": 0.40, "probability_change_24h": None},
+    ]
+    hl = compute_futures_highlight(
+        market_tier=1,
+        sport_category="basketball",
+        resolution_date=venue_dt,
+        copy_resolution_date=copy_dt,
+        outcomes=outcomes,
+        source_count=1,
+        now=NOW,
+        market_name="NBA: Tournament Winner",
+    )
+    assert not any(r.startswith("resolving_soon_") for r in hl.reasons)
+    assert hfd.resolving_soon_code_changed(
+        hl.reasons, venue_dt, NOW, outcomes=outcomes, market_name="NBA: Tournament Winner"
+    )
+    reason = generate_futures_reason(
+        highlight_reasons=hl.reasons,
+        market_name="NBA: Tournament Winner",
+        leader_name="Team A",
+        leader_probability=0.60,
+        rendered_leader_percent=60,
+        rendered_runner_up_percent=40,
+        source_count=1,
+        now=NOW,
+    )
+    headline = generate_futures_headline(
+        highlight_reasons=hl.reasons,
+        market_name="NBA: Tournament Winner",
+        leader_name="Team A",
+        leader_probability=0.60,
+        rendered_leader_percent=60,
+        rendered_runner_up_percent=40,
+        source_count=1,
+    )
+    ctx = generate_futures_context_summary(
+        headline=headline,
+        highlight_reasons=hl.reasons,
+        market_name="NBA: Tournament Winner",
+        leader_name="Team A",
+        leader_probability=0.60,
+        rendered_leader_percent=60,
+        rendered_runner_up_percent=40,
+        source_count=1,
+    )
+    assert "within a month" not in reason.lower()
+    assert "within a month" not in ctx.lower()
+    assert "resolving within" not in reason.lower()
+    assert "resolves within" not in ctx.lower()
 
 
 def test_two_days_before_final_uses_two_days_copy_without_changing_score_or_flags():
@@ -103,23 +163,29 @@ def test_two_days_before_final_uses_two_days_copy_without_changing_score_or_flag
 
 
 @pytest.mark.asyncio
-async def test_load_held_final_dates_resolves_direct_container_and_nba_cup_final():
-    hfd._reset_cache_for_tests()
+async def test_load_held_final_dates_resolves_direct_container_and_anchor_via_in_clause():
     final_dt = datetime(2025, 1, 17, 1, 0, tzinfo=timezone.utc)
     direct_dt = datetime(2025, 1, 16, 20, 0, tzinfo=timezone.utc)
-    cup_dt = datetime(2025, 1, 17, 2, 0, tzinfo=timezone.utc)
+    anchor_dt = datetime(2025, 1, 17, 2, 0, tzinfo=timezone.utc)
+    anchor_sqls: list[str] = []
 
     class _FakeDB:
         async def execute(self, stmt):
             sql = str(stmt)
-            if "FROM events JOIN sports" in sql:
-                return SimpleNamespace(all=lambda: [(cup_dt,)])
+            assert "FROM events JOIN sports" not in sql
             if "FROM events" in sql:
                 return SimpleNamespace(all=lambda: [(701, direct_dt)])
             if "FROM event_edges" in sql:
                 return SimpleNamespace(all=lambda: [(2, final_dt)])
             if "FROM container_provider_anchors" in sql:
-                return SimpleNamespace(all=lambda: [])
+                anchor_sqls.append(sql)
+                # Return requested pair plus an unrequested cross-provider collision row to verify Python pair filter.
+                return SimpleNamespace(
+                    all=lambda: [
+                        ("polymarket", "877683", anchor_dt),
+                        ("kalshi", "877683", datetime(2025, 1, 15, 0, 0, tzinfo=timezone.utc)),
+                    ]
+                )
             return SimpleNamespace(all=lambda: [])
 
     markets = [
@@ -129,6 +195,8 @@ async def test_load_held_final_dates_resolves_direct_container_and_nba_cup_final
             source="kalshi",
             external_id="KX-1",
             event_id=701,
+            market_tier=5,
+            market_type="player_prop",
             market_metadata=None,
         ),
         SimpleNamespace(
@@ -141,7 +209,7 @@ async def test_load_held_final_dates_resolves_direct_container_and_nba_cup_final
         ),
         SimpleNamespace(
             id=59249431,
-            name="NBA: 2026 NBA Cup Winner",
+            name="Tournament Final Winner",
             source="polymarket",
             external_id="877683",
             event_id=None,
@@ -150,7 +218,11 @@ async def test_load_held_final_dates_resolves_direct_container_and_nba_cup_final
     ]
 
     dates = await hfd.load_held_final_dates(_FakeDB(), markets)
-    assert dates == {1: direct_dt, 2: final_dt, 59249431: cup_dt}
+    assert dates == {1: direct_dt, 2: final_dt, 59249431: anchor_dt}
+    assert dates.source_counts == {"game": 1, "container": 1, "anchor": 1}
+    assert len(anchor_sqls) == 1
+    assert " IN " in anchor_sqls[0]
+    assert " OR " not in anchor_sqls[0]
 
 
 @pytest.mark.asyncio
@@ -166,7 +238,8 @@ async def test_load_held_final_dates_tolerates_non_sql_db_double():
 
 
 @pytest.mark.asyncio
-async def test_score_futures_uses_held_final_date_for_deadline_copy():
+async def test_score_futures_uses_held_final_date_for_deadline_copy(caplog):
+    import logging
     from unittest.mock import AsyncMock, patch
 
     from app.routes import feed as feed_mod
@@ -254,14 +327,17 @@ async def test_score_futures_uses_held_final_date_for_deadline_copy():
         async def scalars(self, *_a, **_kw):
             return SimpleNamespace(all=lambda: [])
 
+    held_map = hfd.HeldFinalDatesMap({59249431: final_dt}, source_counts={"game": 0, "container": 0, "anchor": 1})
+    timings: list[dict[str, float | str]] = []
     with (
+        caplog.at_level(logging.INFO, logger=feed_mod.__name__),
         patch.object(feed_mod, "withheld_price_outcome_ids_for_markets", AsyncMock(return_value={})),
         patch.object(feed_mod, "_query_canonical_source_counts", AsyncMock(return_value=({}, {}))),
         patch.object(feed_mod, "_team_names_by_id", AsyncMock(return_value={})),
         patch.object(feed_mod, "out_legs_by_market", AsyncMock(return_value={})),
         patch.object(feed_mod, "graded_out_leg_ids_by_market", AsyncMock(return_value={})),
         patch.object(cmrp, "load_board_member_rendered_percents", AsyncMock(return_value={})),
-        patch.object(hfd, "load_held_final_dates", AsyncMock(return_value={59249431: final_dt})),
+        patch.object(hfd, "load_held_final_dates", AsyncMock(return_value=held_map)),
     ):
         scored = await feed_mod._score_futures(
             _FakeDB(),
@@ -270,6 +346,8 @@ async def test_score_futures_uses_held_final_date_for_deadline_copy():
             PersonalizationContext(),
             preloaded_base={"markets": [market], "curator_ids": set()},
             price_refresh=True,
+            timing_records=timings,
+            timing_started_at=1.0,
         )
 
     assert len(scored) == 1
@@ -280,6 +358,8 @@ async def test_score_futures_uses_held_final_date_for_deadline_copy():
     assert "resolving within two days" in reason
     assert "within a month" not in ctx
     assert "within a month" not in reason
+    assert any(entry.get("stage") == "futures.held_final_dates" for entry in timings)
+    assert "held_final_dates_summary path=discover markets_asked=1 held_found=1 game=0 container=0 anchor=1 deadline_lines_changed=1" in caplog.text
 
 
 @pytest.mark.asyncio

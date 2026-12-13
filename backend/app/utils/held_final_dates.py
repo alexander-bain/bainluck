@@ -1,43 +1,54 @@
 """Resolve held game/final dates for futures deadline copy (Call 314).
 
 When a venue stamps a padded month-end or year-end ``resolution_date`` on a
-market (e.g. Polymarket 2027-01-01 on the 2026 NBA Cup winner two days before
-the final game we already hold in ``events``), deadline copy like
-``resolves within a month`` lies to the reader. Where our server holds an
+market (e.g. Polymarket 2027-01-01 on a tournament final two days before the
+deciding match we already hold in ``events`` or ``containers``), deadline copy
+like ``resolves within a month`` lies to the reader. Where our server holds an
 earlier date for the game or final that market belongs to, the deadline copy
-uses that held date instead.
+uses that held date instead, and once that held date has passed the deadline
+line stays silent rather than falling back to the padded venue date.
 
 Sources (checked per batch, fault-tolerantly, returning ``datetime`` UTC):
-1. ``market.event_id`` -> ``Event.commence_time``
-2. ``EventEdge`` (``contains`` -> ``Container.window_end``) and
-   ``ContainerProviderAnchor`` -> ``Container.window_end`` for non-season
-   containers (``tournament``, ``award_show``, ``card``, ``draft``, ``series``)
-3. Dated final schedule groups (``container_machinery._SCHEDULE_GROUPS``)
-   matched to ceremony listings (``AWARDS_EDITION_LISTINGS``) or the NBA Cup
-   trophy family when the edition matches.
+1. ``market.event_id`` -> ``Event.commence_time`` (single-game / prop markets,
+   never tier 1-4 or ``field``/season futures).
+2. ``EventEdge`` (``contains`` -> ``Container.window_end``) for non-season
+   containers (``tournament``, ``award_show``, ``card``, ``draft``, ``series``).
+3. ``ContainerProviderAnchor`` -> ``Container.window_end`` for non-season
+   containers (matched via ``IN`` on ``provider`` and ``provider_id``).
 """
 
 from __future__ import annotations
 
 import logging
-import re
-import time
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, select
 
 logger = logging.getLogger(__name__)
 
 _CONTAINER_FINAL_KINDS = frozenset(
     {"tournament", "award_show", "card", "draft", "series"}
 )
-_NBA_CUP_NAME_RE = re.compile(
-    r"\b(?:nba\s+cup|pro\s+basketball\s+cup)\b", re.IGNORECASE
+_SEASON_OR_FIELD_MARKET_TYPES = frozenset(
+    {"field", "futures", "championship", "award", "awards", "conference", "division", "season", "outright"}
 )
-_EDITION_YEAR_RE = re.compile(r"\b(20\d{2})\b")
-_SCHEDULE_GROUP_CACHE_TTL_S = 300.0
-_SCHEDULE_GROUP_CACHE: dict[tuple[int, str], tuple[float, datetime | None]] = {}
+_SINGLE_GAME_DIRECT_MARKET_TYPES = frozenset({"game_prop", "player_prop", "single_game"})
+_RESOLVING_SOON_CODES = frozenset(
+    {"resolving_soon_1d", "resolving_soon_2d", "resolving_soon_7d", "resolving_soon_30d"}
+)
+
+
+class HeldFinalDatesMap(dict[int, datetime]):
+    """``{market_id: earliest_held_utc}`` dict carrying per-source winning counts."""
+
+    def __init__(self, *args: Any, source_counts: Mapping[str, int] | None = None, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.source_counts: dict[str, int] = {
+            "game": int((source_counts or {}).get("game", 0)),
+            "container": int((source_counts or {}).get("container", 0)),
+            "anchor": int((source_counts or {}).get("anchor", 0)),
+        }
 
 
 def _utc(dt: Any) -> datetime | None:
@@ -46,12 +57,6 @@ def _utc(dt: Any) -> datetime | None:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
-
-
-_SEASON_OR_FIELD_MARKET_TYPES = frozenset(
-    {"field", "futures", "championship", "award", "awards", "conference", "division", "season", "outright"}
-)
-_SINGLE_GAME_DIRECT_MARKET_TYPES = frozenset({"game_prop", "player_prop", "single_game"})
 
 
 def _allows_direct_event_date(market: Any) -> bool:
@@ -77,10 +82,6 @@ def _loaded_attr(obj: Any, name: str, default: Any = None) -> Any:
         if "_sa_instance_state" in obj_dict:
             return default
     return getattr(obj, name, default)
-
-
-def _reset_cache_for_tests() -> None:
-    _SCHEDULE_GROUP_CACHE.clear()
 
 
 async def _safe_query_all(db: Any, stmt: Any, label: str) -> list[Any] | None:
@@ -111,85 +112,20 @@ def _market_provider_ids(market: Any) -> tuple[str, list[str]]:
     return source, pids
 
 
-def _is_nba_cup_2026_market(market: Any) -> bool:
-    name = str(_loaded_attr(market, "name", "") or "")
-    ext = str(_loaded_attr(market, "external_id", "") or "").upper()
-    source, pids = _market_provider_ids(market)
-
-    from app.utils.event_awards import awards_edition_provider_keys
-
-    cup_keys = set(awards_edition_provider_keys("nba-cup", 2026))
-    for pid in pids:
-        if (source, pid) in cup_keys:
-            return True
-
-    if ext.startswith("KXNBACUP") or _NBA_CUP_NAME_RE.search(name):
-        years = {int(y) for y in _EDITION_YEAR_RE.findall(name)}
-        if not years or 2026 in years:
-            return True
-    return False
-
-
-async def _load_schedule_group_final_date(
-    db: Any, session_id: int, group_key: str
-) -> datetime | None:
-    from app.models.models import Event, Sport
-    from app.utils.container_machinery import _SCHEDULE_GROUPS
-
-    spec = _SCHEDULE_GROUPS.get(group_key)
-    if spec is None:
-        return None
-    sport_key, fixture_keys = spec
-    if not fixture_keys:
-        return None
-
-    mono_now = time.monotonic()
-    if session_id != 0:
-        cached = _SCHEDULE_GROUP_CACHE.get((session_id, group_key))
-        if cached is not None and mono_now < cached[0]:
-            return cached[1]
-
-    rows = await _safe_query_all(
-        db,
-        select(Event.commence_time)
-        .join(Sport, Sport.id == Event.sport_id)
-        .where(
-            Sport.key == sport_key,
-            Event.espn_id.in_(list(fixture_keys)),
-            Event.commence_time.isnot(None),
-        ),
-        f"schedule group query ({group_key})",
-    )
-    if rows is None:
-        return None
-
-    dates = [_utc(getattr(r, "commence_time", r[0] if isinstance(r, (tuple, list)) else None)) for r in rows]
-    valid = [d for d in dates if d is not None]
-    result = max(valid) if valid else None
-    if session_id != 0:
-        _SCHEDULE_GROUP_CACHE[(session_id, group_key)] = (
-            mono_now + _SCHEDULE_GROUP_CACHE_TTL_S,
-            result,
-        )
-    return result
-
-
 async def load_held_final_dates(
     db: Any, markets: Sequence[Any]
-) -> dict[int, datetime]:
-    """Return ``{market.id: earliest_held_utc_datetime}`` for *markets*."""
+) -> HeldFinalDatesMap:
+    """Return ``HeldFinalDatesMap({market.id: earliest_held_utc_datetime})`` for *markets*."""
     from app.models.models import Container, ContainerProviderAnchor, Event, EventEdge
-    from app.utils.unified_game_read import _session_bind_token
 
     if not markets or not callable(getattr(db, "execute", None)):
-        return {}
+        return HeldFinalDatesMap()
 
     market_ids: list[int] = []
     event_ids: set[int] = set()
     markets_by_event: dict[int, list[int]] = {}
     anchor_pairs: set[tuple[str, str]] = set()
     markets_by_anchor: dict[tuple[str, str], list[int]] = {}
-    nba_cup_mids: list[int] = []
 
     for market in markets:
         mid = _loaded_attr(market, "id", None)
@@ -209,23 +145,22 @@ async def load_held_final_dates(
                 anchor_pairs.add(pair)
                 markets_by_anchor.setdefault(pair, []).append(mid)
 
-        if _is_nba_cup_2026_market(market):
-            nba_cup_mids.append(mid)
-
     if not market_ids:
-        return {}
+        return HeldFinalDatesMap()
 
     held: dict[int, datetime] = {}
+    winning_source: dict[int, str] = {}
 
-    def _record(mid: int, dt: Any) -> None:
+    def _record(mid: int, dt: Any, src_kind: str) -> None:
         norm = _utc(dt)
         if norm is None:
             return
         prev = held.get(mid)
         if prev is None or norm < prev:
             held[mid] = norm
+            winning_source[mid] = src_kind
 
-    # 1. Direct Event.commence_time via market.event_id
+    # 1. Direct Event.commence_time via market.event_id (single-game / prop markets)
     if event_ids:
         ev_rows = await _safe_query_all(
             db,
@@ -241,7 +176,7 @@ async def load_held_final_dates(
                 dt = row[1] if isinstance(row, (tuple, list)) else getattr(row, "commence_time", None)
                 if isinstance(eid, int):
                     for mid in markets_by_event.get(eid, ()):
-                        _record(mid, dt)
+                        _record(mid, dt, "game")
 
     # 2. EventEdge -> Container.window_end
     edge_rows = await _safe_query_all(
@@ -264,17 +199,12 @@ async def load_held_final_dates(
             mid = row[0] if isinstance(row, (tuple, list)) else getattr(row, "child_id", None)
             dt = row[1] if isinstance(row, (tuple, list)) else None
             if isinstance(mid, int):
-                _record(mid, dt)
+                _record(mid, dt, "container")
 
-    # 3. ContainerProviderAnchor -> Container.window_end
+    # 3. ContainerProviderAnchor -> Container.window_end (IN filter + exact pair check in Python)
     if anchor_pairs:
-        pair_clauses = [
-            and_(
-                ContainerProviderAnchor.provider == prov,
-                ContainerProviderAnchor.provider_id == pid,
-            )
-            for prov, pid in sorted(anchor_pairs)
-        ]
+        anchor_provs = sorted({prov for prov, _pid in anchor_pairs})
+        anchor_pids = sorted({pid for _prov, pid in anchor_pairs})
         anchor_rows = await _safe_query_all(
             db,
             select(
@@ -287,7 +217,8 @@ async def load_held_final_dates(
                 Container.id == ContainerProviderAnchor.container_id,
             )
             .where(
-                or_(*pair_clauses),
+                ContainerProviderAnchor.provider.in_(anchor_provs),
+                ContainerProviderAnchor.provider_id.in_(anchor_pids),
                 Container.kind.in_(sorted(_CONTAINER_FINAL_KINDS)),
                 Container.window_end.isnot(None),
             ),
@@ -298,21 +229,16 @@ async def load_held_final_dates(
                 prov = row[0] if isinstance(row, (tuple, list)) else getattr(row, "provider", None)
                 pid = row[1] if isinstance(row, (tuple, list)) else getattr(row, "provider_id", None)
                 dt = row[2] if isinstance(row, (tuple, list)) else getattr(row, "window_end", None)
-                if isinstance(prov, str) and isinstance(pid, str):
+                if isinstance(prov, str) and isinstance(pid, str) and (prov, pid) in anchor_pairs:
                     for mid in markets_by_anchor.get((prov, pid), ()):
-                        _record(mid, dt)
+                        _record(mid, dt, "anchor")
 
-    # 4. Dated final schedule group (`nba-cup-final-2026`)
-    if nba_cup_mids:
-        session_id = _session_bind_token(db)
-        cup_dt = await _load_schedule_group_final_date(
-            db, session_id, "nba-cup-final-2026"
-        )
-        if cup_dt is not None:
-            for mid in nba_cup_mids:
-                _record(mid, cup_dt)
+    counts = {"game": 0, "container": 0, "anchor": 0}
+    for src_kind in winning_source.values():
+        if src_kind in counts:
+            counts[src_kind] += 1
 
-    return held
+    return HeldFinalDatesMap(held, source_counts=counts)
 
 
 def effective_copy_resolution_date(
@@ -321,14 +247,66 @@ def effective_copy_resolution_date(
     *,
     now: datetime | None = None,
 ) -> datetime | None:
-    """Use the earlier upcoming held game/final date for deadline copy when available (Call 314)."""
+    """Use the earlier held game/final date for deadline copy; once past, return it so copy stays silent (Call 314)."""
     venue_dt = _utc(market_resolution_date)
     held_dt = _utc(held_final_date)
     if held_dt is None:
         return venue_dt
     now_dt = _utc(now) if now is not None else datetime.now(timezone.utc)
     if now_dt is not None and held_dt < now_dt:
-        return venue_dt
+        # Returning the past held date causes compute_futures_highlight's
+        # `copy_days_until_exact >= 0.0` guard to omit all resolving_soon_* codes
+        # instead of falling back to a padded venue close date.
+        return held_dt
     if venue_dt is None:
         return held_dt
     return held_dt if held_dt < venue_dt else venue_dt
+
+
+def baseline_resolving_soon_code(
+    market_resolution_date: Any,
+    now: datetime,
+    *,
+    outcomes: Sequence[Mapping[str, Any]] | None = None,
+    market_name: str | None = None,
+) -> str | None:
+    """Return the resolving_soon_* reason code that *market_resolution_date* alone produces."""
+    from app.utils.ladder_monotonicity import cumulative_ladder_is_dated
+
+    venue_dt = _utc(market_resolution_date)
+    if venue_dt is None:
+        return None
+    now_dt = _utc(now) or now
+    days_until = (venue_dt - now_dt).days
+    days_until_exact = (venue_dt - now_dt).total_seconds() / 86400.0
+    if days_until <= 1:
+        if (
+            days_until_exact >= 0.0
+            and not cumulative_ladder_is_dated(
+                list(outcomes or ()), name_key="name", question=market_name or ""
+            )
+        ):
+            return "resolving_soon_1d" if days_until_exact <= 1.0 else "resolving_soon_2d"
+        return None
+    if 0 < days_until <= 30 and days_until_exact <= 30.0:
+        return "resolving_soon_7d" if days_until_exact <= 7.0 else "resolving_soon_30d"
+    return None
+
+
+def resolving_soon_code_changed(
+    highlight_reasons: Sequence[str],
+    market_resolution_date: Any,
+    now: datetime,
+    *,
+    outcomes: Sequence[Mapping[str, Any]] | None = None,
+    market_name: str | None = None,
+) -> bool:
+    """Return True when the held date changed or suppressed the emitted resolving_soon_* code."""
+    emitted = next((r for r in highlight_reasons if r in _RESOLVING_SOON_CODES), None)
+    baseline = baseline_resolving_soon_code(
+        market_resolution_date,
+        now,
+        outcomes=outcomes,
+        market_name=market_name,
+    )
+    return emitted != baseline

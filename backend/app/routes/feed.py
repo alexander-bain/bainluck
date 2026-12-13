@@ -16023,15 +16023,18 @@ async def _score_sports_mode_futures(
         )
 
         member_rps_by_market = await load_board_member_rendered_percents(db, markets)
+        _mark_sf_stage("member_rendered_percents")
         from app.utils.held_final_dates import (
             effective_copy_resolution_date,
             load_held_final_dates,
+            resolving_soon_code_changed,
         )
 
         held_final_dates = await load_held_final_dates(db, markets)
-        _mark_sf_stage("member_rendered_percents")
+        _mark_sf_stage("held_final_dates")
 
         scored_items: list[dict] = []
+    _held_deadline_lines_changed = 0
     for market in markets:
         price_screen = withheld_by_market.get(market.id)
         market = project_dated_trade_market(market, price_screen)
@@ -16434,6 +16437,15 @@ async def _score_sports_mode_futures(
             curation_score_adj=market.__dict__.get("curation_score_adj", 0) or 0,
             refused_opening_ids=unpriced_opening_ids(market),
         )
+        if not _from_shared_cache and market.id in held_final_dates:
+            if resolving_soon_code_changed(
+                highlight_result.reasons,
+                market.resolution_date,
+                now,
+                outcomes=outcomes_data,
+                market_name=market.name,
+            ):
+                _held_deadline_lines_changed += 1
 
         top_mover_name = highlight_result.top_mover_name
         # #4079 — the DATED move. See `_dated_movement_change`: the per-write
@@ -16963,6 +16975,16 @@ async def _score_sports_mode_futures(
         scored_items.append(item)
 
     if not _from_shared_cache:
+        _hfd_counts = getattr(held_final_dates, "source_counts", None) or {}
+        logger.info(
+            "held_final_dates_summary path=sports_mode markets_asked=%d held_found=%d game=%d container=%d anchor=%d deadline_lines_changed=%d",
+            len(markets),
+            len(held_final_dates),
+            int(_hfd_counts.get("game", 0)),
+            int(_hfd_counts.get("container", 0)),
+            int(_hfd_counts.get("anchor", 0)),
+            _held_deadline_lines_changed,
+        )
         _mark_sf_stage("scoring_loop")
 
     if _defer_pers:
@@ -17944,14 +17966,17 @@ async def _score_futures(
     )
 
     member_rps_by_market = await load_board_member_rendered_percents(db, markets)
+    mark_timing("member_rendered_percents")
     from app.utils.held_final_dates import (
         effective_copy_resolution_date,
         load_held_final_dates,
+        resolving_soon_code_changed,
     )
 
     held_final_dates = await load_held_final_dates(db, markets)
-    mark_timing("member_rendered_percents")
+    mark_timing("held_final_dates")
 
+    _held_deadline_lines_changed = 0
     scored_items: list[dict] = []
     # LAT-P105: the strict subset, populated only on the fused path.
     strict_items: list[dict] = []
@@ -18509,6 +18534,15 @@ async def _score_futures(
                 curation_score_adj=market.__dict__.get("curation_score_adj", 0) or 0,
                 refused_opening_ids=unpriced_opening_ids(market),
             )
+            if market.id in held_final_dates:
+                if resolving_soon_code_changed(
+                    highlight_result.reasons,
+                    market.resolution_date,
+                    now,
+                    outcomes=outcomes_data,
+                    market_name=market.name,
+                ):
+                    _held_deadline_lines_changed += 1
 
             top_mover_name = highlight_result.top_mover_name
             # #4079 — the DATED move. This is the Discover path: the three
@@ -19433,6 +19467,16 @@ async def _score_futures(
                 _score_err,
             )
             continue
+    _hfd_counts = getattr(held_final_dates, "source_counts", None) or {}
+    logger.info(
+        "held_final_dates_summary path=discover markets_asked=%d held_found=%d game=%d container=%d anchor=%d deadline_lines_changed=%d",
+        len(markets),
+        len(held_final_dates),
+        int(_hfd_counts.get("game", 0)),
+        int(_hfd_counts.get("container", 0)),
+        int(_hfd_counts.get("anchor", 0)),
+        _held_deadline_lines_changed,
+    )
     mark_timing("scoring_loop")
 
     if price_refresh:
