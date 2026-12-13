@@ -508,6 +508,128 @@ final class FirstTapPinAndFollowNote13774Tests: XCTestCase {
         XCTAssertEqual(noteStore.activeBanner?.message, "Pinned: it stays at the top of My Stuff.")
     }
 
+    func testFirstTapNoteAnnouncesToVoiceOverWithExactSentenceOnlyWhenPresented() async throws {
+        let suite = "FirstTapPinAndFollowNote13774Tests.VoiceOver.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return XCTFail("Failed to allocate isolated UserDefaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var announced: [String] = []
+        let noteStore = FirstTapActionNoteStore13774(
+            defaults: defaults,
+            announceVoiceOver: { announced.append($0) }
+        )
+
+        // 1. Store-level: first Pin announces once, repeat stays silent; first Follow announces once, empty override stays silent.
+        XCTAssertTrue(noteStore.presentIfEligible(kind: .pin, userID: "vo-user", isAuthenticated: true))
+        XCTAssertEqual(announced, ["Pinned: it stays at the top of My Stuff."])
+        XCTAssertEqual(announced.last, noteStore.activeBanner?.message)
+
+        XCTAssertFalse(noteStore.presentIfEligible(kind: .pin, userID: "vo-user", isAuthenticated: true))
+        XCTAssertEqual(announced.count, 1)
+
+        XCTAssertFalse(noteStore.presentIfEligible(kind: .follow, userID: "vo-user", isAuthenticated: true, followMessageOverride: ""))
+        XCTAssertEqual(announced.count, 1)
+
+        XCTAssertTrue(noteStore.presentIfEligible(kind: .follow, userID: "vo-user", isAuthenticated: true))
+        XCTAssertEqual(announced, [
+            "Pinned: it stays at the top of My Stuff.",
+            "Following: always in My Stuff from now on.",
+        ])
+        XCTAssertEqual(announced.last, noteStore.activeBanner?.message)
+
+        // 2. End-to-end deferred UI flow: silent while Game Alerts sheet is presented, announces exact sentence upon dismissal.
+        announced.removeAll()
+        let followManager = FollowManager295A(defaults: defaults, initialSubjects: [])
+        followManager.setAuthenticated(true, userID: "vo-sheet-reader")
+        let alertsPrompt = GameAlertsPromptController295A(defaults: defaults, requestPermissionHandler: {})
+        defaults.removeObject(forKey: GameAlertsPromptController295A.promptHandledPrefName)
+        XCTAssertTrue(alertsPrompt.shouldOffer)
+
+        let tapFollow = PassthroughSubject<Void, Never>()
+        let tapFollowUnused = PassthroughSubject<Void, Never>()
+        let frames = FrameRecorder13774()
+        let followView = FollowRowHarness13774(
+            followManager: followManager,
+            alertsPrompt: alertsPrompt,
+            noteStore: noteStore,
+            tapFirst: tapFollow.eraseToAnyPublisher(),
+            tapSecond: tapFollowUnused.eraseToAnyPublisher(),
+            recorder: frames
+        )
+        let (window, host) = mountView(followView, width: 390, height: 664, dynamicType: .large)
+        settle(host)
+        tapFollow.send(())
+        settle(host)
+        XCTAssertTrue(alertsPrompt.isSheetPresented)
+        XCTAssertTrue(announced.isEmpty, "VoiceOver must stay silent while modal sheet defers the note")
+
+        alertsPrompt.declineOffer()
+        settle(host)
+        XCTAssertEqual(announced, ["Following: always in My Stuff from now on."])
+        window.isHidden = true
+        window.rootViewController = nil
+
+        // Game Alerts handled -> immediate first Pin announces exact Pin sentence once; unpin stays silent.
+        noteStore.dismissBanner()
+        let pinManager = PinManager(
+            defaults: defaults,
+            allowLegacyGuestPins: false,
+            initialBinding: PinAccountBinding(userID: "vo-sheet-reader", authenticated: true),
+            serverLoad: { PinsResponse(events: [], futures: []) },
+            serverSync: { _, _, _ in }
+        )
+        await pinManager.loadPins()
+
+        let tapPin = PassthroughSubject<Void, Never>()
+        let (pinWindow, pinHost) = mountView(
+            VStack {
+                PinButton(
+                    type: "event",
+                    id: 7772,
+                    compact: true,
+                    firstTapNoteStore: noteStore,
+                    testTapPublisher13774: tapPin.eraseToAnyPublisher()
+                )
+                Spacer(minLength: 0)
+            }
+            .overlay {
+                PinFeedbackToast(firstTapNoteStore: noteStore)
+            }
+            .padding(24)
+            .environmentObject(pinManager)
+            .environment(\.gameAlertsPrompt295A, alertsPrompt),
+            width: 390,
+            height: 664,
+            dynamicType: .large
+        )
+        defer {
+            pinWindow.isHidden = true
+            pinWindow.rootViewController = nil
+        }
+        settle(pinHost)
+
+        tapPin.send(())
+        for _ in 0..<20 where pinManager.isSaving(type: "event", id: 7772) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        settle(pinHost)
+        XCTAssertEqual(announced, [
+            "Following: always in My Stuff from now on.",
+            "Pinned: it stays at the top of My Stuff.",
+        ])
+        XCTAssertEqual(noteStore.activeBanner?.message, "Pinned: it stays at the top of My Stuff.")
+
+        // Second tap (unpin) must not re-announce.
+        tapPin.send(())
+        for _ in 0..<20 where pinManager.isSaving(type: "event", id: 7772) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        settle(pinHost)
+        XCTAssertEqual(announced.count, 2)
+    }
+
     // MARK: - Helpers
 
     private func assertBannerClearsCardAndTabBar(

@@ -1,6 +1,9 @@
 import Combine
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// #13774 (Decision 712: A / Decision 720: A):
 /// One-time inline confirmation note shown in a fixed spot just above the tab bar
@@ -29,10 +32,24 @@ final class FirstTapActionNoteStore13774: ObservableObject {
     @Published private(set) var activeBanner: FirstTapActionBanner13774?
 
     private let defaults: UserDefaults
+    private let announceVoiceOver: @MainActor (String) -> Void
     private var dismissTask: Task<Void, Never>?
 
-    init(defaults: UserDefaults = .standard) {
+    @MainActor
+    static func postVoiceOverAnnouncement(_ message: String) {
+        #if canImport(UIKit)
+        UIAccessibility.post(notification: .announcement, argument: message)
+        #elseif canImport(AppKit)
+        AccessibilityNotification.Announcement(message).post()
+        #endif
+    }
+
+    init(
+        defaults: UserDefaults = .standard,
+        announceVoiceOver: (@MainActor (String) -> Void)? = nil
+    ) {
         self.defaults = defaults
+        self.announceVoiceOver = announceVoiceOver ?? Self.postVoiceOverAnnouncement
     }
 
     static func normalizedScope(userID: String?, isAuthenticated: Bool) -> String {
@@ -102,6 +119,7 @@ final class FirstTapActionNoteStore13774: ObservableObject {
         let banner = FirstTapActionBanner13774(id: UUID(), kind: kind, message: message)
         dismissTask?.cancel()
         activeBanner = banner
+        announceVoiceOver(message)
         dismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(displayDurationSeconds))
             guard !Task.isCancelled, let self else { return }
