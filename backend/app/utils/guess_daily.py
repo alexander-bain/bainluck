@@ -2366,6 +2366,35 @@ async def stage_written_daily_failure(
     )
 
 
+def _repair_or_raise_auto_bank_pack(
+    day: date,
+    bank_entry: Mapping[str, Any],
+    bank_details: Mapping[int, Mapping[str, Any]],
+    now: datetime,
+    initial_exc: GuessEditionUnavailableError,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Repair an auto-bank entry after build failure or log and raise unscheduled."""
+    repaired_entry = _repair_auto_bank_entry(day, bank_entry, bank_details, now)
+    try:
+        if repaired_entry is None:
+            raise initial_exc
+        return build_daily_pack(day, repaired_entry, bank_details, now)
+    except GuessEditionUnavailableError as repaired_exc:
+        resolved_count, refusals = _collect_bank_resolution_report(
+            day, bank_entry, bank_details, now
+        )
+        logger.warning(
+            "Guess auto-daily fallback for %s PT: resolved=%d card(s) across bank (<15 playable set); error=%s; refusals=%s",
+            day.isoformat(),
+            resolved_count,
+            repaired_exc,
+            refusals,
+        )
+        raise GuessEditionUnscheduledError(
+            f"No daily schedule configured for {day.isoformat()} PT."
+        ) from repaired_exc
+
+
 async def get_or_freeze_daily_edition(
     db: AsyncSession,
     requested_day: Optional[date] = None,
@@ -2594,31 +2623,42 @@ async def get_or_freeze_daily_edition(
         pack, provenance = build_daily_pack(day, day_entry, resolved_details, now)
     except GuessEditionUnavailableError as exc:
         if is_auto_bank:
-            repaired_entry = _repair_auto_bank_entry(
-                day, day_entry, resolved_details, now
+            pack, provenance = _repair_or_raise_auto_bank_pack(
+                day, day_entry, resolved_details, now, exc
+            )
+        else:
+            fallback_used = True
+            fallback_reason = f"scheduled_freeze_failed:{exc}"
+            logger.error(
+                "Guess scheduled day for %s PT failed freeze (%s); serving Call 116 stock fallback.",
+                day.isoformat(),
+                exc,
+            )
+            extra_recent = await _recent_frozen_bank_fps(db, day)
+            bank_entry = synthesize_daily_schedule_day(
+                day, sched, extra_recent_fps=extra_recent
+            )
+            if not isinstance(bank_entry, Mapping):
+                logger.warning(
+                    "Guess auto-daily fallback for %s PT: resolved=0/15; bank could not form 5 cards per step.",
+                    day.isoformat(),
+                )
+                raise
+            bank_market_ids = _schedule_market_ids(bank_entry)
+            bank_details = (
+                market_details
+                if market_details is not None
+                else await load_site_market_details(db, bank_market_ids)
             )
             try:
-                if repaired_entry is None:
-                    raise exc
-                pack, provenance = build_daily_pack(
-                    day, repaired_entry, resolved_details, now
-                )
-            except GuessEditionUnavailableError as repaired_exc:
-                resolved_count, refusals = _collect_bank_resolution_report(
-                    day, day_entry, resolved_details, now
-                )
-                logger.warning(
-                    "Guess auto-daily fallback for %s PT: resolved=%d card(s) across bank (<15 playable set); error=%s; refusals=%s",
-                    day.isoformat(),
-                    resolved_count,
-                    repaired_exc,
-                    refusals,
-                )
-                raise GuessEditionUnscheduledError(
-                    f"No daily schedule configured for {day.isoformat()} PT."
-                ) from repaired_exc
-        else:
-            raise
+                pack, provenance = build_daily_pack(day, bank_entry, bank_details, now)
+            except GuessEditionUnavailableError as bank_exc:
+                try:
+                    pack, provenance = _repair_or_raise_auto_bank_pack(
+                        day, bank_entry, bank_details, now, bank_exc
+                    )
+                except GuessEditionUnscheduledError as unsched_exc:
+                    raise exc from unsched_exc
     code = str(pack["code"])
     snapshot_out: list[dict[str, Any]] = list(provenance)
     if fallback_used:

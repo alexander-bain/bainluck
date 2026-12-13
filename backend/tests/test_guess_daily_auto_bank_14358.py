@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.main import app
@@ -566,3 +566,75 @@ def test_synthesize_day_before_scheduled_day_excludes_coming_day_cards_call183()
     assert sentinel_fp not in unscheduled_fps
     bank_after, _ = gd_mod._extract_schedule_bank(custom, before_day=after_sentinel)
     assert any(fp == sentinel_fp for fp, _ in bank_after["hard"])
+
+
+@pytest.mark.asyncio
+async def test_scheduled_day_losing_third_topic_card_without_spare_serves_bank_standin_call301(
+    auto_bank_env, caplog
+):
+    """Call 301: scheduled day losing a third-topic card with no spare serves bank stand-in."""
+    client, clock, sched, details_override = auto_bank_env
+    last_day = next(
+        date.fromisoformat(dk)
+        for dk in sorted(sched["days"])
+        if gd_mod.synthesize_daily_schedule_day(date.fromisoformat(dk), sched) is not None
+    )
+    clock["now"] = datetime(
+        last_day.year, last_day.month, last_day.day, 17, 0, tzinfo=timezone.utc
+    )
+
+    day_entry = sched["days"][last_day.isoformat()]
+    third_topic = day_entry["topics"][2]
+    day_entry["spares"] = {"easy": [], "medium": [], "hard": []}
+
+    details = _build_full_bank_details(
+        sched, stamp=(clock["now"] - timedelta(hours=1)).isoformat()
+    )
+    closed_mid = 999_888_301
+    details[closed_mid] = {
+        "id": closed_mid,
+        "status": "closed",
+        "outcomes": [],
+    }
+    replaced = False
+    for step in ("easy", "medium", "hard"):
+        for card in day_entry["step_cards"][step]:
+            if card.get("topic") == third_topic and isinstance(card.get("source"), dict):
+                card["source"]["market_id"] = closed_mid
+                replaced = True
+                break
+        if replaced:
+            break
+    assert replaced, f"Expected a single-source card for third topic {third_topic!r}"
+    details_override["custom"] = details
+
+    with caplog.at_level(logging.ERROR, logger="app.utils.guess_daily"):
+        res = await client.get("/api/guess/today")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["day"] == last_day.isoformat()
+    assert len(body["pack"]["cards"]) == 15
+
+    error_logs = [
+        r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR
+    ]
+    assert error_logs, "Expected error log when scheduled day freeze falls back to bank"
+    assert any(last_day.isoformat() in msg and "failed freeze" in msg for msg in error_logs)
+
+    async for db in app.dependency_overrides[get_db_rw]():
+        edition = (
+            await db.execute(
+                select(GuessDailyEdition).where(GuessDailyEdition.day_pt == last_day)
+            )
+        ).scalar_one()
+        meta = [
+            item
+            for item in (edition.source_snapshot or [])
+            if isinstance(item, dict) and item.get("_writer_meta")
+        ]
+        assert meta and meta[-1].get("fallback_used") is True
+        assert str(meta[-1].get("fallback_reason") or "").startswith(
+            "scheduled_freeze_failed:"
+        )
+        break
