@@ -86,6 +86,11 @@ def test_default_growth_read_has_shares_only_and_no_bare_counts(tmp_path: Path, 
     assert "over 200" in default_md
     assert "under 50" in default_md
     assert "50 to 200" in default_md
+    assert "too few to say" in default_md
+    # Campaign `invite` has base 41 (< 50), so its shares must be suppressed as "too few to say".
+    invite_line = next(ln for ln in default_md.splitlines() if ln.startswith("| **invite** |"))
+    assert "%" not in invite_line
+    assert "too few to say" in invite_line
 
     # With --full, the private full-count file is also written.
     monkeypatch.setattr(
