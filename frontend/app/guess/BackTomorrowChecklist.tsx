@@ -2,16 +2,38 @@
 
 import { useState } from "react";
 
+import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import { preloadFirebaseAuth } from "@/lib/firebase";
 
 import { VerdictCircleMark } from "./CardReveal";
 import SignInProviderButtons from "./SignInProviderButtons";
 
 /**
- * Call 252 (#15229): kept off until the App Store's version carries the game.
- * When false, the website draws a 2-row list ("1 of 2"); when true, 3 rows ("1 of 3").
+ * Call 252 (#15229) / #15585 (Ruling 778: C): on Apple devices that can install
+ * the app, the "Get the app" row is on; on non-Apple devices it stays off so
+ * the result screen stays unchanged ("0 of 2").
  */
-export const SHOW_WEBSITE_GET_APP_ROW = false;
+export const SHOW_WEBSITE_GET_APP_ROW = true;
+
+/**
+ * Whether this browser runs on an Apple device that can install the Bain Luck
+ * app (iPhone, iPad, iPod, iPadOS desktop-mode Macintosh, or macOS). Devices
+ * such as Android, Windows, Linux, or ChromeOS cannot install from the Apple
+ * App Store and return false.
+ */
+export function canInstallAppleApp(nav?: {
+  userAgent?: string;
+  maxTouchPoints?: number;
+}): boolean {
+  const src = nav ?? (typeof navigator !== "undefined" ? navigator : undefined);
+  if (!src) return false;
+  const ua = (src.userAgent || "").toLowerCase();
+  const touch = typeof src.maxTouchPoints === "number" ? src.maxTouchPoints : 0;
+  return (
+    /iphone|ipad|ipod|macintosh|mac os x/.test(ua) ||
+    (ua.includes("macintosh") && touch > 1)
+  );
+}
 
 /**
  * Call 265 (#15261): kept off until the morning daily email can actually send (#15245).
@@ -147,6 +169,7 @@ export function BackTomorrowChecklist({
 }) {
   const [signInChoicesOpen, setSignInChoicesOpen] = useState(false);
   const supportsSignInChoices = Boolean(onSignInWithApple && onSignInWithGoogle);
+  const getAppHref = appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp);
   const rows = [
     {
       ...BACK_TOMORROW_CHECKLIST_COPY.signIn,
@@ -202,7 +225,7 @@ export function BackTomorrowChecklist({
             className="rounded-2xl border border-surface-border bg-surface-elevated/50 px-3 py-2.5 space-y-2.5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex min-w-[180px] flex-1 items-start gap-2.5">
+              <div className="flex min-w-[140px] flex-1 items-start gap-2.5">
                 {row.done ? (
                   <VerdictCircleMark
                     outcome="right"
@@ -225,14 +248,27 @@ export function BackTomorrowChecklist({
                 </div>
               </div>
               {!row.done && !(row.id === "sign-in" && supportsSignInChoices && signInChoicesOpen) ? (
-                <button
-                  type="button"
-                  onClick={row.onAction}
-                  data-testid={`checklist-btn-${row.id}`}
-                  className="min-h-[44px] shrink-0 rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
-                >
-                  {row.button}
-                </button>
+                row.id === "get-app" ? (
+                  <a
+                    href={getAppHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={row.onAction}
+                    data-testid={`checklist-btn-${row.id}`}
+                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
+                  >
+                    {row.button}
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={row.onAction}
+                    data-testid={`checklist-btn-${row.id}`}
+                    className="min-h-[44px] shrink-0 rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
+                  >
+                    {row.button}
+                  </button>
+                )
               ) : row.done && row.id === "challenge" && challengeCopied ? (
                 <span
                   className="shrink-0 text-sm font-black text-accent-brand"
@@ -400,5 +436,60 @@ export function SoloBoardInviteCard({
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * #15585 (Ruling 778: C): main "Get the app" ask for anyone finishing on an Apple
+ * device when the 3-row checklist is not expanded.
+ */
+export function GetAppAskCard({
+  done = false,
+  onGetApp,
+}: {
+  done?: boolean;
+  onGetApp: () => void;
+}) {
+  const getAppHref = appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp);
+  return (
+    <section
+      className="rounded-3xl border-2 border-surface-border bg-surface-card p-4"
+      data-testid="results-get-app-card"
+      data-done={done ? "yes" : "no"}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex min-w-[180px] flex-1 items-start gap-2.5">
+          {done ? (
+            <VerdictCircleMark outcome="right" testId="results-get-app-mark" />
+          ) : (
+            <span
+              aria-hidden="true"
+              data-testid="results-get-app-mark"
+              className="mt-[0.15em] inline-flex h-[1.15em] w-[1.15em] shrink-0 rounded-full border-2 border-surface-border bg-surface-card"
+            />
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-black leading-snug text-text-primary">
+              {BACK_TOMORROW_CHECKLIST_COPY.getApp.title}
+            </div>
+            <p className="mt-0.5 text-sm font-medium leading-snug text-text-primary">
+              {BACK_TOMORROW_CHECKLIST_COPY.getApp.line}
+            </p>
+          </div>
+        </div>
+        {!done && (
+          <a
+            href={getAppHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={onGetApp}
+            data-testid="results-get-app-button"
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-xl bg-text-primary px-4 text-sm font-black text-white active:scale-95"
+          >
+            {BACK_TOMORROW_CHECKLIST_COPY.getApp.button}
+          </a>
+        )}
+      </div>
+    </section>
   );
 }

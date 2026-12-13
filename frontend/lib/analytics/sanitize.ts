@@ -123,6 +123,7 @@ const EVENT_NAME_REGISTRY: Record<AnalyticsEventName, true> = {
   guess_board_open: true,
   guess_link_share: true,
   guess_daily_prompt: true,
+  guess_get_app_tap: true,
   guess_start_door_tap: true,
   guess_sign_in_gate_shown: true,
   guess_sign_in_gate_tap: true,

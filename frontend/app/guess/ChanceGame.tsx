@@ -121,9 +121,12 @@ export const GAME_STICKY_CTA_CLASS =
 import {
   BACK_TOMORROW_CHECKLIST_COPY,
   BackTomorrowChecklist,
+  GetAppAskCard,
   ManualChallengeLink,
   SHOW_WEBSITE_DAILY_EMAIL_REMINDER,
+  SHOW_WEBSITE_GET_APP_ROW,
   SoloBoardInviteCard,
+  canInstallAppleApp,
   loadChecklistDone,
   saveChecklistDone,
   type ChecklistDoneState,
@@ -133,19 +136,23 @@ import CardRatingBar from "./CardRatingBar";
 import PureLuckFace, { type PureLuckPose } from "./PureLuckFace";
 import ResultsMoreWaysPanel from "./ResultsMoreWaysPanel";
 import ScoreCurveCard from "./ScoreCurveCard";
+import { APP_STORE_CAMPAIGNS, appStoreCampaignUrl } from "@/lib/brandCopy";
 import {
   trackGuessBoardOpen,
   trackGuessDailyPrompt,
   trackGuessGameFinish,
   trackGuessGameStart,
+  trackGuessGetAppTap,
   trackGuessLinkShare,
   trackGuessStepCardAnswer,
 } from "@/lib/guess/analytics";
 import {
+  dailyCheckInForBrowser,
   dailyCheckInForPack,
   dailyCheckInPrompt,
   loadDailyCheckInState,
   saveDailyCheckInState,
+  type DailyCheckInSpec,
   type DailyCheckInState,
 } from "@/lib/guess/dailyCheckIn";
 import { GUESS_FIRST_RESULT_EVENT } from "@/lib/analytics/consentBanner";
@@ -1738,6 +1745,7 @@ export default function ChanceGame({
   const [nameDraft, setNameDraft] = useState("");
   const [draftState, setDraftState] = useState<{ at: string; value: number | null }>({ at: "", value: null });
   const [canShare, setCanShare] = useState(false);
+  const [isAppleDevice, setIsAppleDevice] = useState(false);
   const [groupCode, setGroupCode] = useState<string | null>(initialGroupCode);
   const [joinedGroups, setJoinedGroups] = useState<string[]>([]);
   const [groupEntries, setGroupEntries] = useState<Record<string, SavedGroupBoardEntry>>({});
@@ -1849,7 +1857,7 @@ export default function ChanceGame({
   );
   const total = pack.cards.length;
   const coin = useMemo(() => coinEntry(pack), [pack]);
-  const dailyCheckIn = useMemo(() => dailyCheckInForPack(pack.id), [pack.id]);
+  const [dailyCheckIn, setDailyCheckIn] = useState<DailyCheckInSpec>(() => dailyCheckInForPack(pack.id));
   const [checkInState, setCheckInState] = useState<DailyCheckInState>({ status: "open" });
   const auth = useOptionalAuthContext();
   const latestAuthRef = useRef(auth);
@@ -1899,8 +1907,10 @@ export default function ChanceGame({
   }, []);
 
   useEffect(() => {
-    setCheckInState(loadDailyCheckInState(pack.id, dailyCheckIn));
-  }, [pack.id, dailyCheckIn]);
+    const resolved = dailyCheckInForBrowser(pack.id);
+    setDailyCheckIn(resolved);
+    setCheckInState(loadDailyCheckInState(pack.id, resolved));
+  }, [pack.id]);
 
   useEffect(() => {
     if (isLegacyPack || !isToday) return;
@@ -2078,6 +2088,19 @@ export default function ChanceGame({
       const nextState: DailyCheckInState = { status: "answered", answer: answerValue };
       setCheckInState(nextState);
       saveDailyCheckInState(pack.id, dailyCheckIn, nextState);
+      if (dailyCheckIn.topic === "notify_channel") {
+        const tellStep =
+          answerValue === "app_notification"
+            ? "tell_app"
+            : answerValue === "email"
+              ? "tell_email"
+              : answerValue === "dont"
+                ? "tell_none"
+                : null;
+        if (tellStep) {
+          recordFunnelStep("G", tellStep, { flushImmediately: true });
+        }
+      }
       trackGuessDailyPrompt({
         guess_day: pack.id,
         prompt_topic: dailyCheckIn.topic,
@@ -2095,6 +2118,21 @@ export default function ChanceGame({
     setCheckInState(nextState);
     saveDailyCheckInState(pack.id, dailyCheckIn, nextState);
   }, [checkInState.status, pack.id, dailyCheckIn]);
+
+  const handleGetAppTap = useCallback(
+    (surface: "checklist" | "results_card") => {
+      setChecklistDoneState(saveChecklistDone(pack.id, { getApp: true }));
+      recordFunnelStep("G", "get_app_tap", { flushImmediately: true });
+      trackGuessGetAppTap({
+        guess_day: pack.id,
+        surface,
+        campaign: APP_STORE_CAMPAIGNS.gameGetTheApp,
+        has_group: Boolean(groupCode),
+        is_legacy_pack: isLegacyPack,
+      });
+    },
+    [pack.id, groupCode, isLegacyPack],
+  );
 
   const recordSavedEntryIds = useCallback((entries: { nickname: string; entry_id?: number }[]) => {
     setSavedEntryIds((prev) => {
@@ -2248,6 +2286,7 @@ export default function ChanceGame({
       setNameDraft((prev) => prev || rememberedName);
     }
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
+    setIsAppleDevice(canInstallAppleApp());
     setHydrated(true);
   }, [pack, initialGroupCode, isLegacyPack, loadBoard, autoStartFromDoor]);
 
@@ -5027,6 +5066,16 @@ export default function ChanceGame({
           </>
         )}
 
+        {!isLegacyPack &&
+          SHOW_WEBSITE_GET_APP_ROW &&
+          isAppleDevice &&
+          !(effectiveReturnStage === "first_session" && returnSelfForecast === "yes") && (
+            <GetAppAskCard
+              done={Boolean(checklistDoneState.getApp)}
+              onGetApp={() => handleGetAppTap("results_card")}
+            />
+          )}
+
         {!isLegacyPack && effectiveReturnStage === "first_session" && (
           <ReturnForecastCard
             forecast={liveReturnForecast}
@@ -5042,10 +5091,13 @@ export default function ChanceGame({
                   challengeDone={Boolean(checklistDoneState.challenge) || returnAsksAccepted.includes("challenge")}
                   challengeCopied={checklistLinkCopied}
                   manualLink={manualChallengeLink}
+                  getAppDone={Boolean(checklistDoneState.getApp)}
+                  showGetAppRow={SHOW_WEBSITE_GET_APP_ROW && isAppleDevice}
                   showDailyEmailReminder={showDailyEmailReminder}
                   reminderStatus={reminderStatus}
                   reminderError={reminderError}
                   signInError={auth?.authError ?? null}
+                  onGetApp={() => handleGetAppTap("checklist")}
                   onSignInWithApple={() => {
                     acceptReturnAsk("account");
                     void auth?.signInWithApple();
@@ -5123,7 +5175,12 @@ export default function ChanceGame({
           )}
         </section>
 
-        {checkInState.status !== "skipped" && (
+        {checkInState.status !== "skipped" &&
+          !(
+            dailyCheckIn.topic === "notify_channel" &&
+            checkInState.status === "answered" &&
+            checkInState.answer === "dont"
+          ) && (
           <section className={PANEL} data-testid="daily-check-in">
             <div className="flex items-start justify-between gap-2">
               <div className="text-sm font-black text-text-primary">{dailyCheckInPrompt(dailyCheckIn, isToday)}</div>
@@ -5141,6 +5198,33 @@ export default function ChanceGame({
             <div className={`mt-2 grid gap-2 ${dailyCheckIn.options.length === 2 ? "grid-cols-2" : "grid-cols-3"}`}>
               {dailyCheckIn.options.map((opt) => {
                 const selected = checkInState.status === "answered" && checkInState.answer === opt.value;
+                const optionClassName = `flex min-h-[48px] items-center justify-center rounded-2xl border-2 px-2 text-center text-sm font-black transition-transform ${
+                  selected
+                    ? "border-text-primary bg-text-primary text-white"
+                    : checkInState.status === "answered"
+                      ? "border-surface-border bg-surface-card text-text-muted opacity-60"
+                      : "border-surface-border bg-surface-card text-text-primary active:scale-95"
+                }`;
+                if (
+                  dailyCheckIn.topic === "notify_channel" &&
+                  opt.value === "app_notification" &&
+                  checkInState.status === "open"
+                ) {
+                  return (
+                    <a
+                      key={opt.value}
+                      href={appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-pressed={selected}
+                      onClick={() => answerDailyCheckIn(opt.value)}
+                      data-testid={`daily-check-in-${opt.value}`}
+                      className={optionClassName}
+                    >
+                      {opt.label}
+                    </a>
+                  );
+                }
                 return (
                   <button
                     key={opt.value}
@@ -5149,13 +5233,7 @@ export default function ChanceGame({
                     disabled={checkInState.status !== "open"}
                     onClick={() => answerDailyCheckIn(opt.value)}
                     data-testid={`daily-check-in-${opt.value}`}
-                    className={`min-h-[48px] rounded-2xl border-2 px-2 text-sm font-black transition-transform ${
-                      selected
-                        ? "border-text-primary bg-text-primary text-white"
-                        : checkInState.status === "answered"
-                          ? "border-surface-border bg-surface-card text-text-muted opacity-60"
-                          : "border-surface-border bg-surface-card text-text-primary active:scale-95"
-                    }`}
+                    className={optionClassName}
                   >
                     {opt.label}
                   </button>
@@ -5164,9 +5242,11 @@ export default function ChanceGame({
             </div>
             <p className="mt-2 text-sm text-text-secondary" data-testid="daily-check-in-note">
               {checkInState.status === "answered"
-                ? isToday
-                  ? "Thanks — noted for today."
-                  : "Thanks — noted."
+                ? dailyCheckIn.topic === "notify_channel" && checkInState.answer === "email"
+                  ? "Email is not ready yet."
+                  : isToday
+                    ? "Thanks — noted for today."
+                    : "Thanks — noted."
                 : "One quick tap, optional."}
             </p>
           </section>

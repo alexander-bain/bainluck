@@ -1107,8 +1107,9 @@ export interface AnalyticsEventMap {
   guess_game_finish: GuessGameFinishParams;
   guess_board_open: GuessBoardOpenParams;
   guess_link_share: GuessLinkShareParams;
-  // Daily game /guess rotating post-result check-in (#12619 Item 2, 471: A)
+  // Daily game /guess rotating post-result check-in (#12619 Item 2, 471: A, #15585)
   guess_daily_prompt: GuessDailyPromptParams;
+  guess_get_app_tap: GuessGetAppTapParams;
 
   // Unlisted /guess/start, /guess/rodeo, /guess/showdown (#14919, #14984)
   guess_start_door_tap: GuessStartDoorTapParams;
@@ -1164,8 +1165,16 @@ export interface GuessShowdownFinishParams {
 
 export interface GuessDailyPromptParams {
   guess_day: string;
-  prompt_topic: 'length' | 'difficulty' | 'reminder';
+  prompt_topic: 'length' | 'difficulty' | 'notify_channel';
   prompt_answer: string;
+  has_group: boolean;
+  is_legacy_pack: boolean;
+}
+
+export interface GuessGetAppTapParams {
+  guess_day: string;
+  surface: 'checklist' | 'results_card';
+  campaign: string;
   has_group: boolean;
   is_legacy_pack: boolean;
 }

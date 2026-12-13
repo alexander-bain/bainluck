@@ -433,4 +433,24 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
       ["opened_within_week", "m07"],
     ]);
   });
+
+  it("counts the four #15585 / 779 result taps even when telemetry consent is denied", async () => {
+    window.localStorage.setItem("bainluck_telemetry_consent_v1", "denied");
+    const fetchMock = global.fetch as jest.Mock;
+    fetchMock.mockClear();
+
+    for (const step of ["get_app_tap", "tell_app", "tell_email", "tell_none"] as const) {
+      expect(recordFunnelStep("G", step, { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    }
+    await flushFunnelCounts();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+    expect(body.items.map((i: { step: string }) => i.step)).toEqual([
+      "get_app_tap",
+      "tell_app",
+      "tell_email",
+      "tell_none",
+    ]);
+  });
 });
