@@ -1,6 +1,6 @@
 """Regression tests for /api/feed filtered candidate-pool CTE union (#14074).
 
-Measured on production 2026-12-13: ``GET /api/feed?sport=basketball&limit=50``
+Measured on production: ``GET /api/feed?sport=basketball&limit=50``
 elapsed ``4,138.51 ms`` with ``futures.candidate_queries = 3,093.87 ms`` because
 ``sport_filter`` (and ``static_tag_filter``) still ran all 8 pool SELECTs sequentially
 across ``futures_markets`` instead of reusing the single ``MATERIALIZED`` CTE union
@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.routes import feed as feed_mod
 
-FIXED_NOW = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
+FIXED_NOW = datetime(2024, 6, 15, 18, 0, 0, tzinfo=timezone.utc)
 
 
 def _compile_pg(stmt) -> str:
