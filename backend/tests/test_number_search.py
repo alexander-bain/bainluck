@@ -496,3 +496,49 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                     assert "number_search" not in res_unicorn.json()
         finally:
             app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_number_search_pool_stmt_prefilters_fresh_and_shape(monkeypatch):
+    from app.routes import events as _events_mod
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = _now()
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(_events_mod, "datetime", _FrozenDatetime)
+
+    seen_sql: list[str] = []
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.unique.return_value.all.return_value = []
+
+    async def _capture_execute(stmt, *_a, **_kw):
+        seen_sql.append(str(stmt))
+        return mock_result
+
+    db = AsyncMock()
+    db.execute = AsyncMock(side_effect=_capture_execute)
+
+    async def _override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        with (
+            patch("app.routes.events.attach_search_collections", new=AsyncMock(side_effect=lambda _db, p: p)),
+            patch("app.routes.events._record_search_query"),
+            patch("app.routes.events._apply_search_statement_timeout", new=AsyncMock()),
+        ):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                await client.get("/api/events/search", params={"q": "around 40%"})
+                await client.get("/api/events/search", params={"q": "close races"})
+                assert len(seen_sql) == 2
+                around_sql, close_sql = seen_sql[0].lower(), seen_sql[1].lower()
+                assert "last_updated >=" in around_sql and "nullif" in around_sql
+                assert "exists" in around_sql and "not (exists" not in around_sql
+                assert "not (exists" in close_sql
+    finally:
+        app.dependency_overrides.clear()

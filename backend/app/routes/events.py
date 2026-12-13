@@ -303,6 +303,7 @@ from app.utils.search_intent import (
 )
 from app.utils.explicit_search import NumberSearchIntent, explicit_search, number_search_intent
 from app.utils.number_search import (
+    NUMBER_SEARCH_MAX_QUOTE_AGE,
     NUMBER_SEARCH_POOL_LIMIT,
     NUMBER_SEARCH_RESULT_LIMIT,
     _market_category_matches,
@@ -11862,22 +11863,36 @@ async def _run_number_search(
 
     try:
         remaining = max(0.05, deadline - time.monotonic())
+        fresh_cutoff = now - NUMBER_SEARCH_MAX_QUOTE_AGE
+        pool_filters = [
+            FuturesMarket.status == "open",
+            FuturesMarket.event_id.is_(None),
+            or_(
+                FuturesMarket.resolution_date.is_(None),
+                FuturesMarket.resolution_date > now,
+            ),
+            FuturesMarket.outcomes.any(FuturesOutcome.last_updated >= fresh_cutoff),
+        ]
+        if intent.category is None:
+            if intent.kind in ("around_chance", "long_shots"):
+                pool_filters.append(
+                    FuturesMarket.outcomes.any(func.lower(FuturesOutcome.name) == "yes")
+                )
+            else:
+                pool_filters.append(
+                    ~FuturesMarket.outcomes.any(
+                        func.lower(FuturesOutcome.name).in_(("yes", "over", "above"))
+                    )
+                )
         pool_stmt = (
             select(FuturesMarket)
             .options(selectinload(FuturesMarket.outcomes))
             .options(selectinload(FuturesMarket.sport))
-            .where(
-                FuturesMarket.status == "open",
-                FuturesMarket.event_id.is_(None),
-                or_(
-                    FuturesMarket.resolution_date.is_(None),
-                    FuturesMarket.resolution_date > now,
-                ),
-            )
+            .where(*pool_filters)
             .order_by(
                 func.coalesce(
-                    FuturesMarket.volume_24h,
-                    FuturesMarket.volume,
+                    func.nullif(FuturesMarket.volume_24h, 0),
+                    func.nullif(FuturesMarket.volume, 0),
                     FuturesMarket.liquidity,
                     0,
                 ).desc(),
