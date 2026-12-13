@@ -44,6 +44,8 @@ final class FuturesDetailViewModel: ObservableObject {
     private var lastRefreshAt: TimeInterval?
     private var retryAt: TimeInterval = 0
     private let sleep: @Sendable (TimeInterval) async -> Void
+    private let pairedSleep: @Sendable (TimeInterval) async -> Void
+    private let pairedWaitBudget: TimeInterval
     private var subscription: MarketStreamSubscription?
     private var fallbackTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
@@ -64,15 +66,55 @@ final class FuturesDetailViewModel: ObservableObject {
          },
          sleep: @escaping @Sendable (TimeInterval) async -> Void = {
              try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000))
+         },
+         pairedWaitBudget: TimeInterval = 2.0,
+         pairedSleep: @escaping @Sendable (TimeInterval) async -> Void = {
+             try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000))
          }) {
         self.requestedMarketId = marketId
         self.representation = representation
         self.client = client
         self.makeStreamHandle = makeStreamHandle
         self.sleep = sleep
+        self.pairedSleep = pairedSleep
         self.now = now
         self.minimumRefreshInterval = minimumRefreshInterval
         self.refreshSleep = refreshSleep
+        self.pairedWaitBudget = max(0, pairedWaitBudget)
+    }
+
+    /// Bounds how long optional paired-metric hydration can delay initial paint
+    /// after the primary futures response arrives (#14341). Once initial paint
+    /// commits, a timed-out paired request is cancelled rather than mutating layout later.
+    @MainActor
+    private func awaitPairedWithinBudget(
+        _ pairedTask: Task<PairedMetricSet?, Never>,
+        budget: TimeInterval
+    ) async -> PairedMetricSet? {
+        guard budget > 0 else {
+            pairedTask.cancel()
+            return nil
+        }
+        let pairedSleepFn = self.pairedSleep
+        return await withCheckedContinuation { continuation in
+            var resumed = false
+            var timeoutTask: Task<Void, Never>?
+            let fetchWaitTask = Task { @MainActor in
+                let value = await pairedTask.value
+                guard !resumed else { return }
+                resumed = true
+                timeoutTask?.cancel()
+                continuation.resume(returning: value)
+            }
+            timeoutTask = Task { @MainActor in
+                await pairedSleepFn(budget)
+                guard !resumed else { return }
+                resumed = true
+                pairedTask.cancel()
+                fetchWaitTask.cancel()
+                continuation.resume(returning: nil)
+            }
+        }
     }
 
     @MainActor
@@ -90,26 +132,43 @@ final class FuturesDetailViewModel: ObservableObject {
         // before the scene is active, so its first read always crossed that
         // and the page sat on its spinner until the stream rescued it.
         loading = market == nil
+        var activePairedTask: Task<PairedMetricSet?, Never>?
         do {
             let id = marketId
             async let detailTask = client.fetchFuturesDetail(id: id, representation: representation)
-            async let pairedTask: PairedMetricSet? = (try? await client.fetchPairedMetricByMarket(marketId: id)) ?? nil
+            let initialPairedTask = Task<PairedMetricSet?, Never> {
+                try? await client.fetchPairedMetricByMarket(marketId: id)
+            }
+            activePairedTask = initialPairedTask
             var fetched = try await detailTask
-            guard !Task.isCancelled, generation == loadGeneration, fetched.id == id else { return }
-            var fetchedPaired = await pairedTask
+            guard !Task.isCancelled, generation == loadGeneration, fetched.id == id else {
+                initialPairedTask.cancel()
+                return
+            }
+            var fetchedPaired = await awaitPairedWithinBudget(initialPairedTask, budget: pairedWaitBudget)
             if let canonicalID = fetched.canonicalMarketId, canonicalID > 0, canonicalID != id {
+                initialPairedTask.cancel()
                 async let canonicalDetail = client.fetchFuturesDetail(id: canonicalID, representation: representation)
-                async let canonicalPaired: PairedMetricSet? = (
+                let canonicalPairedTask = Task<PairedMetricSet?, Never> {
                     try? await client.fetchPairedMetricByMarket(marketId: canonicalID)
-                ) ?? nil
+                }
+                activePairedTask = canonicalPairedTask
                 fetched = try await canonicalDetail
-                fetchedPaired = await canonicalPaired
+                guard !Task.isCancelled, generation == loadGeneration else {
+                    canonicalPairedTask.cancel()
+                    return
+                }
                 guard fetched.id == canonicalID,
                       fetched.canonicalMarketId == nil || fetched.canonicalMarketId == canonicalID else {
+                    canonicalPairedTask.cancel()
                     throw URLError(.badServerResponse)
                 }
+                fetchedPaired = await awaitPairedWithinBudget(canonicalPairedTask, budget: pairedWaitBudget)
             }
-            guard !Task.isCancelled, generation == loadGeneration else { return }
+            guard !Task.isCancelled, generation == loadGeneration else {
+                activePairedTask?.cancel()
+                return
+            }
             let previousMarket = market
             let isFirstCommitOrManualRefresh = !hasCompletedInitialLoad || allowLayoutRebuild
             adopt(fetched)
@@ -143,6 +202,7 @@ final class FuturesDetailViewModel: ObservableObject {
             }
             error = nil
         } catch {
+            activePairedTask?.cancel()
             guard !Task.isCancelled, generation == loadGeneration else { return }
             if let seconds = FuturesPriceReadCooldown.seconds(for: error) {
                 retryAt = max(retryAt, now() + seconds)
