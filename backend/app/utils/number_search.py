@@ -42,8 +42,9 @@ _LINE_OR_SPREAD_RE = re.compile(
 _SIBLING_LADDER_NAME_RE = re.compile(
     r"(?:\b(?:above|below|over|under|at\s+least|at\s+most|more\s+than|less\s+than|"
     r"greater\s+than|fewer\s+than|between|"
-    r"(?:by|before|on)\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b|"
-    r"[<>≥≤]|\b\d+(?:[.,]\d+)?(?:k|m|b|\+|%|\s+bps)\b)",
+    r"(?:by|before|on)\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+    r"june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))\b|"
+    r"[<>≥≤]|\b\d+(?:[.,]\d+)?(?:k|m|b|\s+bps)\b|\b\d+(?:[.,]\d+)?(?:\+|%))",
     re.IGNORECASE,
 )
 
@@ -410,4 +411,16 @@ def select_number_search_markets(
             matches.append(match)
 
     matches.sort(key=lambda m: m.sort_key)
-    return matches[:limit]
+    selected: list[NumberSearchMatch] = []
+    seen_groups: set[str] = set()
+    for match in matches:
+        gid = getattr(match.market, "group_id", None)
+        gid_key = str(gid).strip() if gid else ""
+        if gid_key:
+            if gid_key in seen_groups:
+                continue
+            seen_groups.add(gid_key)
+        selected.append(match)
+        if len(selected) >= limit:
+            break
+    return selected
