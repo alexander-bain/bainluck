@@ -48,6 +48,26 @@ def _utc(dt: Any) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+_SEASON_OR_FIELD_MARKET_TYPES = frozenset(
+    {"field", "futures", "championship", "award", "awards", "conference", "division", "season", "outright"}
+)
+_SINGLE_GAME_DIRECT_MARKET_TYPES = frozenset({"game_prop", "player_prop", "single_game"})
+
+
+def _allows_direct_event_date(market: Any) -> bool:
+    """Reject direct Event.commence_time lookup for tier 1-4 / field futures (#15669)."""
+    raw_mtype = _loaded_attr(market, "market_type", None)
+    mtype = str(raw_mtype or "").strip().lower()
+    if mtype in _SINGLE_GAME_DIRECT_MARKET_TYPES:
+        return True
+    if mtype in _SEASON_OR_FIELD_MARKET_TYPES:
+        return False
+    raw_tier = _loaded_attr(market, "market_tier", None)
+    if isinstance(raw_tier, int) and not isinstance(raw_tier, bool) and raw_tier in (1, 2, 3, 4):
+        return False
+    return True
+
+
 def _loaded_attr(obj: Any, name: str, default: Any = None) -> Any:
     """Read *name* without firing SQLAlchemy lazy/deferred IO on unloaded ORM columns."""
     obj_dict = getattr(obj, "__dict__", None)
@@ -178,7 +198,7 @@ async def load_held_final_dates(
         market_ids.append(mid)
 
         ev_id = _loaded_attr(market, "event_id", None)
-        if isinstance(ev_id, int) and not isinstance(ev_id, bool):
+        if isinstance(ev_id, int) and not isinstance(ev_id, bool) and _allows_direct_event_date(market):
             event_ids.add(ev_id)
             markets_by_event.setdefault(ev_id, []).append(mid)
 
@@ -298,11 +318,16 @@ async def load_held_final_dates(
 def effective_copy_resolution_date(
     market_resolution_date: Any,
     held_final_date: datetime | None,
+    *,
+    now: datetime | None = None,
 ) -> datetime | None:
-    """Use the earlier held game/final date for deadline copy when available (Call 314)."""
+    """Use the earlier upcoming held game/final date for deadline copy when available (Call 314)."""
     venue_dt = _utc(market_resolution_date)
     held_dt = _utc(held_final_date)
     if held_dt is None:
+        return venue_dt
+    now_dt = _utc(now) if now is not None else datetime.now(timezone.utc)
+    if now_dt is not None and held_dt < now_dt:
         return venue_dt
     if venue_dt is None:
         return held_dt

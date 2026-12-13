@@ -16419,12 +16419,13 @@ async def _score_sports_mode_futures(
         deadline_preposition = elided_trailing_preposition(market.name)
 
         _copy_resolution_date = effective_copy_resolution_date(
-            market.resolution_date, held_final_dates.get(market.id)
+            market.resolution_date, held_final_dates.get(market.id), now=now
         )
         highlight_result = compute_futures_highlight(
             market_tier=market.market_tier,
             sport_category=market.llm_sport_category,
-            resolution_date=_copy_resolution_date,
+            resolution_date=market.resolution_date,
+            copy_resolution_date=_copy_resolution_date,
             outcomes=outcomes_data,
             source_count=source_count,
             now=now,
@@ -18493,12 +18494,13 @@ async def _score_futures(
             deadline_preposition = elided_trailing_preposition(market.name)
 
             _copy_resolution_date = effective_copy_resolution_date(
-                market.resolution_date, held_final_dates.get(market.id)
+                market.resolution_date, held_final_dates.get(market.id), now=now
             )
             highlight_result = compute_futures_highlight(
                 market_tier=market.market_tier,
                 sport_category=effective_sport_category,
-                resolution_date=_copy_resolution_date,
+                resolution_date=market.resolution_date,
+                copy_resolution_date=_copy_resolution_date,
                 outcomes=outcomes_data,
                 source_count=source_count,
                 now=now,

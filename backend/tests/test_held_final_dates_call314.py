@@ -18,35 +18,52 @@ from app.utils.futures_highlights import compute_futures_highlight
 NOW = datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc)
 
 
-def test_effective_copy_resolution_date_prefers_earlier_held_date():
+def test_effective_copy_resolution_date_prefers_earlier_upcoming_held_date():
     venue_dt = NOW + timedelta(days=20)
     final_dt = NOW + timedelta(days=2)
     later_dt = NOW + timedelta(days=25)
+    past_dt = NOW - timedelta(hours=2)
 
-    assert hfd.effective_copy_resolution_date(venue_dt, final_dt) == final_dt
-    assert hfd.effective_copy_resolution_date(venue_dt, later_dt) == venue_dt
-    assert hfd.effective_copy_resolution_date(None, final_dt) == final_dt
-    assert hfd.effective_copy_resolution_date(venue_dt, None) == venue_dt
+    assert hfd.effective_copy_resolution_date(venue_dt, final_dt, now=NOW) == final_dt
+    assert hfd.effective_copy_resolution_date(venue_dt, later_dt, now=NOW) == venue_dt
+    assert hfd.effective_copy_resolution_date(None, final_dt, now=NOW) == final_dt
+    assert hfd.effective_copy_resolution_date(venue_dt, None, now=NOW) == venue_dt
+    assert hfd.effective_copy_resolution_date(venue_dt, past_dt, now=NOW) == venue_dt
+    assert hfd.effective_copy_resolution_date(None, past_dt, now=NOW) is None
 
 
-def test_two_days_before_final_uses_two_days_copy_instead_of_month():
+def test_two_days_before_final_uses_two_days_copy_without_changing_score_or_flags():
     venue_dt = NOW + timedelta(days=20)
     final_dt = NOW + timedelta(days=1, hours=18)
-    effective = hfd.effective_copy_resolution_date(venue_dt, final_dt)
+    effective = hfd.effective_copy_resolution_date(venue_dt, final_dt, now=NOW)
 
     outcomes = [
         {"name": "Team A", "probability": 0.60, "probability_change_24h": None},
         {"name": "Team B", "probability": 0.40, "probability_change_24h": None},
     ]
-    hl_with_final = compute_futures_highlight(
+    hl_baseline = compute_futures_highlight(
         market_tier=1,
         sport_category="basketball",
-        resolution_date=effective,
+        resolution_date=venue_dt,
         outcomes=outcomes,
         source_count=1,
         now=NOW,
         market_name="NBA: 2026 NBA Cup Winner",
     )
+    hl_with_final = compute_futures_highlight(
+        market_tier=1,
+        sport_category="basketball",
+        resolution_date=venue_dt,
+        copy_resolution_date=effective,
+        outcomes=outcomes,
+        source_count=1,
+        now=NOW,
+        market_name="NBA: 2026 NBA Cup Winner",
+    )
+    assert hl_with_final.score == hl_baseline.score
+    assert hl_with_final.raw_score == hl_baseline.raw_score
+    assert hl_with_final.flags.is_resolving_soon is hl_baseline.flags.is_resolving_soon
+    assert "micro_bet" not in hl_with_final.reasons
     assert "resolving_soon_2d" in hl_with_final.reasons
     assert "resolving_soon_30d" not in hl_with_final.reasons
 
@@ -327,3 +344,44 @@ async def test_load_held_final_dates_skips_deferred_orm_columns_without_lazy_loa
             return SimpleNamespace(all=lambda: [])
 
     assert await hfd.load_held_final_dates(_EmptyDB(), [_SlimOrmMarket()]) == {}
+
+
+@pytest.mark.asyncio
+async def test_load_held_final_dates_skips_direct_event_for_tier1_field_future():
+    """Season-long / championship futures with an accidental event_id must not use Event.commence_time."""
+    direct_dt = datetime(2025, 1, 16, 20, 0, tzinfo=timezone.utc)
+    seen_event_queries: list[str] = []
+
+    class _RecordingDB:
+        async def execute(self, stmt):
+            sql = str(stmt)
+            if "FROM events JOIN sports" in sql:
+                return SimpleNamespace(all=lambda: [])
+            if "FROM events" in sql:
+                seen_event_queries.append(sql)
+                return SimpleNamespace(all=lambda: [(701, direct_dt), (702, direct_dt)])
+            return SimpleNamespace(all=lambda: [])
+
+    season_market = SimpleNamespace(
+        id=10,
+        name="NBA Championship Winner",
+        source="polymarket",
+        external_id="poly-10",
+        event_id=701,
+        market_tier=1,
+        market_type="field",
+        market_metadata=None,
+    )
+    prop_market = SimpleNamespace(
+        id=11,
+        name="Player assists",
+        source="kalshi",
+        external_id="KX-11",
+        event_id=702,
+        market_tier=5,
+        market_type="player_prop",
+        market_metadata=None,
+    )
+    dates = await hfd.load_held_final_dates(_RecordingDB(), [season_market, prop_market])
+    assert 10 not in dates
+    assert dates[11] == direct_dt
