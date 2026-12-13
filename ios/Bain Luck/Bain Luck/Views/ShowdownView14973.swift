@@ -13,6 +13,7 @@ struct ShowdownView14973: View {
     private let ratingDay: String
     private let onBack: (() -> Void)?
     private let sharePlayEnabled: Bool
+    private let isEligibleForSharePlayOverride: Bool?
 
     init(
         viewModel: ShowdownViewModel14973? = nil,
@@ -21,6 +22,7 @@ struct ShowdownView14973: View {
         sharePlayViewModel: ShowdownSharePlayViewModel15250? = nil,
         sharePlayCoordinator: ShowdownSharePlayCoordinator15250 = .shared,
         sharePlayEnabled: Bool = ShowdownSharePlayFeature15250.isEnabled,
+        isEligibleForSharePlay: Bool? = nil,
         onBack: (() -> Void)? = nil
     ) {
         _vm = StateObject(wrappedValue: viewModel ?? ShowdownViewModel14973())
@@ -31,7 +33,12 @@ struct ShowdownView14973: View {
         _sharePlayVM = StateObject(wrappedValue: sharePlayViewModel ?? ShowdownSharePlayViewModel15250())
         self.sharePlayCoordinator = sharePlayCoordinator
         self.sharePlayEnabled = sharePlayEnabled
+        self.isEligibleForSharePlayOverride = isEligibleForSharePlay
         self.onBack = onBack
+    }
+
+    private var showsSharePlayEntryCard: Bool {
+        sharePlayEnabled && (isEligibleForSharePlayOverride ?? sharePlayCoordinator.isEligibleForGroupSession)
     }
 
     private var isSharePlaySessionViewActive: Bool {
@@ -63,7 +70,10 @@ struct ShowdownView14973: View {
                     headerSection
 
                     if isSharePlaySessionViewActive {
-                        ShowdownSharePlayGameView15250(vm: sharePlayVM) {
+                        ShowdownSharePlayGameView15250(
+                            vm: sharePlayVM,
+                            errorMessage: sharePlayCoordinator.lastErrorMessage
+                        ) {
                             sharePlayCoordinator.leaveSession()
                         }
                     } else {
@@ -308,8 +318,10 @@ struct ShowdownView14973: View {
                 }
             }
 
-            if sharePlayEnabled {
-                ShowdownSharePlayEntryCard15250 {
+            if showsSharePlayEntryCard {
+                ShowdownSharePlayEntryCard15250(
+                    errorMessage: sharePlayCoordinator.lastErrorMessage
+                ) {
                     Task { await sharePlayCoordinator.startSharePlay() }
                 }
             }

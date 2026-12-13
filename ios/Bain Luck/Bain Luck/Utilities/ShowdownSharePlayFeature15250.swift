@@ -34,4 +34,6 @@ nonisolated enum ShowdownSharePlayCopy15250 {
     static let leaveButton = "Leave SharePlay"
     static let shareSheetTitle = "Invite to Showdown on SharePlay"
     static let lobbyPrivacyNote = "Guesses leave your phone only at the reveal."
+    static let startFailedMessage = "Couldn't start SharePlay. Try again."
+    static let sendFailedMessage = "Couldn't reach the other phones. Try again."
 }

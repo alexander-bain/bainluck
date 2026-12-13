@@ -7,8 +7,9 @@ import UIKit
 /// First-screen and Oddly Fun SharePlay entry block (#15250, Call 253).
 /// Draws Apple's SharePlay mark, **"Play on SharePlay"**, and one subtitle line.
 struct ShowdownSharePlayEntryCard15250: View {
-    let onStartSharePlay: () -> Void
+    var errorMessage: String? = nil
     var includeInviteShareLink: Bool = true
+    let onStartSharePlay: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -61,6 +62,14 @@ struct ShowdownSharePlayEntryCard15250: View {
                     }
                 }
             }
+
+            if let errorMessage, !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(DS.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown15250.errorMessage")
+            }
         }
     }
 }
@@ -70,12 +79,21 @@ struct ShowdownSharePlayEntryCard15250: View {
 /// local slider movement private until reveal.
 struct ShowdownSharePlayGameView15250: View {
     @ObservedObject var vm: ShowdownSharePlayViewModel15250
+    var errorMessage: String? = nil
     let onLeave: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if let errorMessage, !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(DS.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("showdown15250.gameErrorMessage")
+            }
+
             switch vm.phase {
             case .lobby:
                 lobbySection

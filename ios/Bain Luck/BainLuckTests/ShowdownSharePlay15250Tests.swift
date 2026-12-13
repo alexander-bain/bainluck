@@ -1227,6 +1227,93 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
             height: 844
         ).1.joined(separator: " | ")
         XCTAssertTrue(playDoorOnAX.contains(ShowdownSharePlayCopy15250.playOnSharePlayButton))
+
+        let showdownIneligibleAX = try renderStringsInLightWindow(
+            NavigationStack { ShowdownView14973(viewModel: vm, sharePlayEnabled: true, isEligibleForSharePlay: false) },
+            height: 844
+        ).1.joined(separator: " | ")
+        XCTAssertFalse(showdownIneligibleAX.contains(ShowdownSharePlayCopy15250.playOnSharePlayButton))
+    }
+
+    func testFailedStartAndFailedSendSurfacePlainErrorMessagesAndPlayDoorStaysPut() async throws {
+        struct BoomError: LocalizedError {
+            var errorDescription: String? { "Raw GroupActivities NSError -10814" }
+        }
+
+        let startFailCoordinator = ShowdownSharePlayCoordinator15250(
+            startListening: false,
+            startSharePlayHandler: { throw BoomError() }
+        )
+        await startFailCoordinator.startSharePlay()
+        XCTAssertEqual(startFailCoordinator.lastErrorMessage, ShowdownSharePlayCopy15250.startFailedMessage)
+        XCTAssertFalse(startFailCoordinator.lastErrorMessage?.contains("NSError") ?? true)
+        XCTAssertFalse(startFailCoordinator.hasActiveSession)
+
+        // Failed start renders plain error on Oddly Fun without pushing Showdown
+        let playDoorFailAX = try renderStringsInLightWindow(
+            NavigationStack {
+                PlayDoorView14973(
+                    isPlayedToday: true,
+                    isSignedIn: true,
+                    sharePlayEnabled: true,
+                    isEligibleForSharePlay: true,
+                    sharePlayCoordinator: startFailCoordinator,
+                    dailyDestination: { EmptyView() },
+                    rodeoDestination: { EmptyView() },
+                    showdownDestination: { Text("SHOWDOWN_PUSHED_MARKER") }
+                )
+            },
+            height: 844
+        ).1.joined(separator: " | ")
+        XCTAssertTrue(playDoorFailAX.contains(ShowdownSharePlayCopy15250.startFailedMessage), "Missing start error on Oddly Fun: \(playDoorFailAX)")
+        XCTAssertFalse(playDoorFailAX.contains("SHOWDOWN_PUSHED_MARKER"), "Oddly Fun must not open Showdown when session is not active")
+
+        // Failed start renders plain error on Showdown setup card
+        let setupVM = ShowdownViewModel14973(
+            randomSource: { 0.25 },
+            winChanceRounds: 100,
+            initialBank: makeBank(count: 14),
+            initialPhase: .setup
+        )
+        let showdownFailAX = try renderStringsInLightWindow(
+            NavigationStack {
+                ShowdownView14973(
+                    viewModel: setupVM,
+                    sharePlayCoordinator: startFailCoordinator,
+                    sharePlayEnabled: true,
+                    isEligibleForSharePlay: true
+                )
+            },
+            height: 844
+        ).1.joined(separator: " | ")
+        XCTAssertTrue(showdownFailAX.contains(ShowdownSharePlayCopy15250.startFailedMessage), "Missing start error on Showdown card: \(showdownFailAX)")
+
+        // Failed send surfaces plain error inside the active SharePlay game view
+        let sendFailCoordinator = ShowdownSharePlayCoordinator15250(
+            startListening: false,
+            sendHandler: { _ in throw BoomError() }
+        )
+        await sendFailCoordinator.send(.seatJoin(playerID: "host", nickname: "Maya"))
+        XCTAssertEqual(sendFailCoordinator.lastErrorMessage, ShowdownSharePlayCopy15250.sendFailedMessage)
+        XCTAssertFalse(sendFailCoordinator.lastErrorMessage?.contains("NSError") ?? true)
+
+        let gameVM = ShowdownSharePlayViewModel15250(
+            localPlayerID: "host",
+            localNickname: "Maya",
+            bank: makeBank(count: 14),
+            starterID: "host"
+        )
+        let gameFailAX = try renderStringsInLightWindow(
+            NavigationStack {
+                ShowdownSharePlayGameView15250(
+                    vm: gameVM,
+                    errorMessage: sendFailCoordinator.lastErrorMessage,
+                    onLeave: {}
+                )
+            },
+            height: 844
+        ).1.joined(separator: " | ")
+        XCTAssertTrue(gameFailAX.contains(ShowdownSharePlayCopy15250.sendFailedMessage), "Missing send error on game view: \(gameFailAX)")
     }
 
     // MARK: - Three Phone-Width Light Mode Pictures (#15250)
@@ -1257,7 +1344,8 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
                 ShowdownView14973(
                     viewModel: sdVM,
                     sharePlayViewModel: spVM,
-                    sharePlayEnabled: true
+                    sharePlayEnabled: true,
+                    isEligibleForSharePlay: true
                 )
             }
             let (image, ax) = try renderStringsInLightWindow(view, height: 844, writeTo: outDir.appendingPathComponent("showdown-shareplay-15250-1-first-screen.png"))

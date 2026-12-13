@@ -86,7 +86,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
     @ViewBuilder let rodeoDestination: () -> RodeoContent
     @ViewBuilder let showdownDestination: () -> ShowdownContent
 
-    @ObservedObject private var sharePlayCoordinator = ShowdownSharePlayCoordinator15250.shared
+    @ObservedObject private var sharePlayCoordinator: ShowdownSharePlayCoordinator15250
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showQuietSignInSheet = false
@@ -111,6 +111,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         examplesStore: PlayDoorExamplesStore14966 = .shared,
         sharePlayEnabled: Bool = ShowdownSharePlayFeature15250.isEnabled,
         isEligibleForSharePlay: Bool? = nil,
+        sharePlayCoordinator: ShowdownSharePlayCoordinator15250 = .shared,
         @ViewBuilder dailyDestination: @escaping () -> DailyContent,
         @ViewBuilder rodeoDestination: @escaping () -> RodeoContent,
         @ViewBuilder showdownDestination: @escaping () -> ShowdownContent
@@ -128,6 +129,7 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
         self.examplesStore = examplesStore
         self.sharePlayEnabled = sharePlayEnabled
         self.isEligibleForSharePlayOverride = isEligibleForSharePlay
+        _sharePlayCoordinator = ObservedObject(wrappedValue: sharePlayCoordinator)
         let initial = GuessFirstScreenExample14966.validatedThree(preloadedExamples ?? examplesStore.examples)
         self._lockedExamplesForAppearance = State(initialValue: initial)
         self.dailyDestination = dailyDestination
@@ -164,8 +166,10 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
                 todayCard(isButtonPinned: isPinned)
 
                 if sharePlayEnabled && (isEligibleForSharePlayOverride ?? sharePlayCoordinator.isEligibleForGroupSession) {
-                    ShowdownSharePlayEntryCard15250(includeInviteShareLink: false) {
-                        showSharePlayShowdown = true
+                    ShowdownSharePlayEntryCard15250(
+                        errorMessage: sharePlayCoordinator.lastErrorMessage,
+                        includeInviteShareLink: false
+                    ) {
                         Task { await sharePlayCoordinator.startSharePlay() }
                     }
                     .padding(14)

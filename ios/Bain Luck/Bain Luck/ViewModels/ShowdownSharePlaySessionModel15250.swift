@@ -35,8 +35,16 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
     private var activeSession: GroupSession<ShowdownSharePlayActivity15250>?
     private var messenger: GroupSessionMessenger?
     private var knownParticipantIDs: Set<String> = []
+    private let startSharePlayHandler: (@Sendable () async throws -> Bool)?
+    private let sendHandler: (@Sendable (ShowdownSharePlayMessage15250) async throws -> Void)?
 
-    init(startListening: Bool = true) {
+    init(
+        startListening: Bool = true,
+        startSharePlayHandler: (@Sendable () async throws -> Bool)? = nil,
+        sendHandler: (@Sendable (ShowdownSharePlayMessage15250) async throws -> Void)? = nil
+    ) {
+        self.startSharePlayHandler = startSharePlayHandler
+        self.sendHandler = sendHandler
         guard ShowdownSharePlayFeature15250.isEnabled else {
             self.isEligibleForGroupSession = false
             return
@@ -76,13 +84,27 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
     func startSharePlay() async {
         guard ShowdownSharePlayFeature15250.isEnabled else { return }
         lastErrorMessage = nil
+        if let startSharePlayHandler {
+            do {
+                let started = try await startSharePlayHandler()
+                if !started {
+                    showingSharingSheet = true
+                }
+            } catch {
+                lastErrorMessage = ShowdownSharePlayCopy15250.startFailedMessage
+            }
+            return
+        }
         let activity = ShowdownSharePlayActivity15250()
         switch await activity.prepareForActivation() {
         case .activationPreferred:
             do {
-                _ = try await activity.activate()
+                let activated = try await activity.activate()
+                if !activated {
+                    lastErrorMessage = ShowdownSharePlayCopy15250.startFailedMessage
+                }
             } catch {
-                lastErrorMessage = error.localizedDescription
+                lastErrorMessage = ShowdownSharePlayCopy15250.startFailedMessage
             }
         case .activationDisabled:
             showingSharingSheet = true
@@ -100,12 +122,28 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
     }
 
     func send(_ message: ShowdownSharePlayMessage15250) async {
+        if let sendHandler {
+            do {
+                try await sendHandler(message)
+                await MainActor.run {
+                    self.lastErrorMessage = nil
+                }
+            } catch {
+                await MainActor.run {
+                    self.lastErrorMessage = ShowdownSharePlayCopy15250.sendFailedMessage
+                }
+            }
+            return
+        }
         guard let messenger else { return }
         do {
             try await messenger.send(message)
+            await MainActor.run {
+                self.lastErrorMessage = nil
+            }
         } catch {
             await MainActor.run {
-                self.lastErrorMessage = error.localizedDescription
+                self.lastErrorMessage = ShowdownSharePlayCopy15250.sendFailedMessage
             }
         }
     }
@@ -113,6 +151,7 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
     @MainActor
     private func configureSession(_ session: GroupSession<ShowdownSharePlayActivity15250>) {
         teardownActiveSession()
+        lastErrorMessage = nil
         activeSession = session
         let messenger = GroupSessionMessenger(session: session)
         self.messenger = messenger
@@ -166,6 +205,7 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
         messenger = nil
         knownParticipantIDs.removeAll()
         localParticipantID = nil
+        lastErrorMessage = nil
         hasActiveSession = false
         onSessionEnded?()
     }
