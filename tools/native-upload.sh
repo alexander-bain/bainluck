@@ -49,6 +49,7 @@
 #   --allow-stale-tree                 build anyway from a tree that is behind master or dirty
 #   --internal-only                    allow BL_DAILY_GAME_ENABLED != NO for internal TestFlight only (refused for --validate)
 #   --owner-line-game-release 1.1.0    allow BL_DAILY_GAME_ENABLED != NO for App Store 1.1 (version string 1.1.0) only (owner's own line)
+#   --marketing-version VER            override MARKETING_VERSION (default: from project file)
 #   --macos-only                       skip the iOS half and run only the macOS companion from the same tree/commit
 #
 # CREDENTIALS (upload/validate only; never committed, never printed)
@@ -123,6 +124,7 @@ BUILD_NUMBER=""
 REUSE_ARCHIVE=0
 INTERNAL_ONLY=0
 MACOS_ONLY=0
+MARKETING_VERSION_OVERRIDE=""
 OWNER_LINE_GAME_RELEASE=""
 OWNER_LINE_GAME_RELEASE_SET=0
 OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION="1.1.0"
@@ -139,6 +141,14 @@ while [ $# -gt 0 ]; do
     --allow-stale-tree)    ALLOW_STALE_TREE=1 ;;
     --internal-only)       INTERNAL_ONLY=1 ;;
     --macos-only)          MACOS_ONLY=1 ;;
+    --marketing-version)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "FAIL: --marketing-version requires a version string (e.g. 1.2.0)" >&2
+        exit 2
+      fi
+      shift
+      MARKETING_VERSION_OVERRIDE="${1:-}"
+      ;;
     --owner-line-game-release)
       OWNER_LINE_GAME_RELEASE_SET=1
       if [ $# -lt 2 ]; then
@@ -156,8 +166,16 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+if [ -n "$MARKETING_VERSION_OVERRIDE" ] && ! [[ "$MARKETING_VERSION_OVERRIDE" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+  echo "FAIL: --marketing-version takes a numeric dotted version (e.g. 1.2.0), got '$MARKETING_VERSION_OVERRIDE'" >&2
+  exit 2
+fi
 if [ "$OWNER_LINE_GAME_RELEASE_SET" -eq 1 ] && [ "$OWNER_LINE_GAME_RELEASE" != "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ]; then
   echo "FAIL: --owner-line-game-release only accepts '$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION', got '$OWNER_LINE_GAME_RELEASE'" >&2
+  exit 2
+fi
+if [ "$OWNER_LINE_GAME_RELEASE_SET" -eq 1 ] && [ -n "$MARKETING_VERSION_OVERRIDE" ] && [ "$MARKETING_VERSION_OVERRIDE" != "$OWNER_LINE_GAME_RELEASE" ]; then
+  echo "FAIL: --marketing-version '$MARKETING_VERSION_OVERRIDE' disagrees with --owner-line-game-release '$OWNER_LINE_GAME_RELEASE'" >&2
   exit 2
 fi
 if [ "$OWNER_LINE_GAME_RELEASE_SET" -eq 1 ] && [ "$INTERNAL_ONLY" -eq 1 ]; then
@@ -277,7 +295,7 @@ fi
 PROJECT_MARKETING_VERSION=$(/usr/bin/grep -m1 -o 'MARKETING_VERSION = [^;]*' "$PBXPROJ" 2>/dev/null \
   | /usr/bin/sed 's/^MARKETING_VERSION = //' | tr -d '"' | tr -d ' ')
 PROJECT_MARKETING_VERSION=${PROJECT_MARKETING_VERSION:-?}
-EFFECTIVE_MARKETING_VERSION="${OWNER_LINE_GAME_RELEASE:-$PROJECT_MARKETING_VERSION}"
+EFFECTIVE_MARKETING_VERSION="${MARKETING_VERSION_OVERRIDE:-${OWNER_LINE_GAME_RELEASE:-$PROJECT_MARKETING_VERSION}}"
 if [ -z "$EFFECTIVE_MARKETING_VERSION" ]; then
   EFFECTIVE_MARKETING_VERSION="?"
 fi
@@ -693,6 +711,9 @@ if [ "$MODE" = "dry-run" ]; then
     echo "    -destination 'generic/platform=iOS' -archivePath '$ARCHIVE' \\"
     echo "    -disableAutomaticPackageResolution ${SPM_FLAGS[*]+${SPM_FLAGS[*]}} \\"
     echo "    CURRENT_PROJECT_VERSION=$EFFECTIVE_BUILD \\"
+    if [ -n "$EFFECTIVE_MARKETING_VERSION" ] && [ "$EFFECTIVE_MARKETING_VERSION" != "?" ]; then
+      echo "    MARKETING_VERSION=$EFFECTIVE_MARKETING_VERSION \\"
+    fi
     echo "    OTHER_SWIFT_FLAGS='\$(inherited) -Xfrontend -disable-sandbox' archive"
     echo "  xcodebuild -exportArchive -archivePath '$ARCHIVE' \\"
     echo "    -exportOptionsPlist '$EXPORT_OPTIONS' -exportPath '$EXPORT_DIR'"
@@ -789,6 +810,10 @@ else
       ln -sfn "$SPM_STORE" "$ARCHIVE_DERIVED_DATA/SourcePackages"
     fi
   fi
+  ARCHIVE_MARKETING_ARGS=()
+  if [ -n "$EFFECTIVE_MARKETING_VERSION" ] && [ "$EFFECTIVE_MARKETING_VERSION" != "?" ]; then
+    ARCHIVE_MARKETING_ARGS+=(MARKETING_VERSION="$EFFECTIVE_MARKETING_VERSION")
+  fi
   xcodebuild \
     -project "$PROJECT" \
     -scheme "$SCHEME" \
@@ -797,6 +822,7 @@ else
     -disableAutomaticPackageResolution \
     ${SPM_FLAGS[@]+"${SPM_FLAGS[@]}"} \
     CURRENT_PROJECT_VERSION="$EFFECTIVE_BUILD" \
+    ${ARCHIVE_MARKETING_ARGS[@]+"${ARCHIVE_MARKETING_ARGS[@]}"} \
     OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox' \
     archive > "$ARCHIVE_LOG" 2>&1
   echo "  xcodebuild archive exit: $?  (a fact, not the verdict)"
@@ -822,6 +848,10 @@ else
     a_ver=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist" 2>/dev/null || echo "?")
     a_build=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist" 2>/dev/null || echo "?")
     note "archived: $(basename "$APP")  $a_ver ($a_build)"
+    if [ -n "$MARKETING_VERSION_OVERRIDE" ] && [ "$a_ver" != "$EFFECTIVE_MARKETING_VERSION" ]; then
+      fail=1
+      echo "FAIL: archive carries version $a_ver, not the $EFFECTIVE_MARKETING_VERSION asked for."
+    fi
     if [ "$a_build" != "$EFFECTIVE_BUILD" ]; then
       fail=1
       echo "FAIL: archive carries build $a_build, not the $EFFECTIVE_BUILD asked for."
@@ -895,6 +925,10 @@ else
     if [ "$OWNER_LINE_GAME_RELEASE" = "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ] && [ "$i_ver" != "$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION" ]; then
       fail=1
       echo "FAIL: exported .ipa has CFBundleShortVersionString=$i_ver, expected '$OWNER_LINE_GAME_RELEASE_ALLOWED_VERSION' for --owner-line-game-release."
+    fi
+    if [ -n "$MARKETING_VERSION_OVERRIDE" ] && [ "$i_ver" != "$EFFECTIVE_MARKETING_VERSION" ]; then
+      fail=1
+      echo "FAIL: exported .ipa has CFBundleShortVersionString=$i_ver, expected '$EFFECTIVE_MARKETING_VERSION' for --marketing-version."
     fi
     if [ "$i_build" != "$EFFECTIVE_BUILD" ]; then
       fail=1
