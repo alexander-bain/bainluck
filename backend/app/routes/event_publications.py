@@ -23,6 +23,7 @@ Boundary: ``4974-UX-READER-SLICE-1-BOUNDARY.md`` section A.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 
 try:
@@ -47,6 +48,30 @@ from app.utils.serve_fold_absorbed import serve_fold_absorbed_rows
 router = APIRouter()
 
 CACHE_CONTROL = "public, max-age=60"
+RECENTLY_FINISHED_WINDOW = timedelta(minutes=30)
+
+
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _finished_reference_time(event: Event, rows) -> datetime | None:
+    """Return finished timestamp from last checkpoint when present, else completed_at (#14074)."""
+    candidate: datetime | None = None
+    if rows:
+        last_row = rows[-1]
+        raw_t = getattr(last_row, "recorded_at", None)
+        if raw_t is None and isinstance(last_row, (tuple, list)) and len(last_row) >= 2:
+            raw_t = last_row[1]
+        if isinstance(raw_t, datetime):
+            candidate = raw_t
+    if candidate is None:
+        raw_completed = getattr(event, "completed_at", None)
+        if isinstance(raw_completed, datetime):
+            candidate = raw_completed
+    if candidate is None:
+        return None
+    return candidate if candidate.tzinfo is not None else candidate.replace(tzinfo=timezone.utc)
 
 
 def _encode_body(payload: dict) -> bytes:
@@ -95,8 +120,15 @@ async def _build_publications_payload(
     payload = publications_body(served_event_id, rows, folded=folded)
     status = str(getattr(event, "status", None) or "").lower()
     is_finished = status in _pub_cache.FINISHED_STATUSES
-    ttl = _pub_cache.FINISHED_TTL if is_finished else _pub_cache.LIVE_TTL
-    return _encode_body(payload), ttl, is_finished
+    finished_at = _finished_reference_time(event, rows) if is_finished else None
+    recently_finished = (
+        is_finished
+        and finished_at is not None
+        and (_now_utc() - finished_at) < RECENTLY_FINISHED_WINDOW
+    )
+    use_long_cache = is_finished and not recently_finished
+    ttl = _pub_cache.FINISHED_TTL if use_long_cache else _pub_cache.LIVE_TTL
+    return _encode_body(payload), ttl, use_long_cache
 
 
 @router.get("/{event_id}/publications")

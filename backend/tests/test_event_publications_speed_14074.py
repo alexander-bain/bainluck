@@ -160,3 +160,62 @@ async def test_publications_compresses_large_finished_payload_in_memory():
     assert 0 < pub_cache.total_bytes() < len(big_body) // 3
     assert pub_cache.read(99) == big_body
     pub_cache._reset_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("age", "expected_ttl", "expected_allow_stale"),
+    [
+        (timedelta(minutes=2), pub_cache.LIVE_TTL, False),
+        (timedelta(hours=2), pub_cache.FINISHED_TTL, True),
+    ],
+)
+async def test_publications_recently_finished_game_keeps_live_ttl_and_no_stale(
+    monkeypatch,
+    age: timedelta,
+    expected_ttl: float,
+    expected_allow_stale: bool,
+):
+    pub_cache._reset_for_tests()
+    monkeypatch.setattr(route, "_now_utc", lambda: NOW)
+    # completed_at is intentionally stale/old (hot list 22) to prove last checkpoint's recorded_at wins.
+    event_obj = SimpleNamespace(
+        id=4041,
+        status="completed",
+        completed_at=NOW - timedelta(days=3),
+        event_tags=None,
+        sport=None,
+    )
+
+    async def _fake_resolve(_db, ev, *, requested_id):
+        return SimpleNamespace(event=ev, event_id=requested_id)
+
+    async def _fake_absorbed(_db, _ev):
+        return []
+
+    async def _fake_fold(_db, eid, _abs=()):
+        return [eid]
+
+    monkeypatch.setattr(route, "resolve_served_event", _fake_resolve)
+    monkeypatch.setattr(route, "serve_fold_absorbed_rows", _fake_absorbed)
+    monkeypatch.setattr(route, "folded_series_event_ids", _fake_fold)
+
+    class _FakeDB:
+        async def execute(self, stmt):
+            froms = {getattr(f, "name", None) for f in stmt.get_final_froms()}
+            if "probability_publications" in froms:
+                return _Result(rows=[(1, NOW - age, 0.88)])
+            return _Result(scalar=event_obj)
+
+    _body, ttl, allow_stale = await route._build_publications_payload(_FakeDB(), 4041)
+    assert ttl == expected_ttl
+    assert allow_stale is expected_allow_stale
+
+    pub_cache.write(4041, _body, ttl, now=100.0, allow_stale=allow_stale)
+    if expected_allow_stale:
+        assert pub_cache.read(4041, now=150.0) == _body
+        assert pub_cache.read_stale(4041, now=410.0) == _body
+    else:
+        assert pub_cache.read(4041, now=150.0) is None
+        assert pub_cache.read_stale(4041, now=150.0) is None
+    pub_cache._reset_for_tests()
