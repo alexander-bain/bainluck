@@ -357,6 +357,17 @@ async def test_quality_pre_migration_layer1_and_layer3_one_row_per_day(guess_qua
     assert r_draft["writer_version"] == "v1-sonnet+second-look"
     assert r_draft["layer1"]["second_look_refused"] == 1
     assert r_draft["layer1"]["rejections_total"] == 3
+    assert list(r_draft["layer1"]["rejections"].items()) == [
+        ("too_old", 2),
+        ("second_look_mismatch", 1),
+    ]
+    assert r_today["layer1"]["rejections"] == {}
+    assert r_fb["layer1"]["rejections"] == {}
+    assert body["summary"]["rejections_total"] == 3
+    assert list(body["summary"]["rejections"].items()) == [
+        ("too_old", 2),
+        ("second_look_mismatch", 1),
+    ]
 
     assert r_today["source_kind"] == "writer"
     assert r_today["layer2"]["status"] == "pending_gold_set"
@@ -596,3 +607,93 @@ async def test_quality_flags_missing_table_and_query_error_and_logs(guess_qualit
     assert body_err["owner_ratings_available"] is False
     assert body_err["owner_ratings_error"] == "query_failed"
     assert any("reason=query_failed" in rec.getMessage() for rec in caplog.records)
+
+
+def test_quality_emits_writer_refusal_reason_breakdown_14971():
+    """#14971 / #12619: /api/guess/admin/quality emits stored per-reason refusal counts."""
+    from types import SimpleNamespace
+
+    from app.utils.guess_quality import build_guess_quality_table
+
+    frozen_pack = _sample_frozen_pack("f1210x")
+    editions = [
+        SimpleNamespace(
+            day_pt=date(2026, 12, 10),
+            pack_json=frozen_pack,
+            source_snapshot=[
+                {
+                    "_writer_meta": True,
+                    "status": "frozen",
+                    "draft_used": True,
+                    "fallback_used": False,
+                    "writer_metrics": {
+                        "cards_written": 15,
+                        "spares_written": 6,
+                        "second_look_calls": 4,
+                        "second_look_refused": 3,
+                        "rejections": {
+                            "prompt_too_long": 5,
+                            "second_look_mismatch": 3,
+                            "bad_bool": True,
+                            "zero_count": 0,
+                            "": 4,
+                        },
+                    },
+                }
+            ],
+        ),
+        SimpleNamespace(
+            day_pt=date(2026, 12, 11),
+            pack_json={
+                "status": "draft",
+                "day_pt": "2026-12-11",
+                "draft_day_entry": None,
+                "writer_failure_reason": "insufficient_valid_cards",
+                "writer_metrics": {
+                    "cards_written": 10,
+                    "spares_written": 0,
+                    "second_look_calls": 2,
+                    "second_look_refused": 1,
+                    "rejections": {
+                        "duplicate_subject": 4,
+                        "second_look_mismatch": 2,
+                        "prompt_too_long": 1,
+                    },
+                },
+                "cards": [],
+            },
+            source_snapshot=[
+                {
+                    "_writer_meta": True,
+                    "status": "draft_failed",
+                    "writer_failure_reason": "insufficient_valid_cards",
+                }
+            ],
+        ),
+    ]
+
+    table = build_guess_quality_table(
+        editions,
+        [],
+        end_day=date(2026, 12, 11),
+        days=7,
+    )
+    by_day = {r["day"]: r for r in table["rows"]}
+    d10 = by_day["2026-12-10"]["layer1"]
+    d11 = by_day["2026-12-11"]["layer1"]
+
+    assert d10["rejections"] == {"prompt_too_long": 5, "second_look_mismatch": 3}
+    assert d10["rejections_total"] == 8
+    assert d11["rejections"] == {
+        "duplicate_subject": 4,
+        "second_look_mismatch": 2,
+        "prompt_too_long": 1,
+    }
+    assert d11["rejections_total"] == 7
+
+    assert table["summary"]["rejections_total"] == 15
+    assert list(table["summary"]["rejections"].items()) == [
+        ("prompt_too_long", 6),
+        ("second_look_mismatch", 5),
+        ("duplicate_subject", 4),
+    ]

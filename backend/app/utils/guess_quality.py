@@ -35,6 +35,25 @@ def _share(num: int, den: int) -> Optional[float]:
     return round(num / den, 4) if den > 0 else None
 
 
+def _normalize_rejections(raw: Any) -> dict[str, int]:
+    """Return sorted ``{reason: positive_count}`` from stored ``writer_metrics['rejections']``."""
+    if not isinstance(raw, Mapping):
+        return {}
+    counts: dict[str, int] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str):
+            continue
+        reason = k.strip()
+        if not reason:
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        n = int(v)
+        if n > 0:
+            counts[reason] = counts.get(reason, 0) + n
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
 def _has_tap_answer(card: Mapping[str, Any]) -> bool:
     kind = card.get("kind")
     if kind == "side":
@@ -206,6 +225,8 @@ def build_guess_quality_table(
     agg_roast_funny = 0
     agg_roast_too_good = 0
     agg_owner_ratings = 0
+    agg_rejections_total = 0
+    agg_rejections: dict[str, int] = {}
 
     for d in ordered_days:
         ed = editions_by_day.get(d)
@@ -215,8 +236,12 @@ def build_guess_quality_table(
 
         if status == "draft" and isinstance(pack, Mapping):
             raw_wm = pack.get("writer_metrics")
+            if not isinstance(raw_wm, Mapping):
+                raw_wm = meta.get("writer_metrics")
         else:
             raw_wm = meta.get("writer_metrics")
+            if not isinstance(raw_wm, Mapping) and isinstance(pack, Mapping):
+                raw_wm = pack.get("writer_metrics")
         writer_metrics: Mapping[str, Any] = raw_wm if isinstance(raw_wm, Mapping) else {}
 
         fallback_used = bool(meta.get("fallback_used"))
@@ -267,12 +292,11 @@ def build_guess_quality_table(
             if _is_int(writer_metrics.get("cards_written"))
             else comp_total
         )
-        raw_rejections = writer_metrics.get("rejections")
-        rejections_total = (
-            sum(int(v) for v in raw_rejections.values() if isinstance(v, (int, float)))
-            if isinstance(raw_rejections, Mapping)
-            else 0
-        )
+        rejections = _normalize_rejections(writer_metrics.get("rejections"))
+        rejections_total = sum(rejections.values())
+        for reason_key, reason_count in rejections.items():
+            agg_rejections[reason_key] = agg_rejections.get(reason_key, 0) + reason_count
+        agg_rejections_total += rejections_total
 
         layer1 = {
             "cards_written": cards_written,
@@ -284,6 +308,7 @@ def build_guess_quality_table(
             "second_look_refused": int(writer_metrics.get("second_look_refused") or 0),
             "second_look_errors": int(writer_metrics.get("second_look_errors") or 0),
             "rejections_total": rejections_total,
+            "rejections": rejections,
             "fallback_used": fallback_used,
             "fallback_reason": str(fallback_reason) if fallback_reason else None,
             "estimated_cost_usd": writer_metrics.get("estimated_cost_usd"),
@@ -515,6 +540,8 @@ def build_guess_quality_table(
             "roast_total": agg_roast_total,
             "roast_good_plus_share": _share(agg_roast_good_plus, agg_roast_total),
             "owner_ratings_total": agg_owner_ratings,
+            "rejections_total": agg_rejections_total,
+            "rejections": dict(sorted(agg_rejections.items(), key=lambda kv: (-kv[1], kv[0]))),
         },
         "rows": rows,
     }
