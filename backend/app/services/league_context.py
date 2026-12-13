@@ -303,7 +303,8 @@ async def get_league_context(
                     if hasattr(r, "setex"):
                         r.setex(cache_key, LEAGUE_CONTEXT_TTL, ctx_from_grid.to_json())
                 except Exception:
-                    pass
+                    # Derived context in memory stays valid even when best-effort Redis backfill fails.
+                    logger.debug("league_context grid cache backfill skipped slug=%s", league_slug)
                 return ctx_from_grid
             return None
 
@@ -401,7 +402,8 @@ def read_cached_league_context(league_slug: str) -> Optional[LeagueContext]:
                     if hasattr(r, "setex"):
                         r.setex(cache_key, LEAGUE_CONTEXT_TTL, ctx.to_json())
                 except Exception:
-                    pass
+                    # Derived context in memory stays valid even when best-effort Redis backfill fails.
+                    logger.debug("league_context cached grid backfill skipped slug=%s", league_slug)
                 return ctx
     except Exception:
         return None
