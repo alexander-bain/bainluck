@@ -10964,23 +10964,69 @@ def _is_even_two_way_board(
     return is_opposing_binary_pair(names)
 
 
+def _prepare_feed_display_context(
+    all_sorted_outcomes: list,
+    question: str | None = None,
+    *,
+    mutually_exclusive: bool | None = None,
+    field_complete: bool = True,
+    market=None,
+) -> dict:
+    """Compute feed display rows, scale divisor, and normalized rows once per market."""
+    from app.utils.outcome_display import display_probability_divisor, normalize_display_probs
+
+    raw_rows = _feed_display_rows(all_sorted_outcomes, market)
+    scale = (
+        1.0
+        if _outcomes_are_cumulative_ladder(all_sorted_outcomes, question)
+        else (
+            display_probability_divisor(
+                raw_rows,
+                mutually_exclusive=mutually_exclusive,
+                field_complete=field_complete,
+                question=question,
+            )
+            or 1.0
+        )
+    )
+    full = [dict(r) for r in raw_rows]
+    normalize_display_probs(
+        full,
+        mutually_exclusive=mutually_exclusive,
+        field_complete=field_complete,
+        question=question,
+    )
+    book_backed = mutually_exclusive is True and any("kalshi_no_bid" in row for row in full)
+    by_id = {o["id"]: o for o in full if o["id"] is not None}
+    by_name = {o["name"]: o for o in full}
+    return {
+        "scale": scale,
+        "full": full,
+        "book_backed": book_backed,
+        "by_id": by_id,
+        "by_name": by_name,
+    }
+
+
 def _normalize_feed_probabilities(
     top_outcomes: list[dict], all_sorted_outcomes: list,
     question: str | None = None, *, mutually_exclusive: bool | None = None,
     field_complete: bool = True, market=None,
+    _prepared: dict | None = None,
 ) -> list[dict]:
     """Normalize and allocate over the whole field, then project the preview."""
-    from app.utils.outcome_display import normalize_display_probs
-
-    full = _feed_display_rows(all_sorted_outcomes, market)
-    normalize_display_probs(full, mutually_exclusive=mutually_exclusive,
-                            field_complete=field_complete, question=question)
-    book_backed = mutually_exclusive is True and any("kalshi_no_bid" in row for row in full)
-    by_id = {o["id"]: o for o in full if o["id"] is not None}
-    by_name = {o["name"]: o for o in full}
-    scale = _feed_display_scale(all_sorted_outcomes, question,
-                                mutually_exclusive=mutually_exclusive,
-                                field_complete=field_complete, market=market)
+    if _prepared is None:
+        _prepared = _prepare_feed_display_context(
+            all_sorted_outcomes,
+            question,
+            mutually_exclusive=mutually_exclusive,
+            field_complete=field_complete,
+            market=market,
+        )
+    book_backed = _prepared["book_backed"]
+    by_id = _prepared["by_id"]
+    by_name = _prepared["by_name"]
+    scale = _prepared["scale"]
     for o in top_outcomes:
         row = by_id.get(o.get("id")) or by_name.get(o.get("name"))
         if row is not None:
@@ -11050,12 +11096,13 @@ def _cap_mutually_exclusive_whole_percents(
 def _annotate_distribution_allocations(
     card: dict, outcomes: list, question: str | None, *,
     mutually_exclusive: bool | None, field_complete: bool, market=None,
+    _prepared: dict | None = None, _card_names: dict[int, str | None] | None = None,
 ) -> None:
     """Copy the full field's shared whole numbers after classification (#11995)."""
     rows = _normalize_feed_probabilities(
         [{"id": o.id, "name": o.name, "probability": o.current_probability} for o in outcomes],
         outcomes, question, mutually_exclusive=mutually_exclusive,
-        field_complete=field_complete, market=market,
+        field_complete=field_complete, market=market, _prepared=_prepared,
     )
     if mutually_exclusive is True:
         for row in rows:
@@ -11063,7 +11110,10 @@ def _annotate_distribution_allocations(
                 row["rendered_percent"] = rendered_percent(row["probability"])
         _cap_mutually_exclusive_whole_percents(rows, question)
     by_id = {row["id"]: row.get("rendered_percent") for row in rows}
-    by_label = {_card_outcome_name(o): by_id.get(o.id) for o in outcomes}
+    by_label = {
+        (_card_names.get(id(o)) if _card_names is not None else _card_outcome_name(o)): by_id.get(o.id)
+        for o in outcomes
+    }
     for row in card.get("distribution_outcomes") or []:
         percent = by_label.get(row.get("label"))
         if percent is not None:
@@ -16288,13 +16338,16 @@ async def _score_sports_mode_futures(
         # mini-list, distribution, and headline/context leader copy. Sports mode
         # draws every outcome surface from card_outcomes (no mixed-binary
         # strip). leader_prob stays RAW for hook staleness/eligibility below.
-        _display_scale = _feed_display_scale(
+        _exclusivity = _market_exclusivity(market)
+        _display_ctx = _prepare_feed_display_context(
             card_outcomes,
             market.name,
-            mutually_exclusive=_market_exclusivity(market),
+            mutually_exclusive=_exclusivity,
             field_complete=field_complete,
             market=market,
         )
+        _display_scale = _display_ctx["scale"]
+        _card_name_by_oid = {id(o): _card_outcome_name(o) for o in card_outcomes}
         display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
         _display_comparisons = normalized_field_comparisons(
             market,
@@ -16399,7 +16452,7 @@ async def _score_sports_mode_futures(
         top_outcomes_data = [
             {
                 "id": o.id,
-                "name": _card_outcome_name(o),
+                "name": _card_name_by_oid[id(o)],
                 # #6256: `outcome_prints_a_price` is the SAME predicate
                 # `displayed_price_stamp` uses to decide which legs may date the
                 # age mark. Wire-identical to the truthiness test it replaces —
@@ -16458,9 +16511,10 @@ async def _score_sports_mode_futures(
             top_outcomes_data,
             card_outcomes,
             market.name,
-            mutually_exclusive=_market_exclusivity(market),
+            mutually_exclusive=_exclusivity,
             field_complete=field_complete,
             market=market,
+            _prepared=_display_ctx,
         )
         mark_futures_card_rows(market, top_outcomes_data)
         _full_field_rendered = bool(top_outcomes_data) and all(
@@ -16640,7 +16694,7 @@ async def _score_sports_mode_futures(
         all_outcomes_for_card = [
             {
                 # Printed as `discover_card.distribution_outcomes[].label`.
-                "name": _card_outcome_name(o),
+                "name": _card_name_by_oid[id(o)],
                 "probability": _scale_display_probability(
                     (
                         float(o.current_probability)
@@ -16701,9 +16755,11 @@ async def _score_sports_mode_futures(
 
         _annotate_distribution_allocations(
             discover_card, card_outcomes, market.name,
-            mutually_exclusive=_market_exclusivity(market),
+            mutually_exclusive=_exclusivity,
             field_complete=field_complete,
             market=market,
+            _prepared=_display_ctx,
+            _card_names=_card_name_by_oid,
         )
 
         _resolved_sport_key = resolved_futures_sport_key(market)
@@ -18227,13 +18283,16 @@ async def _score_futures(
             # numbers. leader_prob stays RAW below for the eligibility filters
             # (is_locked_near_certain / runtime filters); only the COPY leader is
             # scaled, so surfacing/ranking is unchanged.
-            _display_scale = _feed_display_scale(
+            _exclusivity = _market_exclusivity(market)
+            _display_ctx = _prepare_feed_display_context(
                 card_outcomes,
                 market.name,
-                mutually_exclusive=_market_exclusivity(market),
+                mutually_exclusive=_exclusivity,
                 field_complete=field_complete,
                 market=market,
             )
+            _display_scale = _display_ctx["scale"]
+            _card_name_by_oid = {id(o): _card_outcome_name(o) for o in card_outcomes}
             display_leader_prob = _scale_display_probability(leader_prob, _display_scale)
             _display_comparisons = normalized_field_comparisons(
                 market,
@@ -18450,7 +18509,7 @@ async def _score_futures(
             top_outcomes_data = [
                 {
                     "id": o.id,
-                    "name": _card_outcome_name(o),
+                    "name": _card_name_by_oid[id(o)],
                     # #6256 — the twin of the `_score_sports_mode_futures` site.
                     # Same predicate as `displayed_price_stamp`, so the printed
                     # numbers and the age mark cannot drift apart here either.
@@ -18503,9 +18562,10 @@ async def _score_futures(
                 top_outcomes_data,
                 card_outcomes,
                 market.name,
-                mutually_exclusive=_market_exclusivity(market),
+                mutually_exclusive=_exclusivity,
                 field_complete=field_complete,
                 market=market,
+                _prepared=_display_ctx,
             )
             mark_futures_card_rows(market, top_outcomes_data)
             _full_field_rendered = bool(top_outcomes_data) and all(
@@ -19024,7 +19084,7 @@ async def _score_futures(
             all_outcomes_for_card = [
                 {
                     # Printed as `discover_card.distribution_outcomes[].label`.
-                    "name": _card_outcome_name(o),
+                    "name": _card_name_by_oid[id(o)],
                     "probability": _scale_display_probability(
                         (
                             float(o.current_probability)
@@ -19086,9 +19146,11 @@ async def _score_futures(
 
             _annotate_distribution_allocations(
                 discover_card, card_outcomes, market.name,
-                mutually_exclusive=_market_exclusivity(market),
+                mutually_exclusive=_exclusivity,
                 field_complete=field_complete,
                 market=market,
+                _prepared=_display_ctx,
+                _card_names=_card_name_by_oid,
             )
 
             futures_data = {

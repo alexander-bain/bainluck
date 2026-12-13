@@ -686,10 +686,38 @@ def assert_plain_data(value: Any) -> int:
     """
     nodes = 0
 
-    def _walk(node: Any, depth: int, path: str) -> None:
+    def _walk_fast(node: Any, depth: int) -> None:
         nonlocal nodes
         nodes += 1
-        if nodes > _MAX_NODES:
+        if nodes > _MAX_NODES or depth > _MAX_DEPTH:
+            raise NotPlainData("bounds")
+        if node is None or isinstance(node, _PLAIN_SCALARS):
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k is not None and not isinstance(k, _KEY_SCALARS):
+                    raise NotPlainData("key")
+                if v is None or isinstance(v, _PLAIN_SCALARS):
+                    nodes += 1
+                    if nodes > _MAX_NODES or depth + 1 > _MAX_DEPTH:
+                        raise NotPlainData("bounds")
+                else:
+                    _walk_fast(v, depth + 1)
+            return
+        if isinstance(node, (list, tuple)):
+            for v in node:
+                if v is None or isinstance(v, _PLAIN_SCALARS):
+                    nodes += 1
+                    if nodes > _MAX_NODES or depth + 1 > _MAX_DEPTH:
+                        raise NotPlainData("bounds")
+                else:
+                    _walk_fast(v, depth + 1)
+            return
+        raise NotPlainData("type")
+
+    def _walk_with_path(node: Any, depth: int, path: str, counter: list[int]) -> None:
+        counter[0] += 1
+        if counter[0] > _MAX_NODES:
             raise NotPlainData(f"value too large to validate at {path}")
         if depth > _MAX_DEPTH:
             raise NotPlainData(f"value nested deeper than {_MAX_DEPTH} at {path}")
@@ -699,17 +727,21 @@ def assert_plain_data(value: Any) -> int:
             for k, v in node.items():
                 if k is not None and not isinstance(k, _KEY_SCALARS):
                     raise NotPlainData(f"dict key of type {type(k).__name__} at {path}")
-                _walk(v, depth + 1, f"{path}[{k!r}]")
+                _walk_with_path(v, depth + 1, f"{path}[{k!r}]", counter)
             return
         if isinstance(node, (list, tuple)):
             for i, v in enumerate(node):
-                _walk(v, depth + 1, f"{path}[{i}]")
+                _walk_with_path(v, depth + 1, f"{path}[{i}]", counter)
             return
         raise NotPlainData(
             f"{type(node).__name__} at {path} is not shareable across requests"
         )
 
-    _walk(value, 0, "value")
+    try:
+        _walk_fast(value, 0)
+    except NotPlainData:
+        _walk_with_path(value, 0, "value", [0])
+        raise
     return nodes
 
 
@@ -967,15 +999,18 @@ def _encode(node: Any) -> Any:
     if isinstance(node, Decimal):
         return _SCALAR + _SCALAR_DECIMAL + str(node)
     if isinstance(node, tuple):
-        return {_TAG: "tup", "v": [_encode(v) for v in node]}
+        return {_TAG: "tup", "v": [v if (v is None or isinstance(v, (bool, int, float))) else _encode(v) for v in node]}
     if isinstance(node, list):
-        return [_encode(v) for v in node]
+        return [v if (v is None or isinstance(v, (bool, int, float))) else _encode(v) for v in node]
     if isinstance(node, dict):
         # Fast path: a plain string-keyed dict is itself on the wire — which is
         # every dict the feed's cards actually contain. The escaped form exists
         # so the RARE case cannot corrupt anything, not because it is expected.
         if all(isinstance(k, str) for k in node) and _TAG not in node:
-            return {k: _encode(v) for k, v in node.items()}
+            return {
+                k: (v if (v is None or isinstance(v, (bool, int, float))) else _encode(v))
+                for k, v in node.items()
+            }
         return {
             _TAG: "map",
             "v": [[_encode_key(k), _encode(v)] for k, v in node.items()],
@@ -1001,15 +1036,15 @@ def _decode(node: Any) -> Any:
         # would be the exact invisible type failure this codec exists to stop.
         raise _CodecRefused(f"unknown scalar tag {node[:2]!r}")
     if isinstance(node, list):
-        return [_decode(v) for v in node]
+        return [_decode(v) if isinstance(v, (str, list, dict)) else v for v in node]
     if not isinstance(node, dict):
         return node
     tag = node.get(_TAG)
     if tag is None:
-        return {k: _decode(v) for k, v in node.items()}
+        return {k: (_decode(v) if isinstance(v, (str, list, dict)) else v) for k, v in node.items()}
     raw = node.get("v")
     if tag == "tup":
-        return tuple(_decode(v) for v in raw)
+        return tuple(_decode(v) if isinstance(v, (str, list, dict)) else v for v in raw)
     if tag == "map":
         return {_decode_key(k): _decode(v) for k, v in raw}
     raise _CodecRefused(f"unknown wire tag {tag!r}")
