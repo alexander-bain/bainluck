@@ -14588,10 +14588,13 @@ async def _score_events(
             sport_prices_a_draw as _sport_prices_a_draw,
         )
 
-    for _score_idx, event in enumerate(events):
-        if _score_idx > 0 and (_score_idx & 15) == 0:
-            await asyncio.sleep(0)
+    _score_idx = 0
+    for event in events:
         try:
+            _cur_idx = _score_idx
+            _score_idx += 1
+            if _cur_idx > 0 and (_cur_idx & 15) == 0:
+                await asyncio.sleep(0)
             if not my_teams_only and price_refresh_events is None and day_events is None:
                 if (
                     event.status == "live"
@@ -17936,10 +17939,13 @@ async def _score_futures(
     scored_items: list[dict] = []
     # LAT-P105: the strict subset, populated only on the fused path.
     strict_items: list[dict] = []
-    for _score_idx, market in enumerate(markets):
-        if _score_idx > 0 and (_score_idx & 15) == 0:
-            await asyncio.sleep(0)
+    _score_idx = 0
+    for market in markets:
         try:
+            _cur_idx = _score_idx
+            _score_idx += 1
+            if _cur_idx > 0 and (_cur_idx & 15) == 0:
+                await asyncio.sleep(0)
             is_recycled = False
             # Ruling 188 (#11937): a market nobody is trading never takes a seat.
             # Its number is one the venue's book no longer stands behind.
