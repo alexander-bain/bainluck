@@ -92,9 +92,9 @@ export function markNotifyChannelCheckInAnswered(): void {
 }
 
 /**
- * #15585: ask the notification-channel question first for any browser that has
- * never answered it; keep that same question pinned on reloads of that pack day,
- * then resume the calendar rotation once answered.
+ * #15585 / #15589: ask the notification-channel question first for any browser
+ * that has not answered or skipped it; keep that same question pinned on reloads
+ * of that pack day, then resume the calendar rotation afterward.
  */
 export function dailyCheckInForBrowser(packId: string): DailyCheckInSpec {
   const notifySpec = DAILY_CHECK_INS[2];
@@ -157,7 +157,7 @@ export function saveDailyCheckInState(
       `${CHECK_IN_SLOT_PREFIX}${packId}`,
       JSON.stringify({ topic: spec.topic, ...state }),
     );
-    if (spec.topic === "notify_channel" && state.status === "answered") {
+    if (spec.topic === "notify_channel" && (state.status === "answered" || state.status === "skipped")) {
       markNotifyChannelCheckInAnswered();
     }
   } catch {

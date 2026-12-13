@@ -67,6 +67,7 @@ import {
 import { KNOWN_EVENT_NAMES, sanitizeEvent } from "@/lib/analytics/sanitize";
 import { APP_STORE_CAMPAIGNS, APP_STORE_PROVIDER_TOKEN, appStoreCampaignUrl } from "@/lib/brandCopy";
 import { emptyEntry, fullGuess } from "@/lib/guess/engine";
+import { dailyCheckInForBrowser } from "@/lib/guess/dailyCheckIn";
 import { saveBetCheckAnswer, saveGame } from "@/lib/guess/storage";
 import type { GamePack } from "@/lib/guess/types";
 
@@ -360,6 +361,23 @@ describe("#15585 Ruling 778: C — website app ask on Apple devices and notify c
     expect(appLink.getAttribute("href")).toBe(
       appStoreCampaignUrl(APP_STORE_CAMPAIGNS.gameGetTheApp, APP_STORE_PROVIDER_TOKEN),
     );
+  });
+
+  it("treats Skip on notify_channel as asked so the next day's check-in resumes calendar rotation (#15589)", async () => {
+    setDeviceUA(IPHONE_UA, 5);
+    mockBoards(2);
+    await mountFinishedGame({ returning: false });
+
+    expect(host!.querySelector('[data-testid="daily-check-in"]')?.textContent).toContain(
+      "How should we tell you when tomorrow's game is ready?",
+    );
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('[data-testid="daily-check-in-skip"]')!.click();
+    });
+    await flushUi();
+
+    expect(dailyCheckInForBrowser("2025-11-14").topic).toBe("length");
+    expect(dailyCheckInForBrowser("2025-11-17").topic).toBe("length");
   });
 
   it("leaves the result screen unchanged on non-Apple devices (Android / Windows) for both first-session and returning players", async () => {
