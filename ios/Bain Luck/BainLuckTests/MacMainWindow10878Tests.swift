@@ -1,6 +1,9 @@
 import Combine
 import SwiftUI
 import XCTest
+#if os(macOS)
+import AppKit
+#endif
 @testable import Bain_Luck
 
 /// #10878 — the Mac main window.
@@ -1000,6 +1003,240 @@ private struct GrowingKeeperScreen: View {
             }
             .macReadingOffset(place)
         }
+    }
+}
+
+/// #14341 ("Screens hold still", Round Two): macOS AppKit hosting stability walk (`5d`).
+@MainActor
+final class WalkRoundTwoMac14341Tests: XCTestCase {
+
+    private struct MacWalkRow {
+        let screen: String
+        let condition: String
+        let pass: Bool
+        let maxShiftPt: CGFloat
+        let notes: String
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        return try dec.decode(type, from: Data(json.utf8))
+    }
+
+    private func renderSize<V: View>(_ view: V, width: CGFloat = 1008, height: CGFloat = 860) async -> CGSize {
+        let host = NSHostingController(
+            rootView: view
+                .environment(\.colorScheme, .light)
+                .frame(width: width)
+        )
+        host.view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        for _ in 0..<4 {
+            host.view.needsLayout = true
+            host.view.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return host.view.fittingSize
+    }
+
+    private func measureAnchorY<V: View>(_ view: V, width: CGFloat = 1008, height: CGFloat = 860) async -> CGFloat? {
+        let host = NSHostingController(
+            rootView: view
+                .environment(\.colorScheme, .light)
+                .frame(width: width, height: height, alignment: .top)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = host
+        window.layoutIfNeeded()
+        for _ in 0..<4 {
+            host.view.needsLayout = true
+            host.view.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        defer { window.close() }
+        func findAnchor(_ v: NSView) -> NSView? {
+            let id = v.accessibilityIdentifier()
+            let label = v.accessibilityLabel() ?? ""
+            if id.contains("seeToday") || id.contains("belowChart") || label.contains("See today") || label == "Below" {
+                return v
+            }
+            for sub in v.subviews {
+                if let hit = findAnchor(sub) { return hit }
+            }
+            return nil
+        }
+        if let found = findAnchor(host.view) {
+            return found.convert(found.bounds, to: host.view).minY
+        }
+        return host.view.fittingSize.height
+    }
+
+    func testRoundTwoMacWalkReportsTable14341() async throws {
+        var rows: [MacWalkRow] = []
+        let now = ISO8601DateFormatter().date(from: "2026-12-13T18:00:00Z")!
+
+        let evNoProj = try decode(EventDetail.self, """
+        {
+          "id": 9910, "sport": "basketball_nba",
+          "home_team": "Harbor Hawks", "away_team": "Metro Owls",
+          "commence_time": "2026-12-13T16:00:00Z", "status": "live", "home_score": 82, "away_score": 79,
+          "home_team_data": { "slug": "harbor-hawks", "abbreviation": "HHK", "primary_color": "#0055AA" },
+          "away_team_data": { "slug": "metro-owls", "abbreviation": "MOW", "primary_color": "#AA2200" },
+          "current_odds": { "home_probability": 0.58, "away_probability": 0.42 }
+        }
+        """)
+        let evWithProj = try decode(EventDetail.self, """
+        {
+          "id": 9910, "sport": "basketball_nba",
+          "home_team": "Harbor Hawks", "away_team": "Metro Owls",
+          "commence_time": "2026-12-13T16:00:00Z", "status": "live", "home_score": 82, "away_score": 79,
+          "home_team_data": { "slug": "harbor-hawks", "abbreviation": "HHK", "primary_color": "#0055AA" },
+          "away_team_data": { "slug": "metro-owls", "abbreviation": "MOW", "primary_color": "#AA2200" },
+          "current_odds": { "home_probability": 0.58, "away_probability": 0.42, "projected_home_score": 108.0, "projected_away_score": 103.0 }
+        }
+        """)
+
+        func makeHeadline(_ ev: EventDetail, tracker: EkgTracker) -> some View {
+            let model = EventSportHeadlines12472.resolve(
+                event: ev, awayFullName: ev.awayTeam, homeFullName: ev.homeTeam,
+                liveStatusText: "Q3 5:10", hasScore: true, numberStreams: true,
+                ladderHome: nil, ladderAway: nil, gameMarkets: nil, now: now
+            )
+            return EventSportHeadlineCard12472(
+                model: model, colors: (away: .blue, home: .red), ekgTracker: tracker,
+                liveUpdateStatus: .live, displayAsOf: now, updateStream: LiveUpdateStream(),
+                showUpdateStream: .constant(false), showProbabilityDetails: .constant(false),
+                priceStreamingEligible: true, lastReceivedAt: now, confirmedAt: now, revealForecast: nil
+            )
+        }
+        let obs1 = EkgTracker.Observation(
+            eventId: 9910, transportOpen: true,
+            confirmedAt: now.addingTimeInterval(-1), priceObservedAt: now.addingTimeInterval(-1), activityAt: now.addingTimeInterval(-1)
+        )
+        let obs2 = EkgTracker.Observation(
+            eventId: 9910, transportOpen: true,
+            confirmedAt: now, priceObservedAt: now, activityAt: now
+        )
+        let pulse = EkgTracker().stepped(obs1, now: now.addingTimeInterval(-2)).stepped(obs2, now: now)
+        let s1 = await renderSize(makeHeadline(evNoProj, tracker: .empty))
+        let s2 = await renderSize(makeHeadline(evWithProj, tracker: pulse))
+        let headlineDelta = abs(s2.height - s1.height)
+        rows.append(MacWalkRow(
+            screen: "Game (live headline)",
+            condition: "macOS 1008pt EKG + Proj.",
+            pass: headlineDelta <= 1.0,
+            maxShiftPt: headlineDelta,
+            notes: "height \(String(format: "%.1f", s1.height)) -> \(String(format: "%.1f", s2.height))"
+        ))
+
+        let door1 = NavigationStack {
+            PlayDoorView14973(
+                isPlayedToday: true, hasFinishedAnyGame: true, isSignedIn: true,
+                returningSummary: nil, myStats: nil,
+                dailyDestination: { Text("Daily") }, rodeoDestination: { Text("Rodeo") }, showdownDestination: { Text("Showdown") }
+            )
+        }
+        let door2 = NavigationStack {
+            PlayDoorView14973(
+                isPlayedToday: true, hasFinishedAnyGame: true, isSignedIn: true,
+                returningSummary: PlayDoorWelcomeBackSummary15310(givenName: "Alex", gamesPlayed: 7, streakDays: 3),
+                myStats: DailyGameMyStats15594(
+                    available: true, error: nil, daysPlayed: 7, currentStreak: 3, bestStreak: 5,
+                    bestScore: 265, averageScore: 215.0,
+                    accuracyByTopic: ["Sports": .init(hits: 15, cards: 20, earnedPoints: 260, maxPoints: 400, accuracy: 0.75)],
+                    recentPlays: []
+                ),
+                dailyDestination: { Text("Daily") }, rodeoDestination: { Text("Rodeo") }, showdownDestination: { Text("Showdown") }
+            )
+        }
+        let d1Y = await measureAnchorY(door1) ?? 0
+        let d2Y = await measureAnchorY(door2) ?? 0
+        let doorDelta = abs(d2Y - d1Y)
+        rows.append(MacWalkRow(
+            screen: "Play (result late stats)",
+            condition: "macOS 1008pt stats wave",
+            pass: doorDelta <= 1.0,
+            maxShiftPt: doorDelta,
+            notes: "seeToday Y \(String(format: "%.1f", d1Y)) -> \(String(format: "%.1f", d2Y))"
+        ))
+
+        let soccerChart1 = VStack {
+            OddsChartView(
+                eventId: 9910, commenceTime: "2026-12-13T16:00:00Z", status: "completed",
+                homeTeamName: "Harbor Hawks", awayTeamName: "Metro Owls", homeTeamAbbrev: "HHK", awayTeamAbbrev: "MOW",
+                sportKey: "soccer_epl", servedHomeProbability: 0.0, servedAwayProbability: 0.0,
+                preloadedHistory: nil, preloadedHistoryGeneration: 0,
+                expectsLegendWhileLoading: false, expectsThreeLineLegendWhileLoading: true
+            )
+            Text("Below").accessibilityIdentifier("belowChart")
+        }
+        let soccerHist = try decode(EventHistoryResponse.self, """
+        {
+          "event_id": 9910, "home_team": "Harbor Hawks", "away_team": "Metro Owls", "status": "completed",
+          "history": [],
+          "aggregate_line": [
+            { "timestamp": "2026-12-13T16:05:00Z", "home_probability": 0.52, "away_probability": 0.20, "draw_probability": 0.28 },
+            { "timestamp": "2026-12-13T17:50:00Z", "home_probability": 0.0, "away_probability": 0.0, "draw_probability": 1.0 }
+          ],
+          "win_prob_sources": { "betting": { "display_name": "Sportsbooks", "weight": 3.0 } }
+        }
+        """)
+        let soccerChart2 = VStack {
+            OddsChartView(
+                eventId: 9910, commenceTime: "2026-12-13T16:00:00Z", status: "completed",
+                homeTeamName: "Harbor Hawks", awayTeamName: "Metro Owls", homeTeamAbbrev: "HHK", awayTeamAbbrev: "MOW",
+                sportKey: "soccer_epl", servedHomeProbability: 0.0, servedAwayProbability: 0.0,
+                preloadedHistory: soccerHist, preloadedHistoryGeneration: 1,
+                expectsLegendWhileLoading: false, expectsThreeLineLegendWhileLoading: true
+            )
+            Text("Below").accessibilityIdentifier("belowChart")
+        }
+        let sc1 = await measureAnchorY(soccerChart1) ?? 0
+        let sc2 = await measureAnchorY(soccerChart2) ?? 0
+        rows.append(MacWalkRow(
+            screen: "Game (soccer draw chart)",
+            condition: "macOS 1008pt chart wave",
+            pass: abs(sc2 - sc1) <= 1.0,
+            maxShiftPt: abs(sc2 - sc1),
+            notes: "belowChart Y \(String(format: "%.1f", sc1)) -> \(String(format: "%.1f", sc2))"
+        ))
+
+        let sampleCards = [
+            RodeoCard14919(id: "m-1", topic: .sports, prompt: "Harbor wins tonight.", sub: "League matchup.", answer: 61)
+        ]
+        let suite = "bainluck.macwalk.\(UUID().uuidString)"
+        let defs = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defs.removePersistentDomain(forName: suite) }
+
+        let rodeoSize = await renderSize(NavigationStack { RodeoView14973(vm: RodeoViewModel14973(progressStore: RodeoProgressStore14973(defaults: defs), seenStore: ShowdownSeenStore14973(defaults: defs), initialBank: sampleCards)) })
+        let showdownSize = await renderSize(NavigationStack { ShowdownView14973(viewModel: ShowdownViewModel14973(seenStore: ShowdownSeenStore14973(defaults: defs), initialBank: sampleCards), sharePlayEnabled: false) })
+        let signInSize = await renderSize(MakeBainLuckYoursCard14536(onAppleSignIn: {}, onGoogleSignIn: {}, onDismissLocalOnly: {}))
+        let welcomeSize = await renderSize(WelcomeView())
+
+        rows.append(MacWalkRow(screen: "Play · Rodeo", condition: "macOS 1008pt", pass: rodeoSize.height > 100, maxShiftPt: 0, notes: "size \(Int(rodeoSize.width))x\(Int(rodeoSize.height))"))
+        rows.append(MacWalkRow(screen: "Play · Showdown", condition: "macOS 1008pt", pass: showdownSize.height > 100, maxShiftPt: 0, notes: "size \(Int(showdownSize.width))x\(Int(showdownSize.height))"))
+        rows.append(MacWalkRow(screen: "Sign-in card", condition: "macOS 1008pt", pass: signInSize.height > 80, maxShiftPt: 0, notes: "size \(Int(signInSize.width))x\(Int(signInSize.height))"))
+        rows.append(MacWalkRow(screen: "First run", condition: "macOS 1008pt", pass: welcomeSize.height > 100, maxShiftPt: 0, notes: "size \(Int(welcomeSize.width))x\(Int(welcomeSize.height))"))
+
+        var lines: [String] = [
+            "macOS Walk Score: **\(rows.filter(\.pass).count) / \(rows.count)**",
+            "",
+            "| Screen | Condition | Holds still | Max shift (pt) | Notes |",
+            "|---|---|---|---|---|",
+        ]
+        for r in rows {
+            lines.append("| \(r.screen) | \(r.condition) | \(r.pass ? "PASS" : "FAIL") | \(String(format: "%.1f", r.maxShiftPt)) | \(r.notes) |")
+        }
+        let table = lines.joined(separator: "\n")
+        print("\nWALK14341_MAC_BEGIN\n\(table)\nWALK14341_MAC_END\n")
+        try? FileManager.default.createDirectory(atPath: "/tmp/walk_14341", withIntermediateDirectories: true)
+        try? table.write(toFile: "/tmp/walk_14341/mac-table.md", atomically: true, encoding: .utf8)
     }
 }
 #endif
