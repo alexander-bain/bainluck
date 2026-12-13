@@ -322,6 +322,8 @@ def build_rodeo_feedback_context(
                 hard=hard,
             )
         else:
+            # Owner hashes without a matching card row have no kind/subject tags;
+            # they only inform the topic-level prompt list and never trigger skips.
             t_disp = str(orow.get("topic") or "").strip()
             if t_disp:
                 t_acc = topic_owner_acc.setdefault(
@@ -1150,6 +1152,7 @@ async def refresh_guess_rodeo_cards_bank(
     drop_reason_by_pair: dict[tuple[int, int], str] = {}
     stock_cards_synced = 0
     new_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
+    feedback_fallback_by_topic: dict[str, list[dict[str, Any]]] = {t: [] for t in RODEO_TOPICS}
     unreached_kept_topics: dict[int, str] = {}
 
     def _kept_existing_count(target_topic: str) -> int:
@@ -1529,6 +1532,21 @@ async def refresh_guess_rodeo_cards_bank(
                     topic=topic, tags=tags, feedback_ctx=feedback_ctx
                 ):
                     feedback_passed_over_count += 1
+                    feedback_fallback_by_topic[topic].append(
+                        {
+                            "existing_id": int(existing.id),
+                            "market": market,
+                            "event": event,
+                            "is_cum_ladder": is_cum_ladder,
+                            "market_id": mid,
+                            "outcome_id": int(selected.id),
+                            "market_name": str(market.name or ""),
+                            "outcome_name": str(selected.name or ""),
+                            "outcomes_count": len(outcomes),
+                            "topic": topic,
+                            "tags": tags,
+                        }
+                    )
                     continue
                 if group_key:
                     seen_groups.add(group_key)
@@ -1560,6 +1578,20 @@ async def refresh_guess_rodeo_cards_bank(
             topic=topic, tags=tags, feedback_ctx=feedback_ctx
         ):
             feedback_passed_over_count += 1
+            feedback_fallback_by_topic[topic].append(
+                {
+                    "market": market,
+                    "event": event,
+                    "is_cum_ladder": is_cum_ladder,
+                    "market_id": mid,
+                    "outcome_id": int(selected.id),
+                    "market_name": str(market.name or ""),
+                    "outcome_name": str(selected.name or ""),
+                    "outcomes_count": len(outcomes),
+                    "topic": topic,
+                    "tags": tags,
+                }
+            )
             continue
         if group_key:
             seen_groups.add(group_key)
@@ -1579,6 +1611,31 @@ async def refresh_guess_rodeo_cards_bank(
                 "tags": tags,
             }
         )
+
+    for fb_topic in RODEO_TOPICS:
+        if _kept_existing_count(fb_topic) == 0 and not new_by_topic[fb_topic]:
+            for cand in feedback_fallback_by_topic[fb_topic]:
+                if len(new_by_topic[fb_topic]) >= max_per_topic:
+                    break
+                fb_group = (cand["market"].group_id or "").strip()
+                fb_canonical = (
+                    getattr(cand["market"], "canonical_market_key", None) or ""
+                ).strip()
+                if (fb_group and fb_group in seen_groups) or (
+                    fb_canonical and fb_canonical in seen_canonical_keys
+                ):
+                    continue
+                if fb_group:
+                    seen_groups.add(fb_group)
+                if fb_canonical:
+                    seen_canonical_keys.add(fb_canonical)
+                new_by_topic[fb_topic].append(cand)
+                feedback_passed_over_count = max(0, feedback_passed_over_count - 1)
+                logger.warning(
+                    "Rodeo picker feedback fallback activated for topic=%s market_id=%s",
+                    fb_topic,
+                    cand["market_id"],
+                )
 
     missing_deactivated_mids = sorted(
         {

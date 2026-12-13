@@ -389,3 +389,132 @@ async def test_picker_passes_over_disliked_kind_and_keeps_liked_kind_in_both_dir
     finally:
         s.close()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_picker_fallback_keeps_topic_populated_when_all_candidates_disliked(tmp_path):
+    engine, db, s = _setup_dbs()
+    owner_file = tmp_path / "owner_ratings.json"
+    owner_file.write_text(json.dumps({"version": "owner-card-ratings/v1", "rows": []}), encoding="utf-8")
+
+    res_date = NOW + timedelta(days=45)
+    s.add(Sport(id=1, key="basketball_nba", name="NBA"))
+    s.add_all(
+        [
+            FuturesMarket(
+                id=301,
+                source="kalshi",
+                external_id="KX-301",
+                name="Mapleton Seed Wins Cup",
+                status="open",
+                market_tier=1,
+                llm_sport_category="Sports",
+                resolution_date=res_date,
+                volume_24h=100.0,
+                mutually_exclusive=True,
+                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "curling", "archetype": "niche_prop", "audience_scope": "broad", "salience_score": 4, "entities": ["Seed"], "junk_flags": []}},
+            ),
+            FuturesMarket(
+                id=302,
+                source="kalshi",
+                external_id="KX-302",
+                name="Mapleton Fresh Candidate Wins Cup",
+                status="open",
+                market_tier=1,
+                llm_sport_category="Sports",
+                resolution_date=res_date,
+                volume_24h=3000.0,
+                mutually_exclusive=True,
+                market_metadata={"discover_llm": {"schema_version": 1, "topic": "Sports", "subtopic": "curling", "archetype": "niche_prop", "audience_scope": "broad", "salience_score": 4, "entities": ["Candidate"], "junk_flags": []}},
+            ),
+        ]
+    )
+    for mid, oid in ((301, 3001), (302, 3002)):
+        s.add_all(
+            [
+                FuturesOutcome(
+                    id=oid,
+                    market_id=mid,
+                    external_id=f"OUT-{oid}-Y",
+                    name="Yes",
+                    current_probability=0.35,
+                    current_yes_bid=0.34,
+                    current_yes_ask=0.36,
+                    last_updated=NOW,
+                ),
+                FuturesOutcome(
+                    id=oid + 50,
+                    market_id=mid,
+                    external_id=f"OUT-{oid}-N",
+                    name="No",
+                    current_probability=0.65,
+                    current_yes_bid=0.64,
+                    current_yes_ask=0.66,
+                    last_updated=NOW,
+                ),
+            ]
+        )
+    # Historical inactive card that already got >=3 thumbs down for (Sports, curling/niche_prop),
+    # leaving ZERO kept active cards in Sports when 302 is the only candidate.
+    s.add_all(
+        [
+            GuessRodeoCard(
+                id=9,
+                market_id=301,
+                outcome_id=3001,
+                prompt="Mapleton Seed wins cup",
+                sub="Concludes next month.",
+                topic="Sports",
+                tags={"source": "machine", "archetype": "niche_prop", "subtopic": "curling", "proposer_version": 1, "rejected_faults": ["bad"]},
+                active=False,
+                version=1,
+                created_at=NOW,
+                updated_at=NOW,
+            ),
+            GuessCardRating(
+                day_pt=date(2025, 1, 14),
+                card_id="srv-9",
+                card_up=0,
+                card_down=4,
+                down_not_interesting=4,
+            ),
+        ]
+    )
+    s.commit()
+
+    def _fake_chat(_tag, _client, **_kw):
+        payload = json.dumps(
+            {
+                "prompt": "Mapleton Fresh Candidate wins the cup",
+                "sub": "Settles on March 1, 2025.",
+                "sub_sources": [{"sentence": 1, "input": "resolution_date"}],
+            }
+        )
+        return SimpleNamespace(
+            response=SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=payload))]
+            )
+        )
+
+    try:
+        with patch.object(bank_mod, "complete_chat_detailed", side_effect=_fake_chat):
+            res = await bank_mod.refresh_guess_rodeo_cards_bank(
+                db,
+                now_utc=NOW,
+                client=object(),
+                max_new_cards=10,
+                stock_cards=(),
+                owner_ratings_path=owner_file,
+            )
+
+        # Fallback promotes 302 rather than leaving Sports completely empty.
+        assert res["feedback_passed_over_count"] == 0
+        assert res["llm_calls"] == 1
+        active_mids = {
+            int(c.market_id)
+            for c in s.scalars(select(GuessRodeoCard).where(GuessRodeoCard.active.is_(True))).all()
+        }
+        assert active_mids == {302}
+    finally:
+        s.close()
+        engine.dispose()
