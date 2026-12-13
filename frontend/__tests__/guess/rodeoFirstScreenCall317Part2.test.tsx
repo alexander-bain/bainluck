@@ -43,6 +43,8 @@ async function flushUi(rounds = 8): Promise<void> {
   }
 }
 
+const STATEMENT_64_CHARS = "Harbor Gulls defeat the Oakwood Owls in double overtime tonight?";
+
 describe("Call 317 part 2 — Rodeo header compaction keeps slider and button on first screen", () => {
   let host: HTMLDivElement;
   let root: Root | null = null;
@@ -50,11 +52,29 @@ describe("Call 317 part 2 — Rodeo header compaction keeps slider and button on
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ cards: [] }),
-    })) as unknown as typeof fetch;
+    expect(STATEMENT_64_CHARS).toHaveLength(64);
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/guess/rodeo/cards")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            read_at: "2024-01-15T12:00:00Z",
+            version: 1,
+            count: 20,
+            cards: Array.from({ length: 20 }, (_, i) => ({
+              id: `fictional-srv-${i + 1}`,
+              topic: "Sports",
+              prompt: STATEMENT_64_CHARS,
+              sub: "Oakwood hosts the conference finals tonight.",
+              answer: 52,
+            })),
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }) as unknown as typeof fetch;
     host = document.createElement("div");
     document.body.appendChild(host);
   });
@@ -107,6 +127,18 @@ describe("Call 317 part 2 — Rodeo header compaction keeps slider and button on
     }
 
     const card = host.querySelector('[data-testid="rodeo-card"]') as HTMLElement;
+    expect(card.className).toContain("p-3.5");
+    expect(card.className).toContain("space-y-2");
+    const h2 = card.querySelector("h2") as HTMLElement;
+    expect(h2.textContent).toBe(STATEMENT_64_CHARS);
+    expect(h2.textContent).toHaveLength(64);
+    expect(h2.className).toContain("text-[21px]");
+    expect(h2.className).toContain("sm:text-2xl");
+    const context = card.querySelector('[data-testid="rodeo-context"]') as HTMLElement;
+    expect(context.textContent).toBe("Oakwood hosts the conference finals tonight.");
+    const guessEl = card.querySelector('[data-testid="rodeo-guess"]') as HTMLElement;
+    expect(guessEl.className).toContain("text-4xl");
+    expect(guessEl.className).toContain("sm:text-6xl");
     const slider = card.querySelector('[data-testid="rodeo-slider"]') as HTMLInputElement;
     const lock = card.querySelector('[data-testid="rodeo-lock"]') as HTMLButtonElement;
     expect(slider).not.toBeNull();

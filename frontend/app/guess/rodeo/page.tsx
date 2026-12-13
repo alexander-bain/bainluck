@@ -66,7 +66,7 @@ const PRIMARY =
   "min-h-[52px] w-full rounded-2xl bg-text-primary px-5 py-2.5 text-base font-black text-white transition-transform active:scale-95";
 const QUIET =
   "min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary active:scale-95";
-const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-4";
+const PANEL = "rounded-3xl border-2 border-surface-border bg-surface-card p-3.5 sm:p-4";
 
 type Phase = "guess" | "reveal";
 
@@ -351,17 +351,17 @@ function RodeoGame({ bank, readLabel, served }: { bank: RodeoCard[]; readLabel: 
           <Stat label="Handicap" value={score === null ? "none" : oneDecimal(score)} testId="rodeo-handicap" />
         </div>
 
-        <div className={`${PANEL} space-y-3`} data-testid="rodeo-card">
+        <div className={`${PANEL} space-y-2 sm:space-y-3`} data-testid="rodeo-card">
           <span className="inline-block rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary">
             {card.topic}
           </span>
-          <h2 className="text-2xl font-black leading-tight text-text-primary">{card.prompt}</h2>
+          <h2 className="text-[21px] font-black leading-tight text-text-primary sm:text-2xl">{card.prompt}</h2>
           <p className="text-sm leading-snug text-text-secondary" data-testid="rodeo-context">{card.sub}</p>
 
           {!revealing ? (
             <>
-              <p className="text-base font-bold text-text-primary">What chance does the world give this?</p>
-              <div className="text-center text-6xl font-black tabular-nums text-text-primary" data-testid="rodeo-guess" aria-live="polite">
+              <p className="text-sm font-bold leading-tight text-text-primary sm:text-base">What chance does the world give this?</p>
+              <div className="text-center text-4xl font-black tabular-nums leading-none text-text-primary sm:text-6xl" data-testid="rodeo-guess" aria-live="polite">
                 {guess}%
               </div>
               <div className="flex items-center gap-2">
