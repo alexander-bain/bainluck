@@ -1426,3 +1426,50 @@ def test_call201_macos_only_skips_ios_and_enforces_call148(rig):
     assert "generic/platform=macOS" in out_dry, out_dry
     assert "generic/platform=iOS" not in out_dry, out_dry
     assert not rig.built()
+
+
+def test_marketing_version_override_sets_ios_archive_and_forwards_to_macos(rig):
+    """--marketing-version 1.2.0 overrides EFFECTIVE_MARKETING_VERSION for internal
+    TestFlight builds, passes MARKETING_VERSION=1.2.0 to xcodebuild archive, and
+    forwards --marketing-version 1.2.0 to native-mac-upload.sh."""
+    (rig.project / "project.pbxproj").write_text(
+        "CURRENT_PROJECT_VERSION = 6016;\n\t\tMARKETING_VERSION = 1.1.0;\n\t\tBL_DAILY_GAME_ENABLED = YES;\n"
+    )
+    _gitify(rig.root)
+
+    # Dry-run shows overridden version in both iOS and macOS plans.
+    rc_dry, out_dry = rig.run(
+        "--dry-run", "--internal-only", "--marketing-version", "1.2.0", "--build", "6017"
+    )
+    assert rc_dry == 0, out_dry
+    assert "version : 1.2.0 (6017)" in out_dry, out_dry
+    assert "MARKETING_VERSION=1.2.0" in out_dry, out_dry
+    assert "--marketing-version '1.2.0'" in out_dry, out_dry
+    assert not rig.built()
+
+    # Archive passes MARKETING_VERSION=1.2.0 directly to xcodebuild.
+    rc_arch, out_arch = rig.run(
+        "--archive", "--internal-only", "--marketing-version", "1.2.0", "--build", "6017"
+    )
+    _assert_reached_xcodebuild(rc_arch, out_arch, rig)
+    sentinel = rig.sentinel.read_text()
+    assert "CURRENT_PROJECT_VERSION=6017" in sentinel, sentinel
+    assert "MARKETING_VERSION=1.2.0" in sentinel, sentinel
+
+    # Validation checks: invalid format and disagreement with --owner-line-game-release fail.
+    rc_bad, out_bad = rig.run("--dry-run", "--marketing-version", "1.2-beta", "--build", "6017")
+    assert rc_bad == 2, out_bad
+    assert "numeric dotted version" in out_bad, out_bad
+
+    rc_conflict, out_conflict = rig.run(
+        "--dry-run",
+        "--owner-line-game-release",
+        "1.1.0",
+        "--marketing-version",
+        "1.2.0",
+        "--build",
+        "6017",
+    )
+    assert rc_conflict == 2, out_conflict
+    assert "disagrees" in out_conflict, out_conflict
+
