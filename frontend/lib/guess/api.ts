@@ -228,7 +228,7 @@ export function generateGroupCode(): string {
   return out.join("");
 }
 
-async function readErrorInfo(res: Response, fallback: string): Promise<{ detail: string; reason: string | null }> {
+export async function readErrorInfo(res: Response, fallback: string): Promise<{ detail: string; reason: string | null }> {
   try {
     const body = (await res.json()) as { detail?: unknown; reason?: unknown };
     const detail = typeof body?.detail === "string" && body.detail.trim() ? body.detail : fallback;
@@ -534,7 +534,7 @@ export async function submitCardRating(payload: {
 /** Decide whether a finished local player opening a group link lands on Results and needs one-tap Add. */
 export function evaluateGroupVisitOnResults(
   isLegacyPack: boolean,
-  saved: { phase: string; groupCode?: string | null; joinedGroups?: string[] } | null,
+  saved: { phase: string; groupCode?: string | null; joinedGroups?: string[]; groupEntries?: Record<string, unknown> } | null,
   initialGroupCode: string | null,
 ): { restoreResults: boolean; needsAddTap: boolean } {
   if (isLegacyPack || !saved || saved.phase !== "results") {
@@ -543,7 +543,11 @@ export function evaluateGroupVisitOnResults(
   if (!initialGroupCode) {
     return { restoreResults: true, needsAddTap: false };
   }
-  const joined = new Set([...(saved.joinedGroups ?? []), ...(saved.groupCode ? [saved.groupCode] : [])]);
+  const joined = new Set([
+    ...(saved.joinedGroups ?? []),
+    ...(saved.groupCode ? [saved.groupCode] : []),
+    ...Object.keys(saved.groupEntries ?? {}),
+  ]);
   return { restoreResults: true, needsAddTap: !joined.has(initialGroupCode) };
 }
 

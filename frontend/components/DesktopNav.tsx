@@ -69,6 +69,8 @@ export default function DesktopNav() {
     return () => document.removeEventListener("mousedown", handleClick);
   }, []);
 
+  const effectivePlayHref = pathname === "/guess" ? "/guess/start" : playHref;
+
   const tabs = [
     {
       label: "Discover",
@@ -82,7 +84,7 @@ export default function DesktopNav() {
     },
     {
       label: "Play",
-      href: playHref,
+      href: effectivePlayHref,
       isPlay: true,
       isActive: pathname === "/guess" || Boolean(pathname?.startsWith("/guess/")),
     },

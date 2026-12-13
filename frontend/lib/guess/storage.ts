@@ -9,10 +9,34 @@ import type { GamePack, PlayerEntry } from "./types";
 
 export type Phase = "home" | "play" | "reveal" | "round" | "results";
 
+export interface SavedGroupBoardEntry {
+  entryId: number | null;
+  entryKey: string | null;
+  nickname: string | null;
+  answers?: number[];
+}
+
+const UNSAFE_GROUP_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function withSavedGroupBoardEntry(
+  entries: Record<string, SavedGroupBoardEntry>,
+  groupCode: string,
+  entry: SavedGroupBoardEntry,
+): Record<string, SavedGroupBoardEntry> {
+  if (!groupCode || UNSAFE_GROUP_RECORD_KEYS.has(groupCode)) return entries;
+  const next = new Map<string, SavedGroupBoardEntry>();
+  for (const [k, v] of Object.entries(entries)) {
+    if (!UNSAFE_GROUP_RECORD_KEYS.has(k)) next.set(k, v);
+  }
+  next.set(groupCode, entry);
+  return Object.fromEntries(next);
+}
+
 export interface SavedGame {
   packId: string;
   groupCode?: string | null;
   joinedGroups?: string[];
+  groupEntries?: Record<string, SavedGroupBoardEntry>;
   boardNickname?: string | null;
   boardEntryId?: number | null;
   boardEntryKey?: string | null;
@@ -379,6 +403,50 @@ export function loadGame(pack: GamePack): SavedGame | null {
       typeof raw.boardEntryKey === "string" && raw.boardEntryKey.trim()
         ? raw.boardEntryKey.trim()
         : null;
+    const rawGroupEntries =
+      raw.groupEntries && typeof raw.groupEntries === "object"
+        ? (raw.groupEntries as Record<string, Record<string, unknown>>)
+        : null;
+    const groupEntryMap = new Map<string, SavedGroupBoardEntry>();
+    if (rawGroupEntries) {
+      for (const [gCode, entry] of Object.entries(rawGroupEntries)) {
+        if (!gCode || UNSAFE_GROUP_RECORD_KEYS.has(gCode) || !entry || typeof entry !== "object") continue;
+        const entryId =
+          typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0
+            ? entry.entryId
+            : null;
+        const entryKey =
+          typeof entry.entryKey === "string" && entry.entryKey.trim()
+            ? entry.entryKey.trim()
+            : null;
+        const nickname =
+          typeof entry.nickname === "string" && entry.nickname.trim()
+            ? entry.nickname.trim().slice(0, 12)
+            : null;
+        const answers = Array.isArray(entry.answers)
+          ? entry.answers.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+          : undefined;
+        groupEntryMap.set(gCode, {
+          entryId,
+          entryKey,
+          nickname,
+          ...(answers && answers.length > 0 ? { answers } : {}),
+        });
+      }
+    }
+    if (
+      groupCode &&
+      !UNSAFE_GROUP_RECORD_KEYS.has(groupCode) &&
+      !groupEntryMap.has(groupCode) &&
+      (boardEntryId || boardNickname || boardEntryKey)
+    ) {
+      groupEntryMap.set(groupCode, {
+        entryId: boardEntryId,
+        entryKey: boardEntryKey,
+        nickname: boardNickname,
+      });
+    }
+    const groupEntries = Object.fromEntries(groupEntryMap);
     const linkSenderName =
       typeof raw.linkSenderName === "string" && raw.linkSenderName.trim()
         ? raw.linkSenderName.trim().slice(0, 12)
@@ -393,6 +461,7 @@ export function loadGame(pack: GamePack): SavedGame | null {
       packId: pack.id,
       groupCode,
       joinedGroups,
+      ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),
       boardNickname,
       boardEntryId,
       boardEntryKey,
