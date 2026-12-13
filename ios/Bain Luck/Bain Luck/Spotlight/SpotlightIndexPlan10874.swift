@@ -266,10 +266,10 @@ nonisolated enum SpotlightIndexPlan10874 {
             keywords: ["long shots", "underdogs", "unlikely", "10%"]
         ),
         PublicShortcutSpec(
-            title: "Around 50%",
-            query: "around 50%",
-            detail: "Search open listings around 50%",
-            keywords: ["around 50%", "near 50%", "even chance", "50 percent"]
+            title: "Around 40%",
+            query: "around 40%",
+            detail: "Open listings around 40% (37% to 43%)",
+            keywords: ["around 40%", "around 50%", "near 40%", "40 percent"]
         ),
     ]
 

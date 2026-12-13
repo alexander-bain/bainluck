@@ -266,7 +266,7 @@ struct ShowNumberSearchIntent15578: AppIntent {
 struct SearchAroundChanceIntent15578: AppIntent {
     static let title: LocalizedStringResource = "Search Around a Chance"
     static let description = IntentDescription(
-        "Finds open questions near a percentage chance and opens Search in Bain Luck.")
+        "Finds open markets near a percentage chance and opens Search in Bain Luck.")
     static let openAppWhenRun: Bool = true
 
     @Parameter(

@@ -163,13 +163,22 @@ final class SearchNumberShortcuts15578Tests: XCTestCase {
         }
         XCTAssertTrue(degradedSpoken.contains("Couldn't finish searching big leads"), degradedSpoken)
         _ = IntentRouteHandoff10873.shared.consume()
+        for desc in [
+            String(localized: ShowNumberSearchIntent15578.description.descriptionText),
+            String(localized: SearchAroundChanceIntent15578.description.descriptionText),
+        ] {
+            XCTAssertFalse(desc.localizedCaseInsensitiveContains("question"), "Intent description used 'question': \(desc)")
+        }
     }
 
     func testSpotlightPublicShortcutsStayIsolatedFromAccountPurgesAndRouteCleanly() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-13T12:00:00Z"))
         let publicItems = SpotlightIndexPlan10874.publicSearchItems(now: now)
         XCTAssertEqual(publicItems.count, 4)
+        XCTAssertTrue(publicItems.contains(where: { $0.title == "Around 40%" }))
         for item in publicItems {
+            XCTAssertFalse(item.title.localizedCaseInsensitiveContains("question"))
+            XCTAssertFalse(item.detail.localizedCaseInsensitiveContains("question"))
             XCTAssertEqual(item.domain, SpotlightIndexPlan10874.publicShortcutsDomain)
             XCTAssertFalse(
                 item.domain.hasPrefix(SpotlightIndexPlan10874.rootDomain),
