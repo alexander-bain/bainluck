@@ -486,10 +486,6 @@ nonisolated struct SportsTabSessionStability14338 {
     private(set) var lockedLiveGroups: [SportsLeagueGroup401B] = []
     private(set) var lockedUpcomingGroups: [SportsLeagueGroup401B] = []
     private(set) var lockedJustHappenedGroups: [SportsLeagueGroup401B] = []
-    /// Newly live games arriving on background/tab return while surviving lower bands
-    /// hold still (`#14341`). Rendered below `Just Happened` so no live game is hidden
-    /// and no surviving `Upcoming` / `Just Happened` header shifts downward.
-    private(set) var lockedDeferredLiveGroups: [SportsLeagueGroup401B] = []
     private(set) var lockedShelfCards: [SportsFuturesShelf13013.ShelfCard] = []
     private(set) var lockedShelfLeads: Bool = false
     private(set) var hasLockedShelf: Bool = false
@@ -555,26 +551,7 @@ nonisolated struct SportsTabSessionStability14338 {
                 allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
                 uniquingKeysWith: { first, _ in first }
             )
-            let freshLiveByID = Dictionary(
-                freshLiveGroups.flatMap(\.items).map { ($0.id, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
             var seenIDs = Set<String>()
-            lockedDeferredLiveGroups = lockedDeferredLiveGroups.compactMap { group in
-                let kept = group.items.compactMap { existing -> FeedItem? in
-                    guard let updated = freshLiveByID[existing.id] else { return nil }
-                    seenIDs.insert(updated.id)
-                    return updated
-                }
-                guard !kept.isEmpty else { return nil }
-                return SportsLeagueGroup401B(
-                    leagueKey: group.leagueKey,
-                    title: group.title,
-                    systemImage: group.systemImage,
-                    priorityRank: group.priorityRank,
-                    items: kept
-                )
-            }
             for group in lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups {
                 for item in group.items {
                     seenIDs.insert(item.id)
@@ -660,13 +637,11 @@ nonisolated struct SportsTabSessionStability14338 {
         store.setExpanded(next, forLeagueKey: key)
     }
 
-    /// Reconciles an automatic return (background -> foreground or tab switch back) without
-    /// shuffling already-visible bands, filter pills, or open/closed league states (#14341).
+    /// Reconciles an automatic return (background -> foreground or tab switch back) per Call 324 (#14341):
     /// - Preserves locked category chip order while appending any newly available categories at the end.
-    /// - Drops departed items (`freshByID[id] == nil`) and updates surviving items in place.
-    /// - When none of the previously painted band games survive (for example next-day slate
-    ///   replacement), rebuilds bands/session cleanly; otherwise keeps surviving bands and avoids
-    ///   inserting an empty-before `Live Now` section above surviving `Upcoming` / `Just Happened`.
+    /// - If no game changed band, updates numbers/clocks in place with zero rebuild.
+    /// - If bands changed, rebuilds once in `Live Now -> Upcoming -> Just Happened` order while
+    ///   preserving existing league open/closed states, then locks again so the screen holds still.
     mutating func reconcileAfterReturn(
         liveGroups freshLiveGroups: [SportsLeagueGroup401B],
         upcomingGroups freshUpcomingGroups: [SportsLeagueGroup401B],
@@ -682,28 +657,8 @@ nonisolated struct SportsTabSessionStability14338 {
         mainAnswered: Bool = true
     ) {
         let allFreshGroups = freshLiveGroups + freshUpcomingGroups + freshJustHappenedGroups
-        let freshByID = Dictionary(
-            allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let freshLiveByID = Dictionary(
-            freshLiveGroups.flatMap(\.items).map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let freshUpcomingByID = Dictionary(
-            freshUpcomingGroups.flatMap(\.items).map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let freshJustHappenedByID = Dictionary(
-            freshJustHappenedGroups.flatMap(\.items).map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let priorBandItems = (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups + lockedDeferredLiveGroups).flatMap(\.items)
-        let survivedExistingCount = priorBandItems.filter { freshByID[$0.id] != nil }.count
-
-        if !hasLockedBands || (!priorBandItems.isEmpty && survivedExistingCount == 0) {
+        if !hasLockedBands {
             preserveExistingCategoriesOnReturn(freshCategories)
-            resetForExplicitReload(preserveCategories: hasLockedCategories)
             reconcile(
                 liveGroups: freshLiveGroups,
                 upcomingGroups: freshUpcomingGroups,
@@ -723,95 +678,75 @@ nonisolated struct SportsTabSessionStability14338 {
 
         preserveExistingCategoriesOnReturn(freshCategories)
 
-        var seenIDs = Set<String>()
-        func pruneAndUpdate(
-            _ groups: [SportsLeagueGroup401B],
-            matching bandFreshByID: [String: FeedItem]
-        ) -> [SportsLeagueGroup401B] {
-            groups.compactMap { group in
-                let kept = group.items.compactMap { existing -> FeedItem? in
-                    guard let updated = bandFreshByID[existing.id] else { return nil }
-                    seenIDs.insert(updated.id)
-                    return updated
-                }
-                guard !kept.isEmpty else { return nil }
-                return SportsLeagueGroup401B(
-                    leagueKey: group.leagueKey,
-                    title: group.title,
-                    systemImage: group.systemImage,
-                    priorityRank: group.priorityRank,
-                    items: kept
-                )
-            }
+        func bandIDs(_ groups: [SportsLeagueGroup401B]) -> Set<String> {
+            Set(groups.flatMap(\.items).map(\.id))
         }
 
-        let prunedLive = pruneAndUpdate(lockedLiveGroups, matching: freshLiveByID)
-        let prunedUpcoming = pruneAndUpdate(lockedUpcomingGroups, matching: freshUpcomingByID)
-        let prunedJustHappened = pruneAndUpdate(lockedJustHappenedGroups, matching: freshJustHappenedByID)
-        let prunedDeferredLive = pruneAndUpdate(lockedDeferredLiveGroups, matching: freshLiveByID)
-        let hasSurvivingLowerBand = !prunedUpcoming.isEmpty || !prunedJustHappened.isEmpty
+        let sameBandMembership =
+            bandIDs(lockedLiveGroups) == bandIDs(freshLiveGroups)
+            && bandIDs(lockedUpcomingGroups) == bandIDs(freshUpcomingGroups)
+            && bandIDs(lockedJustHappenedGroups) == bandIDs(freshJustHappenedGroups)
 
-        if !hasSurvivingLowerBand {
-            var seededLive = prunedLive
-            if !prunedDeferredLive.isEmpty {
-                seededLive = Self.reconcilingLockedBand(
-                    prunedLive,
-                    with: prunedDeferredLive,
-                    freshByID: freshLiveByID,
-                    seenIDs: &seenIDs
-                )
-            }
+        if sameBandMembership {
+            let freshByID = Dictionary(
+                allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            var seenIDs = Set(
+                (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups)
+                    .flatMap(\.items)
+                    .map(\.id)
+            )
             lockedLiveGroups = Self.reconcilingLockedBand(
-                seededLive,
+                lockedLiveGroups,
                 with: freshLiveGroups,
-                freshByID: freshLiveByID,
+                freshByID: freshByID,
                 seenIDs: &seenIDs
             )
-            lockedDeferredLiveGroups = []
-        } else {
-            lockedLiveGroups = prunedLive
-            lockedDeferredLiveGroups = Self.reconcilingLockedBand(
-                prunedDeferredLive,
-                with: freshLiveGroups,
-                freshByID: freshLiveByID,
+            lockedUpcomingGroups = Self.reconcilingLockedBand(
+                lockedUpcomingGroups,
+                with: freshUpcomingGroups,
+                freshByID: freshByID,
                 seenIDs: &seenIDs
             )
-        }
-        lockedUpcomingGroups = Self.reconcilingLockedBand(
-            prunedUpcoming,
-            with: freshUpcomingGroups,
-            freshByID: freshUpcomingByID,
-            seenIDs: &seenIDs
-        )
-        lockedJustHappenedGroups = Self.reconcilingLockedBand(
-            prunedJustHappened,
-            with: freshJustHappenedGroups,
-            freshByID: freshJustHappenedByID,
-            seenIDs: &seenIDs
-        )
-
-        for group in lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups {
-            let key = SportsLeagueVisibility14338.normalizedKey(group.leagueKey)
-            if leagueOpenState[key] == nil {
-                leagueOpenState[key] = userOverrides[key] ?? false
+            lockedJustHappenedGroups = Self.reconcilingLockedBand(
+                lockedJustHappenedGroups,
+                with: freshJustHappenedGroups,
+                freshByID: freshByID,
+                seenIDs: &seenIDs
+            )
+            let freshShelfByID = Dictionary(
+                freshShelfCards.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            if !lockedShelfCards.isEmpty {
+                lockedShelfCards = lockedShelfCards.map { freshShelfByID[$0.id] ?? $0 }
             }
-        }
-        for group in lockedDeferredLiveGroups {
-            let key = SportsLeagueVisibility14338.normalizedKey(group.leagueKey)
-            if leagueOpenState[key] == nil {
-                leagueOpenState[key] = userOverrides[key] ?? true
-            }
+            return
         }
 
-        let freshShelfByID = Dictionary(
-            freshShelfCards.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
+        lockedLiveGroups = freshLiveGroups
+        lockedUpcomingGroups = freshUpcomingGroups
+        lockedJustHappenedGroups = freshJustHappenedGroups
+
+        let resolvedNew = SportsLeagueVisibility14338.resolvedOpenState(
+            allGroupsAcrossBands: allFreshGroups,
+            followedSubjects: followedSubjects,
+            pinnedEventIDs: pinnedEventIDs,
+            sportAffinities: sportAffinities,
+            userOverrides: userOverrides
         )
-        let prunedShelf = lockedShelfCards.compactMap { freshShelfByID[$0.id] }
-        lockedShelfCards = prunedShelf.isEmpty && lockedShelfCards.isEmpty ? freshShelfCards : prunedShelf
-        let allCurrentGroups = lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups + lockedDeferredLiveGroups
-        hasLockedShelf = !lockedShelfCards.isEmpty || !allCurrentGroups.isEmpty
-        hasLockedBands = !siblingsPending || !allCurrentGroups.isEmpty || !lockedShelfCards.isEmpty
+        for group in allFreshGroups {
+            let key = SportsLeagueVisibility14338.normalizedKey(group.leagueKey)
+            if leagueOpenState[key] == nil {
+                leagueOpenState[key] = resolvedNew[key] ?? (userOverrides[key] ?? false)
+            }
+        }
+
+        lockedShelfCards = freshShelfCards
+        lockedShelfLeads = freshShelfLeads
+        hasLockedShelf = !siblingsPending && (!freshShelfCards.isEmpty || !allFreshGroups.isEmpty)
+        hasLockedBands = !siblingsPending && (!allFreshGroups.isEmpty || !freshShelfCards.isEmpty)
         hasLockedSession = true
     }
 
@@ -833,7 +768,6 @@ nonisolated struct SportsTabSessionStability14338 {
         lockedLiveGroups = []
         lockedUpcomingGroups = []
         lockedJustHappenedGroups = []
-        lockedDeferredLiveGroups = []
         hasLockedShelf = false
         lockedShelfCards = []
         lockedShelfLeads = false
