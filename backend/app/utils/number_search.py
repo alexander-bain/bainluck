@@ -47,6 +47,18 @@ _SIBLING_LADDER_NAME_RE = re.compile(
     r"[<>≥≤]|\b\d+(?:[.,]\d+)?(?:k|m|b|\s+bps)\b|\b\d+(?:[.,]\d+)?(?:\+|%))",
     re.IGNORECASE,
 )
+_LADDER_TOKEN_RE = re.compile(
+    r"(?:\b(?:above|below|over|under|at\s+least|at\s+most|more\s+than|less\s+than|"
+    r"greater\s+than|fewer\s+than|between|before|by|on)\b|"
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|"
+    r"[<>≥≤]|[$€£]?\b\d+(?:[.,]\d+)?(?:k|m|b|\s*bps|\+|%)?)",
+    re.IGNORECASE,
+)
+
+
+def _ladder_name_skeleton(name: str) -> str:
+    return " ".join(_LADDER_TOKEN_RE.sub(" ", name.casefold()).split())
 
 _CATEGORY_ALIASES = {
     "sport": "sports",
@@ -170,11 +182,14 @@ def _detect_sibling_ladder_groups(markets: Iterable[Any]) -> set[str]:
                 break
         else:
             if all(len(getattr(m, "outcomes", None) or []) <= 2 for m in members):
-                if not str(gid).startswith("polymarket:") or any(
-                    _SIBLING_LADDER_NAME_RE.search(str(getattr(m, "name", "") or ""))
-                    for m in members
-                ):
+                if not str(gid).startswith("polymarket:"):
                     ladder_groups.add(gid)
+                else:
+                    names_list = [str(getattr(m, "name", "") or "") for m in members]
+                    if any(_SIBLING_LADDER_NAME_RE.search(n) for n in names_list):
+                        skeletons = {_ladder_name_skeleton(n) for n in names_list}
+                        if len(skeletons) < len(names_list):
+                            ladder_groups.add(gid)
     return ladder_groups
 
 

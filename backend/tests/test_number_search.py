@@ -690,3 +690,26 @@ def test_call325_ladder_regex_catches_full_months_percent_and_plus():
         now=now,
     )
     assert matches == []
+
+
+def test_polymarket_candidate_group_with_dates_kept_by_skeleton():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    c1 = _market(
+        950,
+        "Alice wins the election on November 3?",
+        [_outcome(9501, "Yes", 0.40, last_updated=fresh), _outcome(9502, "No", 0.60, last_updated=fresh)],
+        group_id="polymarket:election-nov3",
+    )
+    c2 = _market(
+        951,
+        "Bob wins the election on November 3?",
+        [_outcome(9511, "Yes", 0.39, last_updated=fresh), _outcome(9512, "No", 0.61, last_updated=fresh)],
+        group_id="polymarket:election-nov3",
+    )
+    matches = select_number_search_markets(
+        [c1, c2],
+        number_search_intent("around 40%"),
+        now=now,
+    )
+    assert [m.market.id for m in matches] == [950]
