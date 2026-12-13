@@ -538,12 +538,45 @@ async def test_number_search_pool_stmt_prefilters_fresh_and_shape(monkeypatch):
                 assert len(seen_sql) == 2
                 around_sql, close_sql = seen_sql[0].lower(), seen_sql[1].lower()
                 assert "last_updated >=" in around_sql and "nullif" in around_sql
-                assert "not (exists" in around_sql
+                assert "exists" in around_sql and "not (exists" not in around_sql
                 assert "lower(futures_outcomes.name) = :lower_" in around_sql
                 assert "not (exists" in close_sql
                 assert "count(futures_outcomes.id)" in close_sql
+                assert "mutually_exclusive" in close_sql
     finally:
         app.dependency_overrides.clear()
+
+
+def test_close_races_keeps_flagged_three_outcome_and_stale_placeholder_leg():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    stale = now - timedelta(hours=72)
+    m_flagged = _market(
+        610,
+        "Three-way Race",
+        [
+            _outcome(6101, "Alice", 0.44, last_updated=fresh),
+            _outcome(6102, "Bob", 0.42, last_updated=fresh),
+            _outcome(6103, "Carol", 0.14, last_updated=fresh),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    m_placeholder = _market(
+        611,
+        "Race With Reserved Slot",
+        [
+            _outcome(6111, "Alice", 0.46, last_updated=fresh),
+            _outcome(6112, "Bob", 0.44, last_updated=fresh),
+            _outcome(6113, "Candidate A", 0.10, last_updated=stale),
+        ],
+        market_metadata={"mutually_exclusive": True},
+    )
+    matches = select_number_search_markets(
+        [m_flagged, m_placeholder],
+        number_search_intent("close races"),
+        now=now,
+    )
+    assert {m.market.id for m in matches} == {610, 611}
 
 
 def test_polymarket_multi_candidate_yesno_kept_while_ladder_excluded():

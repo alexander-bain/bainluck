@@ -43,7 +43,7 @@ _SIBLING_LADDER_NAME_RE = re.compile(
     r"(?:\b(?:above|below|over|under|at\s+least|at\s+most|more\s+than|less\s+than|"
     r"greater\s+than|fewer\s+than|between|"
     r"(?:by|before|on)\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b|"
-    r"[<>≥≤]|\b\d+(?:[.,]\d+)?\s*(?:\+|%|bps|k|m|b)\b)",
+    r"[<>≥≤]|\b\d+(?:[.,]\d+)?(?:k|m|b|\+|%|\s+bps)\b)",
     re.IGNORECASE,
 )
 

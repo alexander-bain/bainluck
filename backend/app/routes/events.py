@@ -11877,12 +11877,6 @@ async def _run_number_search(
                 FuturesMarket.resolution_date > now,
             ),
             FuturesMarket.outcomes.any(FuturesOutcome.last_updated >= fresh_cutoff),
-            ~FuturesMarket.outcomes.any(
-                or_(
-                    FuturesOutcome.last_updated.is_(None),
-                    FuturesOutcome.last_updated < fresh_cutoff,
-                )
-            ),
         ]
         if intent.category is None:
             if intent.kind in ("around_chance", "long_shots"):
@@ -11900,6 +11894,7 @@ async def _run_number_search(
                         FuturesMarket.outcomes.any(
                             func.lower(FuturesOutcome.name).in_(("draw", "tie"))
                         ),
+                        FuturesMarket.market_metadata["mutually_exclusive"].as_boolean().is_(True),
                     ),
                 ])
         pool_stmt = (

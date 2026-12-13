@@ -590,7 +590,7 @@ READ_SIDE_CONSUMERS = {
     ),
     "app/routes/events.py": (
         "POLLER ALIVE — #15578's number-search pool prefilter selects open "
-        "futures markets where every outcome has `last_updated >= "
+        "futures markets having at least one outcome with `last_updated >= "
         "now - NUMBER_SEARCH_MAX_QUOTE_AGE` (48h), matching `number_search.py`'s "
         "48h active-quote gate rather than `price_changed_at`. Under option 1 "
         "a steady, actively quoted market whose price holds unchanged past 48h "
