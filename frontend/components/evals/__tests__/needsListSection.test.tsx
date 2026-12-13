@@ -112,6 +112,7 @@ describe("/evals eight needs list (#14083)", () => {
       `${testSplit.perRelation.twin.recall.k} of ${testSplit.perRelation.twin.recall.n}`,
     );
     expect(matching?.textContent).toContain(`${board.golden.passing} of ${board.golden.total}`);
+    expect(matching?.textContent).toContain("fewest and most across three runs on the same pairs");
     expect(
       Array.from(matching?.querySelectorAll('[data-truth-chip][data-truth="last_run"]') ?? []).map((el) =>
         el.getAttribute("data-as-of"),

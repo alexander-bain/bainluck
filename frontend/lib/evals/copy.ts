@@ -151,7 +151,8 @@ export const NEEDS_LIST_COPY = {
   matchingExamOf: "of",
   matchingExamMiddleWrong: "same-market pairs and wrongly joined",
   matchingExamOr: "or",
-  matchingExamAfterWrong: "pairs that belong apart (so a person still checks every pair).",
+  matchingExamAfterWrong:
+    "pairs that belong apart (fewest and most across three runs on the same pairs; a person still checks every match).",
   matchingListBefore: "On real markets against our fixed market list, placed",
   matchingListAfter: "in the right spot.",
   groupingsExamBefore: "On set-aside grouped cards, a person rated",
