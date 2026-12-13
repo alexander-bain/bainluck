@@ -452,6 +452,7 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                     assert deg_body["degraded"] == ["futures"]
 
                     # 4. #15612: real category in pool ("basketball") runs number search;
+                    # category in pool with no number match returns honest empty number search;
                     # unrecognised category ("unicorn") falls back to ordinary Search.
                     m_bball = _market(
                         502,
@@ -465,6 +466,8 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                         market_metadata={"mutually_exclusive": True},
                     )
                     mock_result.scalars.return_value.unique.return_value.all.return_value = [m_bball]
+                    mock_result.scalars.return_value.all.return_value = []
+                    mock_result.all.return_value = []
                     db.execute = AsyncMock(return_value=mock_result)
 
                     res_bball = await client.get("/api/events/search", params={"q": "close races in basketball"})
@@ -473,20 +476,14 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                     assert bball_body["number_search"]["category"] == "basketball"
                     assert [f["id"] for f in bball_body["futures"]] == [502]
 
-                    with (
-                        patch(
-                            "app.routes.events._run_number_search",
-                            new=AsyncMock(return_value=None),
-                        ) as num_mock,
-                        patch(
-                            "app.routes.events._search_events_impl",
-                            new=AsyncMock(return_value={"query": "close races in unicorn", "results": []}),
-                        ) if False else patch("app.routes.events._apply_search_statement_timeout", new=AsyncMock()),
-                    ):
-                        db.execute = AsyncMock(return_value=mock_result)
-                        res_unicorn = await client.get("/api/events/search", params={"q": "close races in unicorn"})
-                        assert res_unicorn.status_code == 200
-                        assert num_mock.await_count == 1
-                        assert "number_search" not in res_unicorn.json()
+                    res_bball_empty = await client.get("/api/events/search", params={"q": "long shots in basketball"})
+                    assert res_bball_empty.status_code == 200
+                    bball_empty_body = res_bball_empty.json()
+                    assert bball_empty_body["number_search"]["category"] == "basketball"
+                    assert bball_empty_body["futures"] == []
+
+                    res_unicorn = await client.get("/api/events/search", params={"q": "close races in unicorn"})
+                    assert res_unicorn.status_code == 200
+                    assert "number_search" not in res_unicorn.json()
         finally:
             app.dependency_overrides.clear()
