@@ -11864,6 +11864,11 @@ async def _run_number_search(
     try:
         remaining = max(0.05, deadline - time.monotonic())
         fresh_cutoff = now - NUMBER_SEARCH_MAX_QUOTE_AGE
+        outcome_count_sq = (
+            select(func.count(FuturesOutcome.id))
+            .where(FuturesOutcome.market_id == FuturesMarket.id)
+            .scalar_subquery()
+        )
         pool_filters = [
             FuturesMarket.status == "open",
             FuturesMarket.event_id.is_(None),
@@ -11872,18 +11877,31 @@ async def _run_number_search(
                 FuturesMarket.resolution_date > now,
             ),
             FuturesMarket.outcomes.any(FuturesOutcome.last_updated >= fresh_cutoff),
+            ~FuturesMarket.outcomes.any(
+                or_(
+                    FuturesOutcome.last_updated.is_(None),
+                    FuturesOutcome.last_updated < fresh_cutoff,
+                )
+            ),
         ]
         if intent.category is None:
             if intent.kind in ("around_chance", "long_shots"):
-                pool_filters.append(
-                    FuturesMarket.outcomes.any(func.lower(FuturesOutcome.name) == "yes")
-                )
+                pool_filters.extend([
+                    FuturesMarket.outcomes.any(func.lower(FuturesOutcome.name) == "yes"),
+                    FuturesMarket.outcomes.any(func.lower(FuturesOutcome.name) == "no"),
+                ])
             else:
-                pool_filters.append(
+                pool_filters.extend([
                     ~FuturesMarket.outcomes.any(
                         func.lower(FuturesOutcome.name).in_(("yes", "over", "above"))
-                    )
-                )
+                    ),
+                    or_(
+                        outcome_count_sq == 2,
+                        FuturesMarket.outcomes.any(
+                            func.lower(FuturesOutcome.name).in_(("draw", "tie"))
+                        ),
+                    ),
+                ])
         pool_stmt = (
             select(FuturesMarket)
             .options(selectinload(FuturesMarket.outcomes))

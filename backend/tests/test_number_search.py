@@ -538,7 +538,49 @@ async def test_number_search_pool_stmt_prefilters_fresh_and_shape(monkeypatch):
                 assert len(seen_sql) == 2
                 around_sql, close_sql = seen_sql[0].lower(), seen_sql[1].lower()
                 assert "last_updated >=" in around_sql and "nullif" in around_sql
-                assert "exists" in around_sql and "not (exists" not in around_sql
+                assert "not (exists" in around_sql
+                assert "lower(futures_outcomes.name) = :lower_" in around_sql
                 assert "not (exists" in close_sql
+                assert "count(futures_outcomes.id)" in close_sql
     finally:
         app.dependency_overrides.clear()
+
+
+def test_polymarket_multi_candidate_yesno_kept_while_ladder_excluded():
+    now = _now()
+    fresh = now - timedelta(hours=1)
+    # Multi-candidate Polymarket event: separate Yes/No markets sharing polymarket:123
+    m_cand_a = _market(
+        601,
+        "Team Alpha wins the 2027 Championship",
+        [_outcome(6011, "Yes", 0.40, last_updated=fresh), _outcome(6012, "No", 0.60, last_updated=fresh)],
+        group_id="polymarket:123",
+    )
+    m_cand_b = _market(
+        602,
+        "Team Beta wins the 2027 Championship",
+        [_outcome(6021, "Yes", 0.38, last_updated=fresh), _outcome(6022, "No", 0.62, last_updated=fresh)],
+        group_id="polymarket:123",
+    )
+
+    # Polymarket threshold ladder sharing polymarket:456
+    m_ladder_a = _market(
+        603,
+        "Index closes above 5,000 by Dec 31",
+        [_outcome(6031, "Yes", 0.40, last_updated=fresh), _outcome(6032, "No", 0.60, last_updated=fresh)],
+        group_id="polymarket:456",
+    )
+    m_ladder_b = _market(
+        604,
+        "Index closes above 5,500 by Dec 31",
+        [_outcome(6041, "Yes", 0.39, last_updated=fresh), _outcome(6042, "No", 0.61, last_updated=fresh)],
+        group_id="polymarket:456",
+    )
+
+    matches = select_number_search_markets(
+        [m_cand_a, m_cand_b, m_ladder_a, m_ladder_b],
+        number_search_intent("around 40%"),
+        now=now,
+    )
+    ids = {m.market.id for m in matches}
+    assert ids == {601, 602}
