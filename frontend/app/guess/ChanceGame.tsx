@@ -23,7 +23,7 @@
 //   • something to play against when you are first      → the Coin
 //   • easy, medium and hard, and a score for each       → the step screen, Results
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -186,12 +186,14 @@ import {
 import {
   clearGame,
   hasAnsweredBetCheck,
+  hasAnsweredSendNameAsk,
   loadGame,
   loadLastPlayerName,
   loadOrCreateDeviceDefaultPlayerName,
   loadOwnBoardEntryIds,
   loadReportedBoardEntryIds,
   loadSavedDailySubmission,
+  markSendNameAskAnswered,
   pickAvailableDefaultBoardName,
   saveBetCheckAnswer,
   saveGame,
@@ -1115,6 +1117,10 @@ function SharePanel({
   canShare,
   testId,
   onShared,
+  shouldAskName,
+  nameAskOpen,
+  onOpenNameAsk,
+  renderNameAsk,
 }: {
   message: string;
   shareUrl: string;
@@ -1122,6 +1128,12 @@ function SharePanel({
   canShare: boolean;
   testId: string;
   onShared?: (method: "native_share" | "copy") => void;
+  shouldAskName?: boolean;
+  nameAskOpen?: boolean;
+  onOpenNameAsk?: () => void;
+  renderNameAsk?: (actions: {
+    shareWith: (urlOverride?: string, textOverride?: string) => void;
+  }) => ReactNode;
 }) {
   const [copied, setCopied] = useState<"" | "yes" | "select" | "share-failed">("");
   const [sent, setSent] = useState(false);
@@ -1134,13 +1146,13 @@ function SharePanel({
       setCopied("select");
     }
   };
-  const share = async () => {
+  const executeShare = async (targetUrl = shareUrl, targetText = shareText ?? "Play today's Oddly Fun.") => {
     setSent(false);
     setCopied("");
     try {
       await navigator.share({
-        url: shareUrl,
-        text: shareText ?? "Play today's Oddly Fun.",
+        url: targetUrl,
+        text: targetText,
       });
       setCopied("");
       setSent(true);
@@ -1149,33 +1161,50 @@ function SharePanel({
       if (!(error instanceof Error && error.name === "AbortError")) setCopied("share-failed");
     }
   };
+  const share = async () => {
+    if (shouldAskName) {
+      onOpenNameAsk?.();
+      return;
+    }
+    await executeShare();
+  };
   const linkHasGroup = /[?&]group=[^&#]+/.test(shareUrl);
   if (canShare) {
     return (
       <div data-testid={testId} className="mt-2">
-        <button type="button" className={PRIMARY} onClick={share} data-testid={`${testId}-share`}>
-          Send to a friend
-        </button>
-        {sent && (
-          <p className="mt-2 text-xs font-semibold text-accent-success" data-testid={`${testId}-sent`}>
-            {linkHasGroup ? "Sent. When they finish, their score shows up on this board." : "Sent."}
-          </p>
-        )}
-        <button
-          type="button"
-          className="mt-2 block w-full py-1.5 text-center text-xs font-bold text-text-secondary underline"
-          onClick={copy}
-          data-testid={`${testId}-copy`}
-        >
-          {copied === "yes" ? "Link copied" : "Copy link"}
-        </button>
-        {(copied === "select" || copied === "share-failed") && (
-          <div role="status">
-            <p className="mt-1 text-xs text-text-secondary">
-              {copied === "select" ? "Copying is blocked here." : "The share sheet couldn’t send the link."}
-            </p>
-            <ManualChallengeLink url={shareUrl} />
-          </div>
+        {nameAskOpen && renderNameAsk ? (
+          renderNameAsk({
+            shareWith: (urlOverride, textOverride) => {
+              void executeShare(urlOverride, textOverride);
+            },
+          })
+        ) : (
+          <>
+            <button type="button" className={PRIMARY} onClick={share} data-testid={`${testId}-share`}>
+              Send to a friend
+            </button>
+            {sent && (
+              <p className="mt-2 text-xs font-semibold text-accent-success" data-testid={`${testId}-sent`}>
+                {linkHasGroup ? "Sent. When they finish, their score shows up on this board." : "Sent."}
+              </p>
+            )}
+            <button
+              type="button"
+              className="mt-2 block w-full py-1.5 text-center text-xs font-bold text-text-secondary underline"
+              onClick={copy}
+              data-testid={`${testId}-copy`}
+            >
+              {copied === "yes" ? "Link copied" : "Copy link"}
+            </button>
+            {(copied === "select" || copied === "share-failed") && (
+              <div role="status">
+                <p className="mt-1 text-xs text-text-secondary">
+                  {copied === "select" ? "Copying is blocked here." : "The share sheet couldn’t send the link."}
+                </p>
+                <ManualChallengeLink url={shareUrl} />
+              </div>
+            )}
+          </>
         )}
       </div>
     );
@@ -1905,6 +1934,10 @@ export default function ChanceGame({
   const [linkSenderEntryId, setLinkSenderEntryId] = useState<number | null>(null);
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [sendNameAsked, setSendNameAsked] = useState(false);
+  const [sendNamePromptOpen, setSendNamePromptOpen] = useState(false);
+  const [sendNameDraft, setSendNameDraft] = useState("");
+  const [sendNameError, setSendNameError] = useState<string | null>(null);
   const [publicBoard, setPublicBoard] = useState<PublicBoardResponse | null>(null);
   const [publicBoardLoading, setPublicBoardLoading] = useState(false);
   const [publicBoardError, setPublicBoardError] = useState<string | null>(null);
@@ -2410,6 +2443,7 @@ export default function ChanceGame({
     setGroupEntries(restoredGroupEntries);
     groupEntriesRef.current = restoredGroupEntries;
     setShowStartBoard(false);
+    setSendNameAsked(hasAnsweredSendNameAsk());
 
     if (local) {
       rememberOwnEntryIdsRef.current([
@@ -4031,51 +4065,82 @@ export default function ChanceGame({
     submitFinishedPlayers,
   ]);
 
+  const commitUnnamedPlayerName = useCallback(
+    async (
+      rawName: string,
+      options?: { optimisticLocal?: boolean; onError?: (message: string) => void },
+    ): Promise<boolean> => {
+      const nextName = cleanDraftName(rawName);
+      if (!nextName || nextName.toLowerCase() === "you") return false;
+      const targetGroup = groupCode;
+      const targetEntryId = boardEntryId;
+      const targetEntryKey = boardEntryKey;
+      const applyLocalName = (finalNick: string, entryIdOverride: number | null) => {
+        saveLastPlayerName(finalNick);
+        markSendNameAskAnswered();
+        setSendNameAsked(true);
+        setGame((g) => ({
+          ...g,
+          here: g.here.map((p, i) =>
+            i === 0 ? { ...p, name: finalNick, ...(entryIdOverride ? { entryId: entryIdOverride } : {}) } : p,
+          ),
+        }));
+      };
+      if (isLegacyPack || !targetGroup || !targetEntryId || !targetEntryKey) {
+        applyLocalName(nextName, null);
+        return true;
+      }
+      if (renameBusy) return false;
+      if (options?.optimisticLocal) {
+        applyLocalName(nextName, targetEntryId);
+      }
+      setRenameBusy(true);
+      try {
+        const resp = await renameGroupEntry(targetGroup, targetEntryId, {
+          entry_key: targetEntryKey,
+          nickname: nextName,
+        });
+        const updatedNick =
+          resp.entries.find((e) => e.entry_id === targetEntryId)?.nickname ?? nextName;
+        savedKeysRef.current.delete(`${targetGroup}:you`);
+        savedKeysRef.current.add(`${targetGroup}:${updatedNick.toLowerCase()}`);
+        autoSubmittedRef.current = `${targetGroup}:${updatedNick}`;
+        setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
+        recordSavedEntryIds(resp.entries);
+        const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, targetGroup, {
+          entryId: targetEntryId,
+          entryKey: null,
+          nickname: updatedNick,
+        });
+        groupEntriesRef.current = nextGroupEntries;
+        setGroupEntries(nextGroupEntries);
+        setBoardNickname(null);
+        boardNicknameRef.current = null;
+        setBoardEntryId(null);
+        boardEntryIdRef.current = null;
+        setBoardEntryKey(null);
+        boardEntryKeyRef.current = null;
+        setBoardNameDraft("");
+        setSavedEntryIds((prev) => ({ ...prev, [updatedNick.trim().toLowerCase()]: targetEntryId }));
+        applyLocalName(updatedNick, targetEntryId);
+        setPublicRefreshTick((t) => t + 1);
+        return true;
+      } catch (err) {
+        options?.onError?.(readerSafeBoardError(err, "Could not update your name right now."));
+        return false;
+      } finally {
+        setRenameBusy(false);
+      }
+    },
+    [boardEntryId, boardEntryKey, cleanDraftName, groupCode, isLegacyPack, pack, recordSavedEntryIds, renameBusy],
+  );
+
   const renameUnnamedBoardEntry = useCallback(async () => {
-    const nextName = cleanDraftName(boardNameDraft);
-    if (!nextName || nextName.toLowerCase() === "you") return;
-    if (!groupCode || !boardEntryId || !boardEntryKey || renameBusy) return;
-    setRenameBusy(true);
     setRenameError(null);
-    try {
-      const resp = await renameGroupEntry(groupCode, boardEntryId, {
-        entry_key: boardEntryKey,
-        nickname: nextName,
-      });
-      const updatedNick =
-        resp.entries.find((e) => e.entry_id === boardEntryId)?.nickname ?? nextName;
-      saveLastPlayerName(updatedNick);
-      savedKeysRef.current.delete(`${groupCode}:you`);
-      savedKeysRef.current.add(`${groupCode}:${updatedNick.toLowerCase()}`);
-      autoSubmittedRef.current = `${groupCode}:${updatedNick}`;
-      setStoredEntries(resp.entries.map((entry) => groupEntryToPlayerEntry(pack, entry)));
-      recordSavedEntryIds(resp.entries);
-      const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, groupCode, {
-        entryId: boardEntryId,
-        entryKey: null,
-        nickname: updatedNick,
-      });
-      groupEntriesRef.current = nextGroupEntries;
-      setGroupEntries(nextGroupEntries);
-      setBoardNickname(null);
-      boardNicknameRef.current = null;
-      setBoardEntryId(null);
-      boardEntryIdRef.current = null;
-      setBoardEntryKey(null);
-      boardEntryKeyRef.current = null;
-      setBoardNameDraft("");
-      setSavedEntryIds((prev) => ({ ...prev, [updatedNick.trim().toLowerCase()]: boardEntryId }));
-      setGame((g) => ({
-        ...g,
-        here: g.here.map((p, i) => (i === 0 ? { ...p, name: updatedNick, entryId: boardEntryId } : p)),
-      }));
-      setPublicRefreshTick((t) => t + 1);
-    } catch (err) {
-      setRenameError(readerSafeBoardError(err, "Could not update your name right now."));
-    } finally {
-      setRenameBusy(false);
-    }
-  }, [boardNameDraft, cleanDraftName, groupCode, boardEntryId, boardEntryKey, renameBusy, pack, recordSavedEntryIds]);
+    await commitUnnamedPlayerName(boardNameDraft, {
+      onError: (message) => setRenameError(message),
+    });
+  }, [boardNameDraft, commitUnnamedPlayerName]);
 
   const renameConflictAndSave = useCallback(() => {
     const nextName = cleanDraftName(conflictName);
@@ -4153,8 +4218,16 @@ export default function ChanceGame({
     : !isLegacyPack && game.phase === "results" && isUnnamedSolo
       ? boardEntryId
       : null;
-  const url = (() => {
+  const buildChallengeShareUrl = (senderNameOverride?: string) => {
     if (typeof window === "undefined") return "";
+    const overrideClean = senderNameOverride ? cleanDraftName(senderNameOverride) : "";
+    const hasOverride = overrideClean.length > 0 && overrideClean.toLowerCase() !== "you";
+    const effectivePeople = hasOverride
+      ? people.map((p) => (p.from === "here" && p.name.trim().toLowerCase() === "you" ? { ...p, name: overrideClean } : p))
+      : shareablePeople;
+    const effectiveHashPart = effectivePeople.some((p) => p.from !== "house" && p.guesses.some((g) => g !== null))
+      ? `#${encodeGroup(pack, effectivePeople)}`
+      : "";
     return buildOutgoingShareUrl({
       path: "/guess",
       surface: "game",
@@ -4164,16 +4237,20 @@ export default function ChanceGame({
         c: "invite",
         group: !isLegacyPack && groupCode ? groupCode : undefined,
         day: !isLegacyPack ? pack.id : undefined,
-        n: shareSenderName,
+        n: hasOverride ? overrideClean : shareSenderName,
         e:
           !isLegacyPack && groupCode && typeof shareSenderEntryId === "number" && shareSenderEntryId > 0
             ? String(shareSenderEntryId)
             : undefined,
         s: shareSenderScorePlayer ? String(totalPoints(pack, shareSenderScorePlayer)) : undefined,
       },
-      hash: !isLegacyPack && groupCode && game.phase === "results" ? undefined : hashPart || (isLegacyPack ? `#g=${pack.code}` : undefined),
+      hash:
+        !isLegacyPack && groupCode && game.phase === "results"
+          ? undefined
+          : effectiveHashPart || (isLegacyPack ? `#g=${pack.code}` : undefined),
     });
-  })();
+  };
+  const url = buildChallengeShareUrl();
 
   const boardAdminModeration = useMemo<BoardAdminModerationProps | undefined>(
     () =>
@@ -5056,12 +5133,18 @@ export default function ChanceGame({
     me ? pack.steps.map((info, i) => `${info.name} ${stepScoreLabel(pack, me, i)}`) : [],
   );
 
-  const resultShareText =
-    solo && me
-      ? `I scored ${challengeScore} on Oddly Fun. Can you beat me?`
-      : winners.length === 1
-        ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
-        : `Play ${dayPossessive} Oddly Fun.`;
+  const hasTypedOwnName =
+    game.here.length !== 1 || cleanDraftName(game.here[0]?.name ?? "").toLowerCase() !== "you";
+  const needsSendNameAsk = game.phase === "results" && !hasTypedOwnName && !sendNameAsked && !loadLastPlayerName();
+  const buildChallengeShareText = () => {
+    if (solo && me) {
+      return `I scored ${challengeScore} on Oddly Fun. Can you beat me?`;
+    }
+    return winners.length === 1
+      ? `${winners[0]} scored ${final[0].points} on Oddly Fun.`
+      : `Play ${dayPossessive} Oddly Fun.`;
+  };
+  const resultShareText = buildChallengeShareText();
 
   const together = report.together;
   const togetherLine =
@@ -5408,6 +5491,105 @@ export default function ChanceGame({
             shareText={resultShareText}
             canShare={canShare}
             testId="share-panel"
+            shouldAskName={needsSendNameAsk}
+            nameAskOpen={sendNamePromptOpen}
+            onOpenNameAsk={() => {
+              setSendNameDraft(firstNameSuggestion ?? "");
+              setSendNameError(null);
+              setSendNamePromptOpen(true);
+            }}
+            renderNameAsk={({ shareWith }) => {
+              const submitSendName = () => {
+                const nextName = cleanDraftName(sendNameDraft);
+                if (!nextName || nextName.toLowerCase() === "you") {
+                  setSendNameError("Letters, numbers, spaces, periods, apostrophes, and hyphens only.");
+                  return;
+                }
+                const nextUrl = buildChallengeShareUrl(nextName);
+                const nextText = buildChallengeShareText();
+                setSendNamePromptOpen(false);
+                setSendNameError(null);
+                trackGuessResultsTap({
+                  guess_day: pack.id,
+                  tap_target: "send_name_save",
+                  has_group: Boolean(groupCode),
+                  is_legacy_pack: isLegacyPack,
+                });
+                void commitUnnamedPlayerName(nextName, {
+                  optimisticLocal: true,
+                  onError: (msg) => setRenameError(msg),
+                });
+                shareWith(nextUrl, nextText);
+              };
+              return (
+                <div
+                  className="mt-2 rounded-2xl border-2 border-surface-border bg-surface-elevated p-3"
+                  data-testid="send-name-ask"
+                >
+                  <p className="text-sm font-black text-text-primary" data-testid="send-name-heading">
+                    What should we call you?
+                  </p>
+                  <p className="mt-0.5 text-xs text-text-secondary">
+                    Your friend sees this on the invite and the group board.
+                  </p>
+                  <input
+                    value={sendNameDraft}
+                    onChange={(e) => {
+                      setSendNameDraft(e.target.value);
+                      if (sendNameError) setSendNameError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") submitSendName();
+                    }}
+                    maxLength={12}
+                    autoComplete="given-name"
+                    aria-label="Your name"
+                    placeholder="Your name"
+                    data-testid="send-name-input"
+                    className="mt-2 min-h-[44px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-3 text-sm font-bold text-text-primary placeholder:text-text-muted"
+                  />
+                  {(sendNameDraft.trim().length > 0 && !isAllowedNicknameChars(sendNameDraft)) || sendNameError ? (
+                    <p className="mt-1 text-xs font-semibold text-accent-danger" role="alert" data-testid="send-name-error">
+                      {sendNameError ?? "Letters, numbers, spaces, periods, apostrophes, and hyphens only."}
+                    </p>
+                  ) : null}
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      data-testid="send-name-save"
+                      disabled={
+                        !cleanDraftName(sendNameDraft) ||
+                        cleanDraftName(sendNameDraft).toLowerCase() === "you"
+                      }
+                      onClick={submitSendName}
+                      className="min-h-[44px] flex-1 rounded-2xl bg-text-primary px-4 text-sm font-black text-surface-deep disabled:opacity-40"
+                    >
+                      Save and send
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="send-name-skip"
+                      onClick={() => {
+                        markSendNameAskAnswered();
+                        setSendNameAsked(true);
+                        setSendNamePromptOpen(false);
+                        setSendNameError(null);
+                        trackGuessResultsTap({
+                          guess_day: pack.id,
+                          tap_target: "send_name_skip",
+                          has_group: Boolean(groupCode),
+                          is_legacy_pack: isLegacyPack,
+                        });
+                        shareWith();
+                      }}
+                      className="min-h-[44px] rounded-2xl border-2 border-surface-border bg-surface-card px-4 text-sm font-bold text-text-primary hover:bg-surface-elevated active:opacity-80"
+                    >
+                      Skip
+                    </button>
+                  </div>
+                </div>
+              );
+            }}
             onShared={(method) => {
               setChecklistDoneState(saveChecklistDone(pack.id, { challenge: true }));
               acceptReturnAsk("challenge");

@@ -56,6 +56,7 @@ export interface SavedGame {
 const SLOT = "bainluck_guess_v1";
 const SLOT_PREFIX = `${SLOT}:`;
 const PLAYER_NAME_SLOT = "bainluck_guess_player_name_v1";
+const SEND_NAME_ASKED_SLOT = "bainluck_guess_send_name_asked_v1";
 const DEVICE_DEFAULT_PLAYER_SLOT = "bainluck_guess_device_player_v1";
 const BET_CHECK_SLOT = "bainluck_guess_bet_check_v1";
 const FINISHED_ANY_SLOT = "bainluck_guess_finished_any_v1";
@@ -200,6 +201,22 @@ export function saveLastPlayerName(name: string): void {
     const trimmed = name.trim().slice(0, 12);
     if (!trimmed || trimmed.toLowerCase() === "you") return;
     window.localStorage.setItem(PLAYER_NAME_SLOT, trimmed);
+  } catch {
+    // Storage is a convenience. A phone that refuses it still plays.
+  }
+}
+
+export function hasAnsweredSendNameAsk(): boolean {
+  try {
+    return window.localStorage.getItem(SEND_NAME_ASKED_SLOT) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function markSendNameAskAnswered(): void {
+  try {
+    window.localStorage.setItem(SEND_NAME_ASKED_SLOT, "1");
   } catch {
     // Storage is a convenience. A phone that refuses it still plays.
   }
