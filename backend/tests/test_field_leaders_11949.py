@@ -990,3 +990,106 @@ async def test_opening_weekend_refuses_subsequent_weekend_box_office_15605():
     assert {m["market_id"] for m in coherent.rows} == {801, 802, 803}
 
 
+@pytest.mark.asyncio
+async def test_load_field_leaders_from_db_postgres_filters_mutually_exclusive_and_release_keys(
+    monkeypatch,
+):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.routes import futures as futures_route
+
+    class _FakeScalars:
+        def all(self):
+            return []
+
+    class _FakeResult:
+        def scalars(self):
+            return _FakeScalars()
+
+    captured_sql: list[str] = []
+
+    class _FakePgSession(AsyncSession):
+        def __init__(self):
+            self._bind = SimpleNamespace(dialect=postgresql.dialect())
+
+        def get_bind(self, *_a, **_kw):
+            return self._bind
+
+        async def execute(self, stmt, *a, **kw):
+            captured_sql.append(
+                str(
+                    stmt.compile(
+                        dialect=postgresql.dialect(),
+                        compile_kwargs={"literal_binds": True},
+                    )
+                )
+            )
+            return _FakeResult()
+
+    await field_leaders._load_field_leaders_from_db(
+        _FakePgSession(),
+        domain="economic_releases_week",
+        now=NOW_UTC,
+    )
+    assert len(captured_sql) == 1
+    sql = captured_sql[0]
+    assert "futures_markets.mutually_exclusive IS true" in sql
+    assert "jsonb_exists(futures_markets.market_metadata, 'release_at')" in sql
+    assert "jsonb_exists(futures_markets.market_metadata, 'release_time')" in sql
+
+    # Also prove pre-screening skips withheld_price_outcome_ids_for_markets for ineligible ORM rows.
+    screened_ids: list[int] = []
+
+    async def _fake_withheld(db, markets, **kw):
+        screened_ids.extend(m.id for m in markets)
+        return {}
+
+    monkeypatch.setattr(futures_route, "withheld_price_outcome_ids_for_markets", _fake_withheld)
+
+    def _orm(mid: int, *, mutually_exclusive: bool, release_at: str | None):
+        return SimpleNamespace(
+            id=mid,
+            name=f"CPI {mid}",
+            status="open",
+            source="kalshi",
+            category="economics",
+            llm_sport_category="economics",
+            market_tier=2,
+            market_type="multi_outcome",
+            mutually_exclusive=mutually_exclusive,
+            resolution_date=(NOW_UTC + timedelta(days=2)).isoformat(),
+            updated_at=NOW_UTC,
+            prices_updated_at=NOW_UTC,
+            market_metadata={"release_at": release_at} if release_at else {},
+            has_dated_trade_prices=False,
+            outcomes=[
+                SimpleNamespace(id=mid * 10 + 1, name="A", current_probability=0.6),
+                SimpleNamespace(id=mid * 10 + 2, name="B", current_probability=0.4),
+            ],
+        )
+
+    rows = [
+        _orm(1, mutually_exclusive=True, release_at=(NOW_UTC + timedelta(days=1)).isoformat()),
+        _orm(2, mutually_exclusive=False, release_at=(NOW_UTC + timedelta(days=1)).isoformat()),
+        _orm(3, mutually_exclusive=True, release_at=None),
+        _orm(4, mutually_exclusive=True, release_at=(NOW_UTC + timedelta(days=14)).isoformat()),
+    ]
+
+    class _FakeRowPgSession(_FakePgSession):
+        async def execute(self, stmt, *a, **kw):
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+    await field_leaders._load_field_leaders_from_db(
+        _FakeRowPgSession(),
+        domain="economic_releases_week",
+        now=NOW_UTC,
+    )
+    assert screened_ids == [1]
+    assert field_leaders._is_postgres_session(AsyncMock()) is False
+
+
