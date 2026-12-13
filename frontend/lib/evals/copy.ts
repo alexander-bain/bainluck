@@ -163,6 +163,11 @@ export const NEEDS_LIST_COPY = {
   coverageHeldMiddle: "held and linked across",
   coverageGamesAfter: "games.",
   coverageSourceBefore: "Source",
+  cardQualityLeadBefore: "Across fourteen nights, player thumbs up",
+  cardQualityWriterLabel: "on nights the server wrote the set:",
+  cardQualityScheduledLabel: "on scheduled nights:",
+  cardQualityOf: "of",
+  cardQualityRatingsSuffix: "ratings",
   items: {
     search: {
       title: "Search",
