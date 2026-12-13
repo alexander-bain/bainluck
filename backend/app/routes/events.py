@@ -11860,6 +11860,8 @@ async def _run_number_search(
     withheld_by_market: dict[int, set[int]] = {}
     shed_ids: list[int] = []
     selector_counts: dict[str, int] = {}
+    pool_ms = 0
+    withheld_ms = 0
 
     try:
         remaining = max(0.05, deadline - time.monotonic())
@@ -11913,10 +11915,12 @@ async def _run_number_search(
             )
             .limit(NUMBER_SEARCH_POOL_LIMIT)
         )
+        pool_t0 = time.perf_counter()
         pool_result = await _num_asyncio.wait_for(
             db.execute(pool_stmt), timeout=remaining
         )
         pool_markets = list(pool_result.scalars().unique().all())
+        pool_ms = round((time.perf_counter() - pool_t0) * 1000)
 
         # #15612: if a category was requested and no market in the pool matches it,
         # fall back to ordinary Search rather than returning an empty number-search page.
@@ -11932,6 +11936,7 @@ async def _run_number_search(
             limit=NUMBER_SEARCH_RESULT_LIMIT * 3,
             counts_out=selector_counts if debug_timing else None,
         )
+        withheld_t0 = time.perf_counter()
         for cand in pre_matches:
             if time.monotonic() >= deadline:
                 degraded.append("futures")
@@ -11943,6 +11948,7 @@ async def _run_number_search(
                 if "futures" not in degraded:
                     degraded.append("futures")
                 break
+        withheld_ms = round((time.perf_counter() - withheld_t0) * 1000)
 
         if not degraded:
             final_matches = select_number_search_markets(
@@ -12006,6 +12012,8 @@ async def _run_number_search(
             {
                 "debug_timing": {
                     "number_search_ms": round((time.perf_counter() - t0) * 1000),
+                    "pool_ms": pool_ms,
+                    "withheld_ms": withheld_ms,
                     "total_ms": round((time.perf_counter() - t0) * 1000),
                     "selector_counts": selector_counts,
                 }

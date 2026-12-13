@@ -431,6 +431,8 @@ async def test_search_route_number_search_complete_empty_and_timeout_degraded(mo
                     body = res.json()
                     assert "degraded" not in body
                     assert body["number_search"]["pool_limit"] == NUMBER_SEARCH_POOL_LIMIT
+                    assert isinstance(body["debug_timing"]["pool_ms"], int)
+                    assert isinstance(body["debug_timing"]["withheld_ms"], int)
                     assert body["debug_timing"]["selector_counts"] == {
                         "0_pool": 1,
                         "1_category_match": 1,
