@@ -199,9 +199,9 @@ export default function NeedsListSection({
       status: <UnmeasuredLine issues={[14073]} />,
     },
     {
-      id: "market-wording",
-      ...COPY.items.marketWording,
-      status: <UnmeasuredLine issues={[14079, 13900]} />,
+      id: "card-quality",
+      ...COPY.items.cardQuality,
+      status: <UnmeasuredLine issues={[12619]} />,
     },
     {
       id: "visual-variety",
@@ -214,7 +214,7 @@ export default function NeedsListSection({
       status: <UnmeasuredLine issues={[11937]} />,
     },
     {
-      id: "groupings",
+      id: "grouping-creativity",
       ...COPY.items.groupings,
       status: <GroupingsStatus siblingExam={siblingExam} />,
     },

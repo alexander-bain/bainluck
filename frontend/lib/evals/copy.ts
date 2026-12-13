@@ -170,11 +170,13 @@ export const NEEDS_LIST_COPY = {
       howWeKnow: "We check how often a fixed search list returns the right page first.",
       example: "Typing “Lakers” puts the Lakers team page and tonight's game at the top, ahead of minor side props.",
     },
-    marketWording: {
-      title: "Clear market wording",
-      need: "Every market states clearly what makes it yes or no, with topic, timing and labels that match what is really happening.",
-      howWeKnow: "We check whether two people agree on those labels and compare automatic rules with AI labels on every field.",
-      example: "A championship market names the league and season it resolves on, instead of vague wording or the wrong sport tag.",
+    cardQuality: {
+      title: "Card quality",
+      need: "Every card in the games is new, clear and fun to guess.",
+      howWeKnow:
+        "Players rate each card with a thumb, and we read the share of thumbs up by night and by who wrote the set.",
+      example:
+        "A made-up card asking whether Maple Town opens its summer concert hall by June reads clearly in one look and earns thumbs up from players.",
     },
     visualVariety: {
       title: "Visual variety",
@@ -189,7 +191,7 @@ export const NEEDS_LIST_COPY = {
       example: "Between a league final tonight and an early-season weekday game, the final comes first.",
     },
     groupings: {
-      title: "Groupings",
+      title: "Grouping creativity",
       need: "Related markets sit cleanly together on one card with no stray outsider, and grouped cards beat showing just one line on its own.",
       howWeKnow: "A person grades grouped test cards against their strongest single member, and we inspect live groups for strays.",
       example: "Contenders for one award or division winner sit together on a single card instead of crowding the feed one by one.",

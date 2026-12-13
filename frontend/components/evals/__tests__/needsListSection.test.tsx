@@ -76,14 +76,18 @@ describe("/evals eight needs list (#14083)", () => {
     const rows = Array.from(section?.querySelectorAll("[data-evals-need]") ?? []);
     expect(rows.map((r) => r.getAttribute("data-evals-need"))).toEqual([
       "search",
-      "market-wording",
+      "card-quality",
       "visual-variety",
       "discover-order",
-      "groupings",
+      "grouping-creativity",
       "matching",
       "coverage",
       "speed",
     ]);
+
+    expect(section?.textContent).toContain("Card quality");
+    expect(section?.textContent).toContain("Grouping creativity");
+    expect(section?.textContent).not.toContain("Clear market wording");
 
     for (const row of rows) {
       const example = row.querySelector("[data-evals-example]");
@@ -91,13 +95,13 @@ describe("/evals eight needs list (#14083)", () => {
       expect(example?.textContent).toContain("For example");
     }
 
-    for (const unmeasuredId of ["search", "market-wording", "visual-variety", "discover-order", "speed"]) {
+    for (const unmeasuredId of ["search", "card-quality", "visual-variety", "discover-order", "speed"]) {
       const row = section?.querySelector(`[data-evals-need="${unmeasuredId}"]`);
       expect(row?.textContent).toContain("not measured yet");
       expect(row?.querySelectorAll("[data-evals-figure]")).toHaveLength(0);
     }
 
-    const groupings = section?.querySelector('[data-evals-need="groupings"]');
+    const groupings = section?.querySelector('[data-evals-need="grouping-creativity"]');
     expect(groupings?.textContent).toContain("20 of 20");
     expect(groupings?.querySelector('[data-truth-chip][data-truth="last_run"]')?.getAttribute("data-as-of")).toBe(
       loadSiblingFamilyExam()?.asOf,
@@ -137,7 +141,7 @@ describe("/evals eight needs list (#14083)", () => {
 
   it("falls back cleanly to 'not measured yet' if exam records cannot be read", async () => {
     const page = await mount(<NeedsListSection exam={null} siblingExam={null} board={null} />);
-    const groupings = page.querySelector('[data-evals-need="groupings"]');
+    const groupings = page.querySelector('[data-evals-need="grouping-creativity"]');
     const matching = page.querySelector('[data-evals-need="matching"]');
     expect(groupings?.textContent).toContain("not measured yet");
     expect(matching?.textContent).toContain("not measured yet");
