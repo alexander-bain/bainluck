@@ -568,7 +568,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "5 of 15"
                 ],
                 expectedAccessibility: ["Easy: 2 of 5. 10 cards to go."],
-                forbidden: ["Which of these were good?", "Step by step"]
+                forbidden: ["Your 15 cards", "Step by step"]
             )
             try Self.renderAndVerifyOCR(
                 stepView,
@@ -578,7 +578,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                 dynamicType: .accessibility5,
                 outDir: outDir,
                 expected: ["Easy: 2 of 5. 10 cards to go.", expectedTotalsLine, "On to Medium"],
-                forbidden: ["Which of these were good?", "Step by step"]
+                forbidden: ["Your 15 cards", "Step by step"]
             )
         }
 
@@ -639,7 +639,8 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Ten cards, one phone: closest guess takes each, most cards wins.",
                     "Add today's answers to your profile. Free.",
                     "Sign in",
-                    "Which of these were good?",
+                    "Your 15 cards",
+                    "Show all 15",
                 ],
                 forbidden: ["Make Bain Luck yours", "Discover", "teams", "Sign in to play. Free."]
             )
@@ -713,7 +714,8 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
                     "Two more ways to play",
                     "Keep going: the Rodeo",
                     "Play it with someone: Showdown",
-                    "Which of these were good?",
+                    "Your 15 cards",
+                    "Show all 15",
                 ],
                 forbidden: ["Sign in to play", "Add today's answers", "Make Bain Luck yours"]
             )
@@ -1068,7 +1070,7 @@ final class DailyGameFirstRun14966Tests: XCTestCase {
 
         let continueBtn = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame12619.stepComplete.continue", matchingButtonLabel: "On to Medium", in: stepHost))
         XCTAssertTrue(continueBtn.accessibilityTraits.contains(.button))
-        XCTAssertNil(Self.accessibilityElement(identifiedBy: "dailyGame12619.likedCards", in: stepHost))
+        XCTAssertNil(Self.accessibilityElement(identifiedBy: "dailyGame12619.yourCardsPanel", in: stepHost))
         let mark1 = try XCTUnwrap(Self.waitForElement(identifiedBy: "dailyGame12619.progressMark.1", matchingButtonLabel: "Card 1: right", in: stepHost)
             ?? Self.accessibilityElementWithLabel("Card 1: right", in: stepHost))
         let mark2 = try XCTUnwrap(Self.accessibilityElement(identifiedBy: "dailyGame12619.progressMark.2", matchingButtonLabel: "Card 2: missed", in: stepHost)
