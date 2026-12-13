@@ -42,7 +42,7 @@ from app.models.models import (
     UserSeenMarket,
 )
 from app.models.push_device import PushDevice
-from app.routes.auth import delete_account
+from app.routes.auth import erase_account_rows
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 _MIGRATION_PATH = _BACKEND_DIR / "alembic" / "versions" / "guess_user_games_answers_15024.py"
@@ -386,7 +386,7 @@ async def test_delete_account_removes_guess_user_games_and_answers():
         )
         s.commit()
 
-        res = await delete_account(user=u1, db=_SyncSessionAsyncAdapter(s))
+        res = await erase_account_rows(user=u1, db=_SyncSessionAsyncAdapter(s))
         assert res == {"status": "deleted"}
 
         assert s.scalars(select(GuessUserGame).where(GuessUserGame.user_id == 101)).all() == []

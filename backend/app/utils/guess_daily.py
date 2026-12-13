@@ -23,6 +23,7 @@ import statistics
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -39,6 +40,9 @@ from app.utils.market_staleness import is_title_implied_stale
 
 PT_TZ = ZoneInfo("America/Los_Angeles")
 SCHEDULE_PATH = Path(__file__).resolve().parents[2] / "data" / "guess" / "daily_schedule.json"
+PUBLIC_BOARD_NAMES_PATH = (
+    Path(__file__).resolve().parents[2] / "data" / "guess" / "public_board_names.json"
+)
 logger = logging.getLogger(__name__)
 
 FULL_POINTS = 20
@@ -87,7 +91,15 @@ def leader_prompt_is_valid(prompt: str) -> bool:
 def versus_prompt_is_valid(prompt: str) -> bool:
     """Return True iff a ``versus`` prompt uses the pinned 'Which is more likely?' phrasing (ruling 714)."""
     return str(prompt or "").strip() == VERSUS_REQUIRED_PROMPT
-_RESERVED_NICKNAMES = frozenset({"the coin", "together"})
+_RESERVED_NICKNAMES = frozenset({"the coin", "together", "pure luck"})
+_RESERVED_NICKNAME_KEYS = frozenset(
+    re.sub(r"\s+", "", name.casefold()) for name in _RESERVED_NICKNAMES
+)
+
+
+def _is_reserved_nickname(clipped: str) -> bool:
+    """Return True when `clipped` matches a reserved house name after folding case and spaces."""
+    return re.sub(r"\s+", "", clipped.casefold()) in _RESERVED_NICKNAME_KEYS
 _EXTRA_LATIN_FOLDS = str.maketrans(
     {
         "ø": "o",
@@ -294,7 +306,7 @@ def _normalize_nickname_input(raw: Any) -> str:
 def clean_nickname(raw: Any) -> str:
     """Mirror daily nickname cleanup while preserving accented Latin letters and periods."""
     clipped = _normalize_nickname_input(raw)
-    if not clipped or clipped.lower() in _RESERVED_NICKNAMES:
+    if not clipped or _is_reserved_nickname(clipped):
         return ""
     return clipped
 
@@ -376,7 +388,7 @@ def validate_nickname(raw: Any) -> tuple[str, Optional[str]]:
     clipped = _normalize_nickname_input(raw)
     if not clipped:
         return "", "Please type a valid nickname."
-    if clipped.lower() in _RESERVED_NICKNAMES:
+    if _is_reserved_nickname(clipped):
         return "", "That name is taken by the house. Please pick another nickname."
     if not is_allowed_nickname_chars(clipped):
         return (
@@ -1340,40 +1352,18 @@ def _draw_coin_taps(cards: Sequence[Mapping[str, Any]], seed_str: str) -> list[O
 
 
 def _draw_coin_sliders(cards: Sequence[Mapping[str, Any]], seed_str: str) -> list[Optional[int]]:
-    """Draw deterministic ordinary 0..100 guesses for slider cards (None on tap cards)."""
+    """Draw one deterministic slider guess per slider card (None on tap cards).
+
+    Decision 742: plain draw — draw once from the day's seeded generator and
+    keep it as it falls, with no redraw loop and no read of any card's answer.
+    """
     rng = _seeded_rng(f"coin_sliders:{seed_str}")
-    slider_cards = [(idx, card) for idx, card in enumerate(cards) if not is_tap(card)]
-    if not slider_cards:
-        return [None] * len(cards)
-
-    expected_pts = 0.0
-    for _, card in slider_cards:
-        upper = max_guess(card)
-        expected_pts += sum(points_for(card, g) for g in range(upper + 1)) / (upper + 1)
-    target = round(expected_pts)
-
-    best_vals: Optional[list[int]] = None
-    best_dist: Optional[float] = None
-    min_distinct = min(3, len(slider_cards))
-    for _ in range(256):
-        vals = [min(max_guess(card), int(rng() * (max_guess(card) + 1))) for _, card in slider_cards]
-        if len(set(vals)) < min_distinct or all(v == 50 for v in vals):
-            continue
-        pts = sum(points_for(card, val) for (_, card), val in zip(slider_cards, vals, strict=True))
-        dist = abs(pts - expected_pts)
-        if best_dist is None or dist < best_dist:
-            best_vals = vals
-            best_dist = dist
-        if abs(pts - target) <= 12:
-            best_vals = vals
-            break
-
-    if best_vals is None:
-        best_vals = [min(max_guess(card), int(rng() * (max_guess(card) + 1))) for _, card in slider_cards]
-
     out: list[Optional[int]] = [None] * len(cards)
-    for (idx, _), val in zip(slider_cards, best_vals, strict=True):
-        out[idx] = val
+    for idx, card in enumerate(cards):
+        if is_tap(card):
+            continue
+        upper = max_guess(card)
+        out[idx] = min(upper, int(rng() * (upper + 1)))
     return out
 
 
@@ -2750,14 +2740,66 @@ async def build_group_board_payload(
     }
 
 
+@lru_cache(maxsize=1)
+def _load_public_board_name_lists() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Load the two plain-word lists used to label public board rows (#15330, 744: A)."""
+    raw = json.loads(PUBLIC_BOARD_NAMES_PATH.read_text(encoding="utf-8"))
+    adjectives = tuple(
+        str(w).strip() for w in (raw.get("adjectives") or ()) if str(w).strip()
+    )
+    nouns = tuple(
+        str(w).strip() for w in (raw.get("nouns") or ()) if str(w).strip()
+    )
+    if not adjectives or not nouns:
+        raise ValueError("public_board_names.json must define non-empty adjectives and nouns")
+    return adjectives, nouns
+
+
+def assign_public_board_name(day_iso: str, entry_id: int, used_names: set[str]) -> str:
+    """Assign a deterministic, per-day unique '<Adjective> <Noun>' label from (day, entry_id).
+
+    Nothing is persisted on the row: the public board computes the same name for every
+    viewer on any day (including past days) while never exposing typed nicknames (#15330).
+    """
+    adjectives, nouns = _load_public_board_name_lists()
+    noun_count = len(nouns)
+    total = len(adjectives) * noun_count
+    digest = hashlib.sha256(f"{day_iso}:{int(entry_id)}".encode("utf-8")).digest()
+    start = int.from_bytes(digest[:8], "big") % total
+    step = ((int.from_bytes(digest[8:12], "big") * 2) + 1) % total
+    if step == 0 or math.gcd(step, total) != 1:
+        step = 1
+        while math.gcd(step, total) != 1:
+            step += 1
+
+    base_candidate = ""
+    for attempt in range(total):
+        idx = (start + attempt * step) % total
+        candidate = f"{adjectives[idx // noun_count]} {nouns[idx % noun_count]}"
+        if not base_candidate:
+            base_candidate = candidate
+        if candidate not in used_names and candidate.casefold() != "pure luck":
+            used_names.add(candidate)
+            return candidate
+
+    suffix = 2
+    while True:
+        candidate = f"{base_candidate} {suffix}"
+        if candidate not in used_names:
+            used_names.add(candidate)
+            return candidate
+        suffix += 1
+
+
 async def build_public_board_snapshot(
     db: AsyncSession,
     edition: GuessDailyEdition,
 ) -> dict[str, Any]:
     """Build one PT day's public board snapshot across all visible finished games.
 
-    Strictly omits ``group_code`` so reading the public board can never grant
-    write access to another family's board.
+    Strictly omits ``group_code`` and replaces every player's typed nickname
+    with a deterministic assigned name (#15330, 744: A) so reading the public
+    board can never reveal another player's typed name or group code.
     """
     rows = (
         await db.scalars(
@@ -2773,6 +2815,8 @@ async def build_public_board_snapshot(
     entries_out: list[dict[str, Any]] = []
     seen_games: dict[tuple[str, tuple[int, ...]], int] = {}
     aliases: dict[str, int] = {}
+    used_names: set[str] = set()
+    day_iso = edition.day_pt.isoformat()
     for row in rows:
         scored = score_answers(pack, row.answers, row.step_times)
         nick_norm = (getattr(row, "nickname_lower", None) or (row.nickname or "").strip()).lower()
@@ -2782,10 +2826,11 @@ async def build_public_board_snapshot(
             aliases[str(row_id)] = seen_games[dedup_key]
             continue
         seen_games[dedup_key] = row_id
+        assigned_name = assign_public_board_name(day_iso, row_id, used_names)
         entries_out.append(
             {
                 "entry_id": row_id,
-                "nickname": row.nickname,
+                "nickname": assigned_name,
                 "points": scored["points"],
                 "step_points": scored["step_points"],
                 "step_labels": scored["step_labels"],

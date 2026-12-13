@@ -19,6 +19,12 @@ enum DailyGameCopy12619 {
     #else
     static let keptOnPhoneNote = "Kept on this phone for now"
     #endif
+    static let boardSentReadFailedNote = "Your score is on today's board. It could not be loaded just now."
+    static let boardSentReadFailedThisGameNote = "Your score is on this game's board. It could not be loaded just now."
+
+    static func boardSentReadFailedNote(isTodaysDaily: Bool, isGroupBoard: Bool = false) -> String {
+        (isTodaysDaily && !isGroupBoard) ? boardSentReadFailedNote : boardSentReadFailedThisGameNote
+    }
 
     static func editionSubtitle(asOf: String) -> String {
         let trimmed = asOf.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,12 +124,15 @@ enum DailyGameCopy12619 {
         }
     }
 
-    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619) -> String {
+    static func betCheckReply(_ choice: DailyGameBetCheckChoice12619, yesPercent: Int? = nil) -> String {
         switch choice {
         case .yes:
-            return "Nope. Nothing to bet, nothing to buy."
+            if let yesPercent, (10...100).contains(yesPercent) {
+                return "Many people say yes (\(yesPercent)% so far). Nope: nothing to bet, nothing to buy. You just guess."
+            }
+            return "Nope: nothing to bet, nothing to buy. You just guess."
         case .no:
-            return "Right. Nothing to bet, nothing to buy."
+            return "Right: nothing to bet, nothing to buy. You just guess."
         }
     }
 
@@ -131,12 +140,21 @@ enum DailyGameCopy12619 {
         "See \(stepName) summary"
     }
 
-    static func seeFinalRecapButton() -> String {
-        "See today's result"
+    static func seeFinalRecapButton(isTodaysDaily: Bool = true) -> String {
+        isTodaysDaily ? "See today's result" : "See your result"
     }
 
     static func pointsEarnedBadge(_ points: Int) -> String {
         "+\(points) pts"
+    }
+
+    // Draft D3 / Call 290 (#15465): show how far off a non-exact .chance guess was beside the points earned.
+    // Count, two-slider (.duo), and tap cards show earned points alone, matching ChanceGame.tsx.
+    static func revealScoreLine(points: Int, miss: Int?, isChance: Bool, isExact: Bool) -> String {
+        let earned = pointsEarnedBadge(points)
+        guard isChance, let miss, !isExact, miss > 0 else { return earned }
+        let unit = miss == 1 ? "point" : "points"
+        return "\(miss) \(unit) away. \(earned)"
     }
 
     static func yourPickSummary(_ pickText: String) -> String {
@@ -172,14 +190,16 @@ enum DailyGameCopy12619 {
 
     static let likedCardsHeading = "Which of these were good? Tap any you liked."
 
-    static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int) -> String {
+    static func finishedTotalsSummaryLine(yourTotal: Int, pureLuckTotal: Int, maxPoints: Int) -> String {
+        let comparison: String
         if yourTotal > pureLuckTotal {
-            return "You beat Pure Luck, \(yourTotal) to \(pureLuckTotal)."
+            comparison = "You beat Pure Luck by \(yourTotal - pureLuckTotal)."
         } else if yourTotal < pureLuckTotal {
-            return "Pure Luck beat you, \(pureLuckTotal) to \(yourTotal)."
+            comparison = "Pure Luck beat you by \(pureLuckTotal - yourTotal)."
         } else {
-            return "You and Pure Luck tied at \(yourTotal)."
+            comparison = "You tied Pure Luck."
         }
+        return "You \(yourTotal) of \(maxPoints), Pure Luck \(pureLuckTotal). \(comparison)"
     }
 
     static let easyMilestoneHeadline = "Played today unlocked"
@@ -201,14 +221,18 @@ enum DailyGameCopy12619 {
 
     // MARK: - Finished Recap
     static let finishedTitle = "Today's Result"
+    static let finishedEarlierTitle = "Your Result"
+    static func finishedTitle(isTodaysDaily: Bool) -> String {
+        isTodaysDaily ? finishedTitle : finishedEarlierTitle
+    }
     static let finishedSubtitle = "All 15 cards finished"
+    // Draft D4: say on the finished Daily when new cards arrive.
+    static let newCardsMidnightPacificLine = "New cards at midnight Pacific."
     static let pointsSuffix = "pts"
     static let stepBreakdownHeading = "Step by step"
     static let topicBreakdownHeading = "Your numbers by topic"
-    static let coinComparisonHeading = "You vs Pure Luck (taps)"
-
-    static func coinComparisonValue(playerTapsCorrect: Int, coinTapsCorrect: Int, tapCardCount: Int) -> String {
-        "You \(playerTapsCorrect)/\(tapCardCount) · Pure Luck \(coinTapsCorrect)/\(tapCardCount)"
+    static func cardByCardSummaryLine(playerBetter: Int, pureLuckBetter: Int, level: Int) -> String {
+        "Card by card: you did better on \(playerBetter), Pure Luck on \(pureLuckBetter), level on \(level)."
     }
 
     static func scoreRatioLabel(points: Int, maxPoints: Int) -> String {
@@ -257,6 +281,27 @@ enum DailyGameCopy12619 {
     static func returnForecastText(percent: Int) -> String {
         "Chance you're back tomorrow: \(percent)%"
     }
+
+    // MARK: - Decision 728 (Post-Result Checklist & Solo Board Invitation)
+    static let backTomorrowChecklistHeading = "Get set for tomorrow"
+
+    static func backTomorrowChecklistCount(done: Int, total: Int = 3) -> String {
+        "\(done) of \(total)"
+    }
+
+    static let checklistSignInTitle = "Sign in"
+    // Call 281: Rodeo and Showdown are open signed out (#15376); signed-in Daily score sync landed in #15290 / #15437.
+    static let checklistSignInLine = "Keeps your scores day to day."
+    static let checklistSignInCTA = "Sign in"
+
+    static let checklistNotificationsTitle = "Turn on notifications"
+    static let checklistNotificationsLine = "Know when a new game is ready."
+    static let checklistNotificationsCTA = "Turn on"
+
+    static let checklistChallengeTitle = "Challenge a friend"
+    static let checklistChallengeLine = "Same 15 cards. Bragging rights."
+    static let checklistChallengeCTA = "Send"
+    static let soloBoardWaitingLine = "You're the first score on today's board."
 
     static func challengeHeading(score: Int) -> String {
         "Which friend could beat \(score)? 🤔"
@@ -365,8 +410,7 @@ enum DailyGameCopy12619 {
     }
     static let postResultMoreWaysHeading = "Two more ways to play"
     static let postResultRodeoLine = "Sliders, one after another. Stay within 20 points and the run goes on."
-    static let postResultSignInPlayFreeLine = "Sign in to play. Free."
-    static let postResultAddAnswersProfileLine = "Add today's answers to your profile."
+    static let postResultAddAnswersProfileLine = "Add today's answers to your profile. Free."
 
     // MARK: - Board Name Report Control (`#15010`, Decision `666: A`)
     static let boardReportButton = "Report"
@@ -374,7 +418,7 @@ enum DailyGameCopy12619 {
     static let boardReportConfirmAction = "Report name"
     static let boardReportCancel = "Cancel"
     static let boardReportSending = "Sending…"
-    static let boardReportConfirmed = "Reported. Thank you."
+    static let boardReportConfirmed = "Reported. Hidden on this device."
     static let boardReportError = "Could not send that report right now."
     static let boardReportRetry = "Try again"
 
@@ -387,6 +431,7 @@ enum DailyGameCopy12619 {
     static let cardRatingReasonConfusing = "Confusing"
     static let cardRatingReasonNotInteresting = "Not interesting"
     static let cardRatingReasonThanks = "Thanks."
+    static let cardRatingNotSaved = "Not saved. Tap again."
 
     static func cardRatingReasonTitle(_ reason: DailyGameCardDownvoteReason15020) -> String {
         switch reason {

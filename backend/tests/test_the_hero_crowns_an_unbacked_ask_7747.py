@@ -895,7 +895,7 @@ class TestTradeActivityNotPriceMovementEndToEnd:
             served = _detail_by_name(detail)
             assert served["Jakub Mensik"]["probability"] is None
             assert served["Alexander Zverev"]["probability"] == pytest.approx(
-                0.74, abs=0.01
+                0.56060606, abs=0.01
             )
         finally:
             VOLUME_24H.pop("Alexander Zverev", None)

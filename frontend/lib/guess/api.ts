@@ -14,6 +14,7 @@ export interface DailyEditionResponse {
   is_today?: boolean;
   edition_code: string;
   frozen_at: string;
+  bet_check_yes_pct?: number | null;
   pack: GamePack;
 }
 
@@ -227,7 +228,7 @@ export function generateGroupCode(): string {
   return out.join("");
 }
 
-async function readErrorInfo(res: Response, fallback: string): Promise<{ detail: string; reason: string | null }> {
+export async function readErrorInfo(res: Response, fallback: string): Promise<{ detail: string; reason: string | null }> {
   try {
     const body = (await res.json()) as { detail?: unknown; reason?: unknown };
     const detail = typeof body?.detail === "string" && body.detail.trim() ? body.detail : fallback;
@@ -381,15 +382,18 @@ export function groupEntryToPlayerEntry(pack: GamePack, row: GroupBoardEntry): P
 
 /**
  * Merge local players (`here`), stored group board players (`stored`), and
- * `#g=` fragment players (`fromLink`) with strictly ONE row per nickname.
+ * `#g=` fragment players (`fromLink`) with strictly ONE row per entry id or nickname.
  */
 export function mergeGroupPlayers(here: PlayerEntry[], stored: PlayerEntry[], fromLink: PlayerEntry[]): PlayerEntry[] {
   const out: PlayerEntry[] = [];
   const seen = new Set<string>();
+  const seenEntryIds = new Set<number>();
   const add = (entry: PlayerEntry) => {
     const key = entry.name.trim().toLowerCase();
-    if (!key || seen.has(key)) return;
+    const entryId = typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0 ? entry.entryId : null;
+    if (!key || seen.has(key) || (entryId !== null && seenEntryIds.has(entryId))) return;
     seen.add(key);
+    if (entryId !== null) seenEntryIds.add(entryId);
     out.push(entry);
   };
   for (const p of here) add(p);
@@ -530,7 +534,7 @@ export async function submitCardRating(payload: {
 /** Decide whether a finished local player opening a group link lands on Results and needs one-tap Add. */
 export function evaluateGroupVisitOnResults(
   isLegacyPack: boolean,
-  saved: { phase: string; groupCode?: string | null; joinedGroups?: string[] } | null,
+  saved: { phase: string; groupCode?: string | null; joinedGroups?: string[]; groupEntries?: Record<string, unknown> } | null,
   initialGroupCode: string | null,
 ): { restoreResults: boolean; needsAddTap: boolean } {
   if (isLegacyPack || !saved || saved.phase !== "results") {
@@ -539,7 +543,11 @@ export function evaluateGroupVisitOnResults(
   if (!initialGroupCode) {
     return { restoreResults: true, needsAddTap: false };
   }
-  const joined = new Set([...(saved.joinedGroups ?? []), ...(saved.groupCode ? [saved.groupCode] : [])]);
+  const joined = new Set([
+    ...(saved.joinedGroups ?? []),
+    ...(saved.groupCode ? [saved.groupCode] : []),
+    ...Object.keys(saved.groupEntries ?? {}),
+  ]);
   return { restoreResults: true, needsAddTap: !joined.has(initialGroupCode) };
 }
 

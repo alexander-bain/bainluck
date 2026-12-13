@@ -42,9 +42,11 @@ enum AnonymousLifecycleEvent424A: String, Sendable, CaseIterable {
 final class AnonymousLifecycleCounts424A: @unchecked Sendable {
     static let shared = AnonymousLifecycleCounts424A()
 
-    /// Exact reader-facing sentence approved for `424: A` (`#13261#issuecomment-7173621763`).
+    /// Exact reader-facing sentence approved for `424: A` and updated in Call 291
+    /// (`https://github.com/alexander-bain/bainluck/issues/12538#issuecomment-7602701242` and
+    /// `https://github.com/alexander-bain/bainluck/issues/15141#issuecomment-7602701685`).
     static let privacyDisclosureSentence =
-        "Without a yes, the app sends only three anonymous counts: that it was opened for the first time, that setup was finished, and whether it crashed. Nothing in them says who you are."
+        "Without a yes, the app sends only anonymous counts: that it was opened, which first steps were taken, and whether it crashed. Nothing in them says who you are."
 
     static let endpointURL = URL(string: "https://api.bainluck.com/api/telemetry/anonymous-counts")!
     static let allowedPayloadKeys: Set<String> = ["event", "app_version", "day"]

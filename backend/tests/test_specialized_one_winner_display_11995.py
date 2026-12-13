@@ -193,8 +193,13 @@ def test_golf_keeps_incomplete_fields_and_authoritative_results_raw(
     monkeypatch, complete, result
 ):
     full = golf_entry(monkeypatch, complete=complete, result=result)["_all_golfers"]
-    assert full[0]["probability"] == 0.55
-    assert all("rendered_percent" not in g for g in full)
+    if result:
+        assert full[0]["probability"] == 0.55
+        assert all("rendered_percent" not in g for g in full)
+    else:
+        # Call 299 (#15539): incomplete one-winner field > 100% still caps to 100%.
+        assert full[0]["probability"] == pytest.approx(0.55 / 1.3, abs=1e-8)
+        assert sum(g["rendered_percent"] for g in full) == 100
 
 
 def test_championship_later_ungraded_source_cannot_erase_a_venue_result():
@@ -293,8 +298,10 @@ async def test_golf_priced_overflow_stays_in_the_full_denominator(
 @pytest.mark.asyncio
 async def test_golf_unpriced_overflow_is_unknown_mass_not_zero(monkeypatch):
     entry = await golf_overflow_body(monkeypatch, "kalshi", "Field", None)
-    assert [g["probability"] for g in entry["golfers"]] == [0.54, 0.27, 0.27]
-    assert all("rendered_percent" not in g for g in entry["golfers"])
+    # Call 299 (#15539): unpriced overflow leaves 3 priced golfers summing to 1.08 > 1.0,
+    # so displayed probabilities scale to 100% while overflow_outcomes stays absent.
+    assert [g["probability"] for g in entry["golfers"]] == [0.5, 0.25, 0.25]
+    assert [g["rendered_percent"] for g in entry["golfers"]] == [50, 25, 25]
     assert "overflow_outcomes" not in entry
 
 

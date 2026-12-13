@@ -188,12 +188,22 @@ def test_two_testflight_reports_never_fold_into_one_issue():
 def test_the_issue_says_it_came_from_testflight_and_shows_the_crash_start():
     state = {"source": "testflight", "testflight_kind": "crash", "testflight_submission_id": "c1",
              "platform": "IOS (TestFlight)", "crash_log": "Thread 0 Crashed:\n0 Bain Luck 0x1"}
-    body = format_issue_body(5, "TestFlight crash: froze", "ios", state, has_screenshot=False)
-    assert "Auto-created from TestFlight crash feedback (report #5)" in body
-    assert "Thread 0 Crashed:" in body
-    assert "/admin/bug-reports?id=5" in body
-    shake = format_issue_body(6, "x", "ios", {"crash_log": "nope"}, has_screenshot=False)
-    assert "Auto-created from rage shake" in shake and "nope" not in shake
+    admin_body = format_issue_body(
+        5, "TestFlight crash: froze", "ios", state, has_screenshot=False, is_admin=True, is_testflight=True
+    )
+    assert "Auto-created from TestFlight crash feedback (report #5)" in admin_body
+    assert "Thread 0 Crashed:" in admin_body
+    assert "/admin/bug-reports?id=5" in admin_body
+
+    non_admin_tf = format_issue_body(
+        5, "TestFlight crash: froze", "ios", state, has_screenshot=False, is_admin=False, is_testflight=True
+    )
+    assert "Auto-created from TestFlight crash feedback (report #5)" in non_admin_tf
+    assert "Thread 0 Crashed:" not in non_admin_tf
+    assert "Crash log withheld" in non_admin_tf
+
+    spoofed = format_issue_body(6, "x", "ios", state, has_screenshot=False, is_admin=False, is_testflight=False)
+    assert "Auto-created from rage shake" in spoofed and "Thread 0 Crashed:" not in spoofed
 
 
 def _make_png_bytes(width: int, height: int) -> bytes:
@@ -250,6 +260,8 @@ def test_issue_body_includes_model_label_and_direct_admin_link():
         state,
         has_screenshot=True,
         screenshot_summary="- Live Activity card shows 'Scor' / 'e' header wrap.",
+        is_admin=True,
+        is_testflight=True,
     )
     assert "### Screenshot description" in body
     assert "Written by a model from the screenshot" in body
@@ -257,7 +269,22 @@ def test_issue_body_includes_model_label_and_direct_admin_link():
     assert "/admin/bug-reports?id=42" in body
     assert "data:image" not in body
 
-    without_summary = format_issue_body(43, "Blank screen", "ios", state, has_screenshot=True)
+    non_admin = format_issue_body(
+        42,
+        "Score header cut off",
+        "ios",
+        state,
+        has_screenshot=True,
+        screenshot_summary="- Live Activity card shows 'Scor' / 'e' header wrap.",
+        is_admin=False,
+        is_testflight=True,
+    )
+    assert "Screenshot description withheld. Its description is in Admin." in non_admin
+    assert "Live Activity card" not in non_admin
+
+    without_summary = format_issue_body(
+        43, "Blank screen", "ios", state, has_screenshot=True, is_admin=True, is_testflight=True
+    )
     assert "### Screenshot description" not in without_summary
     assert "/admin/bug-reports?id=43" in without_summary
 
@@ -539,13 +566,15 @@ class TestCreateBugReportIssueTaskTestFlightSummary:
 
         report = SimpleNamespace(
             id=238,
+            session_id="tf-shot:tf-238",
             description="Formatting of numbers is off",
             category="ios",
-            user_email=None,
+            user_email="owner@bainluck.com",
             backlog_ref=None,
             screenshot_base64="ZmFrZV9wbmc=",
             app_state={"source": "testflight", "platform": "IOS"},
         )
+        monkeypatch.setenv("ADMIN_USER_EMAILS", "owner@bainluck.com")
 
         class _FakeScalars:
             def all(self):

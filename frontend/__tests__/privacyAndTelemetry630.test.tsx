@@ -42,7 +42,7 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
     }
   });
 
-  it("/privacy renders the approved Decision 630 headings, date, and campaign copy", () => {
+  it("/privacy renders the Ruling 740 headings, date, and short copy without old promises", () => {
     let markup = "";
     jest.isolateModules(() => {
       jest.doMock("@/hooks", () => ANALYTICS_HOOKS);
@@ -52,34 +52,21 @@ describe("Decision 630 & #14659 — /privacy and Preferences Privacy & analytics
       markup = renderToStaticMarkup(React.createElement(PrivacyPage));
     });
     const plain = normalize(markup.replace(/<[^>]+>/g, " ").replace(/\s+([.,])/g, "$1"));
-    expect(plain).toMatch(/Last updated: [A-Z][a-z]+ \d{1,2}, 202\d/);
+    expect(plain).toContain("Updated December 2026");
     expect(plain).not.toContain("(the day this ships)");
     expect(plain).not.toContain("May 17, 2026");
-    expect(plain).toContain("The short version");
-    expect(plain).toContain("If you never sign in");
-    expect(plain).toContain("If you sign in");
-    expect(plain).toContain("Analytics, reports and models");
-    expect(plain).toContain("The rest");
-    expect(plain).toContain(
-      "the first day you opened Bain Luck, which steps you have already been counted for, and the campaign name from the link you first followed, if it carried one. The first two stay on your device and are never sent to us. The campaign name is sent with the anonymous counts described below; it names a link, not you.",
-    );
-    expect(plain).toContain(
-      "a campaign name if the link you followed carried one",
-    );
-    expect(plain).toContain("A board entry you saved: for as long as its board exists.");
-    expect(plain).toContain("Delete your account whenever you like.");
-    expect(plain).toContain("It is gone within 26 hours.");
-    expect(plain).toContain(
-      "We send none of them anything about you. Your browser loads some pictures straight from Pexels and TMDB, as it would on any website.",
-    );
-    expect(plain).not.toContain(
-      "Delete your account whenever you like, and everything in it goes too.",
-    );
-    expect(plain).not.toContain(
-      "It cannot be turned back into your address, and it is gone within 26 hours.",
-    );
-    expect(plain).not.toContain("None of these receive anything about you.");
+    expect(plain).toContain("What we keep");
+    expect(plain).toContain("What we use it for");
+    expect(plain).toContain("Who helps us");
+    expect(plain).toContain("Your choices");
+    expect(plain).toContain("Children");
+    expect(plain).toContain("Contact");
+    expect(plain.toLowerCase()).not.toContain("never");
+    expect(plain).not.toContain("The short version");
+    expect(plain).not.toContain("It is gone within 26 hours.");
+    expect(plain).not.toContain("Advertising identifiers");
     expect(markup).not.toContain("text-text-muted");
+    expect(markup).not.toContain("text-text-secondary");
 
     /* eslint-disable @typescript-eslint/no-var-requires */
     const { metadata: privacyMetadata } = require("@/app/privacy/layout");

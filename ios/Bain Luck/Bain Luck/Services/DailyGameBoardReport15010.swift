@@ -13,11 +13,10 @@ nonisolated enum DailyGameBoardReportKind15010: String, Sendable, Equatable {
 nonisolated enum DailyGameBoardReportPayload15010 {
     static func isReportableRow(
         isCurrentPlayer: Bool,
-        entryId: Int,
-        nickname: String
+        isHouseRow: Bool = false,
+        entryId: Int
     ) -> Bool {
-        guard !isCurrentPlayer, entryId > 0 else { return false }
-        return nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "pure luck"
+        !isCurrentPlayer && !isHouseRow && entryId > 0
     }
 
     static func makeSubmission(
@@ -55,17 +54,19 @@ nonisolated enum DailyGameBoardReportPayload15010 {
     }
 }
 
-/// Device-local per-day storage of reported board entry IDs so a reported row stays marked
-/// `"Reported. Thank you."` across reloads on the same phone without hiding anyone's row.
+/// Device-local per-day storage of reported board entry IDs so a reported entry leaves
+/// the reporter's boards on that phone by `(day, entryId)`, never by display text (`#14822` Row 01).
 final class DailyGameBoardReportedStore15010: @unchecked Sendable {
     static let shared = DailyGameBoardReportedStore15010()
 
     private static let keyPrefix = "bainluck_guess_reported_v1:"
+    private static let legacyHiddenNamesKey = "bainluck_guess_hidden_names_v1"
     private let defaults: UserDefaults
     private let lock = NSLock()
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        defaults.removeObject(forKey: Self.legacyHiddenNamesKey)
     }
 
     private static func storageKey(for day: String) -> String? {
@@ -115,6 +116,7 @@ final class DailyGameBoardReportController15010: ObservableObject {
     @Published private(set) var sendingEntryIds: Set<Int> = []
     @Published private(set) var errorByEntryId: [Int: String] = [:]
     @Published private(set) var reportedByDay: [String: Set<Int>] = [:]
+    @Published private(set) var confirmedBoardKeys: Set<String> = []
 
     private let store: DailyGameBoardReportedStore15010
     private let submitter: @MainActor (BugReportSubmission) async throws -> BugReportResponse
@@ -127,6 +129,36 @@ final class DailyGameBoardReportController15010: ObservableObject {
         self.submitter = submitter ?? { body in
             try await APIClient.shared.submitBugReport(body)
         }
+    }
+
+    private static func boardConfirmationKey(
+        board: DailyGameBoardReportKind15010,
+        groupCode: String?,
+        day: String
+    ) -> String {
+        let cleanDay = day.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanGroup = groupCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "\(board.rawValue)|\(cleanGroup)|\(cleanDay)"
+    }
+
+    func hasConfirmedReport(
+        board: DailyGameBoardReportKind15010,
+        groupCode: String? = nil,
+        day: String
+    ) -> Bool {
+        confirmedBoardKeys.contains(
+            Self.boardConfirmationKey(board: board, groupCode: groupCode, day: day)
+        )
+    }
+
+    func isEntryHidden(
+        entryId: Int,
+        day: String,
+        isCurrentPlayer: Bool,
+        isHouseRow: Bool = false
+    ) -> Bool {
+        guard !isCurrentPlayer, !isHouseRow else { return false }
+        return state(for: entryId, day: day) == .reported
     }
 
     func state(for entryId: Int, day: String) -> RowState {
@@ -186,6 +218,9 @@ final class DailyGameBoardReportController15010: ObservableObject {
             _ = try await submitter(payload)
             let updated = store.markReported(day: cleanDay, entryId: entryId)
             reportedByDay[cleanDay] = updated
+            confirmedBoardKeys.insert(
+                Self.boardConfirmationKey(board: board, groupCode: groupCode, day: cleanDay)
+            )
         } catch {
             errorByEntryId[entryId] = DailyGameCopy12619.boardReportError
         }

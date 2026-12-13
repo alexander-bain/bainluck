@@ -23,20 +23,19 @@ import { hasEverFinishedAnyDaily, hasPlayedTodayGame, pacificTodayPackId } from 
 import { fetchMyGuessGames } from "@/lib/guess/sync";
 
 import FirstScreenHero, { FIRST_SCREEN_STICKY_CTA_CLASS } from "../FirstScreenHero";
+import KnownForRodeoEntrance from "./KnownForRodeoEntrance";
 
-import { useSignInGateState } from "../SignInGate";
+import usePacificDay from "@/hooks/usePacificGuessDay";
 import { RODEO_WAY, SHOWDOWN_WAY } from "../waysCopy";
 
 const PRIMARY =
-  "flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white transition-transform active:scale-95";
+  "flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-text-primary px-5 text-lg font-black text-white";
 const SIGN_IN_PRIMARY =
-  "min-h-[48px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white transition-transform active:scale-95 disabled:opacity-60";
+  "min-h-[48px] w-full rounded-2xl bg-text-primary px-5 text-base font-black text-white disabled:opacity-60";
 const SIGN_IN_QUIET =
-  "min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-5 text-base font-black text-text-primary transition-transform active:scale-95 disabled:opacity-60";
-const CHIP =
-  "shrink-0 rounded-full border-2 border-surface-border bg-surface-elevated px-3 py-0.5 text-sm font-bold text-text-primary";
+  "min-h-[48px] w-full rounded-2xl border-2 border-surface-border bg-surface-card px-5 text-base font-black text-text-primary disabled:opacity-60";
 const ROW =
-  "block rounded-3xl border-2 border-surface-border bg-surface-card p-4 transition-transform active:scale-95";
+  "block rounded-3xl border-2 border-surface-border bg-surface-card p-4";
 
 interface Way {
   door: "rodeo" | "showdown" | "together";
@@ -44,20 +43,16 @@ interface Way {
   title: string;
   line: string;
   testId: string;
-  /** The Rodeo and Showdown ask for sign-in (674: A). Today's game never does. */
-  asksSignIn: boolean;
 }
 
 const MORE_WAYS: Way[] = [
   {
     ...RODEO_WAY,
     testId: "start-way-rodeo",
-    asksSignIn: true,
   },
   {
     ...SHOWDOWN_WAY,
     testId: "start-way-showdown",
-    asksSignIn: true,
   },
   {
     door: "together",
@@ -65,14 +60,15 @@ const MORE_WAYS: Way[] = [
     title: "Today's game, together",
     line: "The same cards as everyone else today. Add each name when the game asks who is playing.",
     testId: "start-way-together",
-    asksSignIn: false,
   },
 ];
 
 export default function StartPageClient({
   examples = [],
+  knownForAvailable = false,
 }: {
   examples?: GuessFirstScreenExample[];
+  knownForAvailable?: boolean;
 }) {
   usePageTracking({ pageType: "guess", pageTitle: "Oddly Fun" });
   useScrollDepth({ pageType: "guess" });
@@ -83,11 +79,12 @@ export default function StartPageClient({
   const [showSignInOptions, setShowSignInOptions] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const auth = useOptionalAuthContext();
-  const gate = useSignInGateState();
+  const day = usePacificDay();
 
   // Read after the first paint, so the server's page and the browser's first
   // page are the same page.
   useEffect(() => {
+    if (!day) return;
     const localPlayed = hasPlayedTodayGame();
     setPlayedToday(localPlayed);
     setHasFinishedAny(hasEverFinishedAnyDaily());
@@ -106,22 +103,25 @@ export default function StartPageClient({
     return () => {
       cancelled = true;
     };
-  }, [auth]);
+  }, [auth, day]);
 
   const showMore = playedToday || Boolean(!auth?.isLoading && auth?.isAuthenticated);
 
-  return (
-    <div className="px-1 pb-8">
-      <div className="mx-auto max-w-md space-y-4">
-        <FirstScreenHero
-          examples={examples}
-          taglineTestId="start-tagline"
-          notBettingTestId="start-not-betting"
-        />
+  const content = (
+    <div className="mx-auto max-w-md space-y-2 sm:space-y-4">
+      <FirstScreenHero
+        examples={examples}
+        taglineTestId="start-tagline"
+        notBettingTestId="start-not-betting"
+      />
 
-        <div className={FIRST_SCREEN_STICKY_CTA_CLASS} data-testid="start-today-sticky">
+      {/* Play's own scroller already ends above the tab bar and consent banner when active. */}
+      <div
+        className={knownForAvailable ? `${FIRST_SCREEN_STICKY_CTA_CLASS} max-md:bottom-0 max-md:py-1` : `${FIRST_SCREEN_STICKY_CTA_CLASS} max-md:py-1`}
+        data-testid="start-today-sticky"
+      >
           <Link
-            href={playedToday ? "/guess" : "/guess?from=start"}
+            href={playedToday ? "/guess?view=today" : "/guess?from=start"}
             className={PRIMARY}
             onClick={() => trackGuessStartDoorTap({ door: "today", played_today: playedToday })}
             data-testid="start-today"
@@ -129,9 +129,9 @@ export default function StartPageClient({
             {playedToday ? "See today's game" : "Play today's game"}
           </Link>
         </div>
-        <p className="text-center text-base text-text-secondary">Free. No account. A new set every day.</p>
+        <p className="text-center text-sm text-text-secondary sm:text-base" data-testid="start-free-note">Free. No account. A new set every day.</p>
 
-        {gate === "ask" && auth !== null && hasFinishedAny ? (
+        {auth !== null && auth.isAuthAvailable && !auth.isLoading && !auth.isAuthenticated && hasFinishedAny ? (
           <div className="space-y-3 text-center" data-testid="start-existing-account">
             <button
               type="button"
@@ -190,31 +190,29 @@ export default function StartPageClient({
           </div>
         ) : null}
 
-        {showMore ? (
-          <div className="space-y-3" data-testid="start-more-ways">
-            <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">More ways to play</h2>
-            {MORE_WAYS.map((way) => (
-              <Link
-                key={way.testId}
-                href={way.href}
-                className={ROW}
-                onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: playedToday })}
-                data-testid={way.testId}
-              >
-                <span className="flex items-start justify-between gap-3">
-                  <span className="block text-lg font-black text-text-primary">{way.title}</span>
-                  {way.asksSignIn && gate === "ask" ? (
-                    <span className={CHIP} data-testid={`${way.testId}-sign-in`}>
-                      Sign in
-                    </span>
-                  ) : null}
-                </span>
-                <span className="mt-1 block text-base text-text-secondary">{way.line}</span>
-              </Link>
-            ))}
-          </div>
-        ) : null}
-      </div>
+      {showMore ? (
+        <div className="space-y-3" data-testid="start-more-ways">
+          <h2 className="text-sm font-black uppercase tracking-wide text-text-secondary">More ways to play</h2>
+          {MORE_WAYS.map((way) => (
+            <Link
+              key={way.testId}
+              href={way.href}
+              className={ROW}
+              onClick={() => trackGuessStartDoorTap({ door: way.door, played_today: playedToday })}
+              data-testid={way.testId}
+            >
+              <span className="block text-lg font-black text-text-primary">{way.title}</span>
+              <span className="mt-1 block text-base text-text-secondary">{way.line}</span>
+            </Link>
+          ))}
+        </div>
+      ) : null}
     </div>
+  );
+
+  return knownForAvailable ? (
+    <KnownForRodeoEntrance>{content}</KnownForRodeoEntrance>
+  ) : (
+    <div className="px-1 pb-8">{content}</div>
   );
 }

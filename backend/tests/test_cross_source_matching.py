@@ -98,6 +98,16 @@ class TestNormalizeQuestion:
     def test_all_punctuation(self):
         assert normalize_question("???!!!") == ""
 
+    def test_preserves_numeric_decimal_and_hyphen_without_keeping_prose_punctuation(self):
+        assert normalize_question("Will CPI be 3.2%?") != normalize_question("Will CPI be 32%?")
+        assert normalize_question("Will the match finish 2-0?") != normalize_question("Will the match finish 20?")
+        assert normalize_question("Will CPI be 3.2%?") == normalize_question("Will CPI be 3.2")
+        assert normalize_question("Will the match finish 2-0?") == normalize_question("Will the match finish 2\u20130?")
+        assert normalize_question("Which party will win the U.S. House?") == normalize_question(
+            "Which party will win the US House?"
+        )
+        assert normalize_question("In 2026.") == "in 2026"
+
 
 # ---------------------------------------------------------------------------
 # source

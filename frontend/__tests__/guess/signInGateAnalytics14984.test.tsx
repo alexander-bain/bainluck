@@ -122,7 +122,7 @@ describe("SignInGate analytics (#14984 follow-up)", () => {
     expect(KNOWN_EVENT_NAMES.has("guess_sign_in_gate_tap")).toBe(true);
   });
 
-  it("fires shown only when ask state renders, and fires tap for apple, google, and daily", async () => {
+  it("renders Rodeo and Showdown directly without firing gate-shown or tap events (#15369 748: A)", async () => {
     mockAuth = makeAuth({ isLoading: true });
     await act(async () => {
       root = createRoot(host as unknown as Element);
@@ -133,6 +133,7 @@ describe("SignInGate analytics (#14984 follow-up)", () => {
       );
     });
     await flush();
+    expect(findByTestId(host, "child")).not.toBeNull();
     expect(mockTrackEvent).toHaveBeenCalledTimes(0);
 
     mockAuth = makeAuth({ isLoading: false, isAuthenticated: false });
@@ -144,72 +145,19 @@ describe("SignInGate analytics (#14984 follow-up)", () => {
       );
     });
     await flush();
-
-    // Re-rendering while already in ask state must not duplicate the shown event.
-    await act(async () => {
-      root?.render(
-        <SignInGate game="rodeo">
-          <div data-testid="child">Game</div>
-        </SignInGate>,
-      );
-    });
-    await flush();
-
-    expect(mockTrackEvent).toHaveBeenCalledTimes(1);
-    expect(mockTrackEvent).toHaveBeenCalledWith("guess_sign_in_gate_shown", { game: "rodeo" });
-
-    const tap = async (testId: string) => {
-      const node = findByTestId(host, testId);
-      expect(node).not.toBeNull();
-      const propKey = Object.keys(node as DomNode).find((k) => k.startsWith("__reactProps$"));
-      const onClick = propKey ? ((node as DomNode)[propKey] as { onClick?: () => void }).onClick : undefined;
-      expect(typeof onClick).toBe("function");
-      await act(async () => {
-        onClick?.();
-      });
-    };
-
-    await tap("guess-gate-apple");
-    await tap("guess-gate-google");
-    await tap("guess-gate-daily");
-    await flush();
-
-    expect(mockTrackEvent.mock.calls).toEqual([
-      ["guess_sign_in_gate_shown", { game: "rodeo" }],
-      ["guess_sign_in_gate_tap", { game: "rodeo", action: "apple" }],
-      ["guess_sign_in_gate_tap", { game: "rodeo", action: "google" }],
-      ["guess_sign_in_gate_tap", { game: "rodeo", action: "daily" }],
-    ]);
-
-    for (const [evName, rawParams] of mockTrackEvent.mock.calls) {
-      const clean = sanitizeEvent(evName as AnalyticsEventName, rawParams as Record<string, unknown>);
-      expect(clean).not.toBeNull();
-      expect(clean?.params).toEqual(rawParams);
-    }
-  });
-
-  it("attributes showdown gate events to game=showdown and omits events when gate stands open", async () => {
-    mockAuth = makeAuth({ isAuthenticated: true });
-    await act(async () => {
-      root = createRoot(host as unknown as Element);
-      root.render(
-        <SignInGate game="showdown">
-          <div data-testid="child">Game</div>
-        </SignInGate>,
-      );
-    });
-    await flush();
+    expect(findByTestId(host, "child")).not.toBeNull();
+    expect(findByTestId(host, "guess-gate-ask")).toBeNull();
     expect(mockTrackEvent).toHaveBeenCalledTimes(0);
 
-    mockAuth = makeAuth({ isAuthenticated: false });
     await act(async () => {
       root?.render(
         <SignInGate game="showdown">
-          <div data-testid="child">Game</div>
+          <div data-testid="child">Showdown Game</div>
         </SignInGate>,
       );
     });
     await flush();
-    expect(mockTrackEvent.mock.calls).toEqual([["guess_sign_in_gate_shown", { game: "showdown" }]]);
+    expect(findByTestId(host, "child")).not.toBeNull();
+    expect(mockTrackEvent).toHaveBeenCalledTimes(0);
   });
 });

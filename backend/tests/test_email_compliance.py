@@ -113,11 +113,15 @@ class TestUnsubscribeUrl(unittest.TestCase):
         token = generate_unsubscribe_token(42)
         url = generate_unsubscribe_url(token, pref="digest")
         self.assertIn("&pref=digest", url)
+        oddly_url = generate_unsubscribe_url(token, pref="oddly_fun")
+        self.assertIn("&pref=oddly_fun", oddly_url)
 
-    def test_url_ignores_unknown_pref(self):
+    def test_url_rejects_unknown_pref(self):
         token = generate_unsubscribe_token(42)
-        url = generate_unsubscribe_url(token, pref="fake_pref")
-        self.assertNotIn("&pref=", url)
+        with self.assertRaises(ValueError):
+            generate_unsubscribe_url(token, pref="fake_pref")
+        with self.assertRaises(ValueError):
+            generate_unsubscribe_url(token, pref="")
 
     def test_headers_contain_required_fields(self):
         token = generate_unsubscribe_token(42)

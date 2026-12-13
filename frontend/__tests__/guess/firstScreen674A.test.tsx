@@ -183,12 +183,14 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "start-existing-account-sign-in")).toBeUndefined();
     });
 
-    it("after today's game, a person not signed in sees the two games marked 'Sign in', and today's game together unmarked", async () => {
+    it("after today's game, a person not signed in sees the Rodeo and Showdown without Sign in chips (#15369 748: A)", async () => {
       finishTodaysGame();
       await mount(<StartPage />);
       expect(byTestId(host, "start-more-ways")).toBeDefined();
-      expect(byTestId(host, "start-way-rodeo-sign-in")?.textContent).toBe("Sign in");
-      expect(byTestId(host, "start-way-showdown-sign-in")?.textContent).toBe("Sign in");
+      expect(byTestId(host, "start-way-rodeo")).toBeDefined();
+      expect(byTestId(host, "start-way-showdown")).toBeDefined();
+      expect(byTestId(host, "start-way-rodeo-sign-in")).toBeUndefined();
+      expect(byTestId(host, "start-way-showdown-sign-in")).toBeUndefined();
       expect(byTestId(host, "start-way-together")).toBeDefined();
       expect(byTestId(host, "start-way-together-sign-in")).toBeUndefined();
       expect(byTestId(host, "start-existing-account-sign-in")?.textContent).toBe("Already have an account? Sign in.");
@@ -227,45 +229,13 @@ describe("the first screen under 674: A", () => {
     ["the Rodeo", <RodeoPage key="rodeo" />, "rodeo-lock", "Oddly Fun Rodeo"],
     ["Showdown", <ShowdownPage key="showdown" />, "showdown-start", "Oddly Fun Showdown"],
   ] as const)("%s", (_name, page, gameTestId, title) => {
-    it("asks a person who is not signed in to sign in, in place of the game, under the page's own name and the not-betting sentence", async () => {
+    it("opens directly for a person who is not signed in, with no gate (#15369 748: A)", async () => {
       await mount(page);
-      expect(byTestId(host, "guess-gate-ask")).toBeDefined();
-      expect(byTestId(host, gameTestId)).toBeUndefined();
+      expect(byTestId(host, gameTestId)).toBeDefined();
+      expect(byTestId(host, "guess-gate-ask")).toBeUndefined();
       expect(host.textContent).toContain(title);
       expect(host.textContent).toContain("Nothing to bet, nothing to buy. Just a fun quiz.");
-      expect(byTestId(host, "guess-gate-ask")?.textContent).toContain("Sign in to play the Rodeo and Showdown");
-      expect(byTestId(host, "guess-gate-ask")?.textContent).toContain("Free. Two more ways to play.");
-    });
-
-    it("the ask promises nothing that is not built: no word of saving, syncing or devices", async () => {
-      await mount(page);
-      const ask = byTestId(host, "guess-gate-ask")?.textContent ?? "";
-      expect(ask).not.toMatch(/sav(e|es|ed|ing)|sync|across|devices?|keep|kept|forever/i);
-      // And the page no longer says the game needs no account.
-      expect(host.textContent).not.toContain("with no account");
-    });
-
-    it("offers the way back to today's game, which needs no account", async () => {
-      await mount(page);
-      const link = byTestId(host, "guess-gate-daily");
-      expect(link?.textContent).toBe("Play today's Daily game, no account needed");
-      expect(link?.href).toBe("/guess");
-    });
-
-    it("the two buttons start the two sign-ins", async () => {
-      await mount(page);
-      await tap(host, "guess-gate-apple");
-      await tap(host, "guess-gate-google");
-      expect(mockAuth?.signInWithApple).toHaveBeenCalledTimes(1);
-      expect(mockAuth?.signInWithGoogle).toHaveBeenCalledTimes(1);
-    });
-
-    it("says so in plain words when a sign-in fails, and keeps the buttons", async () => {
-      mockAuth = auth({ authError: "popup closed" });
-      await mount(page);
-      expect(byTestId(host, "guess-gate-error")?.textContent).toBe("That did not work. Try again.");
-      expect(host.textContent).not.toContain("popup closed");
-      expect(byTestId(host, "guess-gate-apple")).toBeDefined();
+      expect(host.textContent).not.toContain("Sign in to play the Rodeo and Showdown");
     });
 
     it("shows the game to a signed-in person, with no ask", async () => {
@@ -275,15 +245,15 @@ describe("the first screen under 674: A", () => {
       expect(byTestId(host, "guess-gate-ask")).toBeUndefined();
     });
 
-    it("while sign-in is being read it shows neither the ask nor the game", async () => {
+    it("opens while sign-in state is still loading, with no gate flash", async () => {
       mockAuth = auth({ isLoading: true });
       await mount(page);
-      expect(byTestId(host, "guess-gate-checking")?.textContent).toBe("Opening.");
+      expect(byTestId(host, gameTestId)).toBeDefined();
+      expect(byTestId(host, "guess-gate-checking")).toBeUndefined();
       expect(byTestId(host, "guess-gate-ask")).toBeUndefined();
-      expect(byTestId(host, gameTestId)).toBeUndefined();
     });
 
-    it("where sign-in cannot be offered at all, it shows the game: a gate nobody can pass is a dead end", async () => {
+    it("where sign-in cannot be offered at all, it shows the game", async () => {
       mockAuth = auth({ isAuthAvailable: false });
       await mount(page);
       expect(byTestId(host, gameTestId)).toBeDefined();

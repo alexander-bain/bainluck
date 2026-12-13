@@ -794,3 +794,176 @@ class TestNativeWholeRangeClassifier:
                 text=True,
             )
             assert result.returncode == 0 and result.stdout.strip() == "false"
+
+
+def _load_pr_impact_mod():
+    import importlib.util
+
+    path = REPO / "tools" / "release" / "pr_impact_tests.py"
+    spec = importlib.util.spec_from_file_location("pr_impact_manifest_check", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _cover_backend_web_pairs(
+    entries: list[tuple[str, str]], pairs: list[tuple[str, str]]
+) -> list[str]:
+    uncovered: list[str] = []
+    for be_ref, fe_test in pairs:
+        clean_ref = be_ref.rstrip("/")
+        covered = any(
+            fe_test == listed_test
+            and (
+                be_ref == listed_be
+                or clean_ref == listed_be.rstrip("/")
+                or (
+                    listed_be.endswith("/")
+                    and (clean_ref == listed_be.rstrip("/") or be_ref.startswith(listed_be))
+                )
+            )
+            for listed_be, listed_test in entries
+        )
+        if not covered:
+            uncovered.append(f"{fe_test} reads {be_ref}")
+    return uncovered
+
+
+class TestBackendToFrontendManifest:
+    """#15349 (746: A): server-side files read by website Jest tests trigger targeted CI."""
+
+    BACKEND_MANIFEST = REPO / ".github" / "ci-backend-to-frontend-tests.txt"
+
+    def test_manifest_exists_and_all_entries_exist_on_disk(self):
+        pr_impact = _load_pr_impact_mod()
+        entries = pr_impact.load_backend_to_frontend_manifest(REPO)
+        assert len(entries) >= 30
+        assert (
+            "backend/data/guess/daily_schedule.json",
+            "__tests__/guess/guessGroupBoard443A.test.tsx",
+        ) in entries
+        assert (
+            "backend/data/guess/daily_schedule.json",
+            "__tests__/guess/roastEndings.test.ts",
+        ) in entries
+        missing = [
+            (be_path, fe_test)
+            for be_path, fe_test in entries
+            if not (REPO / be_path.rstrip("/")).exists()
+            or not (REPO / "frontend" / fe_test).is_file()
+        ]
+        assert missing == [], f"Stale backend-to-frontend manifest entries: {missing}"
+
+    def test_every_website_read_of_backend_is_covered_by_manifest(self):
+        pr_impact = _load_pr_impact_mod()
+        entries = pr_impact.load_backend_to_frontend_manifest(REPO)
+        discovered: list[tuple[str, str]] = []
+        for fe_test, refs in pr_impact.iter_frontend_cross_tier_refs(REPO):
+            for ref in sorted(refs):
+                if not ref.startswith("backend/"):
+                    continue
+                if not (REPO / ref.rstrip("/")).exists():
+                    continue
+                discovered.append((ref, fe_test))
+
+        uncovered = _cover_backend_web_pairs(entries, discovered)
+        assert uncovered == [], (
+            "Website Jest tests read backend/ paths not listed in "
+            ".github/ci-backend-to-frontend-tests.txt:\n  "
+            + "\n  ".join(uncovered)
+        )
+
+    def test_scanner_detects_all_backend_read_shapes(self):
+        pr_impact = _load_pr_impact_mod()
+        pairs = {
+            (ref, fe_test)
+            for fe_test, refs in pr_impact.iter_frontend_cross_tier_refs(REPO)
+            for ref in refs
+            if ref.startswith("backend/") and (REPO / ref.rstrip("/")).exists()
+        }
+        expected = {
+            ("backend/data/guess/daily_schedule.json", "__tests__/guess/guessGroupBoard443A.test.tsx"),
+            ("backend/data/guess/daily_schedule.json", "__tests__/guess/roastEndings.test.ts"),
+            ("backend/app/utils/golf_event_format.py", "__tests__/cupBarDifferentiatesItsTwoSides8028.test.tsx"),
+            ("backend/app/services/kalshi_api.py", "__tests__/lib/outcomeExclusivityQ479.test.ts"),
+            ("backend/data/discover/kit_v1_golden_examples.json", "__tests__/components/kitV1Renderer366b.test.tsx"),
+            ("backend/data/discover/verified_discover_art.json", "__tests__/pictureCreditsPage12659.test.tsx"),
+        }
+        missing = sorted(expected - pairs)
+        assert missing == [], f"Scanner missed known website->backend reads: {missing}"
+
+    def test_unlisted_website_read_fails_rot_guard(self, tmp_path: Path):
+        pr_impact = _load_pr_impact_mod()
+        (tmp_path / "backend" / "data").mkdir(parents=True)
+        (tmp_path / "backend" / "data" / "new_feed.json").write_text("{}", encoding="utf-8")
+        fe_dir = tmp_path / ("front" + "end") / "__tests__" / "guess"
+        fe_dir.mkdir(parents=True)
+        (fe_dir / "newReader.test.ts").write_text(
+            'const p = path.resolve(__dirname, "../../../backend/data/new_feed.json");\n',
+            encoding="utf-8",
+        )
+        discovered = [
+            (ref, fe_test)
+            for fe_test, refs in pr_impact.iter_frontend_cross_tier_refs(tmp_path)
+            for ref in refs
+            if ref.startswith("backend/") and (tmp_path / ref.rstrip("/")).exists()
+        ]
+        assert discovered == [("backend/data/new_feed.json", "__tests__/guess/newReader.test.ts")]
+        assert _cover_backend_web_pairs([], discovered) == [
+            "__tests__/guess/newReader.test.ts reads backend/data/new_feed.json"
+        ]
+        assert _cover_backend_web_pairs(discovered, discovered) == []
+
+    def test_workflow_runs_only_for_listed_prs_and_blocks_backend_tests(self):
+        import json
+        import yaml
+
+        pr_impact = _load_pr_impact_mod()
+        non_build, build = pr_impact.select_manifest_backend_web_tests(
+            REPO, ["backend/data/guess/daily_schedule.json"]
+        )
+        assert non_build == [
+            "__tests__/guess/guessGroupBoard443A.test.tsx",
+            "__tests__/guess/roastEndings.test.ts",
+        ]
+        assert build == []
+        assert pr_impact.select_manifest_backend_web_tests(
+            REPO, ["backend/app/services/pexels_service.py"]
+        ) == ([], [])
+
+        wf = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+        job = wf["jobs"]["website-backend-readers"]
+        assert job["needs"] == ["change-scope"]
+        run_step = job["steps"][-1]
+        assert "run-backend-web-tests.sh" in run_step["run"]
+        assert "npm run build" not in str(job["steps"])
+        assert "typecheck" not in str(job["steps"])
+
+        be_job = wf["jobs"]["backend-tests"]
+        assert "website-backend-readers" in be_job["needs"]
+
+        job_if = job["if"]
+
+        def _eval(event_name: str, draft: bool, outputs: dict[str, str]) -> bool:
+            rendered = (
+                job_if.replace("github.event_name", repr(event_name))
+                .replace("github.event.pull_request.draft", repr(draft))
+            )
+            for k, v in outputs.items():
+                rendered = rendered.replace(f"needs.change-scope.outputs.{k}", repr(v))
+            rendered = re.sub(r"!(?!=)", "not ", rendered.replace(" && ", " and ").replace(" || ", " or "))
+            return bool(eval(rendered, {"__builtins__": {}}, {}))  # noqa: S307
+
+        base = {
+            "live": "false",
+            "scope": "full",
+            "has_frontend": "false",
+            "backend_web_tests": json.dumps(non_build),
+        }
+        assert _eval("pull_request", False, base) is True
+        assert _eval("pull_request", False, {**base, "backend_web_tests": "[]"}) is False
+        assert _eval("pull_request", False, {**base, "has_frontend": "true"}) is False
+        assert _eval("pull_request", False, {**base, "scope": "frontend", "has_frontend": "true"}) is False
+        assert _eval("pull_request", True, base) is False
+        assert _eval("push", False, base) is False

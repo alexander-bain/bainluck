@@ -143,7 +143,7 @@ struct DailyGamePublicBoardCard12619: View {
                     .accessibilityIdentifier("dailyGame.publicBoardPlace")
             }
 
-            let rows = DailyGamePublicBoardLogic12619.mergedDisplayRows(
+            let allRows = DailyGamePublicBoardLogic12619.mergedDisplayRows(
                 entries: board.entries,
                 pureLuck: board.pureLuck,
                 page: board.page,
@@ -152,6 +152,27 @@ struct DailyGamePublicBoardCard12619: View {
                 previousPageLastPoints: vm.previousPageLastPoints(for: board.page),
                 playerScoreCounts: board.scoreCurve?.parsedPlayerCounts
             )
+            let rows = allRows.filter { row in
+                switch row {
+                case .human(let entry):
+                    let isMine = isCurrentPlayer(entry: entry, me: board.me)
+                    return !reportController.isEntryHidden(
+                        entryId: entry.entryId,
+                        day: board.day,
+                        isCurrentPlayer: isMine,
+                        isHouseRow: false
+                    )
+                case .pureLuck:
+                    return true
+                }
+            }
+            if reportController.hasConfirmedReport(board: .publicBoard, groupCode: nil, day: board.day) {
+                Text(DailyGameCopy12619.boardReportConfirmed)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.textSecondaryReadable)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dailyGame.publicBoard.reportConfirmed")
+            }
             if rows.isEmpty {
                 Text(DailyGameCopy12619.publicBoardEmpty)
                     .font(.subheadline)
@@ -195,8 +216,8 @@ struct DailyGamePublicBoardCard12619: View {
         let pointsText = "\(entry.points) points"
         let canReport = DailyGameBoardReportPayload15010.isReportableRow(
             isCurrentPlayer: isMine,
-            entryId: entry.entryId,
-            nickname: entry.nickname
+            isHouseRow: false,
+            entryId: entry.entryId
         )
         let reportState = canReport ? reportController.state(for: entry.entryId, day: day) : .idle
 

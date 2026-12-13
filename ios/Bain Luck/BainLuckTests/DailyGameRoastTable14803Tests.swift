@@ -39,7 +39,10 @@ final class DailyGameRoastTable14803Tests: XCTestCase {
         )
     }
 
-    private func makePack(cards: [DailyGameCard12619]) -> DailyGamePack12619 {
+    private func makePack(
+        cards: [DailyGameCard12619],
+        coinSliders: [Int?]? = nil
+    ) -> DailyGamePack12619 {
         DailyGamePack12619(
             id: "pack-table-test",
             code: "TT",
@@ -47,6 +50,7 @@ final class DailyGameRoastTable14803Tests: XCTestCase {
             perRound: 5,
             steps: [DailyGameStepInfo12619(name: "Easy", how: "Tap")],
             coinTaps: nil,
+            coinSliders: coinSliders,
             topics: ["Sports"],
             cards: cards
         )
@@ -253,5 +257,89 @@ final class DailyGameRoastTable14803Tests: XCTestCase {
         XCTAssertNil(history[1]) // suppressed because card 0 was a table line
         XCTAssertEqual(history[2]?.rule, .allHigh) // allowed again because card 1 was nil
         XCTAssertNil(history[3]) // tap card is always nil
+    }
+
+    func testBlock10PureLuckJokeUsesSameStoredOpponentGuessAsScoreAndRespectsLeadAndSuppression() {
+        // Fixture 1 (`#15273` Block 10 acceptance): invented 55% answer, 65% player guess (10 pts),
+        // stored 90% opponent guess (0 pts). Midpoint 50% would falsely score 15 pts and claim a
+        // 5-pt Pure Luck win, so the joke must NOT fire.
+        let card = makeChanceCard(id: "b10-0", answer: 55)
+        let behindPack = makePack(cards: [card], coinSliders: [90])
+        let behindScoreboard = DailyGameWinChanceA9.inPlayScoreboard(
+            pack: behindPack,
+            playerAnswers: [65],
+            completedCount: 1,
+            playerName: "Sam"
+        )
+        XCTAssertEqual(behindScoreboard?.playerPoints, 10)
+        XCTAssertEqual(behindScoreboard?.pureLuckPoints, 0)
+
+        let behindCoins = DailyGameRoast14803.coinGuesses(for: behindPack)
+        XCTAssertEqual(behindCoins, [90])
+        XCTAssertNil(
+            DailyGameRoast14803.roastFor(
+                pack: behindPack,
+                index: 0,
+                players: [DailyGameRoastPlayer14803(name: "Sam", guesses: [65])],
+                coinGuesses: behindCoins,
+                previousWasTable: false
+            )
+        )
+        XCTAssertNil(
+            DailyGameRoast14803.roastFor(
+                pack: behindPack,
+                index: 0,
+                players: [DailyGameRoastPlayer14803(name: "Sam", guesses: [65])],
+                coinGuesses: [nil],
+                previousWasTable: false
+            )
+        )
+
+        // Fixture 2: Pure Luck truly earns at least 5 more points (answer 55%, player 68% -> 7 pts,
+        // stored opponent guess 52% -> 17 pts; player miss 13 < 20 so no individual far line).
+        let aheadPack = makePack(cards: [card], coinSliders: [52])
+        let aheadScoreboard = DailyGameWinChanceA9.inPlayScoreboard(
+            pack: aheadPack,
+            playerAnswers: [68],
+            completedCount: 1,
+            playerName: "Sam"
+        )
+        XCTAssertEqual(aheadScoreboard?.playerPoints, 7)
+        XCTAssertEqual(aheadScoreboard?.pureLuckPoints, 17)
+
+        let aheadCoins = DailyGameRoast14803.coinGuesses(for: aheadPack)
+        XCTAssertEqual(aheadCoins, [52])
+        let coinLine = DailyGameRoast14803.roastFor(
+            pack: aheadPack,
+            index: 0,
+            players: [DailyGameRoastPlayer14803(name: "Sam", guesses: [68])],
+            coinGuesses: aheadCoins,
+            previousWasTable: false
+        )
+        XCTAssertEqual(coinLine?.rule, .coin)
+        XCTAssertEqual(coinLine?.text, "Pure Luck beat Sam on that one. It was not even listening.")
+
+        // Fixture 3: the available joke is suppressed after a previous table joke (`previousWasTable == true`).
+        XCTAssertNil(
+            DailyGameRoast14803.roastFor(
+                pack: aheadPack,
+                index: 0,
+                players: [DailyGameRoastPlayer14803(name: "Sam", guesses: [68])],
+                coinGuesses: aheadCoins,
+                previousWasTable: true
+            )
+        )
+
+        let prevTableCard = makeChanceCard(id: "b10-prev", answer: 55)
+        let chainedPack = makePack(cards: [prevTableCard, card], coinSliders: [52, 52])
+        let history = DailyGameRoast14803.roastHistory(
+            pack: chainedPack,
+            upTo: 1,
+            players: [DailyGameRoastPlayer14803(name: "Sam", guesses: [68, 68])],
+            coinGuesses: DailyGameRoast14803.coinGuesses(for: chainedPack)
+        )
+        XCTAssertEqual(history.count, 2)
+        XCTAssertEqual(history[0]?.rule, .coin)
+        XCTAssertNil(history[1])
     }
 }

@@ -9,14 +9,40 @@ import type { GamePack, PlayerEntry } from "./types";
 
 export type Phase = "home" | "play" | "reveal" | "round" | "results";
 
+export interface SavedGroupBoardEntry {
+  entryId: number | null;
+  entryKey: string | null;
+  nickname: string | null;
+  answers?: number[];
+}
+
+const UNSAFE_GROUP_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function withSavedGroupBoardEntry(
+  entries: Record<string, SavedGroupBoardEntry>,
+  groupCode: string,
+  entry: SavedGroupBoardEntry,
+): Record<string, SavedGroupBoardEntry> {
+  if (!groupCode || UNSAFE_GROUP_RECORD_KEYS.has(groupCode)) return entries;
+  const next = new Map<string, SavedGroupBoardEntry>();
+  for (const [k, v] of Object.entries(entries)) {
+    if (!UNSAFE_GROUP_RECORD_KEYS.has(k)) next.set(k, v);
+  }
+  next.set(groupCode, entry);
+  return Object.fromEntries(next);
+}
+
 export interface SavedGame {
   packId: string;
   groupCode?: string | null;
   joinedGroups?: string[];
+  groupEntries?: Record<string, SavedGroupBoardEntry>;
   boardNickname?: string | null;
   boardEntryId?: number | null;
   boardEntryKey?: string | null;
   linkSenderName?: string | null;
+  /** Server group-board entry ID from `?e=` so late-loading boards never confuse another player with the same nickname. */
+  linkSenderEntryId?: number | null;
   phase: Phase;
   index: number;
   turn: number;
@@ -35,9 +61,11 @@ const BET_CHECK_SLOT = "bainluck_guess_bet_check_v1";
 const FINISHED_ANY_SLOT = "bainluck_guess_finished_any_v1";
 const PENDING_GROUP_PREFIX = "bainluck_guess_group_v1:";
 const REPORTED_ENTRIES_PREFIX = "bainluck_guess_reported_v1:";
+const OWN_ENTRIES_PREFIX = "bainluck_guess_own_entries_v1:";
 const slotFor = (packId: string) => `${SLOT}:${packId}`;
 const pendingGroupSlotFor = (day: string) => `${PENDING_GROUP_PREFIX}${day.trim()}`;
 const reportedEntriesSlotFor = (day: string) => `${REPORTED_ENTRIES_PREFIX}${day.trim()}`;
+const ownEntriesSlotFor = (day: string) => `${OWN_ENTRIES_PREFIX}${day.trim()}`;
 
 export const GUESS_STORAGE_CHANGED_EVENT = "bainluck:guess:storage-changed";
 
@@ -62,10 +90,10 @@ export function pacificTodayPackId(now: Date = new Date()): string {
 }
 
 export function hasPlayedTodayGame(now: Date = new Date()): boolean {
-  if (typeof window === "undefined" || !window.localStorage) return false;
+  if (typeof window === "undefined") return false;
   try {
     const todayPackId = pacificTodayPackId(now);
-    const perSetText = window.localStorage.getItem(slotFor(todayPackId));
+    const perSetText = readSavedSlot(todayPackId);
     const raw = perSetText
       ? (JSON.parse(perSetText) as Record<string, unknown>)
       : readLegacyRaw(todayPackId);
@@ -76,10 +104,10 @@ export function hasPlayedTodayGame(now: Date = new Date()): boolean {
 }
 
 export function hasSavedTodayGame(now: Date = new Date()): boolean {
-  if (typeof window === "undefined" || !window.localStorage) return false;
+  if (typeof window === "undefined") return false;
   try {
     const todayPackId = pacificTodayPackId(now);
-    const perSetText = window.localStorage.getItem(slotFor(todayPackId));
+    const perSetText = readSavedSlot(todayPackId);
     const raw = perSetText
       ? (JSON.parse(perSetText) as Record<string, unknown>)
       : readLegacyRaw(todayPackId);
@@ -112,7 +140,7 @@ function rawHasFinishedPhase(rawText: string | null): boolean {
 }
 
 export function hasEverFinishedAnyDaily(): boolean {
-  if (typeof window === "undefined" || !window.localStorage) return false;
+  if (typeof window === "undefined") return false;
   try {
     if (window.localStorage.getItem(FINISHED_ANY_SLOT) === "1") return true;
     if (hasPlayedTodayGame()) return true;
@@ -263,10 +291,10 @@ export function clearPendingGroup(day: string): void {
 }
 
 export function loadTodayPendingPlayHref(now: Date = new Date()): string {
-  if (typeof window === "undefined" || !window.localStorage) return "/guess/start";
+  if (typeof window === "undefined") return "/guess/start";
   const todayDay = pacificTodayPackId(now);
   const group = loadPendingGroup(todayDay);
-  if (group) return `/guess?group=${encodeURIComponent(group)}&day=${encodeURIComponent(todayDay)}`;
+  if (group) return `/guess?group=${encodeURIComponent(group)}`;
   return hasPlayedTodayGame(now) ? "/guess" : "/guess/start";
 }
 
@@ -284,6 +312,8 @@ function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): Pl
   const good = Array.isArray(r.good) ? r.good : [];
   const times = Array.isArray(r.times) ? r.times : [];
   const fun = typeof r.fun === "number" && Number.isInteger(r.fun) && r.fun >= 1 && r.fun <= pack.steps.length ? r.fun : 0;
+  const entryId =
+    typeof r.entryId === "number" && Number.isInteger(r.entryId) && r.entryId > 0 ? r.entryId : undefined;
   return {
     name: r.name.slice(0, 16),
     guesses: pack.cards.map((card, i) => {
@@ -298,7 +328,28 @@ function cleanEntry(pack: GamePack, raw: unknown, from: PlayerEntry["from"]): Pl
     }),
     fun,
     from,
+    ...(entryId !== undefined ? { entryId } : {}),
   };
+}
+
+function readSavedSlot(packId: string): string | null {
+  const key = slotFor(packId);
+  let durable: string | null = null;
+  try {
+    durable = window.localStorage.getItem(key);
+  } catch {
+    /* Read the tab backup below. */
+  }
+  try {
+    const backup = window.sessionStorage.getItem(key);
+    if (backup) {
+      const { previous, game } = JSON.parse(backup) as { previous?: unknown; game?: unknown };
+      if (previous === durable && typeof game === "string") return game;
+    }
+  } catch {
+    /* A blocked tab store still leaves the durable save available. */
+  }
+  return durable;
 }
 
 function readLegacyRaw(packId: string): Record<string, unknown> | null {
@@ -318,7 +369,7 @@ function readLegacyRaw(packId: string): Record<string, unknown> | null {
 export function loadGame(pack: GamePack): SavedGame | null {
   try {
     pruneExpiredSavedGames();
-    const perSetText = window.localStorage.getItem(slotFor(pack.id));
+    const perSetText = readSavedSlot(pack.id);
     const raw = perSetText
       ? (JSON.parse(perSetText) as Record<string, unknown>)
       : readLegacyRaw(pack.id);
@@ -352,18 +403,70 @@ export function loadGame(pack: GamePack): SavedGame | null {
       typeof raw.boardEntryKey === "string" && raw.boardEntryKey.trim()
         ? raw.boardEntryKey.trim()
         : null;
+    const rawGroupEntries =
+      raw.groupEntries && typeof raw.groupEntries === "object"
+        ? (raw.groupEntries as Record<string, Record<string, unknown>>)
+        : null;
+    const groupEntryMap = new Map<string, SavedGroupBoardEntry>();
+    if (rawGroupEntries) {
+      for (const [gCode, entry] of Object.entries(rawGroupEntries)) {
+        if (!gCode || UNSAFE_GROUP_RECORD_KEYS.has(gCode) || !entry || typeof entry !== "object") continue;
+        const entryId =
+          typeof entry.entryId === "number" && Number.isInteger(entry.entryId) && entry.entryId > 0
+            ? entry.entryId
+            : null;
+        const entryKey =
+          typeof entry.entryKey === "string" && entry.entryKey.trim()
+            ? entry.entryKey.trim()
+            : null;
+        const nickname =
+          typeof entry.nickname === "string" && entry.nickname.trim()
+            ? entry.nickname.trim().slice(0, 12)
+            : null;
+        const answers = Array.isArray(entry.answers)
+          ? entry.answers.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+          : undefined;
+        groupEntryMap.set(gCode, {
+          entryId,
+          entryKey,
+          nickname,
+          ...(answers && answers.length > 0 ? { answers } : {}),
+        });
+      }
+    }
+    if (
+      groupCode &&
+      !UNSAFE_GROUP_RECORD_KEYS.has(groupCode) &&
+      !groupEntryMap.has(groupCode) &&
+      (boardEntryId || boardNickname || boardEntryKey)
+    ) {
+      groupEntryMap.set(groupCode, {
+        entryId: boardEntryId,
+        entryKey: boardEntryKey,
+        nickname: boardNickname,
+      });
+    }
+    const groupEntries = Object.fromEntries(groupEntryMap);
     const linkSenderName =
       typeof raw.linkSenderName === "string" && raw.linkSenderName.trim()
         ? raw.linkSenderName.trim().slice(0, 12)
+        : null;
+    const linkSenderEntryId =
+      typeof raw.linkSenderEntryId === "number" &&
+      Number.isInteger(raw.linkSenderEntryId) &&
+      raw.linkSenderEntryId > 0
+        ? raw.linkSenderEntryId
         : null;
     return {
       packId: pack.id,
       groupCode,
       joinedGroups,
+      ...(Object.keys(groupEntries).length > 0 ? { groupEntries } : {}),
       boardNickname,
       boardEntryId,
       boardEntryKey,
       linkSenderName,
+      linkSenderEntryId,
       phase,
       index,
       turn,
@@ -375,20 +478,50 @@ export function loadGame(pack: GamePack): SavedGame | null {
   }
 }
 
-export function saveGame(game: SavedGame): void {
+export function saveGame(game: SavedGame): boolean {
+  const key = slotFor(game.packId);
+  const serialized = JSON.stringify(game);
   try {
     pruneExpiredSavedGames();
-    window.localStorage.setItem(slotFor(game.packId), JSON.stringify(game));
-    if (game.phase === "results") {
-      window.localStorage.setItem(FINISHED_ANY_SLOT, "1");
-    }
-    notifyGuessStorageChanged();
+    window.localStorage.setItem(key, serialized);
   } catch {
-    // Storage is a convenience. A phone that refuses it still plays.
+    let previous: string | null = null;
+    try {
+      previous = window.localStorage.getItem(key);
+    } catch {
+      /* May be unavailable. */
+    }
+    try {
+      window.sessionStorage.setItem(key, JSON.stringify({ previous, game: serialized }));
+    } catch {
+      /* Both stores unavailable. */
+    }
+    return false;
   }
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {
+    /* Durable write succeeded. */
+  }
+  if (game.phase === "results") {
+    try {
+      window.localStorage.setItem(FINISHED_ANY_SLOT, "1");
+    } catch {
+      /* The game itself is saved. */
+    }
+  }
+  notifyGuessStorageChanged();
+  return true;
 }
 
 export function clearGame(packId?: string): void {
+  if (packId) {
+    try {
+      window.sessionStorage.removeItem(slotFor(packId));
+    } catch {
+      /* No tab backup to clear. */
+    }
+  }
   try {
     if (!packId) {
       window.localStorage.removeItem(SLOT);
@@ -423,11 +556,10 @@ export function clearGame(packId?: string): void {
   }
 }
 
-export function loadReportedBoardEntryIds(day: string): number[] {
-  const cleanDay = day.trim();
-  if (!cleanDay || typeof window === "undefined" || !window.localStorage) return [];
+function loadDayEntryIdList(slotKey: string): number[] {
+  if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(reportedEntriesSlotFor(cleanDay));
+    const raw = window.localStorage.getItem(slotKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -443,17 +575,38 @@ export function loadReportedBoardEntryIds(day: string): number[] {
   }
 }
 
-export function saveReportedBoardEntryId(day: string, entryId: number): number[] {
-  const cleanDay = day.trim();
-  if (!cleanDay || !Number.isInteger(entryId) || entryId <= 0) {
-    return cleanDay ? loadReportedBoardEntryIds(cleanDay) : [];
+function saveDayEntryIdToList(slotKey: string, entryId: number): number[] {
+  if (!Number.isInteger(entryId) || entryId <= 0) {
+    return loadDayEntryIdList(slotKey);
   }
-  const existing = loadReportedBoardEntryIds(cleanDay);
+  const existing = loadDayEntryIdList(slotKey);
   const next = existing.includes(entryId) ? existing : [...existing, entryId];
   try {
-    window.localStorage.setItem(reportedEntriesSlotFor(cleanDay), JSON.stringify(next));
+    window.localStorage.setItem(slotKey, JSON.stringify(next));
   } catch {
-    // Storage is a convenience. Reporting still works on this screen.
+    // Storage is a convenience. The current screen keeps working without it.
   }
   return next;
+}
+
+export function loadReportedBoardEntryIds(day: string): number[] {
+  const cleanDay = day.trim();
+  return cleanDay ? loadDayEntryIdList(reportedEntriesSlotFor(cleanDay)) : [];
+}
+
+export function saveReportedBoardEntryId(day: string, entryId: number): number[] {
+  const cleanDay = day.trim();
+  if (!cleanDay) return [];
+  return saveDayEntryIdToList(reportedEntriesSlotFor(cleanDay), entryId);
+}
+
+export function loadOwnBoardEntryIds(day: string): number[] {
+  const cleanDay = day.trim();
+  return cleanDay ? loadDayEntryIdList(ownEntriesSlotFor(cleanDay)) : [];
+}
+
+export function saveOwnBoardEntryId(day: string, entryId: number): number[] {
+  const cleanDay = day.trim();
+  if (!cleanDay) return [];
+  return saveDayEntryIdToList(ownEntriesSlotFor(cleanDay), entryId);
 }

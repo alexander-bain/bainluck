@@ -98,7 +98,7 @@ function card(props: Partial<React.ComponentProps<typeof ThemeBundleCard>> = {})
 }
 
 function collectionLinks(html: string): string[] {
-  return Array.from(html.matchAll(/<a [^>]*href="(\/collections\/[^"]*)"/g)).map((m) => m[1]);
+  return Array.from(html.matchAll(/<a [^>]*href="(\/containers\/[^"]*)"/g)).map((m) => m[1]);
 }
 
 // ── admission ─────────────────────────────────────────────────────────────────
@@ -106,7 +106,7 @@ function collectionLinks(html: string): string[] {
 describe("#9925 admission — one canonical link, or none", () => {
   it("draws the collection's own name and the page's count, to /collections/{slug}", () => {
     const html = card({ collectionRef: REF });
-    expect(collectionLinks(html)).toEqual(["/collections/oscars-2027"]);
+    expect(collectionLinks(html)).toEqual(["/containers/oscars-2027"]);
     expect(html).toContain("View the Oscars 2027 collection");
     expect(html).toContain("86 markets");
     expect(html).not.toContain("86 questions");
@@ -141,7 +141,7 @@ describe("#9925 admission — one canonical link, or none", () => {
 
   it("admits the AI collection too", () => {
     expect(admitCollectionRef({ slug: "ai", name: "AI", revision: 18, collection_count: 579 })).toEqual({
-      href: "/collections/ai", name: "AI", count: 579,
+      href: "/containers/ai", name: "AI", count: 579,
     });
   });
 });
@@ -157,7 +157,7 @@ describe("#9925 the card keeps its inline peek, expand and member navigation", (
     expect(withRef).toMatch(/>(Expand|All \d+ markets)<\/button>/);
     for (const member of MEMBERS) expect(withRef).toContain(`href="/futures/${(member.data as { id: number }).id}"`);
     // The link is ADDED: removing it leaves the original card byte for byte.
-    const link = withRef.match(/<a [^>]*href="\/collections\/oscars-2027"[^>]*>.*?<\/a>/)![0];
+    const link = withRef.match(/<a [^>]*href="\/containers\/oscars-2027"[^>]*>.*?<\/a>/)![0];
     expect(withRef.replace(link, "")).toBe(without);
   });
 });
@@ -170,7 +170,7 @@ describe("#9925 DiscoverCard hands the served bundle's ref to the theme card", (
 
   it("links when the bundle carries a ref, and not otherwise", () => {
     const linked = renderToStaticMarkup(<DiscoverCard groupedItem={{ type: "single", item: item(REF) } as never} />);
-    expect(collectionLinks(linked)).toEqual(["/collections/oscars-2027"]);
+    expect(collectionLinks(linked)).toEqual(["/containers/oscars-2027"]);
     const plain = renderToStaticMarkup(<DiscoverCard groupedItem={{ type: "single", item: item() } as never} />);
     expect(collectionLinks(plain)).toEqual([]);
   });
@@ -225,7 +225,7 @@ describe("#9925 mounted: open, leave from the expanded card, come Back", () => {
       ),
     );
   const text = () => host.textContent ?? "";
-  const link = () => descendants(host).find((n) => n.tagName === "A" && n["href"] === "/collections/oscars-2027");
+  const link = () => descendants(host).find((n) => n.tagName === "A" && n["href"] === "/containers/oscars-2027");
   // The collapsed footer control ("Expand", or "All N markets" on a bigger
   // bundle). It exists only while the card is collapsed.
   const expandButton = () =>

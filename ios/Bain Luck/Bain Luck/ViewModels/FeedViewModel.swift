@@ -18,6 +18,8 @@ protocol SportsFeedProviding: Sendable {
     nonisolated func fetchSportsFeed() async throws -> FeedResponse
     /// Events-only backfill (`include_futures=false`), served raw as today.
     nonisolated func fetchSportsEventBackfill(limit: Int) async throws -> FeedResponse
+    /// Paged events-only backfill (`include_futures=false`) at an explicit offset (#15300).
+    nonisolated func fetchSportsEventBackfill(limit: Int, offset: Int) async throws -> FeedResponse
     /// Grouped futures cards; optional/non-fatal.
     nonisolated func fetchSportsGroupedFeed(limit: Int) async throws -> GroupedFeedResponse
     /// Per-day Sports tab list loaded only on explicit non-Today tap (#14515).
@@ -30,6 +32,16 @@ protocol SportsFeedProviding: Sendable {
 }
 
 extension SportsFeedProviding {
+    nonisolated func fetchSportsEventBackfill(limit: Int, offset: Int) async throws -> FeedResponse {
+        if offset == 0 {
+            return try await fetchSportsEventBackfill(limit: limit)
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let json = Data("{\"items\":[],\"total\":0,\"limit\":\(limit),\"offset\":\(offset),\"has_more\":false}".utf8)
+        return try decoder.decode(FeedResponse.self, from: json)
+    }
+
     nonisolated func fetchSportsDayFeed(
         day: String,
         timezone: String,
@@ -89,6 +101,10 @@ final class FeedViewModel: ObservableObject {
     /// sibling deadline. An empty main is not the end of the load while these can
     /// still add cards, so the tab keeps saying it is loading instead of going blank.
     @Published private(set) var siblingsPending = false
+    /// #15300 — server-reported total count from the paged events-only backfill,
+    /// and whether back-to-back pagination reached that total cleanly.
+    @Published private(set) var serverGamesTotal: Int? = nil
+    @Published private(set) var isGamesListComplete = false
     /// #14515 — on-demand per-day responses keyed by local `YYYY-MM-DD`, fetched
     /// only when the reader taps Yesterday or a coming day.
     @Published private(set) var dayFeedStates: [String: SportsDayLoadState14515] = [:]
@@ -117,6 +133,7 @@ final class FeedViewModel: ObservableObject {
     /// therefore the single-load rail — alive indefinitely. Injectable so tests drive
     /// the deadline_then_join path deterministically without real time.
     private let siblingDeadline: TimeInterval
+    private let backfillPageSize: Int
 
     /// The single owned load task (L2-211 Item 1 / C73). Every entry point — the
     /// view's `.task`, pull-to-refresh, the Retry button, and the live auto-refresh
@@ -168,13 +185,15 @@ final class FeedViewModel: ObservableObject {
         telemetry: (@Sendable (SportsFeedStage) -> Void)? = { AnalyticsService.trackSportsFeedStage($0) },
         clock: @escaping @Sendable () -> Date = { Date() },
         autoRefreshEnabled: Bool = true,
-        siblingDeadline: TimeInterval = 10
+        siblingDeadline: TimeInterval = 10,
+        backfillPageSize: Int = FeedViewModel.supplementalEventLimit
     ) {
         self.client = client
         self.telemetry = telemetry
         self.clock = clock
         self.autoRefreshEnabled = autoRefreshEnabled
         self.siblingDeadline = siblingDeadline
+        self.backfillPageSize = max(1, backfillPageSize)
     }
 
     /// live/048 + CERT-786 — the three buckets read ONE ladder
@@ -269,10 +288,17 @@ final class FeedViewModel: ObservableObject {
 
     var hasLiveGames: Bool { !liveNow.isEmpty }
 
+    private struct SportsEventBackfillResult15300: Sendable {
+        let items: [FeedItem]
+        let serverTotal: Int
+        let isComplete: Bool
+        let hadError: Bool
+    }
+
     /// Which sibling a task-group child resolved (L2-209 Item 1). Sendable so it can
     /// cross the group boundary; the optional payload is nil on failure/cancellation.
     private enum SiblingResult: Sendable {
-        case backfill(FeedResponse?)
+        case backfill(SportsEventBackfillResult15300?)
         case grouped(GroupedFeedResponse?)
     }
 
@@ -347,6 +373,8 @@ final class FeedViewModel: ObservableObject {
             mainAnswered = true
             // Set in the same main-actor turn as `loading = false` so an empty main
             // never renders a frame of "nothing to show" before the siblings start.
+            serverGamesTotal = nil
+            isGamesListComplete = false
             siblingsPending = true
             loading = false
             liveCount = Self.tabBadgeLiveCount(items)
@@ -415,9 +443,10 @@ final class FeedViewModel: ObservableObject {
         // generation guard is the second backstop. Grouped is still applied the
         // instant it arrives, so it is never held behind a slow 200-event backfill.
         let merge = SportsSiblingMerge<SiblingResult>()
+        let pageSize = backfillPageSize
         let backfillTask = Task { [merge] in
             let response = await Self.optional {
-                try await client.fetchSportsEventBackfill(limit: Self.supplementalEventLimit)
+                try await Self.fetchAllSportsEventBackfillPages(client: client, pageSize: pageSize)
             }
             merge.deliver(.backfill(response))
         }
@@ -486,21 +515,117 @@ final class FeedViewModel: ObservableObject {
         do { return try await op() } catch { return nil }
     }
 
+    /// Fetch all pages of the Sports events backfill back to back until every server
+    /// item has been retrieved (`uniqueItems.count >= total`) or paging stops (#15300).
+    /// Keys items across pages by `"\(item.type):\(item.id)"` so an edition shift across
+    /// pages never drops or duplicates a game; if a clean first pass finishes short of
+    /// `reportedTotal`, re-reads pages once from the start and merges by key.
+    private nonisolated static func fetchAllSportsEventBackfillPages(
+        client: SportsFeedProviding,
+        pageSize: Int
+    ) async throws -> SportsEventBackfillResult15300 {
+        let maxPages = 25
+        var reportedTotal = 0
+        var uniqueItems: [FeedItem] = []
+        var seenKeys = Set<String>()
+        var hitErrorAfterFirstPage = false
+
+        for pass in 0..<2 {
+            var offset = 0
+            var pageCount = 0
+
+            while pageCount < maxPages {
+                if Task.isCancelled {
+                    return SportsEventBackfillResult15300(
+                        items: uniqueItems,
+                        serverTotal: reportedTotal,
+                        isComplete: false,
+                        hadError: true
+                    )
+                }
+                let page: FeedResponse
+                do {
+                    page = try await client.fetchSportsEventBackfill(limit: pageSize, offset: offset)
+                } catch {
+                    if pass == 0 && pageCount == 0 {
+                        throw error
+                    }
+                    hitErrorAfterFirstPage = true
+                    break
+                }
+
+                pageCount += 1
+                reportedTotal = max(reportedTotal, page.total)
+                for item in page.items {
+                    let key = itemIdentityKey(item)
+                    if seenKeys.insert(key).inserted {
+                        uniqueItems.append(item)
+                    }
+                }
+                offset += page.items.count
+
+                if pass > 0 && reportedTotal > 0 && uniqueItems.count >= reportedTotal {
+                    break
+                }
+                if page.items.isEmpty {
+                    break
+                }
+                if reportedTotal > 0 {
+                    if offset >= reportedTotal && !page.hasMore {
+                        break
+                    }
+                } else if !page.hasMore {
+                    break
+                }
+                if !page.hasMore && offset < reportedTotal {
+                    break
+                }
+            }
+
+            let needsRecoveryPass = !Task.isCancelled
+                && !hitErrorAfterFirstPage
+                && reportedTotal > 0
+                && uniqueItems.count < reportedTotal
+            if !needsRecoveryPass {
+                break
+            }
+        }
+
+        let isComplete = !Task.isCancelled
+            && !hitErrorAfterFirstPage
+            && (reportedTotal == 0 || uniqueItems.count >= reportedTotal)
+
+        return SportsEventBackfillResult15300(
+            items: uniqueItems,
+            serverTotal: reportedTotal,
+            isComplete: isComplete,
+            hadError: hitErrorAfterFirstPage
+        )
+    }
+
+    private nonisolated static func itemIdentityKey(_ item: FeedItem) -> String {
+        "\(item.type):\(item.id)"
+    }
+
     /// Merge the events-only backfill into the already-published main feed. Non-fatal:
     /// a miss is reported honestly and leaves the main feed intact. Only NEW events
     /// are appended, in main order.
     @MainActor
-    private func applyBackfill(_ backfill: FeedResponse?, start: Date) {
+    private func applyBackfill(_ backfill: SportsEventBackfillResult15300?, start: Date) {
         if let backfill {
             lastBackfillItems = backfill.items
             lastBackfillReceivedAt = clock()
             items = Self.mergeFeedItems(lastMainItems, withEventsFrom: backfill.items)
-            total = max(lastMainTotal, items.count)
+            serverGamesTotal = backfill.serverTotal > 0 ? backfill.serverTotal : nil
+            isGamesListComplete = backfill.isComplete
+            total = max(lastMainTotal, backfill.serverTotal, items.count)
             liveCount = Self.tabBadgeLiveCount(items)
-            emit(.eventsBackfill, start: start, count: items.count, success: true)
+            emit(.eventsBackfill, start: start, count: items.count, success: !backfill.hadError)
         } else {
             let retained = freshRetainedBackfillItemsClearingIfExpired()
             items = Self.mergeFeedItems(lastMainItems, withEventsFrom: retained)
+            serverGamesTotal = nil
+            isGamesListComplete = false
             total = max(lastMainTotal, items.count)
             liveCount = Self.tabBadgeLiveCount(items)
             emit(.eventsBackfill, start: start, count: items.count, success: false)
@@ -548,14 +673,14 @@ final class FeedViewModel: ObservableObject {
     /// row still wins any duplicate id.
     static func mergeFeedItems(_ rankedItems: [FeedItem], withEventsFrom backfillItems: [FeedItem]) -> [FeedItem] {
         var merged = rankedItems
-        var seen = Set(rankedItems.map(\.id))
+        var seen = Set(rankedItems.map(itemIdentityKey))
 
         for item in backfillItems {
-            guard item.type == "event", !seen.contains(item.id) else {
+            let key = itemIdentityKey(item)
+            guard item.type == "event", seen.insert(key).inserted else {
                 continue
             }
             merged.append(item)
-            seen.insert(item.id)
         }
 
         return merged
@@ -893,7 +1018,11 @@ extension APIClient: SportsFeedProviding {
     /// futures-carrying main requests, so this stays the same events-only response
     /// that powers Live Now / Just Happened / Upcoming.
     nonisolated func fetchSportsEventBackfill(limit: Int) async throws -> FeedResponse {
-        try await fetchFeed(limit: limit, includeFutures: false)
+        try await fetchSportsEventBackfill(limit: limit, offset: 0)
+    }
+
+    nonisolated func fetchSportsEventBackfill(limit: Int, offset: Int) async throws -> FeedResponse {
+        try await fetchFeed(limit: limit, offset: offset, includeFutures: false)
     }
 
     nonisolated func fetchSportsGroupedFeed(limit: Int) async throws -> GroupedFeedResponse {

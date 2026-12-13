@@ -103,19 +103,14 @@ struct MyStuffView: View {
     }
     #endif
 
-    /// Whether the gear that leads to Preferences — and so to Delete Account —
-    /// is offered. Being signed in is the whole test.
+    /// Whether the gear that leads to Preferences is offered.
     ///
-    /// This used to also require `onboardingCompleted`, and on iPhone the gear
-    /// is the ONLY route to Preferences (there is no Preferences tab; iPad has
-    /// a sidebar item instead). So a freshly created account that had not
-    /// finished onboarding could not reach account deletion at all — which is
-    /// what App Review found on 2026-05-25 under Guideline 5.1.1(v) (#678).
-    /// `onboardingCompleted` is taken as a parameter deliberately: it is the
-    /// thing that must NOT matter, and a caller passing either value gets the
-    /// same answer.
+    /// Signed-in players reach Preferences (and Delete Account, #678) regardless of
+    /// `onboardingCompleted`; signed-out guests also reach Preferences here (`#15394`) so they can
+    /// turn off device-local settings like Daily reminder, while account-only actions (Delete Account,
+    /// Morning Digest, teams) remain hidden in `PreferencesView` when nobody is signed in.
     static func showsSettingsEntry(isAuthenticated: Bool, onboardingCompleted: Bool) -> Bool {
-        isAuthenticated
+        true
     }
 
     static let signInMaxWidth: CGFloat = 560
@@ -519,13 +514,10 @@ struct MyStuffView: View {
             .navigationBarTitleDisplayMode(myStuffTitleDisplayMode)
             #endif
             .toolbar {
-                // Gated on being SIGNED IN and nothing else. It used to also
-                // require `onboardingCompleted`, which on iPhone hid the only
-                // route to Preferences — and so the only route to Delete
-                // Account — from exactly the account App Review creates: a
-                // brand-new sign-in that has not finished onboarding. That is
-                // the "no option to initiate account deletion was found" of
-                // the May 25 rejection (Guideline 5.1.1(v), #678).
+                // Offered regardless of auth or onboardingCompleted: signed-in accounts
+                // (even before onboarding completes) can reach Delete Account (#678), and
+                // guests can reach device-local settings such as Daily reminder off (#15394)
+                // while account-only rows stay hidden inside PreferencesView.
                 if Self.showsSettingsEntry(
                     isAuthenticated: authManager.isAuthenticated,
                     onboardingCompleted: authManager.user?.onboardingCompleted == true
@@ -2338,7 +2330,13 @@ struct MyTeamFuturesCard: View {
                         Spacer()
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if let m = outcome.movement, abs(m) >= 0.005 {
+                        let matchedDisplay = FuturesRungDisplay.value(
+                            isWinner: outcome.isWinner,
+                            resolutionSource: outcome.resolutionSource,
+                            marketResolved: futures.status == "resolved",
+                            probability: outcome.probability
+                        )
+                        if matchedDisplay?.verdict == nil, let m = outcome.movement, abs(m) >= 0.005 {
                             HStack(spacing: 1) {
                                 Image(systemName: m > 0 ? "arrow.up" : "arrow.down")
                                     .font(.system(size: movementArrowSize12312))
@@ -2348,19 +2346,20 @@ struct MyTeamFuturesCard: View {
                             .foregroundStyle(m > 0 ? .green : .red)
                             .fixedSize(horizontal: true, vertical: false)
                         }
-                        if let prob = outcome.probability {
+                        if let matchedDisplay {
                             let resolvedMark = outcome.sourceMark
                                 ?? futures.resolvedSourceMark(
                                     for: futures.topOutcomes?.first(where: { $0.name == outcome.name })
                                 )
                             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                                Text(formatProbability(prob))
+                                Text(matchedDisplay.text)
                                     .font(.subheadline)
                                     .fontWeight(.bold)
                                     .monospacedDigit()
+                                    .foregroundStyle(matchedDisplay.verdict == .won ? DS.emerald : (matchedDisplay.verdict == .lost ? Color.secondary : .primary))
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
-                                if let mark = SourceMarkButton(
+                                if matchedDisplay.verdict == nil, let prob = outcome.probability, let mark = SourceMarkButton(
                                     resolvedMark,
                                     number: prob,
                                     subject: outcome.name,
@@ -2385,6 +2384,13 @@ struct MyTeamFuturesCard: View {
             if let leader = futures.topOutcomes?.first,
                !matchedOutcomes.contains(where: { $0.name == leader.name }) {
                 let leaderMark = futures.resolvedSourceMark(for: leader)
+                let leaderDisplay = FuturesRungDisplay.value(
+                    isWinner: leader.isWinner,
+                    resolutionSource: leader.resolutionSource,
+                    marketResolved: futures.status == "resolved",
+                    probability: leader.probability,
+                    renderedPercent: leader.renderedPercent
+                )
                 if isAX {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Leader: \(leader.name)")
@@ -2392,16 +2398,16 @@ struct MyTeamFuturesCard: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
-                        if let prob = leader.probability {
+                        if let leaderDisplay {
                             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                Text(formatProbability(prob))
+                                Text(leaderDisplay.text)
                                     .font(.caption)
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(leaderDisplay.verdict == .won ? DS.emerald : .secondary)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
-                                if let mark = SourceMarkButton(
+                                if leaderDisplay.verdict == nil, let prob = leader.probability, let mark = SourceMarkButton(
                                     leaderMark,
                                     number: prob,
                                     subject: leader.name,
@@ -2423,14 +2429,14 @@ struct MyTeamFuturesCard: View {
                             .font(.caption)
                             .lineLimit(1)
                         Spacer()
-                        if let prob = leader.probability {
+                        if let leaderDisplay {
                             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                                Text(formatProbability(prob))
+                                Text(leaderDisplay.text)
                                     .font(.caption)
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                if let mark = SourceMarkButton(
+                                    .foregroundStyle(leaderDisplay.verdict == .won ? DS.emerald : .secondary)
+                                if leaderDisplay.verdict == nil, let prob = leader.probability, let mark = SourceMarkButton(
                                     leaderMark,
                                     number: prob,
                                     subject: leader.name,

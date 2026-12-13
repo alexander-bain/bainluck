@@ -604,6 +604,7 @@ async def _load_markets_from_db(
 
     from app.models import FuturesMarket
     from app.routes.futures import withheld_price_outcome_ids_for_markets
+    from app.utils.futures_price_screen import project_dated_trade_market
     from app.utils.kalshi_display_names import repair_outcome_name_by_ticker
 
     clauses = []
@@ -666,6 +667,7 @@ async def _load_markets_from_db(
         mid_val = getattr(m, "id", None)
         if not isinstance(mid_val, int) or isinstance(mid_val, bool) or mid_val <= 0:
             continue
+        m = project_dated_trade_market(m, withheld.get(mid_val))
         outcomes_list = []
         for o in getattr(m, "outcomes", None) or ():
             repaired_name = (

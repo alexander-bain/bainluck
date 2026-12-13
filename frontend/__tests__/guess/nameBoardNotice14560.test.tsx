@@ -119,4 +119,18 @@ describe("#14560 start screen name-board-notice copy (613: A)", () => {
       window.matchMedia = origMatchMedia;
     }
   });
+
+  it("names this group's board and notes finishing adds the guest's score on an invite (#14822)", async () => {
+    window.history.replaceState({}, "", "/guess?group=mktdemo24");
+    const todayPack: GamePack = { ...GUESS_PACK, id: "2026-12-04", code: "p145" };
+    await act(async () => {
+      root?.render(<ChanceGame pack={todayPack} initialGroupCode="mktdemo24" isToday={true} />);
+    });
+    await flushUi();
+
+    const label = host.querySelector('label[for="guess-name"]')?.textContent?.trim() ?? "";
+    const notice = host.querySelector('[data-testid="name-board-notice"]')?.textContent?.trim() ?? "";
+    expect(label).toBe("Your name on this group's board (optional)");
+    expect(notice).toBe("Finishing adds your score to this group's board. A nickname is fine. Add more names to pass one phone around.");
+  });
 });

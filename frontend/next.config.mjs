@@ -89,6 +89,60 @@ const nextConfig = {
       // serving — it is linked from Discover, Entertainment and the movers rails.
       // Never write this as `/futures/:path*`.
       {
+        source: "/collections/machinery-:slug([a-z0-9-]+)",
+        has: [{ type: "query", key: "item_id", value: "machinery-(?<cleanItem>.+)" }],
+        destination: "/containers/:slug?item_id=:cleanItem",
+        permanent: true,
+      },
+      {
+        source: "/collections/:slug([a-z0-9-]+)",
+        has: [{ type: "query", key: "item_id", value: "machinery-(?<cleanItem>.+)" }],
+        destination: "/containers/:slug?item_id=:cleanItem",
+        permanent: true,
+      },
+      {
+        source: "/containers/machinery-:slug([a-z0-9-]+)",
+        has: [{ type: "query", key: "item_id", value: "machinery-(?<cleanItem>.+)" }],
+        destination: "/containers/:slug?item_id=:cleanItem",
+        permanent: true,
+      },
+      {
+        source: "/containers/:slug([a-z0-9-]+)",
+        has: [{ type: "query", key: "item_id", value: "machinery-(?<cleanItem>.+)" }],
+        destination: "/containers/:slug?item_id=:cleanItem",
+        permanent: true,
+      },
+      {
+        source: "/collections/machinery-:slug([a-z0-9-]+)",
+        destination: "/containers/:slug",
+        permanent: true,
+      },
+      {
+        source: "/collections/machinery-:slug([a-z0-9-]+)/opengraph-image",
+        destination: "/containers/:slug/opengraph-image",
+        permanent: true,
+      },
+      {
+        source: "/collections/:slug([a-z0-9-]+)",
+        destination: "/containers/:slug",
+        permanent: true,
+      },
+      {
+        source: "/collections/:slug([a-z0-9-]+)/opengraph-image",
+        destination: "/containers/:slug/opengraph-image",
+        permanent: true,
+      },
+      {
+        source: "/containers/machinery-:slug([a-z0-9-]+)",
+        destination: "/containers/:slug",
+        permanent: true,
+      },
+      {
+        source: "/containers/machinery-:slug([a-z0-9-]+)/opengraph-image",
+        destination: "/containers/:slug/opengraph-image",
+        permanent: true,
+      },
+      {
         source: "/futures",
         destination: "/discover",
         permanent: false,

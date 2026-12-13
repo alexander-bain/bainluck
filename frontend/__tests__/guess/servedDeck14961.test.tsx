@@ -319,7 +319,9 @@ describe("the pages on the served deck", () => {
     expect(note).toContain(`The numbers on these cards were read at ${READ_LABEL}.`);
     expect(note).not.toContain("do not update");
     expect(note).not.toContain("A prototype");
-    expect(note).toContain("saved on this device");
+    expect(note).not.toContain("saved on this device");
+    expect(note).not.toContain("saved to your account");
+    expect(note).not.toContain("counted with no name on them");
     expect(findBannedCopy(host.textContent, ALL_COPY_BANS)).toEqual([]);
   });
 
@@ -399,12 +401,13 @@ describe("the pages on the served deck", () => {
     expect(byTestId(host, "rodeo-footnote")?.textContent).toContain("do not update");
   });
 
-  it("a person who is not signed in costs the server no read", async () => {
+  it("a person who is not signed in reaches Rodeo directly and reads the served deck (#15369 748: A)", async () => {
     const fetchMock = answerWith(servedBody(24));
     mockAuth = auth({ isAuthenticated: false });
     await mount(<RodeoPage />);
-    expect(byTestId(host, "guess-gate-ask")).toBeDefined();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(byTestId(host, "guess-gate-ask")).toBeUndefined();
+    expect(byTestId(host, "rodeo-lock")).toBeDefined();
+    expect(fetchMock).toHaveBeenCalled();
   });
 
   it("Showdown deals ten served cards, none twice, and says when their numbers were read", async () => {
@@ -482,7 +485,8 @@ describe("the promises the pages made on their starter bank still hold on it", (
     expect(byTestId(host, "rodeo-guess")?.textContent).toBe("50%");
     expect(text).toContain(NOT_BETTING);
     expect(text).toContain(`read at ${RODEO_BANK_READ} and do not update`);
-    expect(text).toContain("saved on this device");
+    expect(text).not.toContain("saved on this device");
+    expect(text).not.toContain("stay on this device");
     expect(byTestId(host, "rodeo-lock")).toBeDefined();
     expect(byTestId(host, "rodeo-verdict")).toBeUndefined();
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
@@ -494,7 +498,7 @@ describe("the promises the pages made on their starter bank still hold on it", (
     expect(text).toContain("Who is playing?");
     expect(text).toContain(NOT_BETTING);
     expect(text).toContain("No clock");
-    expect(text).toContain("Pure Luck plays too, and always says 50%.");
+    expect(text).toContain("Pure Luck plays too, with a random guess on each card.");
     expect(byTestId(host, "showdown-start")).toBeDefined();
     expect(findBannedCopy(text, ALL_COPY_BANS)).toEqual([]);
   });

@@ -260,8 +260,11 @@ def test_both_chart_readers_pass_the_move_to_the_planner():
     assert "_moved = _headline_moved_past_history(venue, market, snapshots)" in timeline
     assert "_moved = _headline_moved_past_history(venue, market, _supported_field)" in history
     assert "_headline_moved_past_history(venue, market, snapshots)" not in history
-    assert len(re.findall(r"headline_moved=_moved,", src)) == 2
-    assert len(re.findall(r"or _leg_absent or _moved", src)) == 2
+    for reader in (timeline, history):
+        # A dated-trade fill may also count as a move. Either way the
+        # normal headline-move signal must still reach the planner.
+        assert re.search(r"headline_moved=_moved(?:,| or\b)", reader)
+        assert "or _leg_absent or _moved" in reader
 
 
 def _route_body(src: str, name: str) -> str:

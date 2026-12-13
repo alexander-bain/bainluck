@@ -460,3 +460,83 @@ async def test_detail_and_group_share_open_threshold_board_normalization(monkeyp
         (False, 0.0),
         (None, 0.25),
     ]
+
+
+def test_58834102_stale_rung_dropped_when_number_is_withheld_and_never_empties_board():
+    now = datetime.now(timezone.utc)
+    outcomes = [
+        _make_outcome(
+            230961194,
+            "1.5+ rushing TDs",
+            1.0,
+            is_winner=True,
+            resolution_source="api_settlement",
+            last_updated=now - timedelta(hours=4),
+        ),
+        _make_outcome(
+            230961195,
+            "3.5+ rushing TDs",
+            0.12,
+            is_winner=None,
+            last_updated=now - timedelta(days=2),
+        ),
+        _make_outcome(
+            230961196,
+            "5.5+ rushing TDs",
+            0.505,
+            is_winner=None,
+            last_updated=now - timedelta(days=17),
+        ),
+    ]
+    market = _make_market(
+        58834102,
+        "Pro Football: Drake Maye 2026-27 Regular Season Rushing Touchdowns",
+        outcomes,
+    )
+    detail = _format_market_detail(
+        market,
+        unsupported_price_outcome_ids={230961196},
+    )
+
+    assert [o["name"] for o in detail["outcomes"]] == [
+        "1.5+ rushing TDs",
+        "3.5+ rushing TDs",
+    ]
+    assert detail["prices_withheld"] == 0
+
+
+def test_threshold_board_all_stale_withheld_rungs_stays_unchanged():
+    now = datetime.now(timezone.utc)
+    outcomes = [
+        _make_outcome(
+            301,
+            "1.5+ rushing TDs",
+            0.50,
+            is_winner=None,
+            last_updated=now - timedelta(days=10),
+        ),
+        _make_outcome(
+            302,
+            "3.5+ rushing TDs",
+            0.25,
+            is_winner=None,
+            last_updated=now - timedelta(days=12),
+        ),
+    ]
+    market = _make_market(
+        990006,
+        "Pro Football: All Stale Withheld Touchdowns",
+        outcomes,
+    )
+    detail = _format_market_detail(
+        market,
+        unsupported_price_outcome_ids={301, 302},
+    )
+
+    assert [o["name"] for o in detail["outcomes"]] == [
+        "1.5+ rushing TDs",
+        "3.5+ rushing TDs",
+    ]
+    assert all(o["probability"] is None for o in detail["outcomes"])
+    assert detail["prices_withheld"] == 2
+

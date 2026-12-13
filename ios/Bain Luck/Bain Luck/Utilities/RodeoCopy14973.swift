@@ -25,13 +25,14 @@ nonisolated enum RodeoCopy14973 {
     static let loadingMessage = "Dealing your cards..."
     static let notEnoughCardsMessage = "Could not load enough cards for the Rodeo right now."
     static let loadErrorFallback = "Couldn't load the Rodeo right now. Check your connection and try again."
+    static let noNewCardMessage = "You’ve played the only card available. Try again for a new one."
     static let retryButton = "Try again"
 
     static let handicapHeading = "Your handicap"
     static let handicapEmpty =
         "Your handicap is your average miss over your last \(RodeoRules14919.handicapCards) cards. Lower is better, as in golf. Play a card to get one."
     static let insightsEarlyNote =
-        "After \(RodeoRules14919.minCardsForALean) cards this card can start saying what you do well and what costs you."
+        "Tips can start after \(RodeoRules14919.minCardsForALine) similar cards."
     static let insightsNoneYetNote =
         "Nothing stands out yet. Keep playing and this card says so when something does."
 

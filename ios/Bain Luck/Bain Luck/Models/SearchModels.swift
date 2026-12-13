@@ -234,6 +234,9 @@ nonisolated struct SearchFuturesMarket: Decodable, Identifiable, Sendable {
     var relatedGameListing: RelatedGameListing? = nil
     /// #14758: optional short label emitted on question-named sibling_family members.
     var shortLabel: String? = nil
+    /// #15378: withheld price count and explicit no-recent-probability flag for search rows.
+    var pricesWithheld: Int? = nil
+    var noRecentProbability: Bool? = nil
 
     /// #9963: date-ordered search outcomes are a ladder, not a ranked field.
     /// Name the earliest date at or above even, using Discover's existing rule.
@@ -490,6 +493,9 @@ nonisolated struct TypeaheadSuggestion: Decodable, Identifiable, Sendable {
     var relatedGameListing: RelatedGameListing? = nil
     /// #14758: optional short label emitted on question-named sibling_family members.
     var shortLabel: String? = nil
+    /// #15378: withheld price count and explicit no-recent-probability flag for search rows.
+    var pricesWithheld: Int? = nil
+    var noRecentProbability: Bool? = nil
     /// #10598 — `home_score` / `away_score`, served by `_typeahead_final_score`
     /// (#9226) on a FINISHED event row with both sides reported, and absent
     /// everywhere else. Without them the phone decoded the row and dropped the

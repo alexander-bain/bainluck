@@ -274,8 +274,9 @@ export function resumeRodeo(
   bankIds: string[],
   random: () => number = Math.random,
   alsoSeenIds: string[] = [],
+  savedRun?: number,
 ): RodeoResume {
-  const run = currentRun(plays);
+  const run = savedRun ?? currentRun(plays);
   return {
     run,
     best: Math.max(savedBest, run),

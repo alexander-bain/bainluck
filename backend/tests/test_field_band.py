@@ -338,7 +338,7 @@ class TestSelectFieldBand:
         assert feed_item["data"]["title"] == "College Football Playoff picture"
         assert (
             feed_item["data"]["collection_ref"]["href"]
-            == "/collections/roundup-cfp-picture"
+            == "/containers/roundup-cfp-picture"
         )
         assert feed_item["data"]["roundup"]["rows"] == rows
 

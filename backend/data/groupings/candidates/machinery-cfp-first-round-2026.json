@@ -1,0 +1,47 @@
+{
+  "slug": "machinery-cfp-first-round-2026",
+  "stage": "preview",
+  "look": "bars",
+  "membership": "computed-produced",
+  "kind": "roundup",
+  "relations": [
+    "same_event",
+    "sibling"
+  ],
+  "level": "member",
+  "kicker": "COLLEGE FOOTBALL",
+  "name": "College Football Playoff First Round",
+  "category": "football",
+  "tag": "COLLEGE FOOTBALL",
+  "section_title": "First-round games",
+  "footer": "",
+  "rule": {
+    "producer": "container_machinery",
+    "refusal": "all-or-nothing",
+    "materialize": "read-time",
+    "valid_from": "2026-12-06T00:00:00-08:00",
+    "valid_until": "2026-12-20T00:00:00-08:00",
+    "require_fresh_members": true,
+    "card_rows": 3,
+    "card_section_key": "first_round",
+    "suppress_card_photo": true,
+    "sections": [
+      {
+        "key": "first_round",
+        "title": "First-round games",
+        "item_noun": "games",
+        "note": "The four games in kickoff order.",
+        "atom_query": {
+          "kind": "events",
+          "schedule_group": "cfp-first-round-2026",
+          "include_completed": true,
+          "order_by": "kickoff_asc",
+          "min_items": 4,
+          "max_items": 4,
+          "initial_visible_limit": 3
+        }
+      }
+    ],
+    "card_subtitle": "Four games decide who moves on."
+  }
+}

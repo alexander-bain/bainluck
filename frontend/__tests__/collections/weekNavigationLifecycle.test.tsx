@@ -43,7 +43,7 @@ test("actual hub keeps ordinary members and saves reading context before week na
   expect(element.textContent).toContain("Explore Discover");
   const first = document.getElementById(`collection-member-${hub.members[0].key}`)!;
   jest.spyOn(first, "getBoundingClientRect").mockReturnValue({ bottom: 100, top: 12 } as DOMRect);
-  const next = element.querySelector('nav a[href="/collections/nfl-2026-week-6"]')!;
+  const next = element.querySelector('nav a[href="/containers/nfl-2026-week-6"]')!;
   next.addEventListener("click", (event) => event.preventDefault());
   act(() => next.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
   expect(JSON.parse(sessionStorage.getItem(`collection-reading:${slug}`)!)).toMatchObject({ slug, memberKey: hub.members[0].key, offset: 12 });

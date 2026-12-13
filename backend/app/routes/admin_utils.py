@@ -6,7 +6,6 @@ import logging
 import os
 
 from fastapi import Request
-from sqlalchemy import select
 
 _logger = logging.getLogger(__name__)
 
@@ -361,11 +360,8 @@ async def _check_admin_auth(
             if claims:
                 firebase_uid = claims.get("uid") or claims.get("sub")
                 if firebase_uid and db:
-                    from app.models.models import User
-                    result = await db.execute(
-                        select(User).where(User.firebase_uid == firebase_uid)
-                    )
-                    user = result.scalar_one_or_none()
+                    from app.dependencies.auth import resolve_active_user_by_firebase_uid
+                    user = await resolve_active_user_by_firebase_uid(db, firebase_uid)
                     if user and (
                         user.id in _admin_user_ids()
                         or (user.email or "").lower() in _admin_user_emails()
@@ -588,12 +584,9 @@ async def _resolve_account_identity(
         firebase_uid = claims.get("uid") or claims.get("sub")
         if not firebase_uid or not db:
             return None
-        from app.models.models import User
+        from app.dependencies.auth import resolve_active_user_by_firebase_uid
 
-        result = await db.execute(
-            select(User).where(User.firebase_uid == firebase_uid)
-        )
-        user = result.scalar_one_or_none()
+        user = await resolve_active_user_by_firebase_uid(db, firebase_uid)
         if user is None:
             return None
         email = (user.email or "").strip().lower()
@@ -646,12 +639,9 @@ async def resolve_bearer_user_email(request: Request, db=None) -> str | None:
         firebase_uid = claims.get("uid") or claims.get("sub")
         if not firebase_uid or db is None:
             return None
-        from app.models.models import User
+        from app.dependencies.auth import resolve_active_user_by_firebase_uid
 
-        result = await db.execute(
-            select(User).where(User.firebase_uid == firebase_uid)
-        )
-        user = result.scalar_one_or_none()
+        user = await resolve_active_user_by_firebase_uid(db, firebase_uid)
         if user is None:
             return None
         return (user.email or "").strip().lower() or None

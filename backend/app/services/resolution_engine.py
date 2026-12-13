@@ -224,12 +224,14 @@ class ResolvedLink:
 # Agreement predicates — the signature algebra (pure).
 # ---------------------------------------------------------------------------
 def normalize_question(q: str) -> str:
-    """Normalized question key for cross-source pairing (mirrors
+    """Normalized question key for cross-source pairing (delegates to
     ``utils.cross_source_matching.normalize_question`` so the engine reproduces
     that mechanism's keys exactly)."""
-    import re
+    from app.utils.cross_source_matching import (
+        normalize_question as _cross_source_normalize_question,
+    )
 
-    return re.sub(r"[^a-z0-9 ]+", "", (q or "").lower()).strip()
+    return _cross_source_normalize_question(q or "")
 
 
 def participants_agree(a: frozenset[str], b: frozenset[str]) -> bool:

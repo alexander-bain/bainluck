@@ -612,6 +612,18 @@ def deduplicated_event_ids(where_clauses) -> Select:
     return select(collapsed.c.id).where(collapsed.c.dup_rn == 1)
 
 
+def sports_tab_event_ids(where_clauses) -> Select:
+    """SELECT of Sports tab event ids: duplicates + proven twins collapsed, NO tier quotas (#15300).
+
+    Call 266: rank may order the Sports tab; it may never decide what is on it.
+    Unlike Discover's fixed 500-row pool divided by per-tier quotas, every
+    game inside the active window belongs on the Sports tab regardless of how
+    many live, scheduled, or recently finished games share that tier.
+    """
+    collapsed = _collapsed_subquery(where_clauses, "sports_tab_candidates_collapsed")
+    return select(collapsed.c.id).where(collapsed.c.dup_rn == 1)
+
+
 def event_candidate_ids(where_clauses, marquee_sport_keys=()) -> Select:
     """A SELECT of event ids: duplicates collapsed, then quota'd per tier.
 

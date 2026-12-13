@@ -92,7 +92,7 @@ async def test_existing_user_still_resolves(monkeypatch):
         "verify_id_token",
         lambda token: {"uid": "live-uid", "email": "here@example.com"},
     )
-    existing = SimpleNamespace(id=1, firebase_uid="live-uid", email="here@example.com")
+    existing = SimpleNamespace(id=1, firebase_uid="live-uid", email="here@example.com", deletion_retry_at=None)
     user = await deps_auth._resolve_user(_Creds(), _DB(existing))
     assert user is existing
 

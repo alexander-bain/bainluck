@@ -184,8 +184,18 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
       step_labels: string[];
       total_time_seconds: number;
     }>;
+    extraBoardEntries?: Array<{
+      entry_id: number;
+      nickname: string;
+      points: number;
+      step_points: number[];
+      step_labels: string[];
+      total_time_seconds: number;
+    }>;
   } = {}): void {
     const baseEntries = options.groupEntries ?? [];
+    const extraBoardEntries = options.extraBoardEntries ?? [];
+    const boardSeedEntries = [...baseEntries, ...extraBoardEntries];
     const answers = FULL_ANSWERS;
     const stepPts = [40, 60, 80];
     const pts = stepPts.reduce((a, b) => a + b, 0);
@@ -205,12 +215,12 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
           day: DAY_PACK.id,
           edition_code: DAY_PACK.code,
           steps: DAY_PACK.steps.map((st) => ({ name: st.name })),
-          total_count: baseEntries.length + 1,
+          total_count: boardSeedEntries.length + 1,
           page: 1,
           page_size: 20,
           total_pages: 1,
           entries: [
-            ...baseEntries.map((e, idx) => ({
+            ...boardSeedEntries.map((e, idx) => ({
               entry_id: e.entry_id,
               rank: idx + 1,
               nickname: e.nickname,
@@ -221,7 +231,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
             })),
             {
               entry_id: 901,
-              rank: baseEntries.length + 1,
+              rank: boardSeedEntries.length + 1,
               nickname: "Player 4821",
               points: pts,
               step_points: stepPts,
@@ -231,7 +241,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
           ],
           me: {
             entry_id: 901,
-            rank: baseEntries.length + 1,
+            rank: boardSeedEntries.length + 1,
             nickname: "Player 4821",
             points: pts,
             step_points: stepPts,
@@ -381,7 +391,18 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
   });
 
   it("item 4 signed out (679: A + 692: C + Call 191): shows board with own row marked, then 'Two more ways to play' ending in Sign in -> two choices + Free.", async () => {
-    setupApiMocks();
+    setupApiMocks({
+      extraBoardEntries: [
+        {
+          entry_id: 900,
+          nickname: "Maya",
+          points: 190,
+          step_points: [50, 60, 80],
+          step_labels: ["5 of 5", "3 of 5", "80"],
+          total_time_seconds: 25,
+        },
+      ],
+    });
     const me = makeEntry("Player 4821", "here", 901);
     saveGame({
       packId: DAY_PACK.id,
@@ -415,7 +436,7 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     expect(panel!.textContent).not.toContain("Your handicap is your average miss: lower is better.");
     expect(panel!.textContent).toContain("Play it with someone: Showdown");
     expect(panel!.textContent).toContain(
-      "Ten sliders, one phone, no clock. The lowest average miss wins.",
+      "Ten cards, one phone: closest guess takes each, most cards wins.",
     );
     const rodeoDesc = panel!.querySelector('[data-testid="results-way-rodeo"]')?.children[1];
     const showdownDesc = panel!.querySelector('[data-testid="results-way-showdown"]')?.children[1];
@@ -447,17 +468,14 @@ describe("#14966 first run, Start-first, and results panel (678, 679: A, 680: A,
     const publicBoard = container!.querySelector('[data-testid="public-board"]')!;
     expect((publicBoard.compareDocumentPosition(panel!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
 
-    // Signed out ask at the end of the panel (Call 196): both sentences in order, no trailing "Free." below button.
+    // Signed out ask at the end of the panel (#15369 748: A): no "Sign in to play", profile save ask + Sign in button + Free.
     const ask = container!.querySelector('[data-testid="results-sign-in-ask"]')!;
-    const playLine = container!.querySelector<HTMLElement>('[data-testid="results-sign-in-play-line"]')!;
     const profileLine = container!.querySelector<HTMLElement>('[data-testid="results-sign-in-profile-line"]')!;
     const signInBtn = container!.querySelector<HTMLButtonElement>('[data-testid="results-sign-in-button"]')!;
-    expect(playLine.textContent).toBe("Sign in to play. Free.");
-    expect(playLine.className).toContain("font-bold");
-    expect(profileLine.textContent).toBe("Add today's answers to your profile.");
-    expect(profileLine.className).not.toContain("font-bold");
-    expect(profileLine.className).not.toContain("font-black");
-    expect((playLine.compareDocumentPosition(profileLine) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    expect(container!.querySelector('[data-testid="results-sign-in-play-line"]')).toBeNull();
+    expect(ask.textContent).not.toContain("Sign in to play");
+    expect(profileLine.textContent).toBe("Add today's answers to your profile. Free.");
+    expect(profileLine.className).toContain("font-bold");
     expect((profileLine.compareDocumentPosition(signInBtn) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
     expect(ask.textContent?.match(/Free\./g)?.length ?? 0).toBe(1);
     expect(signInBtn.textContent).toBe("Sign in");

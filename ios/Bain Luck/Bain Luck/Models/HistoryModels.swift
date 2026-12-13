@@ -93,6 +93,17 @@ nonisolated struct PMSpreadData: Decodable, Sendable, Equatable {
         let awayScore: Double
         let spreadSource: String?
         let totalSource: String?
+        var spreadSources: [String]? = nil
+        var totalSources: [String]? = nil
+
+        /// Call 298 (`#15527`): true when `/history`'s `pm_spread_data.projected_final`
+        /// relied on sportsbook spread or total lines.
+        var usesSportsbooks: Bool {
+            spreadSource == "sportsbook"
+                || totalSource == "sportsbook"
+                || (spreadSources?.contains("sportsbook") ?? false)
+                || (totalSources?.contains("sportsbook") ?? false)
+        }
     }
 
     private enum CodingKeys: String, CodingKey { case projectedFinal }

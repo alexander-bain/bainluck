@@ -115,6 +115,8 @@ class TestTheCardsThatMustNotMove:
         """A settled market serves its losers as None (the row builder's `if prob else None`)."""
         legs = [("Pittsburgh", 1.0), ("Neither team", None), ("Cleveland", 0.08)]
         rows = _rows(63152878, RACE_21, legs)
+        rows[0]["is_winner"] = True
+        rows[0]["resolution_source"] = "clean_resolution"
         out = _squeeze_exclusive_field_markets(rows, [_market(63152878, RACE_21, mex=True)])
         assert out == rows
 

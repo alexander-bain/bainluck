@@ -232,26 +232,8 @@ struct WatchDiscoverStoriesView: View {
 
     private func storyCard(_ reading: WatchDiscoveryReading) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(reading.question)
-                .font(.headline).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("watch.discovery.question.\(reading.id)")
             TimelineView(.periodic(from: .now, by: 15)) { context in
-                let display = WatchDiscoveryCardPresentation(reading: reading, now: context.date)
-                if let result = display.result {
-                    Text(result).font(.body.bold()).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("watch.discovery.result.\(reading.id)")
-                } else if let outcome = display.outcome, let probability = display.probability {
-                    Text("\(outcome) · \(probability)").font(.title3.bold())
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel("\(outcome), reported probability \(spokenProbabilityText(probability))")
-                        .accessibilityIdentifier("watch.discovery.probability.\(reading.id)")
-                } else {
-                    Text(ExternalSurfaceProbabilityFormat.missingProbabilityText).font(.footnote).foregroundStyle(.secondary)
-                }
-                Text(display.observation).font(.footnote).foregroundStyle(.secondary)
-                    .accessibilityLabel(display.spokenObservation)
-                    .accessibilityValue(display.observationValue)
-                    .accessibilityIdentifier("watch.discovery.age.\(reading.id)")
+                WatchDiscoveryStoryContentView15205(reading: reading, now: context.date)
             }
             Button("Continue on iPhone") {
                 WatchTelemetry.shared.action(.phoneContinuation, surface: .discoveries)

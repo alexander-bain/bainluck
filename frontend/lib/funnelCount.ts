@@ -309,7 +309,7 @@ export function recordFunnelStep(
 }
 
 function readStoredFirstDayFacts(): { dayPt: string; facts: FirstDayFactKey[] } | null {
-  if (typeof window === "undefined" || !window.localStorage) return null;
+  if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(D1_FACTS_STORE);
     if (!raw) return null;
@@ -362,7 +362,7 @@ export function recordGuessFirstDayFact(
 }
 
 export function checkAndRecordFunnelReturn(door: WebFunnelDoor, now: Date = new Date()): void {
-  if (typeof window === "undefined" || !window.localStorage || !isWebFunnelDoor(door)) return;
+  if (typeof window === "undefined" || !isWebFunnelDoor(door)) return;
   const todayPt = pacificTodayString(now);
   const openStore = `${FIRST_OPEN_PREFIX}_${door}`;
   const bucketsStore = `${RETURN_BUCKETS_PREFIX}_${door}`;

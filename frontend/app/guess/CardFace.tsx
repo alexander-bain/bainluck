@@ -359,11 +359,11 @@ function DuoFace({ card, value, onChange }: { card: DuoCard; value: number; onCh
     const clean = Math.max(0, Math.min(100, next));
     onChange(which === 0 ? packDuo(clean, both[1]) : packDuo(both[0], clean));
   };
-  const step = (which: number, by: number) => (
+  const step = (which: number, by: number, subject: string) => (
     <button
       type="button"
       onClick={() => set(which, both[which] + by)}
-      aria-label={`${by > 0 ? "Up" : "Down"} ${Math.abs(by)}`}
+      aria-label={`${by > 0 ? "Up" : "Down"} ${Math.abs(by)} for ${subject}`}
       className="min-h-[44px] min-w-[44px] shrink-0 rounded-2xl border-2 border-surface-border bg-surface-card text-sm font-black text-text-primary active:scale-95"
     >
       {by > 0 ? `+${by}` : `−${Math.abs(by)}`}
@@ -385,7 +385,7 @@ function DuoFace({ card, value, onChange }: { card: DuoCard; value: number; onCh
             </span>
           </div>
           <div className="mt-1 flex items-center gap-2">
-            {step(i, -1)}
+            {step(i, -1, part.label)}
             <input
               type="range"
               min={0}
@@ -397,7 +397,7 @@ function DuoFace({ card, value, onChange }: { card: DuoCard; value: number; onCh
               data-testid={`guess-number-${i + 1}-slider`}
               className="h-10 min-w-0 flex-1 touch-none accent-accent-brand"
             />
-            {step(i, 1)}
+            {step(i, 1, part.label)}
           </div>
         </div>
       ))}

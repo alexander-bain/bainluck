@@ -6,14 +6,34 @@ import SwiftUI
 /// and no prototype footnote.
 struct RodeoView14973: View {
     @StateObject private var vm: RodeoViewModel14973
+    @StateObject private var cardRatingController: DailyGameCardRatingController15018
     @State private var isConfirmingStartOver = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(vm: @autoclosure @escaping () -> RodeoViewModel14973 = RodeoViewModel14973()) {
+    private let ratingDay: String
+
+    init(
+        vm: @autoclosure @escaping () -> RodeoViewModel14973 = RodeoViewModel14973(),
+        cardRatingController: DailyGameCardRatingController15018? = nil,
+        ratingDay: String? = nil
+    ) {
         _vm = StateObject(wrappedValue: vm())
+        _cardRatingController = StateObject(
+            wrappedValue: cardRatingController ?? DailyGameCardRatingController15018()
+        )
+        self.ratingDay = ratingDay ?? DailyGameBadge625A.pacificDayString()
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            gameScreen
+                .onChange(of: vm.position) { _, _ in
+                    proxy.scrollTo("rodeo14973.activeCard", anchor: .top)
+                }
+        }
+    }
+
+    private var gameScreen: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerSection
@@ -27,6 +47,10 @@ struct RodeoView14973: View {
                     statsRow
                     if let card = vm.currentCard {
                         cardPanel(card)
+                            .id("rodeo14973.activeCard")
+                            .onChange(of: card.id, initial: true) { _, id in
+                                vm.recordShownCard(id)
+                            }
                     }
                     handicapScorecard
                     if let numbersReadLine = vm.numbersReadLine {
@@ -210,7 +234,7 @@ struct RodeoView14973: View {
             }
 
             if vm.phase == .reveal, let play = vm.lastPlay, let miss = vm.lastMiss {
-                revealSection(answer: play.answer, guess: play.guess, miss: miss)
+                revealSection(cardId: card.id, answer: play.answer, guess: play.guess, miss: miss)
             } else {
                 guessSection
             }
@@ -239,16 +263,15 @@ struct RodeoView14973: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .accessibilityIdentifier("rodeo14973.guessValue")
 
-            Slider(
-                value: Binding(
-                    get: { Double(vm.guess) },
-                    set: { vm.setGuess(Int($0.rounded())) }
-                ),
-                in: 1...99,
-                step: 1
-            )
-            .tint(DS.blueReadable)
-            .accessibilityIdentifier("rodeo14973.slider")
+            PercentSliderStepRow15315(
+                value: vm.guess,
+                sliderLabel: "Your guess, in percent",
+                sliderIdentifier: "rodeo14973.slider",
+                stepDownIdentifier: "rodeo14973.stepDown",
+                stepUpIdentifier: "rodeo14973.stepUp"
+            ) { next in
+                vm.setGuess(next)
+            }
 
             ViewThatFits(in: .horizontal) {
                 HStack {
@@ -274,7 +297,7 @@ struct RodeoView14973: View {
         }
     }
 
-    private func revealSection(answer: Int, guess: Int, miss: Int) -> some View {
+    private func revealSection(cardId: String, answer: Int, guess: Int, miss: Int) -> some View {
         let safe = RodeoRules14919.isSafe(miss)
         let verdictText = safe
             ? RodeoCopy14973.safeVerdict(miss: miss, run: vm.run)
@@ -307,6 +330,14 @@ struct RodeoView14973: View {
                 vm.advanceToNextCard()
             }
             .accessibilityIdentifier("rodeo14973.next")
+
+            if RodeoCard14919.isServedCardId(cardId) {
+                DailyGameCardRatingBar15018(
+                    controller: cardRatingController,
+                    day: ratingDay,
+                    cardId: cardId
+                )
+            }
         }
     }
 
@@ -483,8 +514,8 @@ private struct RodeoWindowTrack14973: View {
     let answer: Int
     let guess: Int
 
-    private var low: Int { max(0, answer - RodeoRules14919.window) }
-    private var high: Int { min(100, answer + RodeoRules14919.window) }
+    private var low: Int { max(1, answer - RodeoRules14919.window) }
+    private var high: Int { min(99, answer + RodeoRules14919.window) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -530,7 +561,7 @@ private struct RodeoWindowTrack14973: View {
 
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(DS.textPrimary)
-                        .frame(width: 4, height: 26)
+                        .frame(width: 4, height: guess == answer ? 14 : 26)
                         .offset(x: min(max(0, guessX - 2), width - 4))
                 }
                 .frame(height: 26)

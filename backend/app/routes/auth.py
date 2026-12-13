@@ -5,18 +5,22 @@ Handles Firebase ID token verification, user creation/lookup,
 and profile management.
 """
 
+import asyncio
+from datetime import datetime, timedelta, timezone
 import logging
 import os
 import secrets
-from typing import Optional
+from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import delete as sa_delete, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.dependencies.auth import get_current_user
+from app.dependencies.auth import get_current_user, get_deletion_uid
+from app.services import apple_account_grant
+from app.services.apple_account_grant import AppleGrantNotConfiguredError
 from app.models.activitykit import ActivityKitRegistration
 from app.models.push_device import PushDevice
 from app.models.models import (
@@ -131,8 +135,15 @@ class GoogleAccessTokenRequest(BaseModel):
 class AppleAuthRequest(BaseModel):
     """Request body for Apple Sign-In."""
     id_token: str              # Apple-issued JWT
+    authorization_code: Optional[str] = None
     first_name: Optional[str] = None  # Only sent on first authorization
     last_name: Optional[str] = None   # Only sent on first authorization
+
+
+class DeletionRequest(BaseModel):
+    """Request body for account deletion with optional Apple authorization code."""
+    authorization_code: Optional[str] = None
+    manual_if_missing: bool = False
 
 
 class UserProfileResponse(BaseModel):
@@ -387,8 +398,15 @@ async def google_sign_in(
         select(User)
         .options(selectinload(User.preferences))
         .where(User.firebase_uid == firebase_uid)
+        .with_for_update(of=User)
     )
     user = result.scalar_one_or_none()
+
+    if user and user.deletion_retry_at:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Account deletion is in progress.",
+        )
 
     if user:
         # Update profile fields from Google on each sign-in
@@ -402,6 +420,7 @@ async def google_sign_in(
         # Create new user
         user = User(
             firebase_uid=firebase_uid,
+            apple_linked=False,
             email=email,
             display_name=name,
             photo_url=picture,
@@ -414,6 +433,16 @@ async def google_sign_in(
         prefs = UserPreference(user_id=user.id)
         db.add(prefs)
         user.preferences = prefs
+
+    apple_ids = ((claims.get("firebase") or {}).get("identities") or {}).get("apple.com") or []
+    if apple_ids:
+        if user.apple_subject and user.apple_subject != apple_ids[0]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Apple account does not match.",
+            )
+        user.apple_subject = apple_ids[0]
+        user.apple_linked = True
 
     onboarding_completed = bool(user.preferences and user.preferences.onboarding_completed)
 
@@ -577,8 +606,15 @@ async def google_access_token_sign_in(
         select(User)
         .options(selectinload(User.preferences))
         .where(User.firebase_uid == firebase_uid)
+        .with_for_update(of=User)
     )
     user = result.scalar_one_or_none()
+
+    if user and user.deletion_retry_at:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Account deletion is in progress.",
+        )
 
     if user:
         if email:
@@ -590,6 +626,7 @@ async def google_access_token_sign_in(
     else:
         user = User(
             firebase_uid=firebase_uid,
+            apple_linked=False,
             email=email,
             display_name=name,
             photo_url=picture,
@@ -717,8 +754,15 @@ async def apple_sign_in(
         select(User)
         .options(selectinload(User.preferences))
         .where(User.firebase_uid == firebase_uid)
+        .with_for_update(of=User)
     )
     user = result.scalar_one_or_none()
+
+    if user and user.deletion_retry_at:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Account deletion is in progress.",
+        )
 
     if user:
         if email:
@@ -728,6 +772,7 @@ async def apple_sign_in(
     else:
         user = User(
             firebase_uid=firebase_uid,
+            apple_linked=False,
             email=email,
             display_name=display_name,
             photo_url=None,  # Apple doesn't provide profile photos
@@ -739,6 +784,28 @@ async def apple_sign_in(
         prefs = UserPreference(user_id=user.id)
         db.add(prefs)
         user.preferences = prefs
+
+    if not apple_sub or (user.apple_subject and user.apple_subject != apple_sub):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apple account does not match.",
+        )
+    user.apple_subject = apple_sub
+    user.apple_linked = True
+    if body.authorization_code:
+        audience = claims.get("aud") or apple_bundle_id
+        try:
+            grant = await apple_account_grant.capture(
+                body.authorization_code,
+                audience,
+                subject=apple_sub,
+                email=None,
+            )
+            user.apple_grants = {**(user.apple_grants or {}), audience: grant}
+        except AppleGrantNotConfiguredError:
+            logger.warning(
+                "Apple sign-in grant capture skipped: server Apple grant settings not configured"
+            )
 
     onboarding_completed = bool(user.preferences and user.preferences.onboarding_completed)
 
@@ -834,12 +901,8 @@ async def update_profile(
     )
 
 
-@router.delete("/me")
-async def delete_account(
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db_rw),
-):
-    """Permanently delete the current user's account and all associated data.
+async def erase_account_rows(user: User, db: AsyncSession) -> dict[str, str]:
+    """Permanently delete the user's owned rows, de-identify retained rows, and drop the user row.
 
     App Store Guideline 5.1.1(v): the account and the data associated with it
     must actually go, not be deactivated.
@@ -885,5 +948,276 @@ async def delete_account(
         db.expunge(user)
     await db.execute(sa_delete(User).where(User.id == user_id))
 
-    logger.info(f"User account deleted: id={user_id}")
+    logger.info("User account deleted: id=%d", user_id)
     return {"status": "deleted"}
+
+
+DELETION_RETRY_MAX_AGE = timedelta(hours=24)
+DELETION_STUCK_ALERT_AGE = timedelta(hours=1)
+_DELETION_STARTED_AT_PREF_KEY = "_deletion_started_at"
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _deletion_started_at_from_fields(
+    email_preferences: Optional[dict],
+    deletion_retry_at: Optional[datetime],
+    fallback: datetime,
+) -> datetime:
+    prefs = email_preferences if isinstance(email_preferences, dict) else {}
+    raw = prefs.get(_DELETION_STARTED_AT_PREF_KEY)
+    if isinstance(raw, str) and raw:
+        try:
+            return _ensure_utc(datetime.fromisoformat(raw))
+        except ValueError:
+            pass
+    if deletion_retry_at is not None:
+        return _ensure_utc(deletion_retry_at)
+    return _ensure_utc(fallback)
+
+
+def _stamp_deletion_started_at(user: User, started_at: datetime) -> None:
+    prefs = dict(user.email_preferences) if isinstance(user.email_preferences, dict) else {}
+    if not isinstance(prefs.get(_DELETION_STARTED_AT_PREF_KEY), str) or not prefs.get(
+        _DELETION_STARTED_AT_PREF_KEY
+    ):
+        prefs[_DELETION_STARTED_AT_PREF_KEY] = _ensure_utc(started_at).isoformat()
+        user.email_preferences = prefs
+
+
+async def _locked_user(db: AsyncSession, user_id: int) -> Optional[User]:
+    result = await db.execute(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
+async def finish_deletion(db: AsyncSession, user_id: int) -> None:
+    """Complete a committed deletion intent: Apple revoke, Firebase delete, local erase."""
+    user = await _locked_user(db, user_id)
+    if user is None or user.deletion_retry_at is None:
+        return
+    if user.apple_grants:
+        for grant in user.apple_grants.values():
+            await apple_account_grant.revoke(grant)
+        user.apple_grants = None
+        await db.commit()
+        user = await _locked_user(db, user_id)
+        if user is None:
+            return
+    if user.firebase_uid:
+        await asyncio.to_thread(apple_account_grant.delete_firebase_user, user.firebase_uid)
+    await erase_account_rows(user, db)
+    await db.commit()
+
+
+@router.delete("/me")
+async def delete_account(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_rw),
+    body: Optional[DeletionRequest] = Body(default=None),
+):
+    """Permanently delete account data, revoke stored Apple grants, and remove Firebase identity."""
+    user_id = user.id
+    user = await _locked_user(db, user_id)
+    if user is None:
+        return {"status": "deleted"}
+
+    # Older DELETE /me clients cannot show a second authorization sheet. When no
+    # token was retained, Apple's documented fallback still requires erasure.
+    # Direct Python callers omit `body` and receive FastAPI's `Body(...)` marker.
+    req_body = body if isinstance(body, DeletionRequest) else None
+    legacy_help = req_body is None and not user.apple_grants and user.apple_linked is not False
+    if user.deletion_retry_at is None:
+        req = req_body or DeletionRequest(manual_if_missing=True)
+        if not user.apple_grants and (user.apple_linked is not False or req.authorization_code):
+            if req.authorization_code:
+                audience = os.getenv("APPLE_BUNDLE_ID", "com.bainluck.Bain-Luck")
+                try:
+                    grant = await apple_account_grant.capture(
+                        req.authorization_code,
+                        audience,
+                        subject=user.apple_subject,
+                        email=user.email,
+                    )
+                except AppleGrantNotConfiguredError:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Apple is unavailable. Try again.",
+                    ) from None
+                user.apple_grants = {audience: grant}
+            elif not req.manual_if_missing:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="apple_authorization_required",
+                )
+        now = datetime.now(timezone.utc)
+        user.deletion_retry_at = now
+        _stamp_deletion_started_at(user, now)
+        await db.commit()
+
+    try:
+        await finish_deletion(db, user_id)
+    except Exception as exc:
+        await db.rollback()
+        logger.warning(
+            "Provider account deletion deferred (%s); queued for background retry",
+            type(exc).__name__,
+        )
+        # A worker can resume even if the person loses the session or closes the app.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="deletion_pending",
+        ) from None
+
+    if legacy_help:
+        return {
+            "status": "deleted",
+            "apple_access_help": "https://support.apple.com/en-us/102571",
+        }
+    return {"status": "deleted"}
+
+
+@router.post("/me/deletion")
+async def retryable_deletion(
+    body: DeletionRequest,
+    uid: str = Depends(get_deletion_uid),
+    db: AsyncSession = Depends(get_db_rw),
+):
+    """Idempotent account-deletion endpoint supporting retries after row erasure."""
+    user = await db.scalar(select(User).where(User.firebase_uid == uid))
+    if user is None:
+        return {"status": "deleted"}
+    return await delete_account(user=user, db=db, body=body)
+
+
+async def retry_pending_deletions(now: Optional[datetime] = None) -> dict[str, Any]:
+    """Bounded worker pass completing deferred Apple/Firebase deletions (#15370)."""
+    from app.tasks.base import get_task_session
+
+    current = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
+    async with get_task_session() as db:
+        ids = list(
+            await db.scalars(
+                select(User.id)
+                .where(User.deletion_retry_at <= current)
+                .order_by(User.deletion_retry_at, User.id)
+                .limit(25)
+            )
+        )
+
+    finished = 0
+    failed = 0
+    expired_erased = 0
+    for user_id in ids:
+        async with get_task_session() as db:
+            try:
+                await finish_deletion(db, user_id)
+                finished += 1
+            except Exception as exc:
+                try:
+                    await db.rollback()
+                    user = await _locked_user(db, user_id)
+                    if user is None:
+                        finished += 1
+                        continue
+                    started_at = _deletion_started_at_from_fields(
+                        user.email_preferences, user.deletion_retry_at, current
+                    )
+                    if current - started_at >= DELETION_RETRY_MAX_AGE:
+                        # Call 279 bound: drop the stored grant and erase our rows after 24h
+                        # so an unreachable provider cannot hold an account half-deleted forever.
+                        # Count expiries separately from `finished` so terminal never reports complete.
+                        user.apple_grants = None
+                        await erase_account_rows(user, db)
+                        await db.commit()
+                        expired_erased += 1
+                        logger.error(
+                            "Provider account deletion exceeded 24h retry bound (%s); "
+                            "erased local account rows and dropped stored grant",
+                            type(exc).__name__,
+                        )
+                    else:
+                        _stamp_deletion_started_at(user, started_at)
+                        user.deletion_retry_at = current + timedelta(minutes=10)
+                        await db.commit()
+                        failed += 1
+                        logger.warning(
+                            "Provider account deletion will be retried (%s)",
+                            type(exc).__name__,
+                        )
+                except Exception as recovery_exc:
+                    failed += 1
+                    logger.error(
+                        "Provider account deletion recovery failed (%s)",
+                        type(recovery_exc).__name__,
+                    )
+                    try:
+                        await db.rollback()
+                        user = await _locked_user(db, user_id)
+                        if user is not None:
+                            started_at = _deletion_started_at_from_fields(
+                                user.email_preferences, user.deletion_retry_at, current
+                            )
+                            _stamp_deletion_started_at(user, started_at)
+                            user.deletion_retry_at = current + timedelta(minutes=10)
+                            await db.commit()
+                    except Exception:
+                        try:
+                            await db.rollback()
+                        except Exception as rb_exc:
+                            logger.error(
+                                "Provider account deletion rollback failed (%s)",
+                                type(rb_exc).__name__,
+                            )
+
+    async with get_task_session() as db:
+        remaining = (
+            await db.execute(
+                select(User.deletion_retry_at, User.email_preferences).where(
+                    User.deletion_retry_at.is_not(None)
+                )
+            )
+        ).all()
+
+    pending = len(remaining)
+    stuck_over_1h = sum(
+        1
+        for retry_at, email_prefs in remaining
+        if current - _deletion_started_at_from_fields(email_prefs, retry_at, current)
+        >= DELETION_STUCK_ALERT_AGE
+    )
+    if stuck_over_1h > 0:
+        logger.error(
+            "Provider account deletion stuck: %d pending deletion(s) older than 1h "
+            "(pending=%d finished=%d failed=%d expired_erased=%d)",
+            stuck_over_1h,
+            pending,
+            finished,
+            failed,
+            expired_erased,
+        )
+
+    if failed == 0 and stuck_over_1h == 0 and expired_erased == 0:
+        terminal = "complete"
+    elif finished > 0:
+        terminal = "partial"
+    else:
+        terminal = "failed"
+
+    return {
+        "terminal": terminal,
+        "pending": pending,
+        "due": len(ids),
+        "finished": finished,
+        "failed": failed,
+        "expired_erased": expired_erased,
+        "stuck_over_1h": stuck_over_1h,
+    }

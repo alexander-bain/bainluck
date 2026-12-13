@@ -58,7 +58,7 @@ class _RecordingSession:
         self._log = log
 
     async def __aenter__(self):
-        self._log.append(("enter", id(asyncio.get_running_loop())))
+        self._log.append(("enter", asyncio.get_running_loop()))
         return self
 
     async def __aexit__(self, *exc):
@@ -68,7 +68,7 @@ class _RecordingSession:
         # Recorded HERE, not at construction: the loop a session is *used* on is
         # the one its connection ends up bound to, and that is what the defect
         # is about.
-        self._log.append(("used", id(asyncio.get_running_loop())))
+        self._log.append(("used", asyncio.get_running_loop()))
         sql = str(stmt)
         if "count(*)" in sql:
             return _Result([(0, 0, 0, 0, 0)])  # 5 cols: #7000 appended fully_retracted_total to COUNT_SQL
@@ -81,7 +81,7 @@ class _RecordingSession:
 def _recording_maker(log):
     """A stand-in for `get_task_session`: a fresh session per call."""
     def maker():
-        log.append(("built", id(asyncio.get_running_loop())))
+        log.append(("built", asyncio.get_running_loop()))
         return _RecordingSession(log)
     return maker
 
@@ -147,7 +147,7 @@ class TestNeitherEntryPointReachesForTheGlobal:
                 limit=5, apply=False, client_factory=MagicMock, now=NOW,
             )
         assert report["selection"] == "recent_finals"
-        assert ("built", id(asyncio.get_running_loop())) in log
+        assert ("built", asyncio.get_running_loop()) in log
         boom.assert_not_called()
 
     async def test_run_sweep_uses_the_task_scoped_default(self):
@@ -215,7 +215,10 @@ class TestTwoSuccessiveLoopsIsTheFailureShape:
 
         # Two `asyncio.run` calls => two distinct loops. The second must have
         # built its own session rather than reaching for anything the first
-        # left behind.
+        # left behind. The log holds the loop objects themselves, not their
+        # id()s: once the first loop is freed, CPython can give the second
+        # loop the same id(), and the check would then fail on a heap
+        # coincidence that depends on which test file ran before this one.
         assert len(loops_after_second) > len(loops_after_first), (
             f"the second invocation reused the first loop: {loops_after_second}"
         )

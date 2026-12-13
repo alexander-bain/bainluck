@@ -42,7 +42,7 @@ async def test_check_admin_auth_allows_configured_admin_email_via_env(monkeypatc
     assert await admin_utils._check_admin_auth(
         None,
         _request(),
-        _DB(SimpleNamespace(id=999, email="alex.bain@gmail.com")),
+        _DB(SimpleNamespace(id=999, email="alex.bain@gmail.com", deletion_retry_at=None)),
     )
 
 
@@ -62,7 +62,7 @@ async def test_check_admin_auth_allows_configured_admin_email(monkeypatch):
     assert await admin_utils._check_admin_auth(
         None,
         _request(),
-        _DB(SimpleNamespace(id=999, email="ops@example.com")),
+        _DB(SimpleNamespace(id=999, email="ops@example.com", deletion_retry_at=None)),
     )
 
 

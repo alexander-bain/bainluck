@@ -55,11 +55,30 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
+from app.services.generic_market_history_cache import (
+    read_durable_trade_histories,
+    read_history_bank,
+)
 from app.utils.async_binary_pair import paired_binary_leg_ids as _paired_binary_leg_ids
 from app.utils.futures_chart_series import MAX_HEARTBEAT_SECONDS
+from app.utils.futures_dated_trades import (
+    EXECUTIONS,
+    SWING_COUNT,
+    SWING_SIZE,
+    SWING_WINDOW,
+    TRADE_OUTCOMES,
+    bound_trade_tapes,
+    kalshi_trades,
+    marked_trade_outcome_ids,
+    merge_executions,
+    polymarket_trades,
+    supported_trade_points,
+)
 from app.utils.generic_market_history import (
     BANK_MARKER_KEY,
     CACHE_VERSION,
+    REFRESH_AFTER_SECONDS,
+    TRADE_EXECUTION_TIER,
     VENUE_SOURCES,
     VenuePoint,
     budget_key,
@@ -69,11 +88,13 @@ from app.utils.generic_market_history import (
     claim_key,
     coarse_budget_key,
     durable_identity,
+    durable_trade_identity,
     kalshi_contract,
     market_had_bank,
     merge_last_good,
     payload_age_seconds,
     payload_built_at,
+    payload_has_trade_tape,
     payload_point_count,
     polymarket_contract,
     strip_polymarket_leg,
@@ -126,12 +147,6 @@ HOURLY_FILL_CAP = 60
 #: easier code and would have raised outbound traffic to 100/hour, which is the
 #: thing the hourly cap exists to refuse.
 COARSE_FILL_CAP = HOURLY_FILL_CAP * 2 // 3
-
-#: How old the last ATTEMPT may be before a reader asks again. Under this the
-#: captures cover the difference. Applies to an EMPTY or DEGRADED answer too —
-#: that is the negative cache that stops a venue with nothing to say being asked
-#: on every page view.
-REFRESH_AFTER_SECONDS = 3 * 3600
 
 #: #10955 — how old the last attempt must be before a STORED PRICE THAT MOVED
 #: AFTER IT may ask again inside `REFRESH_AFTER_SECONDS`
@@ -199,18 +214,7 @@ def _client(rc: Any = None):
 def read_cached_history(market_id: int, rc: Any = None) -> dict | None:
     """The cached payload, or None. NEVER raises — a dead Redis costs the chart
     its venue history, not its existence."""
-    try:
-        raw = _client(rc).get(cache_key(market_id))
-        if not raw:
-            return None
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
-        payload = json.loads(raw)
-        return payload if isinstance(payload, dict) else None
-    except Exception as exc:  # noqa: BLE001 — a cache read never breaks a page
-        logger.warning("generic market history: cache read failed for %s: %s",
-                       market_id, str(exc)[:160])
-        return None
+    return read_history_bank(market_id, lambda: _client(rc))
 
 
 def declared_ttl_seconds(*, settled: bool) -> int:
@@ -293,17 +297,16 @@ async def publish_durable_history(
     marker and the fill's own work — the bank and the receipt that it exists are
     one fact, and CERT-851's rule is that they land together or not at all.
 
-    🔴 AN EMPTY ANSWER IS NEVER PERSISTED. `payload_point_count` is the gate, the
-    same one the marker uses. A durable `empty` would be a negative cache with no
-    expiry: one venue outage, and the market is frozen as "nothing here" for
-    everyone, for ever. The Redis negative cache is bounded by
-    `REFRESH_AFTER_SECONDS` precisely so it can be wrong for three hours instead.
+    Quote history persists when it has points. A successful tape response
+    can also be recorded with zero fills. Failed tape reads cannot create
+    that receipt. Tape readers use the attempt time to decide when to retry.
     """
     from app.services.durable_snapshots import publish_snapshot_in_txn
     from app.utils.durable_state import DurableEnvelope
 
     points = payload_point_count(payload)
-    if points <= 0:
+    has_tape = payload_has_trade_tape(payload)
+    if points <= 0 and not has_tape:
         return {"status": "skipped", "reason": "no_points"}
     stamp = payload_built_at(payload)
     if stamp is None:
@@ -314,7 +317,7 @@ async def publish_durable_history(
         return await publish_snapshot_in_txn(
             session,
             DurableEnvelope.build(
-                identity=durable_identity(market_id),
+                identity=(durable_trade_identity if has_tape else durable_identity)(market_id),
                 schema_version=CACHE_VERSION,
                 payload=payload,
                 generated_at=stamp,
@@ -328,9 +331,12 @@ async def publish_durable_history(
 
 
 async def read_durable_history(
-    db: Any, market_id: int, *, now: datetime | None = None
+    db: Any, market_id: int, *, now: datetime | None = None, for_trade_retention: bool = False
 ) -> dict | None:
-    """The durable bank if it is within its declared life, else None. NEVER raises.
+    """Read the quote bank within its TTL or recover saved executions for a fill.
+
+    The normal quote reader treats a failed read as a miss. A trade refresh must
+    distinguish that failure from an empty bank before replacing durable data.
 
     🔴 THE READ RUNS IN A SAVEPOINT THAT IS ROLLED BACK, AND THE ROLLBACK IS THE
     POINT. `read_snapshot` bounds itself with `SET LOCAL statement_timeout =
@@ -354,6 +360,11 @@ async def read_durable_history(
     read = None
     try:
         nested = await db.begin_nested()
+        if for_trade_retention:
+            banks, unavailable = await read_durable_trade_histories(db, [market_id], now=stamp)
+            if market_id in unavailable:
+                logger.warning("dated trades: unreadable history for market %s", market_id)
+            return banks.get(market_id)
         read = await read_snapshot(
             db,
             durable_identity(market_id),
@@ -373,6 +384,8 @@ async def read_durable_history(
         # right to be blunt, and the cost is one clause. Same fix as
         # `repair_polymarket_single_leg_label.py` and four siblings.
     except Exception as exc:  # noqa: BLE001 — a durable read never breaks a chart
+        if for_trade_retention:
+            raise
         logger.warning("generic market history: durable read failed for %s: %s",
                        market_id, str(exc)[:160])
         return None
@@ -383,6 +396,10 @@ async def read_durable_history(
             except Exception:  # noqa: BLE001 — the read is done; nothing to undo
                 pass
 
+    return _history_payload_within_ttl(read, stamp)
+
+
+def _history_payload_within_ttl(read: Any, stamp: datetime) -> dict | None:
     if read is None or not read.ok or read.envelope is None:
         return None
     payload = read.envelope.payload
@@ -959,6 +976,129 @@ def _compact_entries(
         entry["points"] = [ts_map[ts] for ts in sorted(ts_map) if ts in kept_set]
 
 
+async def _select_trade_outcomes(session: Any, market: Any, now: datetime) -> set[int]:
+    """Read 48 hours of one market's own captures inside its background fill."""
+    from sqlalchemy import func, select
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.models.models import FuturesOddsSnapshot
+
+    marked = marked_trade_outcome_ids(market)
+    remaining = [outcome.id for outcome in fillable_outcomes(market) if outcome.id not in marked]
+    if not remaining or market.status not in {"open", "active"}:
+        return marked
+    snapshot = FuturesOddsSnapshot
+    previous = func.lag(snapshot.probability).over(
+        partition_by=snapshot.outcome_id,
+        order_by=(snapshot.captured_at, snapshot.id),
+    ).label("previous")
+    stream = select(snapshot.outcome_id, snapshot.probability, previous).where(
+        snapshot.outcome_id.in_(remaining),
+        snapshot.bookmaker == market.source,
+        snapshot.captured_at >= now - SWING_WINDOW,
+        snapshot.captured_at <= now,
+        snapshot.probability.between(0, 1),
+    ).subquery()
+    query = (
+        select(stream.c.outcome_id)
+        .where(func.abs(stream.c.probability - stream.c.previous) >= SWING_SIZE)
+        .group_by(stream.c.outcome_id)
+        .having(func.count() >= SWING_COUNT)
+    )
+    try:
+        async with session.begin_nested():
+            result = await session.execute(query)
+            return marked | set(result.scalars().all())
+    except SQLAlchemyError:
+        logger.warning("dated trades: could not read the market's quote history", exc_info=True)
+        return marked
+
+
+async def _polymarket_tape_tokens(service, market, contracts, stats) -> dict[str, set[str]]:
+    """Find the binary partner only for an exact condition."""
+    condition_ids = {contract["condition_id"] for contract in contracts.values()}
+    metadata = market.market_metadata or {}
+    known_tokens: dict[str, set[str]] = {}
+    market_condition = strip_polymarket_leg(market.external_id or "")
+    tokens = metadata.get("clob_token_ids")
+    if market_condition in condition_ids and isinstance(tokens, list) and len(tokens) == 2:
+        known_tokens[market_condition] = {str(token) for token in tokens if token}
+    try:
+        missing = sorted(condition_ids - known_tokens.keys())
+        if missing:
+            rows = await service.get_markets_by_conditions(missing, include_closed=True)
+            for row in rows:
+                if row.condition_id in missing and len(row.clob_token_ids or ()) == 2:
+                    known_tokens[row.condition_id] = {str(token) for token in row.clob_token_ids if token}
+    except Exception as exc:
+        stats["trade_identity_error"] = type(exc).__name__
+    return known_tokens
+
+
+async def _fetch_trade_tapes(service, market, contracts, stats, pause: float) -> dict[int, list]:
+    """Use at most one bounded tape page per exact instrument per fill."""
+    tokens = (
+        await _polymarket_tape_tokens(service, market, contracts, stats)
+        if market.source == "polymarket" else {}
+    )
+    fetched: dict[str, list[dict] | None] = {}
+    tapes: dict[int, list] = {}
+    for outcome_id, contract in contracts.items():
+        instrument = contract.get("condition_id") or contract["ticker"]
+        if instrument not in fetched:
+            try:
+                async with asyncio.timeout(8):
+                    if market.source == "polymarket":
+                        fetched[instrument] = await service.get_market_trades(instrument)
+                    else:
+                        fetched[instrument], _ = await service.get_market_trades(instrument)
+                stats["trade_requests"] = stats.get("trade_requests", 0) + 1
+            except Exception as exc:
+                stats["trade_errors"] = stats.get("trade_errors", 0) + 1
+                fetched[instrument] = None
+                if getattr(getattr(exc, "response", None), "status_code", None) == 429:
+                    break
+            await asyncio.sleep(pause)
+
+        rows = fetched[instrument]
+        if rows is None:
+            continue
+        if market.source == "polymarket":
+            own = contract["token_id"]
+            pair = tokens.get(instrument, set())
+            peer = next(iter(pair - {own})) if len(pair) == 2 and own in pair else None
+            trades = polymarket_trades(rows, instrument, own, peer)
+        else:
+            trades = kalshi_trades(rows, instrument)
+        if rows and not trades:
+            stats["trade_errors"] = stats.get("trade_errors", 0) + 1
+            continue
+        tapes[outcome_id] = trades
+    return tapes
+
+
+def _attach_trade_tapes(entries, prior, fresh, targets, *, now: datetime) -> None:
+    for outcome_id in targets:
+        entry = entries.get(outcome_id)
+        prior_tape = prior.get(outcome_id)
+        old_contract, saved = prior_tape or (None, ())
+        if entry is None:
+            if prior_tape is None:
+                continue
+            entry = entries[outcome_id] = {"contract": old_contract, "points": []}
+        contract = entry["contract"]
+        identity = ("venue", "ticker", "condition_id", "token_id", "outcome_external_id")
+        if old_contract and any(contract.get(key) != old_contract.get(key) for key in identity):
+            saved = ()
+            prior_tape = None
+        if prior_tape is None and outcome_id not in fresh:
+            continue
+        executions = merge_executions(saved, fresh.get(outcome_id, ()), now=now)
+        entry[EXECUTIONS] = executions
+        quotes = [point for point in entry["points"] if point.tier != TRADE_EXECUTION_TIER]
+        entry["points"] = merge_last_good(supported_trade_points(executions), quotes)
+
+
 async def build_generic_history(
     session: Any,
     market: Any,
@@ -967,6 +1107,9 @@ async def build_generic_history(
     polymarket_service: Any = None,
     last_good: dict | None = None,
     now: datetime | None = None,
+    trade_outcome_ids: set[int] | None = None,
+    prior_trade_bank: dict | None = None,
+    confirmed_trade_outcomes: set[int] | None = None,
 ) -> dict:
     """The identity-bound venue series for ONE market's own top outcomes.
 
@@ -987,6 +1130,8 @@ async def build_generic_history(
     stats: dict = {"source": market.source, "outcomes_built": 0, "outcomes_empty": 0}
     owned: list[Any] = []
     entries: dict[int, dict] = {}
+    tapes: dict[int, list] = {}
+    trade_outcome_ids = trade_outcome_ids or set()
     outcomes = fillable_outcomes(market)
     stats["outcomes_considered"] = len(outcomes)
     lifetime = _lifetime_hours(market, now)
@@ -1063,6 +1208,10 @@ async def build_generic_history(
                         for ts, p in layer_tiers(tiers)
                     ],
                 }
+        if trade_outcome_ids and entries:
+            selected = {oid: entry["contract"] for oid, entry in entries.items() if oid in trade_outcome_ids}
+            service = kalshi_service if market.source == "kalshi" else polymarket_service
+            tapes = await _fetch_trade_tapes(service, market, selected, stats, REQUEST_PAUSE_SECONDS)
     except Exception as exc:  # noqa: BLE001 — one venue, never the last-good cache
         stats["fetch_errors"] = stats.get("fetch_errors", 0) + 1
         stats.setdefault("errors", []).append(f"{market.source}: {type(exc).__name__}: {str(exc)[:120]}")
@@ -1073,7 +1222,7 @@ async def build_generic_history(
             except Exception:  # noqa: BLE001, S110 — closing never masks the run
                 pass
 
-    degraded = bool(stats.get("fetch_errors") or stats.get("window_errors"))
+    degraded = bool(stats.get("fetch_errors") or stats.get("window_errors") or stats.get("trade_errors"))
 
     # 🔴 WHAT *THIS* ATTEMPT GOT, COUNTED BEFORE THE LAST-GOOD MERGE — the only
     # line in this function from which that is still visible. Past it, a series
@@ -1110,6 +1259,11 @@ async def build_generic_history(
             stats["carried_points"] = stats.get("carried_points", 0) + (len(entry["points"]) - before)
 
     _compact_entries(outcomes, entries, now, market=market)
+    if trade_outcome_ids:
+        prior = bound_trade_tapes(prior_trade_bank or last_good, market, market.outcomes, now=now)
+        _attach_trade_tapes(entries, prior, tapes, trade_outcome_ids, now=now)
+        if confirmed_trade_outcomes is not None:
+            confirmed_trade_outcomes.update(tapes)
     for entry in entries.values():
         if entry["points"]:
             stats["outcomes_built"] += 1
@@ -1119,8 +1273,10 @@ async def build_generic_history(
     return build_payload(market, entries, now=now, stats=stats, degraded=degraded)
 
 
-async def _stamp_bank_marker(session: Any, market_id: int, marker: dict) -> None:
-    """Record durably that this market HAS venue history (#7736).
+async def _stamp_bank_marker(
+    session: Any, market_id: int, marker: dict | None, *, trade_outcomes: dict | None = None
+) -> None:
+    """Record the venue-history receipt and selected contract identities.
 
     Merged into `market_metadata` with a Core ``||`` JSONB merge (gotcha #4 — no
     ORM attribute assignment for JSONB, and `_write_seed_marker`'s idiom), so a
@@ -1147,13 +1303,16 @@ async def _stamp_bank_marker(session: Any, market_id: int, marker: dict) -> None
 
     from app.models.models import FuturesMarket
 
+    changes = {BANK_MARKER_KEY: marker} if marker is not None else {}
+    if trade_outcomes is not None:
+        changes[TRADE_OUTCOMES] = trade_outcomes
     await session.execute(
         update(FuturesMarket)
         .where(FuturesMarket.id == int(market_id))
         .values(
             market_metadata=func.coalesce(
                 FuturesMarket.market_metadata, cast(literal("{}"), JSONB)
-            ).op("||")(cast(literal(json.dumps({BANK_MARKER_KEY: marker})), JSONB)),
+            ).op("||")(cast(literal(json.dumps(changes)), JSONB)),
             updated_at=FuturesMarket.updated_at,
         )
     )
@@ -1217,11 +1376,28 @@ async def fill_generic_market_history(
     if (market.source or "") not in VENUE_SOURCES:
         return {"market_id": market_id, "status": "source_has_no_venue_history"}
 
+    now = now or datetime.now(timezone.utc)
     last_good = read_cached_history(market_id, rc)
+    trade_targets = await _select_trade_outcomes(session, market, now)
+    trade_inputs = {}
+    confirmed_trade_outcomes = set()
+    if trade_targets:
+        try:
+            prior_trade_bank = await read_durable_history(
+                session, market_id, now=now, for_trade_retention=True
+            )
+        except Exception:
+            logger.warning("dated trades: prior bank unavailable for %s", market_id, exc_info=True)
+            return {"market_id": market_id, "status": "trade_bank_unavailable"}
+        trade_inputs = {
+            "trade_outcome_ids": trade_targets,
+            "prior_trade_bank": prior_trade_bank,
+            "confirmed_trade_outcomes": confirmed_trade_outcomes,
+        }
     payload = await build_generic_history(
         session, market,
         kalshi_service=kalshi_service, polymarket_service=polymarket_service,
-        last_good=last_good, now=now,
+        last_good=last_good, now=now, **trade_inputs,
     )
     settled = (market.status or "").lower() in _SETTLED_STATUSES
     # Stamped into the payload, not just used to pick the TTL: `plan_on_demand_fill`
@@ -1249,8 +1425,17 @@ async def fill_generic_market_history(
         # fill of the same market costs no write at all. It is deliberately NOT
         # conditional on the Redis write succeeding: the fact it records is about
         # the market, not about the cache.
-        marker = build_bank_marker(payload, now=now or datetime.now(timezone.utc))
-        if marker is not None and not market_had_bank(market):
+        marker = None if market_had_bank(market) else build_bank_marker(payload, now=now)
+        marked = marked_trade_outcome_ids(market)
+        new_targets = confirmed_trade_outcomes - marked
+        if new_targets:
+            trade_marker = {
+                str(o.id): o.external_id for o in market.outcomes
+                if o.id in (marked | new_targets) and o.external_id
+            }
+            await _stamp_bank_marker(session, market_id, marker, trade_outcomes=trade_marker)
+            marker_written = marker is not None
+        elif marker is not None:
             await _stamp_bank_marker(session, market_id, marker)
             marker_written = True
         # THE SERIES ITSELF, WHERE EVICTION CANNOT REACH IT (#7807). Staged in

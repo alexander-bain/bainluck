@@ -96,8 +96,8 @@ def test_summarize_more_set_card_extracts_fresh_highest_outcome_and_date() -> No
     assert card is not None
     assert card["slug"] == "roundup-oscars-best-picture"
     assert card["name"] == "Oscars Best Picture"
-    assert card["href"] == "/collections/roundup-oscars-best-picture"
-    assert card["destination"]["web"] == "/collections/roundup-oscars-best-picture"
+    assert card["href"] == "/containers/roundup-oscars-best-picture"
+    assert card["destination"]["web"] == "/containers/roundup-oscars-best-picture"
     assert card["member_count"] == 3
     # Highest-probability outcome from first row, not unsorted index 0
     assert card["lead_label"] == "The Odyssey"

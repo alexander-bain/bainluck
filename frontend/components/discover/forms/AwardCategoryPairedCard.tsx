@@ -281,7 +281,7 @@ export function AwardCategoryPairedCard({
 
   const stage1Id = set.stage_1_market?.id ?? null;
   const stage2Id = set.stage_2_market?.id ?? null;
-  const primaryHref = stage2Id ? `/futures/${stage2Id}` : "/collections/oscars-2027";
+  const primaryHref = stage2Id ? `/futures/${stage2Id}` : "/containers/oscars-2027";
   const isOscars = set.set_id.startsWith("oscars-");
 
   return (
@@ -401,7 +401,7 @@ export function AwardCategoryPairedCard({
             )}
             {isOscars && surface !== "collection" && (
               <Link
-                href="/collections/oscars-2027"
+                href="/containers/oscars-2027"
                 data-testid="paired-card-oscars-collection-link"
                 className="hover:underline"
               >

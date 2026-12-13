@@ -235,7 +235,7 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     expect(host.textContent).not.toContain("🪙");
   });
 
-  it("shows Pure Luck face beside totals line when a board leader is ahead and Pure Luck beats or ties the player", async () => {
+  it("keeps solo Pure Luck heading and face visible when a board leader is ahead (Call 297)", async () => {
     const coin = coinEntry(GUESS_PACK);
     const coinTotal = totalPoints(GUESS_PACK, coin);
     const losingMe = makePlayerScore("You", false);
@@ -289,7 +289,7 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
 
     root = createRoot(host);
 
-    // 1. Board leader ahead + Pure Luck beats player -> right face beside totals line
+    // 1. Board leader ahead + Pure Luck beats player -> heading and right face stay visible
     saveGame({
       packId: GUESS_PACK.id,
       phase: "results",
@@ -303,12 +303,11 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
-    const lossTotals = host.querySelector('[data-testid="results-totals-line"]');
-    expect(lossTotals?.textContent).toContain("Pure Luck beat you by");
-    expect(lossTotals?.parentElement?.querySelector('[data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("right");
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("Pure Luck wins. Ouch.");
+    expect(host.querySelector('[data-testid="results"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("right");
+    expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toContain("Pure Luck beat you by");
 
-    // 2. Board leader ahead + player ties Pure Luck -> idle face beside totals line
+    // 2. Board leader ahead + player ties Pure Luck -> heading and idle face stay visible
     saveGame({
       packId: GUESS_PACK.id,
       phase: "results",
@@ -322,12 +321,11 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
-    const tieTotals = host.querySelector('[data-testid="results-totals-line"]');
-    expect(tieTotals?.textContent).toContain("You tied Pure Luck.");
-    expect(tieTotals?.parentElement?.querySelector('[data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("idle");
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You tied Pure Luck.");
+    expect(host.querySelector('[data-testid="results"] [data-testid="pure-luck-face"]')?.getAttribute("data-pose")).toBe("idle");
+    expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toContain("You tied Pure Luck.");
 
-    // 3. Board leader ahead + player beats Pure Luck -> no face beside totals line
+    // 3. Board leader ahead + player beats Pure Luck -> "You beat Pure Luck." stays visible, no PureLuckFace
     saveGame({
       packId: GUESS_PACK.id,
       phase: "results",
@@ -341,9 +339,10 @@ describe("#15177 Pure Luck gets a face and no coin/flip remains in the game", ()
     });
     await flushUi();
 
-    expect(host.querySelector('[data-testid="winner"]')).toBeNull();
-    const winTotals = host.querySelector('[data-testid="results-totals-line"]');
-    expect(winTotals?.textContent).toContain("You beat Pure Luck by");
-    expect(winTotals?.parentElement?.querySelector('[data-testid="pure-luck-face"]')).toBeNull();
+    expect(host.querySelector('[data-testid="winner"]')?.textContent).toBe("You beat Pure Luck.");
+    expect(host.querySelector('[data-testid="results-totals-line"]')?.textContent).toContain("You beat Pure Luck by");
+    expect(
+      host.querySelector('[data-testid="winner"]')?.parentElement?.querySelector('[data-testid="pure-luck-face"]'),
+    ).toBeNull();
   });
 });

@@ -60,6 +60,51 @@ from app.dependencies.auth import get_optional_user
 from app.services.database import get_db, get_db_rw
 from app.utils import futures_market_snapshot as fms
 
+
+@pytest.mark.asyncio
+async def test_a_persistently_unreadable_trade_bank_keeps_the_shared_feed_warm(
+    two_principal_client, market_load_counter, monkeypatch
+):
+    from app.routes import futures
+    from app.services import generic_market_history_cache
+    from app.utils.durable_state import EnvelopeRead
+    from app.utils.futures_dated_trades import TRADE_OUTCOMES
+    from app.utils.generic_market_history import durable_trade_identity
+
+    counts, markets = market_load_counter
+    market = markets[0]
+    outcome = market.outcomes[0]
+    market.market_metadata[TRADE_OUTCOMES] = {str(outcome.id): outcome.external_id}
+    reads = AsyncMock(return_value={
+        durable_trade_identity(market.id): EnvelopeRead("checksum_mismatch", "durable")
+    })
+    monkeypatch.setattr(generic_market_history_cache, "read_snapshots", reads)
+    refill = MagicMock()
+    monkeypatch.setattr(futures, "request_served_trade_refreshes", refill)
+
+    async def get_feed(principal):
+        result = await two_principal_client.get(
+            "/api/feed?limit=5", headers={"X-Session-Id": principal}
+        )
+        assert result.status_code == 200, result.text
+        body = result.json()
+        assert not any(key.startswith("_") for key in body)
+        return body
+
+    partial = await get_feed("trade-read-principal-a")
+    assert partial.get("build_quality", "complete") == "complete"
+    assert counts["selects"] == 1
+    assert reads.await_count == 1
+    refill.assert_called_with({
+        market.id: (market.source, outcome.external_id, None)
+    })
+
+    shared = await get_feed("trade-read-principal-b")
+    assert shared.get("build_quality", "complete") == "complete"
+    assert reads.await_count == 1
+    assert counts["selects"] == 1
+
+
 # --------------------------------------------------------------------------
 # harness
 # --------------------------------------------------------------------------

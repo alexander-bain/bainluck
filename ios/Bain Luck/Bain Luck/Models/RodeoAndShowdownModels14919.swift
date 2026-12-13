@@ -109,6 +109,17 @@ nonisolated struct RodeoCard14919: Codable, Equatable, Hashable, Identifiable, S
         self.tags = tags
         self.version = version
     }
+
+    /// True when this card carries a served Rodeo/Showdown ID (`srv-<digits>`, matching
+    /// `_RODEO_CARD_ID_RE` on `POST /api/guess/rate` and `isServedRodeoCardId` on web).
+    var isServedCardId: Bool {
+        Self.isServedCardId(id)
+    }
+
+    static func isServedCardId(_ cardId: String) -> Bool {
+        let trimmed = cardId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.range(of: #"^srv-\d+$"#, options: .regularExpression) != nil
+    }
 }
 
 /// Response payload from `GET /api/guess/rodeo/cards` (#14919).

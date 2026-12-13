@@ -16,7 +16,7 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -104,9 +104,13 @@ def _clean_client_game_id(raw: str) -> str:
 
 def _validate_meta_json(meta: dict[str, Any]) -> None:
     try:
-        encoded = json.dumps(meta or {}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        encoded = json.dumps(
+            meta or {}, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
     except (TypeError, ValueError) as err:
-        raise HTTPException(status_code=422, detail="meta_json must be JSON-serializable") from err
+        raise HTTPException(
+            status_code=422, detail="meta_json must be JSON-serializable"
+        ) from err
     if len(encoded) > _MAX_META_JSON_BYTES:
         raise HTTPException(
             status_code=422,
@@ -131,7 +135,14 @@ def _append_snapshot_token(
     if key in seen or len(tokens) >= _MAX_CATEGORIES_SNAPSHOT_ITEMS:
         return
     candidate = tokens + [item]
-    if len(json.dumps(candidate, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > _MAX_CATEGORIES_SNAPSHOT_BYTES:
+    if (
+        len(
+            json.dumps(candidate, separators=(",", ":"), ensure_ascii=False).encode(
+                "utf-8"
+            )
+        )
+        > _MAX_CATEGORIES_SNAPSHOT_BYTES
+    ):
         return
     seen.add(key)
     tokens.append(item)
@@ -142,10 +153,14 @@ async def _build_server_categories_snapshots(
     answers: list[GuessUserAnswerIn],
 ) -> list[list[str]]:
     """Derive subject categories_snapshot server-side from market/outcome/container records."""
-    market_ids = sorted({int(ans.market_id) for ans in answers if ans.market_id is not None})
+    market_ids = sorted(
+        {int(ans.market_id) for ans in answers if ans.market_id is not None}
+    )
     if not market_ids:
         return [[] for _ in answers]
-    outcome_ids = sorted({int(ans.outcome_id) for ans in answers if ans.outcome_id is not None})
+    outcome_ids = sorted(
+        {int(ans.outcome_id) for ans in answers if ans.outcome_id is not None}
+    )
 
     markets_by_id: dict[int, FuturesMarket] = {}
     market_lookup_failed = False
@@ -229,7 +244,9 @@ async def _build_server_categories_snapshots(
         _append_snapshot_token(tokens, seen, market.llm_league, prefix="league")
         for tag in market.category_tags or ():
             _append_snapshot_token(tokens, seen, tag, prefix="tag")
-        meta = market.market_metadata if isinstance(market.market_metadata, dict) else {}
+        meta = (
+            market.market_metadata if isinstance(market.market_metadata, dict) else {}
+        )
         for key in ("event_concept", "event_concept_key", "concept_key"):
             _append_snapshot_token(tokens, seen, meta.get(key), prefix="concept")
         for key in ("hub_slug", "container_slug"):
@@ -243,7 +260,9 @@ async def _build_server_categories_snapshots(
                     f"{container.kind}:{container.slug}",
                     prefix="concept",
                 )
-            _append_snapshot_token(tokens, seen, container.category, prefix="hub_category")
+            _append_snapshot_token(
+                tokens, seen, container.category, prefix="hub_category"
+            )
         if ans.outcome_id is not None:
             outcome = outcomes_by_id.get(int(ans.outcome_id))
             if outcome is not None and int(outcome.market_id) == int(market.id):
@@ -267,7 +286,11 @@ def _validate_answers(answers: list[GuessUserAnswerIn]) -> None:
                 detail=f"Duplicate card_index {ans.card_index} in answers",
             )
         seen_indices.add(ans.card_index)
-        if not ans.card_id.strip() or not ans.card_kind.strip() or not ans.topic.strip():
+        if (
+            not ans.card_id.strip()
+            or not ans.card_kind.strip()
+            or not ans.topic.strip()
+        ):
             raise HTTPException(status_code=422, detail="Blank answer metadata field")
 
 
@@ -300,7 +323,9 @@ def _serialize_game(
         "day_pt": game.day_pt.isoformat(),
         "client_game_id": game.client_game_id,
         "edition_code": game.edition_code,
-        "board_entry_id": int(game.board_entry_id) if game.board_entry_id is not None else None,
+        "board_entry_id": (
+            int(game.board_entry_id) if game.board_entry_id is not None else None
+        ),
         "score": int(game.score),
         "correct_count": int(game.correct_count),
         "cards_count": int(game.cards_count),
@@ -401,6 +426,119 @@ def _compute_daily_streak(days_played: set[date], *, anchor_day: date) -> int:
     return streak
 
 
+async def _board_entry_matches_raw_answers(
+    db: AsyncSession,
+    *,
+    board_entry_id: Optional[int],
+    day_pt: date,
+    raw_answers: list[int],
+) -> Optional[int]:
+    """Return ``board_entry_id`` iff it exists on ``day_pt`` and its answers equal ``raw_answers``."""
+    if board_entry_id is None or not raw_answers:
+        return None
+    entry_answers = await db.scalar(
+        select(GuessGroupEntry.answers).where(
+            GuessGroupEntry.id == board_entry_id,
+            GuessGroupEntry.day_pt == day_pt,
+        )
+    )
+    if not isinstance(entry_answers, list) or len(entry_answers) != len(raw_answers):
+        return None
+    for entry_val, saved_val in zip(entry_answers, raw_answers, strict=True):
+        if isinstance(entry_val, bool) or not isinstance(entry_val, int):
+            return None
+        if entry_val != saved_val:
+            return None
+    return int(board_entry_id)
+
+
+def _raw_answers_from_pairs(
+    pairs: list[tuple[int, int]],
+    meta_json: Optional[dict[str, Any]],
+) -> list[int]:
+    meta = meta_json if isinstance(meta_json, dict) else {}
+    raw_overrides = meta.get("raw_guess_overrides")
+    overrides = raw_overrides if isinstance(raw_overrides, dict) else {}
+    out: list[int] = []
+    for card_index, guess_value in pairs:
+        override_val = overrides.get(str(int(card_index)))
+        if isinstance(override_val, int) and not isinstance(override_val, bool):
+            out.append(int(override_val))
+        else:
+            out.append(int(guess_value))
+    return out
+
+
+async def _board_entry_matches_saved_answers(
+    db: AsyncSession,
+    *,
+    board_entry_id: Optional[int],
+    day_pt: date,
+    game: GuessUserGame,
+) -> Optional[int]:
+    """Return ``board_entry_id`` iff it exists on ``day_pt`` and its raw answers match ``game``."""
+    if board_entry_id is None:
+        return None
+    saved_rows = (
+        await db.execute(
+            select(GuessUserAnswer.card_index, GuessUserAnswer.guess_value)
+            .where(GuessUserAnswer.game_id == int(game.id))
+            .order_by(GuessUserAnswer.card_index.asc())
+        )
+    ).all()
+    if not saved_rows:
+        return None
+    raw_answers = _raw_answers_from_pairs(
+        [(int(ci), int(gv)) for ci, gv in saved_rows],
+        game.meta_json if isinstance(game.meta_json, dict) else None,
+    )
+    return await _board_entry_matches_raw_answers(
+        db, board_entry_id=board_entry_id, day_pt=day_pt, raw_answers=raw_answers
+    )
+
+
+async def _maybe_fill_empty_board_entry_id(
+    db: AsyncSession,
+    *,
+    status_label: str,
+    existing_game: GuessUserGame,
+    payload: GuessUserGameSaveIn,
+) -> None:
+    """Fill ``board_entry_id`` on a re-save/carry-in iff empty and answers match (#15493)."""
+    if (
+        status_label not in ("already_saved", "kept_existing_daily")
+        or existing_game.board_entry_id is not None
+        or payload.board_entry_id is None
+        or payload.day_pt != existing_game.day_pt
+    ):
+        return
+    safe_board_entry_id = await _board_entry_matches_saved_answers(
+        db,
+        board_entry_id=payload.board_entry_id,
+        day_pt=existing_game.day_pt,
+        game=existing_game,
+    )
+    if safe_board_entry_id is None:
+        return
+    res = await db.execute(
+        sa_update(GuessUserGame)
+        .where(
+            GuessUserGame.id == existing_game.id,
+            GuessUserGame.board_entry_id.is_(None),
+        )
+        .values(board_entry_id=safe_board_entry_id)
+    )
+    if (res.rowcount or 0) > 0:
+        existing_game.board_entry_id = safe_board_entry_id
+    else:
+        existing_game.board_entry_id = await db.scalar(
+            select(GuessUserGame.board_entry_id).where(
+                GuessUserGame.id == existing_game.id
+            )
+        )
+    await db.flush()
+
+
 async def _save_user_game(
     db: AsyncSession,
     *,
@@ -421,6 +559,9 @@ async def _save_user_game(
     )
     if existing is not None:
         status_label, existing_game = existing
+        await _maybe_fill_empty_board_entry_id(
+            db, status_label=status_label, existing_game=existing_game, payload=payload
+        )
         return (status_label, _serialize_game(existing_game))
 
     if payload.game_kind in ("rodeo", "showdown"):
@@ -437,8 +578,18 @@ async def _save_user_game(
                 detail=f"Daily run limit of {_MAX_RUNS_PER_DAY} reached",
             )
 
-    safe_board_entry_id = await _resolve_safe_board_entry_id(
-        db, board_entry_id=payload.board_entry_id, day_pt=payload.day_pt
+    first_save_raw_answers = _raw_answers_from_pairs(
+        [
+            (int(ans.card_index), int(ans.guess_value))
+            for ans in sorted(payload.answers, key=lambda a: int(a.card_index))
+        ],
+        dict(payload.meta_json or {}),
+    )
+    safe_board_entry_id = await _board_entry_matches_raw_answers(
+        db,
+        board_entry_id=payload.board_entry_id,
+        day_pt=payload.day_pt,
+        raw_answers=first_save_raw_answers,
     )
     snapshots = await _build_server_categories_snapshots(db, payload.answers)
     now_utc = datetime.now(timezone.utc)
@@ -454,7 +605,9 @@ async def _save_user_game(
                 game_kind=payload.game_kind,
                 day_pt=payload.day_pt,
                 client_game_id=clean_client_id,
-                edition_code=payload.edition_code.strip() if payload.edition_code else None,
+                edition_code=(
+                    payload.edition_code.strip() if payload.edition_code else None
+                ),
                 board_entry_id=safe_board_entry_id,
                 score=int(payload.score),
                 correct_count=int(payload.correct_count),
@@ -503,6 +656,12 @@ async def _save_user_game(
         )
         if existing_after_race is not None:
             status_label, existing_game = existing_after_race
+            await _maybe_fill_empty_board_entry_id(
+                db,
+                status_label=status_label,
+                existing_game=existing_game,
+                payload=payload,
+            )
             return (status_label, _serialize_game(existing_game))
         raise HTTPException(status_code=409, detail="Game save conflict")
 
@@ -538,7 +697,9 @@ async def carry_in_my_guess_games(
     kept_existing_daily_count = 0
 
     for item in body.games:
-        status_label, game_payload = await _save_user_game(db, user_id=uid, payload=item)
+        status_label, game_payload = await _save_user_game(
+            db, user_id=uid, payload=item
+        )
         if status_label == "saved":
             saved_count += 1
         elif status_label == "already_saved":
@@ -604,9 +765,11 @@ async def get_my_guess_games(
     serialized_games = [
         _serialize_game(
             game,
-            answers_by_game.get(int(game.id), [])
-            if int(game.id) in answer_game_ids
-            else None,
+            (
+                answers_by_game.get(int(game.id), [])
+                if int(game.id) in answer_game_ids
+                else None
+            ),
         )
         for game in day_games
     ]

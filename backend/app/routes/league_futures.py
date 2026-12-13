@@ -1685,7 +1685,11 @@ async def _attach_settled_prematch_odds(
 
 
 async def _attach_card_projected_pairs(
-    db: AsyncSession, events: Sequence[Event], briefs: list[dict]
+    db: AsyncSession,
+    events: Sequence[Event],
+    briefs: list[dict],
+    *,
+    folded_sources_by_id: dict[int, dict] | None = None,
 ) -> None:
     """Add the detail page's sportsbook projected pair to the rail cards (#11295).
 
@@ -1700,6 +1704,7 @@ async def _attach_card_projected_pairs(
         card_projection_card,
         read_card_projected_pairs,
     )
+    from app.utils.proven_duplicates import FoldedBlendView
 
     by_id = {int(e.id): e for e in events}
     cards: list[dict] = []
@@ -1707,9 +1712,19 @@ async def _attach_card_projected_pairs(
         event = by_id.get(brief.get("id"))
         if event is None or not isinstance(brief.get("current_odds"), dict):
             continue
+        folded = (
+            folded_sources_by_id.get(event.id)
+            if folded_sources_by_id is not None
+            else None
+        )
         cards.append(
             card_projection_card(
-                event, served_status=brief.get("status"), sport_key=brief.get("sport")
+                event,
+                served_status=brief.get("status"),
+                sport_key=brief.get("sport"),
+                blend_view=(
+                    FoldedBlendView(event, folded) if folded is not None else None
+                ),
             )
         )
     if not cards:
@@ -2901,12 +2916,17 @@ async def _page_withheld_outcome_ids(db: AsyncSession, market) -> set[int]:
         unobserved_board_keys,
     )
 
-    withheld = set(await _withheld_price_outcome_ids(db, market))
+    from app.utils.futures_price_screen import dated_trade_points
+
+    withheld = await _withheld_price_outcome_ids(db, market)
+    trades = dated_trade_points(withheld)
     outcomes = getattr(market, "outcomes", None) or []
     # `getattr`, because a row that never loaded the stamp must read as "never
     # observed", which both rules take as "withhold nothing", and must not raise
     # and take the card down with it.
-    observations = [(o.id, getattr(o, "last_updated", None)) for o in outcomes]
+    observations = [
+        (o.id, getattr(o, "last_updated", None)) for o in outcomes if o.id not in trades
+    ]
     status = getattr(market, "status", None)
     if status == "open":
         withheld |= stale_observation_keys(observations)
@@ -2942,6 +2962,15 @@ def _serialize_outcomes(
     nothing else, so the false result is unmakeable from here and no component
     changes.
     """
+    from app.utils.futures_price_screen import dated_trade_points, project_dated_trade_outcome
+
+    trades = dated_trade_points(withheld_ids)
+    if trades:
+        sorted_outcomes = sorted(
+            (project_dated_trade_outcome(o, withheld_ids) for o in sorted_outcomes),
+            key=lambda o: float(o.current_probability or 0),
+            reverse=True,
+        )
     labels = (
         sided_yes_no_labels(
             getattr(market, "name", None),
@@ -3064,12 +3093,12 @@ def _serialize_outcomes(
     comparisons = normalized_field_comparisons(
         market,
         rows,
-        field_complete=prices_withheld == 0,
+        field_complete=prices_withheld == 0 and not trades,
     )
     scaled = normalize_display_probs(
         rows,
         mutually_exclusive=getattr(market, "mutually_exclusive", True),
-        field_complete=prices_withheld == 0,
+        field_complete=prices_withheld == 0 and not trades,
         question=getattr(market, "name", None),
     )
     if comparisons is not None:
@@ -4065,6 +4094,25 @@ async def build_league(sport_key: str, db: AsyncSession) -> dict:
                 logger.exception(
                     "league page: projected-pair attach failed; cards keep no pair"
                 )
+            from app.utils.aggregation import sportsbooks_sitting_out_live_blend
+            from app.utils.card_projected_pair import withhold_live_projected_score
+            from app.utils.proven_duplicates import FoldedBlendView
+
+            _g_by_id = {int(ev.id): ev for ev in _g_events}
+            for _brief in upcoming_games:
+                _bid = _brief.get("id")
+                _read = _unified_rails.by_id.get(_bid) if _bid is not None else None
+                _bev = _g_by_id.get(_bid) if _bid is not None else None
+                if (
+                    _bev is not None
+                    and _read is not None
+                    and _read.folded_sources is not None
+                    and sportsbooks_sitting_out_live_blend(
+                        FoldedBlendView(_bev, _read.folded_sources),
+                        _brief.get("status"),
+                    )
+                ):
+                    withhold_live_projected_score(_brief.get("current_odds"))
 
         # ── #11296: a finished card's pregame projection ──
         #

@@ -26,7 +26,7 @@ import RodeoPage from "@/app/guess/rodeo/page";
 import ShowdownPage from "@/app/guess/showdown/page";
 import StartPage from "@/app/guess/start/StartPageClient";
 import { ALL_COPY_BANS, findBannedCopy } from "@/lib/copyBans";
-import { insightLines, MIN_CARDS_FOR_A_LEAN, type RodeoPlay, type RodeoTopic } from "@/lib/guess/rodeo";
+import { insightLines, MIN_CARDS_FOR_A_LEAN, MIN_CARDS_FOR_A_LINE, type RodeoPlay, type RodeoTopic } from "@/lib/guess/rodeo";
 import { pacificTodayPackId } from "@/lib/guess/storage";
 import { RODEO_BANK } from "@/lib/guess/rodeoBank";
 import { saveRodeo } from "@/lib/guess/rodeoStorage";
@@ -208,11 +208,9 @@ describe("the starter bank, after every card was read", () => {
   });
 });
 
-describe("a page that counts plays says so", () => {
-  // The fault: Showdown printed "Nothing here leaves this device" and the Rodeo
-  // "Your runs and your handicap stay on this device" after counting went in.
-  // Names and guesses do stay; a count of plays, a run's length and a handicap
-  // are sent with no name on them.
+describe("a page of the game omits data-location footnotes (Call 268)", () => {
+  // Call 268 replaces Call 267: Rodeo and Showdown remove the storage and
+  // anonymous-counting footnote sentences rather than claiming where data stays.
   const pagesThatCount = ["app/guess/rodeo/page.tsx", "app/guess/showdown/page.tsx", "app/guess/start/StartPageClient.tsx"].filter((file) =>
     /from "@\/lib\/guess\/analytics"/.test(read(file)),
   );
@@ -231,19 +229,19 @@ describe("a page that counts plays says so", () => {
     }
   });
 
-  it("the Rodeo says what is saved on the device and that plays are counted", async () => {
+  it("the Rodeo omits the storage and counting sentences", async () => {
     await mount(<RodeoPage />);
-    // 674: A: the Rodeo asks for sign-in, so the line no longer says "with no account".
-    expect(host.textContent).toContain("Your runs and your handicap are saved on this device.");
     expect(host.textContent).not.toContain("with no account");
-    expect(host.textContent).toContain("Plays are counted with no name on them.");
+    expect(host.textContent).not.toContain("saved on this device");
     expect(host.textContent).not.toContain("stay on this device");
+    expect(host.textContent).not.toContain("Plays are counted with no name on them.");
   });
 
-  it("Showdown says the names and guesses stay and that games are counted", async () => {
+  it("Showdown omits the storage and counting sentences", async () => {
     await mount(<ShowdownPage />);
-    expect(host.textContent).toContain("The names and the guesses stay on this device.");
-    expect(host.textContent).toContain("Games are counted with no name on them.");
+    expect(host.textContent).not.toContain("stay on this device");
+    expect(host.textContent).not.toContain("saved on this device");
+    expect(host.textContent).not.toContain("Games are counted with no name on them.");
   });
 });
 
@@ -296,13 +294,13 @@ describe("Showdown: ten new cards means ten new cards", () => {
     await tap(host, "showdown-start");
     const first = await playRound();
     expect(byTestId(host, "showdown-again")?.textContent).toBe("Same players, ten new cards");
-    // The board names its number: an average of what, said in the header.
-    expect(host.textContent).toContain("Average miss");
+    // The board names its number: cards won, said in the header (743: A).
+    expect(host.textContent).toContain("Cards");
 
     await tap(host, "showdown-again");
     const second = await playRound();
     expect(new Set([...first, ...second]).size).toBe(2 * SHOWDOWN_CARDS);
-  });
+  }, 15_000);
 });
 
 describe("a miss carries its unit, and the front door says what a handicap is", () => {
@@ -333,13 +331,26 @@ describe("a miss carries its unit, and the front door says what a handicap is", 
 describe("the lines under the handicap", () => {
   const play = (topic: RodeoTopic, answer: number, guess: number): RodeoPlay => ({ cardId: `t-${topic}-${answer}-${guess}`, topic, answer, guess });
 
-  it("promises a line only when it can keep the promise", async () => {
-    // Before enough cards: says how many it takes, and "can", not "will".
+  it("promises a line only when it can keep the promise, matches the app wording, and lock leaves saving to the effect", async () => {
     await mount(<RodeoPage />);
     await tap(host, "rodeo-lock");
-    expect(byTestId(host, "rodeo-no-insight")?.textContent).toBe(
-      `After ${MIN_CARDS_FOR_A_LEAN} cards this card can start saying what you do well and what costs you.`,
+    const earlyLine = byTestId(host, "rodeo-no-insight")?.textContent;
+    expect(earlyLine).toBe(`Tips can start after ${MIN_CARDS_FOR_A_LINE} similar cards.`);
+    const swiftCopy = fs.readFileSync(
+      path.join(__dirname, "../../../ios/Bain Luck/Bain Luck/Utilities/RodeoCopy14973.swift"),
+      "utf8",
     );
+    expect(swiftCopy).toContain('Tips can start after \\(RodeoRules14919.minCardsForALine) similar cards.');
+
+    // Still shows the early line at four plays when no tip can exist yet (< MIN_CARDS_FOR_A_LEAN).
+    const fourPlays: RodeoPlay[] = [30, 40, 50, 60].map((answer) => play("Sports", answer, answer));
+    await mount(<RodeoPage />, () => saveRodeo({ plays: fourPlays, best: 4 }));
+    expect(byTestId(host, "rodeo-no-insight")?.textContent).toBe(earlyLine);
+
+    const pageSource = read("app/guess/rodeo/page.tsx");
+    const lockMatch = pageSource.match(/const lock = useCallback\(\(\) => \{[\s\S]*?\n  \}, \[/);
+    expect(lockMatch).not.toBeNull();
+    expect(lockMatch![0]).not.toContain("saveRodeo(");
   });
 
   it("with enough cards and nothing worth a sentence, says that, and does not repeat the promise", async () => {

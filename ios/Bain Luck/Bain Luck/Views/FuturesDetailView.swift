@@ -71,14 +71,19 @@ nonisolated func futuresDetailRenderedPercents(_ outcomes: [FuturesOutcome]) -> 
 /// every board that serves no lead, this is the highest-priced outcome exactly
 /// as before.
 nonisolated func futuresDetailHeroOutcome(_ market: FuturesMarketDetail) -> FuturesOutcome? {
-    if let leadId = market.leadOutcomeId, market.status != "resolved",
+    let isResolved = market.status == "resolved"
+    if let leadId = market.leadOutcomeId, !isResolved,
        let lead = market.outcomes.first(where: { $0.id == leadId }),
+       !FuturesAtlasPresentation11666.isSettledOutOnOpenMarket(lead, isResolved: false),
        lead.probability != nil {
         return lead
     }
-    let eligible = market.status == "resolved"
+    let eligible = isResolved
         ? market.outcomes
-        : market.outcomes.filter { $0.probability != nil }
+        : market.outcomes.filter {
+            $0.probability != nil
+                && !FuturesAtlasPresentation11666.isSettledOutOnOpenMarket($0, isResolved: false)
+        }
     return eligible.max(by: { ($0.probability ?? 0) < ($1.probability ?? 0) })
 }
 
@@ -454,6 +459,16 @@ struct FuturesDetailView: View {
                     .font(.system(size: 28, weight: .bold))
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
+            } else if let leader,
+                      let heroVerdict = FuturesRungDisplay.verdict(
+                          isWinner: leader.isWinner,
+                          resolutionSource: leader.resolutionSource,
+                          marketResolved: isResolved
+                      ) {
+                Text(heroVerdict.label)
+                    .font(.system(size: 40, weight: .black))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 3)
             } else if let leader, let prob = leader.probability {
                 let resolvedNumber = percentNumber(prob * 100, renderedPercent: heroPercent)
                 let heroNumber = MarketChanceLabel14518.heroPercentNumber(
@@ -813,11 +828,13 @@ struct FuturesDetailView: View {
         // Decided over the SERVED field, not `sorted` — re-sorting the table must
         // move rows without repricing them (#8097).
         let percents = futuresDetailRenderedPercents(market.outcomes)
-        let folded = market.status == "resolved" ? [] : sorted.filter { outcome in
+        let isResolved = market.status == "resolved"
+        let folded = isResolved ? [] : sorted.filter { outcome in
+            let isOut = FuturesAtlasPresentation11666.isSettledOutOnOpenMarket(outcome, isResolved: false)
             let value = FuturesDetailRowValue.of(
                 outcome, marketStatus: market.status, marketSource: market.source
             )
-            return outcome.isOut != true && value == .none
+            return !isOut && value == .none
                 && outcome.openProbabilityBound(marketStatus: market.status) == nil
         }
         let foldedIds = Set(folded.map(\.id))
@@ -1025,7 +1042,7 @@ struct FuturesDetailView: View {
         marketStatus: String?,
         marketSource: String?
     ) -> some View {
-        let isOut = outcome.isOut == true
+        let isOut = FuturesAtlasPresentation11666.isSettledOutOnOpenMarket(outcome, isResolved: marketStatus == "resolved")
         let isLeader = !isOut && outcome.id == leaderId
         let probPct = (outcome.probability ?? 0) * 100
         // #10964: a graded row names its result instead of its last quote.

@@ -41,7 +41,7 @@ export const DAILY_CHECK_INS: readonly DailyCheckInSpec[] = [
   },
   {
     topic: "reminder",
-    prompt: "Want a reminder when tomorrow's set is ready?",
+    prompt: "Would a reminder for tomorrow’s set be useful?",
     options: [
       { value: "yes", label: "Yes" },
       { value: "no", label: "No" },
@@ -69,6 +69,13 @@ function dayRotationIndex(packId: string): number {
 
 export function dailyCheckInForPack(packId: string): DailyCheckInSpec {
   return DAILY_CHECK_INS[dayRotationIndex(packId)];
+}
+
+export function dailyCheckInPrompt(spec: DailyCheckInSpec, isToday = true): string {
+  if (isToday) return spec.prompt;
+  if (spec.topic === "length") return "How long did this game feel?";
+  if (spec.topic === "difficulty") return "How hard was this game?";
+  return spec.prompt;
 }
 
 export function loadDailyCheckInState(

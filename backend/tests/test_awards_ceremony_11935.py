@@ -111,7 +111,7 @@ async def test_a_new_ceremony_and_its_venue_sections_use_the_same_set(monkeypatc
     assert feed["data"]["relations"] == page["relations"] == ["same_event"]
     assert feed["data"]["level"] == page["level"] == "member"
     assert [item["data"]["id"] for item in feed["data"]["items"]] == page_ids
-    assert feed["data"]["collection_ref"]["href"] == "/collections/" + producer.slug
+    assert feed["data"]["collection_ref"]["href"] == "/containers/" + producer.slug
     assert (
         feed["data"]["collection_ref"]["collection_count"] == page["member_count"] == 2
     )
@@ -211,7 +211,7 @@ async def test_a_definition_keeps_its_link_when_venue_ceremony_spelling_changes(
     page = roundups.compose_roundup_container(producer, members)
     feed = roundups.compose_roundup_feed_item(producer, members)
     assert page["slug"] == "roundup-awards-69th-grammy-awards"
-    assert feed["data"]["collection_ref"]["href"] == "/collections/" + page["slug"]
+    assert feed["data"]["collection_ref"]["href"] == "/containers/" + page["slug"]
     assert page["member_count"] == feed["data"]["item_count"] == 1
     assert (
         page["container"]["name"] == feed["data"]["title"] == current.occasions[0].label

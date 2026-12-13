@@ -174,13 +174,21 @@ nonisolated enum RodeoRules14919 {
     static func dealUnplayedFirst(
         bankIds: [String],
         playedIds: [String],
+        avoidingFirst justPlayed: String? = nil,
         random: () -> Double = { Double.random(in: 0..<1) }
     ) -> [Int] {
         let played = Set(playedIds)
         let shuffled = dealOrder(count: bankIds.count, random: random)
         let unplayedIndices = shuffled.filter { !played.contains(bankIds[$0]) }
         let playedIndices = shuffled.filter { played.contains(bankIds[$0]) }
-        return unplayedIndices + playedIndices
+        var order = unplayedIndices + playedIndices
+        if let justPlayed,
+           let first = order.first,
+           bankIds[first] == justPlayed,
+           let next = order.firstIndex(where: { bankIds[$0] != justPlayed }) {
+            order.swapAt(0, next)
+        }
+        return order
     }
 
     static func resumeRodeo(
@@ -197,6 +205,7 @@ nonisolated enum RodeoRules14919 {
             order: dealUnplayedFirst(
                 bankIds: bankIds,
                 playedIds: plays.map(\.cardId) + alsoSeenIds,
+                avoidingFirst: plays.last?.cardId,
                 random: random
             )
         )

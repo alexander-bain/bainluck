@@ -204,3 +204,50 @@ export function describeProposalChangesSinceVerdict(
     summaryText: parts.length > 0 ? parts.join(" · ") : null,
   };
 }
+
+/**
+ * Call 239 / #15196: A grading page asks only what has no answer yet, and asks
+ * a Kept grouping again only when strictly more than half its current members
+ * are new since the Keep verdict.
+ */
+export function shouldReaskKeptProposal(
+  proposal: Pick<ExtractedProposedGrouping, "title" | "member_ids" | "member_names">,
+  verdict: MachineryProposalVerdict | null | undefined
+): boolean {
+  if (!verdict) return true;
+  if (verdict.label === "kill") return false;
+  const change = describeProposalChangesSinceVerdict(proposal, verdict);
+  const totalMembers =
+    proposal.member_ids.length > 0
+      ? proposal.member_ids.length
+      : proposal.member_names.length;
+  if (totalMembers <= 0) return false;
+  return change.addedMembers.length * 2 > totalMembers;
+}
+
+/**
+ * Order proposals newest first so ungraded / newly public groupings appear before
+ * older previously answered items (matching created_at descending when present).
+ */
+export function sortProposalsNewestFirst<
+  T extends Pick<ExtractedProposedGrouping, "grouping_id">,
+>(
+  proposals: readonly T[],
+  verdicts: Readonly<Record<string, MachineryProposalVerdict | undefined>>
+): T[] {
+  return proposals
+    .map((p, idx) => ({ p, idx }))
+    .sort((a, b) => {
+      const va = verdicts[a.p.grouping_id];
+      const vb = verdicts[b.p.grouping_id];
+      if (!va && vb) return -1;
+      if (va && !vb) return 1;
+      const ta = va?.created_at || va?.review_day || "";
+      const tb = vb?.created_at || vb?.review_day || "";
+      if (ta && tb && ta !== tb) {
+        return tb.localeCompare(ta);
+      }
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.p);
+}

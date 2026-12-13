@@ -34,7 +34,11 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
-from app.utils.container_presentation import MEMBER_MARKET, market_destination
+from app.utils.container_presentation import (
+    MEMBER_MARKET,
+    container_public_href,
+    market_destination,
+)
 from app.utils.feed_market_quality import is_placeholder_flat_field
 from app.utils.source_mark import no_source_mark
 
@@ -944,7 +948,7 @@ def export_roundup_card_words_390px(
     return {
         "viewport_width_px": 390,
         "slug": slug,
-        "href": f"/collections/{slug}",
+        "href": container_public_href(slug),
         "kicker": kicker,
         "tag": tag,
         "title": title,

@@ -334,7 +334,7 @@ export default function FuturesCard({
 
             {outcomes.length === 0 && (
               <div className="text-sm text-text-muted text-center py-4">
-                No outcomes available
+                {market.no_recent_probability ? "No recent probability" : "No outcomes available"}
               </div>
             )}
           </motion.div>

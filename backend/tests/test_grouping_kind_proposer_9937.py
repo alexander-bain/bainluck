@@ -57,7 +57,7 @@ from app.utils.grouping_kind_proposer import (
     select_bubble_50_rows,
     validate_proposed_grouping_kind,
 )
-from app.utils.grouping_licences import UNLICENSED_PROPOSED_KINDS, is_kind_licensed
+from app.utils.grouping_licence_registry import UNLICENSED_PROPOSED_KINDS, is_kind_licensed
 from app.utils.roundup_containers import ROUNDUP_PRODUCERS, _KIND_TO_MODULE_BUILDER
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
