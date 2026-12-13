@@ -2395,6 +2395,58 @@ def _repair_or_raise_auto_bank_pack(
         ) from repaired_exc
 
 
+async def _try_freeze_written_draft(
+    db: AsyncSession,
+    existing: GuessDailyEdition,
+    day: date,
+    kept_draft_entry: Mapping[str, Any],
+    market_details: Optional[Mapping[int, Mapping[str, Any]]],
+    now: datetime,
+    writer_metrics: Optional[dict[str, Any]],
+    *,
+    fallback_used: bool = False,
+    fallback_reason: Optional[str] = None,
+) -> tuple[Optional[GuessDailyEdition], Optional[GuessEditionUnavailableError]]:
+    """Freeze a written draft (with auto-bank repair if needed) into `existing`."""
+    market_ids = _schedule_market_ids(kept_draft_entry)
+    resolved_details = (
+        market_details
+        if market_details is not None
+        else await load_site_market_details(db, market_ids)
+    )
+    last_exc: Optional[GuessEditionUnavailableError] = None
+    pack: Optional[dict[str, Any]] = None
+    provenance: Optional[list[dict[str, Any]]] = None
+    try:
+        pack, provenance = build_daily_pack(day, kept_draft_entry, resolved_details, now)
+    except GuessEditionUnavailableError as draft_exc:
+        last_exc = draft_exc
+        repaired = _repair_auto_bank_entry(day, kept_draft_entry, resolved_details, now)
+        if repaired is not None:
+            try:
+                pack, provenance = build_daily_pack(day, repaired, resolved_details, now)
+            except GuessEditionUnavailableError:
+                pack = None
+    if pack is None or provenance is None:
+        return None, last_exc
+
+    meta: dict[str, Any] = {
+        "_writer_meta": True,
+        "status": "frozen",
+        "draft_used": True,
+        "fallback_used": fallback_used,
+        "writer_metrics": writer_metrics,
+    }
+    if fallback_reason is not None:
+        meta["fallback_reason"] = fallback_reason
+    existing.edition_code = str(pack["code"])
+    existing.frozen_at = now
+    existing.pack_json = pack
+    existing.source_snapshot = [*provenance, meta]
+    await db.commit()
+    return existing, None
+
+
 async def get_or_freeze_daily_edition(
     db: AsyncSession,
     requested_day: Optional[date] = None,
@@ -2534,54 +2586,24 @@ async def get_or_freeze_daily_edition(
     # Call 117: a day the schedule already holds is served as scheduled; keep the
     # evening draft readable in metadata without replacing the scheduled set.
     if not has_scheduled_day and kept_draft_entry is not None:
-        market_ids = _schedule_market_ids(kept_draft_entry)
-        resolved_details = (
-            market_details
-            if market_details is not None
-            else await load_site_market_details(db, market_ids)
+        frozen_draft, draft_exc = await _try_freeze_written_draft(
+            db,
+            existing,
+            day,
+            kept_draft_entry,
+            market_details,
+            now,
+            writer_metrics,
         )
-        try:
-            pack, provenance = build_daily_pack(day, kept_draft_entry, resolved_details, now)
-            meta = {
-                "_writer_meta": True,
-                "status": "frozen",
-                "draft_used": True,
-                "fallback_used": False,
-                "writer_metrics": writer_metrics,
-            }
-            existing.edition_code = str(pack["code"])
-            existing.frozen_at = now
-            existing.pack_json = pack
-            existing.source_snapshot = [*provenance, meta]
-            await db.commit()
-            return existing
-        except GuessEditionUnavailableError as draft_exc:
-            repaired = _repair_auto_bank_entry(day, kept_draft_entry, resolved_details, now)
-            if repaired is not None:
-                try:
-                    pack, provenance = build_daily_pack(day, repaired, resolved_details, now)
-                    meta = {
-                        "_writer_meta": True,
-                        "status": "frozen",
-                        "draft_used": True,
-                        "fallback_used": False,
-                        "writer_metrics": writer_metrics,
-                    }
-                    existing.edition_code = str(pack["code"])
-                    existing.frozen_at = now
-                    existing.pack_json = pack
-                    existing.source_snapshot = [*provenance, meta]
-                    await db.commit()
-                    return existing
-                except GuessEditionUnavailableError:
-                    pass
-            fallback_used = True
-            fallback_reason = f"draft_freeze_failed:{draft_exc}"
-            logger.error(
-                "Guess written draft for %s PT failed morning freeze (%s); falling back to bank.",
-                day.isoformat(),
-                draft_exc,
-            )
+        if frozen_draft is not None:
+            return frozen_draft
+        fallback_used = True
+        fallback_reason = f"draft_freeze_failed:{draft_exc}"
+        logger.error(
+            "Guess written draft for %s PT failed morning freeze (%s); falling back to bank.",
+            day.isoformat(),
+            draft_exc,
+        )
 
     is_auto_bank = not has_scheduled_day
     if is_auto_bank:
@@ -2629,6 +2651,25 @@ async def get_or_freeze_daily_edition(
         else:
             fallback_used = True
             fallback_reason = f"scheduled_freeze_failed:{exc}"
+            if existing is not None and kept_draft_entry is not None:
+                frozen_draft, _draft_exc = await _try_freeze_written_draft(
+                    db,
+                    existing,
+                    day,
+                    kept_draft_entry,
+                    market_details,
+                    now,
+                    writer_metrics,
+                    fallback_used=True,
+                    fallback_reason=fallback_reason,
+                )
+                if frozen_draft is not None:
+                    logger.error(
+                        "Guess scheduled day for %s PT failed freeze (%s); serving evening written draft.",
+                        day.isoformat(),
+                        exc,
+                    )
+                    return frozen_draft
             logger.error(
                 "Guess scheduled day for %s PT failed freeze (%s); serving Call 116 stock fallback.",
                 day.isoformat(),
