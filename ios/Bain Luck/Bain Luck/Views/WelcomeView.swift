@@ -7,16 +7,35 @@ struct WelcomeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TabView(selection: $currentPage) {
-                welcomePage.tag(0)
-                accuracyPage.tag(1)
-                discoverPage.tag(2)
-                signInPage.tag(3)
+            GeometryReader { proxy in
+                TabView(selection: $currentPage) {
+                    onboardingScrollPage(minHeight: proxy.size.height) {
+                        welcomePage
+                    }
+                    .tag(0)
+
+                    onboardingScrollPage(minHeight: proxy.size.height) {
+                        accuracyPage
+                    }
+                    .tag(1)
+
+                    onboardingScrollPage(minHeight: proxy.size.height) {
+                        discoverPage
+                    }
+                    .tag(2)
+
+                    onboardingScrollPage(minHeight: proxy.size.height) {
+                        signInPage
+                    }
+                    .tag(3)
+                }
+                #if os(iOS)
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                #endif
             }
-            #if os(iOS)
-            .tabViewStyle(.page(indexDisplayMode: .always))
-            .indexViewStyle(.page(backgroundDisplayMode: .always))
-            #endif
+
+            pageIndicator
+                .padding(.vertical, 12)
 
             Button {
                 if currentPage < 3 {
@@ -50,10 +69,41 @@ struct WelcomeView: View {
         }
     }
 
+    private var pageIndicator: some View {
+        let labels = ["Page one of four", "Page two of four", "Page three of four", "Page four of four"]
+        let spoken = (0..<labels.count).contains(currentPage) ? labels[currentPage] : "Onboarding page"
+        return HStack(spacing: 8) {
+            ForEach(0..<4, id: \.self) { index in
+                Circle()
+                    .fill(index == currentPage ? Color.primary : Color.secondary.opacity(0.35))
+                    .frame(width: 8, height: 8)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.secondary.opacity(0.12), in: Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityIdentifier("welcome-page-indicator")
+    }
+
+    private func onboardingScrollPage<Content: View>(
+        minHeight: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 24) {
+                Spacer(minLength: 16)
+                content()
+                Spacer(minLength: 16)
+            }
+            .padding(.horizontal)
+            .frame(maxWidth: .infinity, minHeight: max(0, minHeight))
+        }
+    }
+
     private var welcomePage: some View {
         VStack(spacing: 24) {
-            Spacer()
-
             BainLuckMarkView(size: 64)
 
             Text("What the world\nthinks will happen")
@@ -96,17 +146,11 @@ struct WelcomeView: View {
             Text("Not \"-150 / +130\" — just probabilities.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
-
-            Spacer()
-            Spacer()
         }
-        .padding(.horizontal)
     }
 
     private var accuracyPage: some View {
         VStack(spacing: 24) {
-            Spacer()
-
             Image(systemName: "target")
                 .font(.system(size: 48))
                 .foregroundStyle(.orange)
@@ -128,17 +172,11 @@ struct WelcomeView: View {
             }
             .padding(20)
             .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-
-            Spacer()
-            Spacer()
         }
-        .padding(.horizontal)
     }
 
     private var discoverPage: some View {
         VStack(spacing: 24) {
-            Spacer()
-
             Image(systemName: "hand.draw.fill")
                 .font(.system(size: 48))
                 .foregroundStyle(.orange)
@@ -196,17 +234,11 @@ struct WelcomeView: View {
             }
             .padding(20)
             .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-
-            Spacer()
-            Spacer()
         }
-        .padding(.horizontal)
     }
 
     private var signInPage: some View {
         VStack(spacing: 24) {
-            Spacer()
-
             Image(systemName: "person.crop.circle.badge.checkmark")
                 .font(.system(size: 48))
                 .foregroundStyle(.orange)
@@ -249,11 +281,7 @@ struct WelcomeView: View {
             }
             .padding(20)
             .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-
-            Spacer()
-            Spacer()
         }
-        .padding(.horizontal)
     }
 
     private func statRow(predicted: String, actual: String, label: String) -> some View {
