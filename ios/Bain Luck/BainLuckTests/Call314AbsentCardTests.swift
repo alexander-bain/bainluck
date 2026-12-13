@@ -235,6 +235,7 @@ final class Call314AbsentCardTests: XCTestCase {
         let vm = DiscoverViewModel(
             client: ScriptedFeedClient([freshFeed]),
             priceClient: priceClient,
+            now: { now },
             lastGood: MemoryLastGoodReader(cachedDeck, storedAt: now.addingTimeInterval(-120)),
             telemetry: nil,
             priceTickInterval: 3600
@@ -333,6 +334,7 @@ final class Call314AbsentCardTests: XCTestCase {
         let vm = DiscoverViewModel(
             client: ScriptedFeedClient([freshFeed]),
             priceClient: priceClient,
+            now: { now },
             lastGood: MemoryLastGoodReader(cachedDeck, storedAt: now.addingTimeInterval(-120)),
             telemetry: nil,
             priceTickInterval: 3600
@@ -404,6 +406,7 @@ final class Call314AbsentCardTests: XCTestCase {
         let vm = DiscoverViewModel(
             client: ScriptedFeedClient([freshFeed]),
             priceClient: priceClient,
+            now: { now },
             lastGood: MemoryLastGoodReader(cachedDeck, storedAt: now.addingTimeInterval(-120)),
             telemetry: nil,
             priceTickInterval: 3600
@@ -463,6 +466,7 @@ final class Call314AbsentCardTests: XCTestCase {
         let vm = DiscoverViewModel(
             client: ScriptedFeedClient([freshFeed]),
             priceClient: priceClient,
+            now: { now },
             lastGood: MemoryLastGoodReader(cachedDeck, storedAt: now.addingTimeInterval(-120)),
             telemetry: nil
         )
@@ -505,6 +509,7 @@ final class Call314AbsentCardTests: XCTestCase {
         let vm = DiscoverViewModel(
             client: ScriptedFeedClient([freshFeed]),
             priceClient: priceClient,
+            now: { now },
             lastGood: MemoryLastGoodReader(cachedDeck, storedAt: now.addingTimeInterval(-60)),
             telemetry: nil
         )
@@ -571,6 +576,7 @@ final class Call314AbsentCardTests: XCTestCase {
         let vm = DiscoverViewModel(
             client: ScriptedFeedClient([freshFeed]),
             priceClient: priceClient,
+            now: { now },
             lastGood: MemoryLastGoodReader(cachedDeck, storedAt: now.addingTimeInterval(-120)),
             telemetry: nil,
             priceTickInterval: 0.08,
@@ -646,6 +652,7 @@ final class Call314AbsentCardTests: XCTestCase {
         let vm = DiscoverViewModel(
             client: ScriptedFeedClient([freshFeed]),
             priceClient: priceClient,
+            now: { now },
             lastGood: MemoryLastGoodReader(cachedDeck, storedAt: now.addingTimeInterval(-60)),
             telemetry: nil
         )
