@@ -9,11 +9,41 @@ from tempfile import TemporaryDirectory
 import argparse
 import json
 import os
+import re
 
 from .originals import Engine, PT, digest, instant
 from .originals_identity import Registry
 from .originals_shelves import learn, shelves
 from .source_checks import screen
+
+_HISTORY_KEY = re.compile(r"(?:[me]|q:Q)[1-9][0-9]*|[a-f0-9]{22}|prompt:[a-f0-9]{64}")
+
+
+def _blind_history(embargo: dict | None, reviewed: list[str], links: dict) -> dict:
+    """A blind panel also excludes previous private draws and review assignments.
+
+    Only prior draws are withheld from the other shelves. Keep all original
+    keys and add newly known subjects of the historical records themselves.
+    Never walk from a subject to every opponent and then to their opponents.
+    """
+    if embargo is None or not isinstance(reviewed, list):
+        raise ValueError("blind rehearsal requires exposure and review histories")
+
+    def expand(items: list[str]) -> set[str]:
+        if any(type(k) is not str or not _HISTORY_KEY.fullmatch(k) for k in items):
+            raise ValueError("bad blind history key")
+        keys = set(items)
+        for ref in items:
+            if ref in links:
+                doc = links[ref]
+                if doc["subject"]:
+                    keys.add("q:" + doc["subject"]["qid"])
+                keys.update("q:" + x["qid"] for x in doc["options"].values())
+        return keys
+
+    private = expand(embargo["game"])
+    blocked = private | expand(embargo["seen"]) | expand(reviewed)
+    return {"game": sorted(private), "seen": sorted(blocked)}
 
 
 def nightly(
@@ -25,6 +55,7 @@ def nightly(
     previous: dict | None = None,
     embargo: dict | None = None,
     checks: dict | None = None,
+    reviewed: list[str] | None = None,
 ) -> dict:
     at = instant(snapshot["as_of"])
     if not at:
@@ -69,11 +100,17 @@ def nightly(
                 protected.add("q:" + doc["subject"]["qid"])
             protected.update("q:" + x["qid"] for x in doc["options"].values())
     if embargo is not None:
-        if set(embargo) != {"seen", "game"} or not all(
-            isinstance(items, list) and all(type(k) is str and k for k in items)
-            for items in embargo.values()
+        if (
+            not isinstance(embargo, dict)
+            or set(embargo) != {"seen", "game"}
+            or not all(
+                isinstance(items, list) and all(type(k) is str and k for k in items)
+                for items in embargo.values()
+            )
         ):
             raise ValueError("invalid earlier exposure index")
+    if reviewed is not None:
+        embargo = _blind_history(embargo, reviewed, links)
     trays = shelves(pool, feedback, start, reserved, embargo, protected)
     neutral = (
         shelves(pool, {}, start, reserved, embargo, protected)
@@ -105,6 +142,8 @@ def nightly(
         "independent_review": "pending",
         "publish": False,
     }
+    if reviewed is not None:
+        result["blind_history"] = digest(embargo)
     return {"receipt": result, "links": links, "pool": pool, **trays}
 
 
@@ -151,6 +190,11 @@ def main() -> None:
     parser.add_argument(
         "--checks", type=Path, help="Private source checks for this batch"
     )
+    parser.add_argument(
+        "--reviewed",
+        type=Path,
+        help="Blind rehearsal only. Supply a JSON list of prior review exposure_keys, including both sides, sources and known aliases. Requires --embargo.",
+    )
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     args = parser.parse_args()
     os.umask(0o077)
@@ -158,6 +202,11 @@ def main() -> None:
     def read(path: Path) -> dict:
         return json.loads(path.read_bytes())
 
+    reviewed = None
+    if args.reviewed is not None:
+        reviewed = json.loads(args.reviewed.read_bytes())
+        if not isinstance(reviewed, list):
+            parser.error("review history must be an explicit list")
     seed = read(args.registry)
     book = Registry(seed["entities"], seed["links"])
     result = nightly(
@@ -169,6 +218,7 @@ def main() -> None:
         read(args.previous) if args.previous else None,
         read(args.embargo) if args.embargo else None,
         read(args.checks) if args.checks else None,
+        reviewed=reviewed,
     )
     write_batch(args.output, result)
     print(
