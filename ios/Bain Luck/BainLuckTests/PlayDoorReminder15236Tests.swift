@@ -100,8 +100,9 @@ final class PlayDoorReminder15236Tests: XCTestCase {
             .appendingPathComponent("Bain Luck/Views/DailyGameView12619.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
         let callMatches = source.components(separatedBy: "performReminderOptIn14725(").count - 1
-        // 1 definition + 1 end-screen caller (`triggerReminderOptIn`) + 1 Play tab caller (`onRemindMeTomorrow`).
-        XCTAssertEqual(callMatches, 3, "Expected both end screen and Play tab to share performReminderOptIn14725")
+        // 1 definition + 1 checklist caller (`performChecklistReminderOptIn728`)
+        // + 1 end-screen caller (`triggerReminderOptIn`) + 1 Play tab caller (`onRemindMeTomorrow`).
+        XCTAssertEqual(callMatches, 4, "Expected checklist, end screen, and Play tab to share performReminderOptIn14725")
     }
 
     #if os(iOS)
