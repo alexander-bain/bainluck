@@ -9537,6 +9537,39 @@ async def get_ei_rankings(
     }
 
 
+_FACETED_SEARCH_CACHE_TTL_S = 30.0
+_FACETED_COUNTS_CACHE_TTL_S = 120.0
+_FACETED_CACHE_MAX_ENTRIES = 64
+_FACETED_SEARCH_CACHE: dict[tuple, tuple[float, dict]] = {}
+_FACETED_COUNTS_CACHE: dict[tuple, tuple[float, dict]] = {}
+_FACETED_INFLIGHT: dict[tuple, asyncio.Future[dict]] = {}
+
+
+def _faceted_cache_get(cache: dict, key: tuple, now_mono: float):
+    entry = cache.get(key)
+    if entry is None:
+        return None
+    expires_at, value = entry
+    if now_mono >= expires_at:
+        cache.pop(key, None)
+        return None
+    return value
+
+
+def _faceted_cache_set(cache: dict, key: tuple, value: Any, ttl_s: float, now_mono: float) -> None:
+    if len(cache) >= _FACETED_CACHE_MAX_ENTRIES and key not in cache:
+        oldest_key = min(cache, key=lambda k: cache[k][0])
+        cache.pop(oldest_key, None)
+    cache[key] = (now_mono + ttl_s, value)
+
+
+def _reset_faceted_cache_for_tests() -> None:
+    """Clear /api/events/faceted in-process L1 caches (test isolation)."""
+    _FACETED_SEARCH_CACHE.clear()
+    _FACETED_COUNTS_CACHE.clear()
+    _FACETED_INFLIGHT.clear()
+
+
 @router.get("/faceted")
 async def faceted_search(
     tags: Optional[str] = Query(None, description="JSON array of tags"),
@@ -9553,6 +9586,7 @@ async def faceted_search(
     """Faceted search over events using GIN-indexed taxonomy tags."""
     import json as _json
     from sqlalchemy import literal_column, text as sql_text
+    from app.utils.unified_game_read import _session_bind_token
 
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=days)
@@ -9576,14 +9610,35 @@ async def faceted_search(
         if val:
             tag_filter.append(f"{ns}:{val}")
 
-    # Base conditions
-    conditions = [Event.commence_time >= cutoff]
+    valid_tags = [t for t in tag_filter if validate_tag(t)] if tag_filter else []
+    bind_token = _session_bind_token(db)
+    cache_key = (bind_token, tuple(valid_tags), int(days), int(page), int(per_page))
+    facets_key = (bind_token, tuple(valid_tags), int(days))
 
-    # GIN containment filter — use literal_column to inline the JSONB
-    # value directly, avoiding asyncpg bind-parameter JSONB casting issues
-    valid_tags: list[str] = []
-    if tag_filter:
-        valid_tags = [t for t in tag_filter if validate_tag(t)]
+    if bind_token != 0:
+        mono_now = time.monotonic()
+        cached_resp = _faceted_cache_get(_FACETED_SEARCH_CACHE, cache_key, mono_now)
+        if cached_resp is not None:
+            return {**deepcopy(cached_resp), "filters": list(tag_filter)}
+
+        inflight = _FACETED_INFLIGHT.get(cache_key)
+        if inflight is not None:
+            shared_resp = await asyncio.shield(inflight)
+            return {**deepcopy(shared_resp), "filters": list(tag_filter)}
+
+        loop = asyncio.get_running_loop()
+        shared_future: asyncio.Future[dict] = loop.create_future()
+        shared_future.add_done_callback(lambda f: f.cancelled() or f.exception())
+        _FACETED_INFLIGHT[cache_key] = shared_future
+    else:
+        shared_future = None
+
+    try:
+        # Base conditions
+        conditions = [Event.commence_time >= cutoff]
+
+        # GIN containment filter — use literal_column to inline the JSONB
+        # value directly, avoiding asyncpg bind-parameter JSONB casting issues
         if valid_tags:
             escaped = _json.dumps(valid_tags).replace("'", "''")
             conditions.append(
@@ -9592,99 +9647,137 @@ async def faceted_search(
                 )
             )
 
-    # Count
-    count_q = select(func.count(Event.id)).where(*conditions)
-    total_count = (await db.execute(count_q)).scalar() or 0
+        # Count
+        count_q = select(func.count(Event.id)).where(*conditions)
+        total_count = (await db.execute(count_q)).scalar() or 0
 
-    # Data
-    offset_val = (page - 1) * per_page
-    data_q = (
-        select(Event)
-        .options(selectinload(Event.sport))
-        .where(*conditions)
-        # Q438/CERT-1924: through the shared clause. A premature-live row sorts
-        # with the scheduled games this same payload serves it as.
-        .order_by(
-            live_scheduled_settled_order(now),
-            Event.commence_time.desc(),
+        # Data
+        offset_val = (page - 1) * per_page
+        data_q = (
+            select(Event)
+            .options(selectinload(Event.sport))
+            .where(*conditions)
+            # Q438/CERT-1924: through the shared clause. A premature-live row sorts
+            # with the scheduled games this same payload serves it as.
+            .order_by(
+                live_scheduled_settled_order(now),
+                Event.commence_time.desc(),
+            )
+            .offset(offset_val)
+            .limit(per_page)
         )
-        .offset(offset_val)
-        .limit(per_page)
-    )
-    events = (await db.execute(data_q)).scalars().all()
+        events = (await db.execute(data_q)).scalars().all()
 
-    from app.utils.unified_game_read import load_unified_game_reads
+        from app.utils.unified_game_read import load_unified_game_reads
 
-    _unified_fac = await load_unified_game_reads(
-        db,
-        events,
-        collapse_in_page=True,
-        include_same_league_external=True,
-        include_odds=True,
-        include_live_projections=True,
-        include_recent_projections=True,
-        odds_query_fn=latest_odds_per_bookmaker_query,
-        fault_tolerant_external=True,
-        fault_tolerant_odds=True,
-    )
-    events = _unified_fac.events
-
-    gei_percentiles = await _load_gei_percentiles(db)
-
-    # Team lookup
-    team_names = []
-    for event in events:
-        if event.home_team_name:
-            team_names.append(event.home_team_name)
-        if event.away_team_name:
-            team_names.append(event.away_team_name)
-    team_lookup = await _build_team_lookup(db, team_names)
-
-    # Format
-    formatted = []
-    for event in events:
-        _read = _unified_fac.by_id.get(event.id)
-        evt = _format_event_with_aggregated_odds(
-            event,
-            _read.odds_data if _read is not None else None,
-            gei_percentiles,
-            team_lookup=team_lookup,
-            folded_sources=_read.folded_sources if _read is not None else None,
-            folded_opening=_read.folded_opening if _read is not None else None,
-            three_way_books=_read.three_way_books if _read is not None else None,
+        _unified_fac = await load_unified_game_reads(
+            db,
+            events,
+            collapse_in_page=True,
+            include_same_league_external=True,
+            include_odds=True,
+            include_live_projections=True,
+            include_recent_projections=True,
+            odds_query_fn=latest_odds_per_bookmaker_query,
+            fault_tolerant_external=True,
+            fault_tolerant_odds=True,
         )
-        if event.event_tags:
-            evt["event_tags"] = event.event_tags
-        formatted.append(evt)
+        events = _unified_fac.events
 
-    # Facet counts — also use inline JSONB literal
-    facet_sql = """
-        SELECT split_part(tag, ':', 1) AS ns, tag, COUNT(*) AS cnt
-        FROM events, jsonb_array_elements_text(event_tags) AS tag
-        WHERE commence_time >= :cutoff
-    """
-    facet_params: dict = {"cutoff": cutoff}
-    if valid_tags:
-        escaped_facet = _json.dumps(valid_tags).replace("'", "''")
-        facet_sql += f" AND event_tags @> '{escaped_facet}'::jsonb"
-    facet_sql += " GROUP BY ns, tag ORDER BY ns, cnt DESC"
+        gei_percentiles = await _load_gei_percentiles(db)
 
-    facet_rows = (await db.execute(sql_text(facet_sql), facet_params)).all()
-    facets: dict = {}
-    for row in facet_rows:
-        ns = row[0]
-        if ns not in facets:
-            facets[ns] = []
-        facets[ns].append({"tag": row[1], "count": row[2]})
+        # Team lookup
+        team_names = []
+        for event in events:
+            if event.home_team_name:
+                team_names.append(event.home_team_name)
+            if event.away_team_name:
+                team_names.append(event.away_team_name)
+        team_lookup = await _build_team_lookup(db, team_names)
 
-    return {
-        "total": total_count,
-        "page": page,
-        "per_page": per_page,
-        "filters": tag_filter,
-        "events": formatted,
-        "facets": facets,
-    }
+        # Format
+        formatted = []
+        for event in events:
+            _read = _unified_fac.by_id.get(event.id)
+            evt = _format_event_with_aggregated_odds(
+                event,
+                _read.odds_data if _read is not None else None,
+                gei_percentiles,
+                team_lookup=team_lookup,
+                folded_sources=_read.folded_sources if _read is not None else None,
+                folded_opening=_read.folded_opening if _read is not None else None,
+                three_way_books=_read.three_way_books if _read is not None else None,
+            )
+            if event.event_tags:
+                evt["event_tags"] = event.event_tags
+            formatted.append(evt)
+
+        facets = (
+            _faceted_cache_get(_FACETED_COUNTS_CACHE, facets_key, time.monotonic())
+            if bind_token != 0
+            else None
+        )
+        if facets is None:
+            # Facet counts — also use inline JSONB literal
+            facet_sql = """
+                SELECT split_part(tag, ':', 1) AS ns, tag, COUNT(*) AS cnt
+                FROM events, jsonb_array_elements_text(event_tags) AS tag
+                WHERE commence_time >= :cutoff
+            """
+            facet_params: dict = {"cutoff": cutoff}
+            if valid_tags:
+                escaped_facet = _json.dumps(valid_tags).replace("'", "''")
+                facet_sql += f" AND event_tags @> '{escaped_facet}'::jsonb"
+            facet_sql += " GROUP BY ns, tag ORDER BY ns, cnt DESC"
+
+            facet_rows = (await db.execute(sql_text(facet_sql), facet_params)).all()
+            facets = {}
+            for row in facet_rows:
+                ns = row[0]
+                if ns not in facets:
+                    facets[ns] = []
+                facets[ns].append({"tag": row[1], "count": row[2]})
+            if bind_token != 0:
+                _faceted_cache_set(
+                    _FACETED_COUNTS_CACHE,
+                    facets_key,
+                    facets,
+                    _FACETED_COUNTS_CACHE_TTL_S,
+                    time.monotonic(),
+                )
+        else:
+            facets = deepcopy(facets)
+
+        payload = {
+            "total": total_count,
+            "page": page,
+            "per_page": per_page,
+            "filters": tag_filter,
+            "events": formatted,
+            "facets": facets,
+        }
+        if bind_token != 0:
+            _faceted_cache_set(
+                _FACETED_SEARCH_CACHE,
+                cache_key,
+                deepcopy(payload),
+                _FACETED_SEARCH_CACHE_TTL_S,
+                time.monotonic(),
+            )
+        if shared_future is not None and not shared_future.done():
+            shared_future.set_result(payload)
+        return payload
+    except BaseException as exc:
+        if shared_future is not None and not shared_future.done():
+            shared_future.set_exception(
+                exc
+                if isinstance(exc, Exception)
+                else RuntimeError("faceted search cancelled")
+            )
+        raise
+    finally:
+        if shared_future is not None and _FACETED_INFLIGHT.get(cache_key) is shared_future:
+            del _FACETED_INFLIGHT[cache_key]
 
 
 # ---------------------------------------------------------------------------
@@ -32099,7 +32192,7 @@ async def _build_game_markets(
 _related_futures_cache: dict[int, tuple[float, str, str, dict]] = {}
 # event_id → (timestamp, source_status, cache_version, response)
 _RELATED_FUTURES_LIVE_TTL = 60
-_RELATED_FUTURES_MAX_SIZE = 10
+_RELATED_FUTURES_MAX_SIZE = 128
 
 
 _SEASON_DISCOVERY_LEASE_WAIT_SECONDS = 1.5
@@ -32130,7 +32223,7 @@ def _strip_related_futures_american_odds(payload: Any) -> Any:
 
 _RELATED_FUTURES_INFLIGHT: dict[int, Any] = {}
 _RELATED_FUTURES_SPORT_CACHE_TTL_S = 300.0
-_RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 8
+_RELATED_FUTURES_SPORT_CACHE_MAX_ENTRIES = 64
 _SPORT_PLAYER_META_CACHE: dict[tuple[int, int], tuple[float, dict[str, dict]]] = {}
 _SPORT_FAMILY_ROWS_CACHE: dict[tuple[int, int, str], tuple[float, list[SimpleNamespace]]] = {}
 _SERIES_SPORTS_CACHE: dict[tuple[int, str, bool, tuple[int, ...]], tuple[float, bool]] = {}
@@ -32146,6 +32239,7 @@ async def _sport_has_open_series_markets(
     sport_filters: list[Any],
     series_detection: list[Any],
     competition_filters: list[Any],
+    recency_cutoff: datetime | None = None,
 ) -> bool:
     """True when this sport currently has at least one matching series-like future in DB (#14811)."""
     if not series_detection or not sport_filters:
@@ -32163,15 +32257,17 @@ async def _sport_has_open_series_markets(
     if cached is not None:
         return bool(cached)
 
+    probe_filters = [
+        rf_status_filter,
+        FuturesMarket.event_id.is_(None),
+        or_(*sport_filters),
+        or_(*series_detection),
+        *competition_filters,
+    ]
+    if event_is_finished and recency_cutoff is not None:
+        probe_filters.append(FuturesMarket.updated_at >= recency_cutoff)
     probe_result = await db.execute(
-        select(FuturesMarket.id)
-        .where(
-            rf_status_filter,
-            or_(*sport_filters),
-            or_(*series_detection),
-            *competition_filters,
-        )
-        .limit(1)
+        select(FuturesMarket.id).where(*probe_filters).limit(1)
     )
     has_series = bool(probe_result.all())
     _rf_cache_set(_SERIES_SPORTS_CACHE, cache_key, has_series, mono_now)
@@ -33413,6 +33509,7 @@ async def _build_related_futures(
             FuturesMarket.name.ilike("%series%"),
         ]
         _series_detection = _series_ticker_conditions + _series_name_conditions
+        _series_recency_cutoff = recency_cutoff if event_is_finished else None
         if _series_detection and await _sport_has_open_series_markets(
             db,
             _bind_token,
@@ -33423,6 +33520,7 @@ async def _build_related_futures(
             sport_filters,
             _series_detection,
             _competition_filters,
+            recency_cutoff=_series_recency_cutoff,
         ):
             _series_home_patterns = _team_name_patterns(event.home_team_name)
             _series_away_patterns = _team_name_patterns(event.away_team_name)
@@ -33442,17 +33540,19 @@ async def _build_related_futures(
                 )
             ]
             if _series_home_ilike and _series_away_ilike:
+                series_filters = [
+                    rf_status_filter,
+                    FuturesMarket.event_id.is_(None),
+                    or_(*sport_filters),
+                    or_(*_series_detection),
+                    or_(*_series_home_ilike),
+                    or_(*_series_away_ilike),
+                    *_competition_filters,
+                ]
+                if _series_recency_cutoff is not None:
+                    series_filters.append(FuturesMarket.updated_at >= _series_recency_cutoff)
                 series_result = await db.execute(
-                    select(FuturesMarket.id)
-                    .where(
-                        rf_status_filter,
-                        or_(*sport_filters),
-                        or_(*_series_detection),
-                        or_(*_series_home_ilike),
-                        or_(*_series_away_ilike),
-                        *_competition_filters,
-                    )
-                    .limit(50)
+                    select(FuturesMarket.id).where(*series_filters).limit(50)
                 )
                 series_market_ids = [row.id for row in series_result.all()]
     _mark_stage("series_discovery")
