@@ -180,12 +180,15 @@ import {
   loadOrCreateDeviceDefaultPlayerName,
   loadOwnBoardEntryIds,
   loadReportedBoardEntryIds,
+  loadSavedDailySubmission,
   pickAvailableDefaultBoardName,
   saveBetCheckAnswer,
   saveGame,
   saveLastPlayerName,
   saveOwnBoardEntryId,
   saveReportedBoardEntryId,
+  saveSavedDailySubmission,
+  buildDailySubmissionFingerprint,
   withSavedGroupBoardEntry,
   type Phase,
   type SavedGame,
@@ -2958,12 +2961,26 @@ export default function ChanceGame({
 
       const codeSavedEntry = groupEntriesRef.current[code];
       const codeAlreadyJoined = joinedGroupsRef.current.includes(code);
-      const answersMatch = (guessesA: (number | null)[], guessesB?: number[]): boolean =>
+      const answersMatch = (guessesA: (number | null)[], guessesB?: (number | null)[]): boolean =>
         Boolean(
           guessesB &&
             guessesA.length === guessesB.length &&
             guessesA.every((val, idx) => typeof val === "number" && val === guessesB[idx]),
         );
+      const playerAnswers = (entry: PlayerEntry): number[] =>
+        entry.guesses.map((g) => (typeof g === "number" ? g : 0));
+      const playerRoundedTimes = (entry: PlayerEntry): number[] =>
+        pack.steps.map((_, s) =>
+          Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(entry.times[s] ?? 0))),
+        );
+      const timesMatch = (entry: PlayerEntry, targetTimes: number[]): boolean =>
+        pack.steps.every(
+          (_, s) =>
+            Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(entry.times[s] ?? 0))) ===
+            targetTimes[s],
+        );
+
+      let adoptedUnnamed: { entry: PlayerEntry; answers: number[]; roundedTimes: number[] } | null = null;
 
       const unsaved = complete.filter((p) => {
         const key = p.name.toLowerCase();
@@ -2984,6 +3001,8 @@ export default function ChanceGame({
           savedKeysRef.current.add(perGroupKey);
           return false;
         }
+        const pAnswers = playerAnswers(p);
+        const pTimes = playerRoundedTimes(p);
         const alreadyStored = storedEntries.find((s) =>
           isUnnamed && (effectiveEntryId || effectiveNickname)
             ? (effectiveEntryId && s.entryId === effectiveEntryId) ||
@@ -2994,13 +3013,87 @@ export default function ChanceGame({
           savedKeysRef.current.add(perGroupKey);
           return false;
         }
+        if (isUnnamed && !effectiveEntryId && !effectiveNickname) {
+          const sameGameStored = storedEntries.find(
+            (s) => answersMatch(p.guesses, s.guesses) && timesMatch(s, pTimes),
+          );
+          if (sameGameStored) {
+            adoptedUnnamed = { entry: sameGameStored, answers: pAnswers, roundedTimes: pTimes };
+            savedKeysRef.current.add(perGroupKey);
+            return false;
+          }
+        }
         return true;
       });
       if (unsaved.length === 0) {
+        if (adoptedUnnamed) {
+          const { entry: matchedStored, answers, roundedTimes } = adoptedUnnamed as {
+            entry: PlayerEntry;
+            answers: number[];
+            roundedTimes: number[];
+          };
+          const adoptedId = matchedStored.entryId ?? null;
+          const adoptedNick = matchedStored.name;
+          const prevGroupMeta = groupEntriesRef.current[code];
+          const sameGroupStoredKey =
+            prevGroupMeta && (prevGroupMeta.entryId === null || adoptedId === null || prevGroupMeta.entryId === adoptedId)
+              ? prevGroupMeta.entryKey
+              : null;
+          const sameActiveGroupKey =
+            groupCodeRef.current === code &&
+            (boardEntryIdRef.current === null || adoptedId === null || boardEntryIdRef.current === adoptedId)
+              ? boardEntryKeyRef.current
+              : null;
+          const preservedKey = sameGroupStoredKey ?? sameActiveGroupKey ?? null;
+          const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, {
+            entryId: adoptedId,
+            entryKey: preservedKey,
+            nickname: adoptedNick,
+            answers,
+          });
+          groupEntriesRef.current = nextGroupEntries;
+          setGroupEntries(nextGroupEntries);
+          setBoardNickname(adoptedNick);
+          boardNicknameRef.current = adoptedNick;
+          setBoardEntryId(adoptedId);
+          boardEntryIdRef.current = adoptedId;
+          setBoardEntryKey(preservedKey);
+          boardEntryKeyRef.current = preservedKey;
+          if (adoptedId) {
+            rememberOwnEntryIds([adoptedId]);
+            setSavedEntryIds((prev) => ({
+              ...prev,
+              you: adoptedId,
+              [adoptedNick.trim().toLowerCase()]: adoptedId,
+            }));
+          }
+          saveSavedDailySubmission(pack.id, {
+            fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes),
+            groupCode: code,
+            entryId: adoptedId,
+            nickname: adoptedNick,
+          });
+        }
+        const nextJoined = joinedGroupsRef.current.includes(code)
+          ? joinedGroupsRef.current
+          : [...joinedGroupsRef.current, code];
         if (!joinedGroupsRef.current.includes(code)) {
-          const nextJoined = [...joinedGroupsRef.current, code];
           joinedGroupsRef.current = nextJoined;
           setJoinedGroups(nextJoined);
+        }
+        if (adoptedUnnamed && !isLegacyPack && gameRef.current.phase === "results") {
+          saveGame({
+            packId: pack.id,
+            groupCode: code,
+            joinedGroups: nextJoined,
+            groupEntries: groupEntriesRef.current,
+            boardNickname: boardNicknameRef.current,
+            boardEntryId: boardEntryIdRef.current,
+            boardEntryKey: boardEntryKeyRef.current,
+            linkSenderName,
+            linkSenderEntryId,
+            ...gameRef.current,
+          });
         }
         setPendingJoinBoard(false);
         setSaveStatus("saved");
@@ -3082,6 +3175,12 @@ export default function ChanceGame({
                   : [...joinedGroupsRef.current, code];
                 joinedGroupsRef.current = nextJoined;
                 setJoinedGroups(nextJoined);
+                saveSavedDailySubmission(pack.id, {
+                  fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes),
+                  groupCode: code,
+                  entryId: finalId,
+                  nickname: finalNick,
+                });
                 if (finalId) {
                   rememberOwnEntryIds([finalId]);
                   setSavedEntryIds((prev) => ({
@@ -3142,6 +3241,12 @@ export default function ChanceGame({
             if (typeof resp.entry_id === "number" && resp.entry_id > 0) {
               const savedEntryId = resp.entry_id;
               const savedKey = player.name.trim().toLowerCase();
+              saveSavedDailySubmission(pack.id, {
+                fingerprint: buildDailySubmissionFingerprint(answers, roundedTimes),
+                groupCode: code,
+                entryId: savedEntryId,
+                nickname: player.name,
+              });
               rememberOwnEntryIds([savedEntryId]);
               setSavedEntryIds((prev) =>
                 prev[savedKey] === savedEntryId ? prev : { ...prev, [savedKey]: savedEntryId },
@@ -3654,6 +3759,60 @@ export default function ChanceGame({
     }
     let code = groupCode;
     if (!code) {
+      const firstPlayer = game.here[0];
+      if (
+        firstPlayer &&
+        firstPlayer.guesses.length === pack.cards.length &&
+        firstPlayer.guesses.every((g) => typeof g === "number")
+      ) {
+        const answers = firstPlayer.guesses.map((g) => (typeof g === "number" ? g : 0));
+        const roundedTimes = pack.steps.map((_, s) =>
+          Math.max(0, Math.min(pack.perRound * MAX_CARD_SECONDS, Math.round(firstPlayer.times[s] ?? 0))),
+        );
+        const savedSub = loadSavedDailySubmission(
+          pack.id,
+          buildDailySubmissionFingerprint(answers, roundedTimes),
+        );
+        if (savedSub?.groupCode) {
+          code = savedSub.groupCode;
+          const isFirstUnnamed = firstPlayer.name.trim().toLowerCase() === "you";
+          const recoveredMeta: SavedGroupBoardEntry = {
+            entryId: savedSub.entryId,
+            entryKey: groupEntriesRef.current[code]?.entryKey ?? null,
+            nickname: savedSub.nickname,
+            answers,
+          };
+          const nextGroupEntries = withSavedGroupBoardEntry(groupEntriesRef.current, code, recoveredMeta);
+          groupEntriesRef.current = nextGroupEntries;
+          setGroupEntries(nextGroupEntries);
+          if (savedSub.nickname) {
+            setBoardNickname(savedSub.nickname);
+            boardNicknameRef.current = savedSub.nickname;
+          }
+          if (savedSub.entryId) {
+            setBoardEntryId(savedSub.entryId);
+            boardEntryIdRef.current = savedSub.entryId;
+            rememberOwnEntryIds([savedSub.entryId]);
+          }
+          const nextJoined = joinedGroupsRef.current.includes(code)
+            ? joinedGroupsRef.current
+            : [...joinedGroupsRef.current, code];
+          joinedGroupsRef.current = nextJoined;
+          setJoinedGroups(nextJoined);
+          if (!isFirstUnnamed) {
+            savedKeysRef.current.add(`${code}:${firstPlayer.name.toLowerCase()}`);
+          } else {
+            savedKeysRef.current.add(`${code}:you`);
+          }
+          setGroupCode(code);
+          replaceGroupShareAddress(code, pack.id, !isToday);
+          void loadBoard(code);
+          return;
+        }
+        if (savedSub) {
+          return;
+        }
+      }
       code = generateGroupCode();
       setGroupCode(code);
       replaceGroupShareAddress(code, pack.id, !isToday);
