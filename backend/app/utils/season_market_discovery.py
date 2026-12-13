@@ -247,8 +247,16 @@ def _read_l1_ttl_s(client: object, key: str, max_ttl_s: int) -> float:
                     return 0.0
                 if rem_ms > 0:
                     return min(cap, float(rem_ms) / 1000.0)
-        except Exception:
-            pass
+        except Exception as exc:
+            # PTTL is only an upper-bound tightening check: if Redis does not
+            # support it or the call errors, fall back to the bounded local cap
+            # rather than failing the read or re-querying Postgres.
+            logger.debug(
+                "season-market discovery: pttl failed for %s (%s) — falling back to %ss cap",
+                key,
+                type(exc).__name__,
+                cap,
+            )
     return cap
 
 
