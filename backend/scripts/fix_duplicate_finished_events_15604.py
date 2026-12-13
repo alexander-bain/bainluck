@@ -1,7 +1,10 @@
 """One-off reversible correction script for the 11 finished-event rows in #15604.
 
-Does nothing unless `--apply` or `--undo` is passed. Prints each of the 11
-named rows before and after. Do NOT run without owner approval.
+Does nothing unless `--apply` or `--undo` is passed. Refuses if any expected
+before/after row or kept row is missing, already tagged as a duplicate, or
+differs from the recorded production state. Uses Core `update()` (gotcha 4) in
+one transaction, re-reads from the database after commit, and undoes from the
+same written values (no `/tmp` file). Do NOT run without owner approval.
 """
 
 from __future__ import annotations
@@ -10,42 +13,60 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-from app.models.models import Event, Team  # noqa: E402
+from app.models.models import Event  # noqa: E402
 
-DUPLICATE_TAG_PAIRS: tuple[tuple[int, int], ...] = (
-    (15360566, 15360567),
-    (15355059, 15353055),
-    (15357395, 15359028),
-    (15349762, 15356657),
-    (15344759, 15342157),
-    (15357001, 15319417),
-    (15348053, 15355006),
-    (15349765, 15356706),
-    (15349766, 15356658),
-    (15348646, 15355720),
+
+@dataclass(frozen=True)
+class RowCorrectionSpec:
+    dup_id: int
+    kept_id: int
+    away_team_name: str
+    home_team_name: str
+    away_score: int
+    home_score: int
+    clear_score: bool = False
+
+
+ROW_SPECS: tuple[RowCorrectionSpec, ...] = (
+    RowCorrectionSpec(15360566, 15360567, "App State Mountaineers", "Virginia Tech Hokies", 50, 96),
+    RowCorrectionSpec(15355059, 15353055, "Internazionale", "Frosinone", 4, 4),
+    RowCorrectionSpec(15357395, 15359028, "Massachusetts-Lowell River Hawks", "Stonehill Skyhawks", 62, 43),
+    RowCorrectionSpec(15349762, 15356657, "Mount St. Mary's Mountaineers", "Maryland Eastern Shore Hawks", 68, 63),
+    RowCorrectionSpec(15344759, 15342157, "Internazionale", "Atalanta", 4, 4),
+    RowCorrectionSpec(15357001, 15319417, "Crawley Town", "Walsall", 2, 0),
+    RowCorrectionSpec(15348053, 15355006, "Akron Zips", "Louisville Cardinals", 48, 92),
+    RowCorrectionSpec(15349765, 15356706, "Dartmouth Big Green", "New Haven Chargers", 55, 47),
+    RowCorrectionSpec(15349766, 15356658, "Old Dominion Monarchs", "Navy Midshipmen", 79, 83),
+    RowCorrectionSpec(15348646, 15355720, "Villanova Wildcats", "Kansas State Wildcats", 61, 69),
+    RowCorrectionSpec(
+        15348584,
+        15355499,
+        "South Dakota State Jackrabbits",
+        "Kentucky Wildcats",
+        68,
+        70,
+        clear_score=True,
+    ),
 )
 
-WRONG_TEAM_EVENT_ID = 15348584
-WRONG_TEAM_TARGET_AWAY = "South Dakota Coyotes"
-WRONG_TEAM_TARGET_HOME = "Abilene Christian Wildcats"
-
-ALL_EVENT_IDS: tuple[int, ...] = tuple(dup for dup, _ in DUPLICATE_TAG_PAIRS) + (
-    WRONG_TEAM_EVENT_ID,
-)
+ALL_EVENT_IDS: tuple[int, ...] = tuple(spec.dup_id for spec in ROW_SPECS)
+ALL_KEPT_IDS: tuple[int, ...] = tuple(spec.kept_id for spec in ROW_SPECS)
+_DUP_PREFIX = "provenance:duplicate-of:"
 
 
 def _dup_tag(kept_id: int) -> str:
-    return f"provenance:duplicate-of:{kept_id}"
+    return f"{_DUP_PREFIX}{kept_id}"
 
 
 def _snapshot_event(ev: Event) -> dict[str, Any]:
@@ -53,22 +74,36 @@ def _snapshot_event(ev: Event) -> dict[str, Any]:
         "id": int(ev.id),
         "away_team_name": ev.away_team_name,
         "home_team_name": ev.home_team_name,
-        "away_team_id": ev.away_team_id,
-        "home_team_id": ev.home_team_id,
         "away_score": ev.away_score,
         "home_score": ev.home_score,
         "event_tags": list(ev.event_tags or []),
     }
 
 
-def _find_team_id(session: Session, name: str, sport_id: int | None) -> int | None:
-    stmt = select(Team.id).where(Team.name == name)
-    if sport_id is not None:
-        row = session.execute(stmt.where(Team.sport_id == sport_id)).first()
-        if row is not None:
-            return int(row[0])
-    row = session.execute(stmt).first()
-    return int(row[0]) if row is not None else None
+def _has_any_dup_tag(tags: list[str]) -> bool:
+    return any(isinstance(t, str) and t.startswith(_DUP_PREFIX) for t in tags)
+
+
+def _matches_before(ev: Event, spec: RowCorrectionSpec) -> bool:
+    return (
+        ev.away_team_name == spec.away_team_name
+        and ev.home_team_name == spec.home_team_name
+        and ev.away_score == spec.away_score
+        and ev.home_score == spec.home_score
+    )
+
+
+def _matches_after(ev: Event, spec: RowCorrectionSpec) -> bool:
+    tags = list(ev.event_tags or [])
+    expected_away = None if spec.clear_score else spec.away_score
+    expected_home = None if spec.clear_score else spec.home_score
+    return (
+        ev.away_team_name == spec.away_team_name
+        and ev.home_team_name == spec.home_team_name
+        and ev.away_score == expected_away
+        and ev.home_score == expected_home
+        and _dup_tag(spec.kept_id) in tags
+    )
 
 
 def run_correction(
@@ -76,87 +111,135 @@ def run_correction(
     *,
     apply: bool = False,
     undo: bool = False,
-    undo_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Plan, apply, or undo the 11-row #15604 correction and return before/after rows."""
+    """Plan, apply, or undo the 11-row #15604 correction using Core update()."""
     if apply and undo:
         raise ValueError("Pass at most one of --apply and --undo.")
 
+    all_ids = ALL_EVENT_IDS + ALL_KEPT_IDS
     events_by_id = {
         int(ev.id): ev
-        for ev in session.scalars(select(Event).where(Event.id.in_(ALL_EVENT_IDS))).all()
+        for ev in session.scalars(select(Event).where(Event.id.in_(all_ids))).all()
     }
-    before: dict[int, dict[str, Any]] = {}
-    after: dict[int, dict[str, Any]] = {}
-    saved_undo: dict[str, Any] = {"wrong_team": None}
 
-    for dup_id, kept_id in DUPLICATE_TAG_PAIRS:
-        ev = events_by_id.get(dup_id)
+    # Validate every dup row and kept row before writing anything.
+    for spec in ROW_SPECS:
+        kept = events_by_id.get(spec.kept_id)
+        if kept is None:
+            raise ValueError(f"Refusing: kept event {spec.kept_id} is missing.")
+        if _has_any_dup_tag(list(kept.event_tags or [])):
+            raise ValueError(
+                f"Refusing: kept event {spec.kept_id} already carries a duplicate tag."
+            )
+
+        ev = events_by_id.get(spec.dup_id)
         if ev is None:
-            continue
-        snap = _snapshot_event(ev)
-        before[dup_id] = snap
-        tag = _dup_tag(kept_id)
+            raise ValueError(f"Refusing: target event {spec.dup_id} is missing.")
+
         tags = list(ev.event_tags or [])
+        tag = _dup_tag(spec.kept_id)
+        if undo:
+            if not (_matches_after(ev, spec) or (_matches_before(ev, spec) and tag not in tags)):
+                raise ValueError(
+                    f"Refusing: event {spec.dup_id} does not match expected applied or original state."
+                )
+        else:
+            if not (_matches_before(ev, spec) or _matches_after(ev, spec)):
+                raise ValueError(
+                    f"Refusing: event {spec.dup_id} does not match expected before state "
+                    f"({spec.away_team_name} @ {spec.home_team_name}, {spec.away_score}-{spec.home_score})."
+                )
+            other_dup_tags = [
+                t for t in tags if isinstance(t, str) and t.startswith(_DUP_PREFIX) and t != tag
+            ]
+            if other_dup_tags:
+                raise ValueError(
+                    f"Refusing: event {spec.dup_id} already carries another duplicate tag {other_dup_tags}."
+                )
+
+    before: dict[int, dict[str, Any]] = {}
+    planned_after: dict[int, dict[str, Any]] = {}
+    updates: list[tuple[int, dict[str, Any]]] = []
+
+    for spec in ROW_SPECS:
+        ev = events_by_id[spec.dup_id]
+        snap = _snapshot_event(ev)
+        before[spec.dup_id] = snap
+        tags = list(ev.event_tags or [])
+        tag = _dup_tag(spec.kept_id)
+
         if undo:
             new_tags = [t for t in tags if t != tag]
+            new_away_score = spec.away_score
+            new_home_score = spec.home_score
+            changed = (
+                new_tags != tags
+                or ev.away_score != new_away_score
+                or ev.home_score != new_home_score
+            )
         else:
             new_tags = tags if tag in tags else tags + [tag]
-        if apply or undo:
-            ev.event_tags = new_tags
-        after[dup_id] = {**snap, "event_tags": new_tags}
+            new_away_score = None if spec.clear_score else spec.away_score
+            new_home_score = None if spec.clear_score else spec.home_score
+            changed = (
+                new_tags != tags
+                or ev.away_score != new_away_score
+                or ev.home_score != new_home_score
+            )
 
-    wt_ev = events_by_id.get(WRONG_TEAM_EVENT_ID)
-    if wt_ev is not None:
-        snap = _snapshot_event(wt_ev)
-        before[WRONG_TEAM_EVENT_ID] = snap
-        if undo:
-            prev = (undo_state or {}).get("wrong_team") or {}
-            new_away = prev.get("away_team_name", wt_ev.away_team_name)
-            new_home = prev.get("home_team_name", wt_ev.home_team_name)
-            new_away_id = prev.get("away_team_id", wt_ev.away_team_id)
-            new_home_id = prev.get("home_team_id", wt_ev.home_team_id)
-        else:
-            saved_undo["wrong_team"] = {
-                "away_team_name": wt_ev.away_team_name,
-                "home_team_name": wt_ev.home_team_name,
-                "away_team_id": wt_ev.away_team_id,
-                "home_team_id": wt_ev.home_team_id,
-            }
-            new_away = WRONG_TEAM_TARGET_AWAY
-            new_home = WRONG_TEAM_TARGET_HOME
-            new_away_id = _find_team_id(session, WRONG_TEAM_TARGET_AWAY, wt_ev.sport_id)
-            new_home_id = _find_team_id(session, WRONG_TEAM_TARGET_HOME, wt_ev.sport_id)
-        if apply or undo:
-            wt_ev.away_team_name = new_away
-            wt_ev.home_team_name = new_home
-            wt_ev.away_team_id = new_away_id
-            wt_ev.home_team_id = new_home_id
-        after[WRONG_TEAM_EVENT_ID] = {
+        planned = {
             **snap,
-            "away_team_name": new_away,
-            "home_team_name": new_home,
-            "away_team_id": new_away_id,
-            "home_team_id": new_home_id,
+            "away_score": new_away_score,
+            "home_score": new_home_score,
+            "event_tags": new_tags,
         }
+        planned_after[spec.dup_id] = planned
+        if changed:
+            values: dict[str, Any] = {"event_tags": new_tags}
+            if spec.clear_score:
+                values["away_score"] = new_away_score
+                values["home_score"] = new_home_score
+            updates.append((spec.dup_id, values))
 
-    if apply or undo:
+    if (apply or undo) and updates:
+        for eid, values in updates:
+            session.execute(update(Event).where(Event.id == eid).values(**values))
         session.commit()
+        session.expire_all()
+
+        fresh_by_id = {
+            int(ev.id): ev
+            for ev in session.scalars(select(Event).where(Event.id.in_(ALL_EVENT_IDS))).all()
+        }
+        after: dict[int, dict[str, Any]] = {}
+        for spec in ROW_SPECS:
+            fresh = fresh_by_id.get(spec.dup_id)
+            if fresh is None:
+                raise RuntimeError(f"Post-commit verification failed: {spec.dup_id} missing.")
+            fresh_snap = _snapshot_event(fresh)
+            if fresh_snap != planned_after[spec.dup_id]:
+                raise RuntimeError(
+                    f"Post-commit verification failed for {spec.dup_id}: "
+                    f"got {fresh_snap}, expected {planned_after[spec.dup_id]}"
+                )
+            after[spec.dup_id] = fresh_snap
+    else:
+        after = planned_after
 
     return {
         "mode": "undo" if undo else ("apply" if apply else "dry-run"),
+        "changed_count": len(updates),
         "before": before,
         "after": after,
-        "undo_state": saved_undo,
     }
 
 
 def _print_report(result: dict[str, Any]) -> None:
-    print(f"Mode: {result['mode']}")
-    for eid in ALL_EVENT_IDS:
-        b = result["before"].get(eid)
-        a = result["after"].get(eid)
-        print(f"Event {eid}:")
+    print(f"Mode: {result['mode']} (changed={result['changed_count']})")
+    for spec in ROW_SPECS:
+        b = result["before"].get(spec.dup_id)
+        a = result["after"].get(spec.dup_id)
+        print(f"Event {spec.dup_id} (kept={spec.kept_id}):")
         print(f"  BEFORE: {json.dumps(b, sort_keys=True)}")
         print(f"  AFTER:  {json.dumps(a, sort_keys=True)}")
 
@@ -165,11 +248,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Write the 11-row correction.")
     parser.add_argument("--undo", action="store_true", help="Undo the 11-row correction.")
-    parser.add_argument(
-        "--undo-file",
-        default="/tmp/fix_duplicate_finished_events_15604_undo.json",
-        help="Path to save/read prior team fields for event 15348584.",
-    )
     args = parser.parse_args(argv)
     if args.apply and args.undo:
         parser.error("Use either --apply or --undo, not both.")
@@ -182,21 +260,9 @@ def main(argv: list[str] | None = None) -> int:
     elif db_url.startswith("postgresql://") and "+psycopg2" not in db_url:
         db_url = db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
-    undo_state = None
-    undo_path = Path(args.undo_file)
-    if args.undo and undo_path.exists():
-        undo_state = json.loads(undo_path.read_text())
-
     engine = create_engine(db_url)
     with Session(engine) as session:
-        result = run_correction(
-            session,
-            apply=args.apply,
-            undo=args.undo,
-            undo_state=undo_state,
-        )
-    if args.apply and result["undo_state"].get("wrong_team") is not None:
-        undo_path.write_text(json.dumps(result["undo_state"], indent=2))
+        result = run_correction(session, apply=args.apply, undo=args.undo)
     _print_report(result)
     return 0
 

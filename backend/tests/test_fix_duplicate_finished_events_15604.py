@@ -4,18 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import create_engine, select
+import pytest
+from sqlalchemy import create_engine, delete, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 
-from app.models.models import Event, Sport, Team
+from app.models.models import Event, Sport
 from scripts.fix_duplicate_finished_events_15604 import (
     ALL_EVENT_IDS,
-    DUPLICATE_TAG_PAIRS,
-    WRONG_TEAM_EVENT_ID,
-    WRONG_TEAM_TARGET_AWAY,
-    WRONG_TEAM_TARGET_HOME,
+    ROW_SPECS,
     run_correction,
 )
 
@@ -28,90 +26,119 @@ def _compile_jsonb_sqlite(_type, _compiler, **_kw):
 def _setup_db():
     engine = create_engine("sqlite:///:memory:")
     Sport.__table__.create(bind=engine)
-    Team.__table__.create(bind=engine)
     Event.__table__.create(bind=engine)
     return engine
 
 
-def test_fix_duplicate_finished_events_dry_run_apply_and_undo():
-    engine = _setup_db()
-    with Session(engine) as session:
-        sport = Sport(key="basketball_ncaab", name="NCAAB")
-        session.add(sport)
-        session.flush()
-
-        t_sdsu = Team(sport_id=sport.id, name="South Dakota State Jackrabbits")
-        t_uk = Team(sport_id=sport.id, name="Kentucky Wildcats")
-        t_usd = Team(sport_id=sport.id, name="South Dakota Coyotes")
-        t_acu = Team(sport_id=sport.id, name="Abilene Christian Wildcats")
-        session.add_all([t_sdsu, t_uk, t_usd, t_acu])
-        session.flush()
-
-        now = datetime(2025, 1, 15, 16, 0, tzinfo=timezone.utc)
-        for dup_id, _kept_id in DUPLICATE_TAG_PAIRS:
-            session.add(
-                Event(
-                    id=dup_id,
-                    sport_id=sport.id,
-                    away_team_name="Away",
-                    home_team_name="Home",
-                    commence_time=now,
-                    status="completed",
-                    event_tags=["existing-tag"],
-                )
-            )
+def _seed_all(session: Session) -> None:
+    sport = Sport(key="basketball_ncaab", name="NCAAB")
+    session.add(sport)
+    session.flush()
+    now = datetime(2025, 1, 15, 16, 0, tzinfo=timezone.utc)
+    for spec in ROW_SPECS:
         session.add(
             Event(
-                id=WRONG_TEAM_EVENT_ID,
+                id=spec.dup_id,
                 sport_id=sport.id,
-                away_team_name="South Dakota State Jackrabbits",
-                home_team_name="Kentucky Wildcats",
-                away_team_id=t_sdsu.id,
-                home_team_id=t_uk.id,
-                away_score=68,
-                home_score=70,
+                away_team_name=spec.away_team_name,
+                home_team_name=spec.home_team_name,
+                away_score=spec.away_score,
+                home_score=spec.home_score,
+                commence_time=now,
+                status="completed",
+                event_tags=["existing-tag"],
+            )
+        )
+        session.add(
+            Event(
+                id=spec.kept_id,
+                sport_id=sport.id,
+                away_team_name=spec.away_team_name,
+                home_team_name=spec.home_team_name,
+                away_score=spec.away_score,
+                home_score=spec.home_score,
                 commence_time=now,
                 status="completed",
                 event_tags=[],
             )
         )
-        session.commit()
+    session.commit()
+
+
+def test_fix_duplicate_finished_events_dry_run_apply_idempotent_and_undo():
+    engine = _setup_db()
+    with Session(engine) as session:
+        _seed_all(session)
 
         # 1. Dry-run does nothing and reports all 11 rows before & after.
         dry = run_correction(session, apply=False, undo=False)
         assert dry["mode"] == "dry-run"
+        assert dry["changed_count"] == 11
         assert set(dry["before"].keys()) == set(ALL_EVENT_IDS)
         assert set(dry["after"].keys()) == set(ALL_EVENT_IDS)
-        for dup_id, kept_id in DUPLICATE_TAG_PAIRS:
-            ev = session.scalar(select(Event).where(Event.id == dup_id))
+        for spec in ROW_SPECS:
+            ev = session.scalar(select(Event).where(Event.id == spec.dup_id))
             assert ev.event_tags == ["existing-tag"]
-            assert f"provenance:duplicate-of:{kept_id}" in dry["after"][dup_id]["event_tags"]
-        wt = session.scalar(select(Event).where(Event.id == WRONG_TEAM_EVENT_ID))
-        assert wt.away_team_name == "South Dakota State Jackrabbits"
-        assert wt.home_team_name == "Kentucky Wildcats"
+            assert ev.away_score == spec.away_score
+            assert ev.home_score == spec.home_score
 
-        # 2. Apply updates all 11 rows and captures undo state.
+        # 2. Apply updates all 11 rows via Core update(), clearing score only on 15348584.
         applied = run_correction(session, apply=True, undo=False)
         assert applied["mode"] == "apply"
-        for dup_id, kept_id in DUPLICATE_TAG_PAIRS:
-            ev = session.scalar(select(Event).where(Event.id == dup_id))
-            assert ev.event_tags == ["existing-tag", f"provenance:duplicate-of:{kept_id}"]
-        wt = session.scalar(select(Event).where(Event.id == WRONG_TEAM_EVENT_ID))
-        assert wt.away_team_name == WRONG_TEAM_TARGET_AWAY
-        assert wt.home_team_name == WRONG_TEAM_TARGET_HOME
-        assert wt.away_team_id == t_usd.id
-        assert wt.home_team_id == t_acu.id
+        assert applied["changed_count"] == 11
+        for spec in ROW_SPECS:
+            ev = session.scalar(select(Event).where(Event.id == spec.dup_id))
+            assert ev.event_tags == ["existing-tag", f"provenance:duplicate-of:{spec.kept_id}"]
+            assert ev.away_team_name == spec.away_team_name
+            assert ev.home_team_name == spec.home_team_name
+            if spec.clear_score:
+                assert ev.away_score is None and ev.home_score is None
+            else:
+                assert ev.away_score == spec.away_score
+                assert ev.home_score == spec.home_score
 
-        # 3. Undo reverts all 11 rows to their original state.
-        reverted = run_correction(
-            session, apply=False, undo=True, undo_state=applied["undo_state"]
-        )
+        # 3. Second apply changes nothing and reports changed_count == 0.
+        second = run_correction(session, apply=True, undo=False)
+        assert second["mode"] == "apply"
+        assert second["changed_count"] == 0
+
+        # 4. Undo with no external file reverts all 11 rows to their original state.
+        reverted = run_correction(session, apply=False, undo=True)
         assert reverted["mode"] == "undo"
-        for dup_id, _kept_id in DUPLICATE_TAG_PAIRS:
-            ev = session.scalar(select(Event).where(Event.id == dup_id))
+        assert reverted["changed_count"] == 11
+        for spec in ROW_SPECS:
+            ev = session.scalar(select(Event).where(Event.id == spec.dup_id))
             assert ev.event_tags == ["existing-tag"]
-        wt = session.scalar(select(Event).where(Event.id == WRONG_TEAM_EVENT_ID))
-        assert wt.away_team_name == "South Dakota State Jackrabbits"
-        assert wt.home_team_name == "Kentucky Wildcats"
-        assert wt.away_team_id == t_sdsu.id
-        assert wt.home_team_id == t_uk.id
+            assert ev.away_score == spec.away_score
+            assert ev.home_score == spec.home_score
+
+
+def test_fix_duplicate_finished_events_refuses_missing_or_changed_rows():
+    # Missing dup row.
+    engine = _setup_db()
+    with Session(engine) as session:
+        _seed_all(session)
+        session.execute(delete(Event).where(Event.id == 15348584))
+        session.commit()
+        with pytest.raises(ValueError, match="15348584"):
+            run_correction(session, apply=True, undo=False)
+
+    # Changed row (unexpected score).
+    engine2 = _setup_db()
+    with Session(engine2) as session:
+        _seed_all(session)
+        ev = session.scalar(select(Event).where(Event.id == 15348646))
+        ev.away_score = 999
+        session.commit()
+        with pytest.raises(ValueError, match="15348646"):
+            run_correction(session, apply=True, undo=False)
+
+    # Kept row missing or already carrying a duplicate tag.
+    engine3 = _setup_db()
+    with Session(engine3) as session:
+        _seed_all(session)
+        kept = session.scalar(select(Event).where(Event.id == 15355499))
+        kept.event_tags = ["provenance:duplicate-of:999"]
+        session.commit()
+        with pytest.raises(ValueError, match="15355499"):
+            run_correction(session, apply=True, undo=False)
