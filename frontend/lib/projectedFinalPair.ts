@@ -381,18 +381,53 @@ export function liveCardProjectedFinal(
  * one tap back prints nothing. Baseball's run line is not a margin at all, so
  * it keeps its ladder fallback (#8617).
  */
+export interface LadderProjectedPair {
+  home_score: number;
+  away_score: number;
+  spread_source?: string;
+  total_source?: string;
+  spread_sources?: string[];
+  total_sources?: string[];
+}
+
+/**
+ * True when `/history`'s `pm_spread_data.projected_final` was built from
+ * sportsbook spread or total lines (#15527 Call 298).
+ */
+export function ladderPairUsesSportsbooks(
+  ladderPair: LadderProjectedPair | null | undefined,
+): boolean {
+  if (!ladderPair) return false;
+  return (
+    ladderPair.spread_source === "sportsbook" ||
+    ladderPair.total_source === "sportsbook" ||
+    Boolean(ladderPair.spread_sources?.includes("sportsbook")) ||
+    Boolean(ladderPair.total_sources?.includes("sportsbook"))
+  );
+}
+
 export function eventPageProjectedPair(opts: {
   odds: SportsbookProjectionFields | null | undefined;
   sportKey: string | null | undefined;
   /** The row's `commence_time`, which the in-play pair must be measured from. */
   commenceTime: string | null | undefined;
   isLive: boolean;
-  ladderPair: { home_score: number; away_score: number } | null | undefined;
+  /** True when the live blend dropped sportsbooks (Decision 763: A, Call 298). */
+  booksSittingOut?: boolean;
+  ladderPair: LadderProjectedPair | null | undefined;
 }): { home_score: number; away_score: number } | null {
   if (opts.isLive) {
     const live = admittedLiveProjection(opts.odds, opts.sportKey, opts.commenceTime);
     if (live) return { home_score: live.home, away_score: live.away };
     if (opts.odds?.live_projection != null) return null;
+    const withheldByServer =
+      opts.booksSittingOut === true ||
+      (opts.odds != null &&
+        opts.odds.projected_home_score === null &&
+        opts.odds.projected_away_score === null);
+    if (withheldByServer && ladderPairUsesSportsbooks(opts.ladderPair)) {
+      return null;
+    }
   } else {
     const sportsbook = sportsbookProjectedPair(opts.odds, opts.sportKey);
     if (sportsbook) {

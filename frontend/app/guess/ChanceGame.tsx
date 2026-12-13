@@ -3277,7 +3277,9 @@ export default function ChanceGame({
       setSaved(null);
       setPendingJoinBoard(false);
       setSaveStatus("saved");
-      savedKeysRef.current.add("you");
+      if (hydratedDaily.groupCode) {
+        savedKeysRef.current.add(`${hydratedDaily.groupCode}:you`);
+      }
       setBoardNickname(null);
       setBoardEntryKey(null);
       setBoardEntryId(hydratedDaily.boardEntryId);

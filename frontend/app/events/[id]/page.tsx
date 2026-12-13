@@ -1959,11 +1959,17 @@ export default function EventPage({ params }: EventPageProps) {
   // `17 – 28` (Kalshi ladders). `eventPageProjectedPair` hands the page the
   // card's pair whenever the card would print one, and the ladders' otherwise;
   // every gate below still applies to whichever it returns.
+  const booksSittingOutLiveBlend =
+    isLive &&
+    ((event?.hero_probability_source === "blend" && event?.hero_sportsbook_count === 0) ||
+      (event?.current_odds?.projected_home_score === null &&
+        event?.current_odds?.projected_away_score === null));
   const projectedFinalPair = eventPageProjectedPair({
     odds: event?.current_odds,
     sportKey: event?.sport,
     commenceTime: event?.commence_time,
     isLive,
+    booksSittingOut: booksSittingOutLiveBlend,
     ladderPair: historyData?.pm_spread_data?.projected_final,
   });
   // Ruling 240: A (#12992):
