@@ -16023,6 +16023,12 @@ async def _score_sports_mode_futures(
         )
 
         member_rps_by_market = await load_board_member_rendered_percents(db, markets)
+        from app.utils.held_final_dates import (
+            effective_copy_resolution_date,
+            load_held_final_dates,
+        )
+
+        held_final_dates = await load_held_final_dates(db, markets)
         _mark_sf_stage("member_rendered_percents")
 
         scored_items: list[dict] = []
@@ -16412,10 +16418,13 @@ async def _score_sports_mode_futures(
         # ask the question after deleting the answer.
         deadline_preposition = elided_trailing_preposition(market.name)
 
+        _copy_resolution_date = effective_copy_resolution_date(
+            market.resolution_date, held_final_dates.get(market.id)
+        )
         highlight_result = compute_futures_highlight(
             market_tier=market.market_tier,
             sport_category=market.llm_sport_category,
-            resolution_date=market.resolution_date,
+            resolution_date=_copy_resolution_date,
             outcomes=outcomes_data,
             source_count=source_count,
             now=now,
@@ -17934,6 +17943,12 @@ async def _score_futures(
     )
 
     member_rps_by_market = await load_board_member_rendered_percents(db, markets)
+    from app.utils.held_final_dates import (
+        effective_copy_resolution_date,
+        load_held_final_dates,
+    )
+
+    held_final_dates = await load_held_final_dates(db, markets)
     mark_timing("member_rendered_percents")
 
     scored_items: list[dict] = []
@@ -18477,10 +18492,13 @@ async def _score_futures(
             # ask the question after deleting the answer.
             deadline_preposition = elided_trailing_preposition(market.name)
 
+            _copy_resolution_date = effective_copy_resolution_date(
+                market.resolution_date, held_final_dates.get(market.id)
+            )
             highlight_result = compute_futures_highlight(
                 market_tier=market.market_tier,
                 sport_category=effective_sport_category,
-                resolution_date=market.resolution_date,
+                resolution_date=_copy_resolution_date,
                 outcomes=outcomes_data,
                 source_count=source_count,
                 now=now,

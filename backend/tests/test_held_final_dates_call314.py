@@ -146,3 +146,120 @@ async def test_load_held_final_dates_tolerates_non_sql_db_double():
         SimpleNamespace(id=10, name="Some future", source="polymarket", external_id="10", event_id=99)
     ]
     assert await hfd.load_held_final_dates(_FailingDB(), markets) == {}
+
+
+@pytest.mark.asyncio
+async def test_score_futures_uses_held_final_date_for_deadline_copy():
+    from unittest.mock import AsyncMock, patch
+
+    from app.routes import feed as feed_mod
+    from app.utils import container_member_rendered_percent as cmrp
+    from app.utils.personalization import PersonalizationContext
+
+    now = datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc)
+    venue_dt = now + timedelta(days=20)
+    final_dt = now + timedelta(days=1, hours=18)
+
+    def _outcome(oid: int, name: str, prob: float):
+        return SimpleNamespace(
+            id=oid,
+            market_id=59249431,
+            external_id=f"OUT-{oid}",
+            name=name,
+            current_probability=prob,
+            opening_probability=prob,
+            probability_change_24h=0.01,
+            current_yes_bid=max(0.0, prob - 0.01),
+            current_yes_ask=min(1.0, prob + 0.01),
+            rank=1 if oid == 1 else 2,
+            rank_change_24h=0,
+            last_updated=now,
+            price_changed_at=now,
+            price_observed_epoch=int(now.timestamp()),
+            is_winner=None,
+            resolution_source=None,
+            team_id=None,
+            winning_outcome=None,
+            is_withheld=False,
+        )
+
+    market = SimpleNamespace(
+        id=59249431,
+        name="NBA: 2026 NBA Cup Winner",
+        source="polymarket",
+        external_id="877683",
+        sport_id=1,
+        event_id=None,
+        category="championship",
+        llm_sport_category="basketball",
+        market_tier=1,
+        market_type="field",
+        mutually_exclusive=True,
+        commence_time=None,
+        resolution_date=venue_dt,
+        expiration_time=venue_dt,
+        status="open",
+        volume_24h=5000.0,
+        liquidity=2000.0,
+        open_interest=1000.0,
+        group_id="g-cup",
+        group_type=None,
+        canonical_market_key="NBA:cup:winner",
+        story_key=None,
+        updated_at=now,
+        created_at=now - timedelta(days=5),
+        market_metadata={
+            "discover_llm": {
+                "schema_version": 1,
+                "topic": "Sports",
+                "subtopic": "basketball",
+                "archetype": "title_winner",
+                "audience_scope": "broad",
+                "salience_score": 4,
+                "entities": ["Team A"],
+                "junk_flags": [],
+            }
+        },
+        category_tags=[],
+        market_tags=[],
+        hook_description=None,
+        hook_generated_at=None,
+        hook_leader_at_generation=None,
+        image_url=None,
+        outcomes=[_outcome(1, "Team A", 0.60), _outcome(2, "Team B", 0.40)],
+        sport=SimpleNamespace(id=1, key="basketball_nba", name="NBA"),
+    )
+
+    class _FakeDB:
+        async def execute(self, *_a, **_kw):
+            return SimpleNamespace(all=lambda: [], scalars=lambda: SimpleNamespace(all=lambda: []))
+
+        async def scalars(self, *_a, **_kw):
+            return SimpleNamespace(all=lambda: [])
+
+    with (
+        patch.object(feed_mod, "withheld_price_outcome_ids_for_markets", AsyncMock(return_value={})),
+        patch.object(feed_mod, "_query_canonical_source_counts", AsyncMock(return_value=({}, {}))),
+        patch.object(feed_mod, "_team_names_by_id", AsyncMock(return_value={})),
+        patch.object(feed_mod, "out_legs_by_market", AsyncMock(return_value={})),
+        patch.object(feed_mod, "graded_out_leg_ids_by_market", AsyncMock(return_value={})),
+        patch.object(cmrp, "load_board_member_rendered_percents", AsyncMock(return_value={})),
+        patch.object(hfd, "load_held_final_dates", AsyncMock(return_value={59249431: final_dt})),
+    ):
+        scored = await feed_mod._score_futures(
+            _FakeDB(),
+            now,
+            None,
+            PersonalizationContext(),
+            preloaded_base={"markets": [market], "curator_ids": set()},
+            price_refresh=True,
+        )
+
+    assert len(scored) == 1
+    card = scored[0]
+    ctx = (card.get("context_summary") or card["data"].get("context_summary") or "").lower()
+    reason = (card.get("reason") or "").lower()
+    assert "resolves within two days" in ctx
+    assert "resolving within two days" in reason
+    assert "within a month" not in ctx
+    assert "within a month" not in reason
