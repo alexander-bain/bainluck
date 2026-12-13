@@ -121,10 +121,8 @@ async def _build_publications_payload(
     status = str(getattr(event, "status", None) or "").lower()
     is_finished = status in _pub_cache.FINISHED_STATUSES
     finished_at = _finished_reference_time(event, rows) if is_finished else None
-    recently_finished = (
-        is_finished
-        and finished_at is not None
-        and (_now_utc() - finished_at) < RECENTLY_FINISHED_WINDOW
+    recently_finished = is_finished and (
+        finished_at is None or (_now_utc() - finished_at) < RECENTLY_FINISHED_WINDOW
     )
     use_long_cache = is_finished and not recently_finished
     ttl = _pub_cache.FINISHED_TTL if use_long_cache else _pub_cache.LIVE_TTL
