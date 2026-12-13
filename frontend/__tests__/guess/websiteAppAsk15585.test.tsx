@@ -234,30 +234,26 @@ describe("#15585 Ruling 778: C — website app ask on Apple devices and notify c
   });
 
   it("recognizes Apple devices that can install the app and excludes Android, Windows, Linux, and ChromeOS", () => {
-    expect(canInstallAppleApp({ userAgent: IPHONE_UA, maxTouchPoints: 5 })).toBe(true);
+    expect(canInstallAppleApp({ userAgent: IPHONE_UA })).toBe(true);
     expect(
       canInstallAppleApp({
         userAgent: "Mozilla/5.0 (iPad; CPU OS 17_6 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1",
-        maxTouchPoints: 5,
       }),
     ).toBe(true);
     expect(
       canInstallAppleApp({
         userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15",
-        maxTouchPoints: 5,
       }),
     ).toBe(true);
-    expect(canInstallAppleApp({ userAgent: ANDROID_UA, maxTouchPoints: 5 })).toBe(false);
+    expect(canInstallAppleApp({ userAgent: ANDROID_UA })).toBe(false);
     expect(
       canInstallAppleApp({
         userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-        maxTouchPoints: 0,
       }),
     ).toBe(false);
     expect(
       canInstallAppleApp({
         userAgent: "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-        maxTouchPoints: 0,
       }),
     ).toBe(false);
   });

@@ -453,4 +453,45 @@ describe("Anonymous funnel counter client (#14566, 608: A)", () => {
       "tell_none",
     ]);
   });
+
+  it("marks a step sent only after the server accepts it, keeping refused or failed steps retriable (Call 306)", async () => {
+    const fetchMock = global.fetch as jest.Mock;
+    fetchMock.mockReset();
+
+    // 1. Before flush resolves or when server returns 422, nothing is marked sent in storage.
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      json: async () => ({ detail: "unknown step" }),
+    } as unknown as Response);
+
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBeNull();
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBeNull();
+
+    // 2. Partial refusal in a batch: accepted sibling is marked sent; refused step stays un-marked and retries.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      json: async () => ({ accepted: 1, refused: ["tell_app"] }),
+    } as unknown as Response);
+
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    expect(recordFunnelStep("G", "all_fifteen_finished", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_all_fifteen_finished")).toBe("1");
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBeNull();
+
+    // 3. Once accepted, tell_app is marked sent and never re-queued.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      json: async () => ({ accepted: 1, refused: [] }),
+    } as unknown as Response);
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(true);
+    await flushFunnelCounts();
+    expect(window.localStorage.getItem("bl_608a_step_sent_G_tell_app")).toBe("1");
+    expect(recordFunnelStep("G", "tell_app", { now: new Date("2025-11-15T20:00:00Z") })).toBe(false);
+  });
 });

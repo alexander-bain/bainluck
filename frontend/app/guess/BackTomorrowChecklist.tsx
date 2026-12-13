@@ -23,16 +23,11 @@ export const SHOW_WEBSITE_GET_APP_ROW = true;
  */
 export function canInstallAppleApp(nav?: {
   userAgent?: string;
-  maxTouchPoints?: number;
 }): boolean {
   const src = nav ?? (typeof navigator !== "undefined" ? navigator : undefined);
   if (!src) return false;
   const ua = (src.userAgent || "").toLowerCase();
-  const touch = typeof src.maxTouchPoints === "number" ? src.maxTouchPoints : 0;
-  return (
-    /iphone|ipad|ipod|macintosh|mac os x/.test(ua) ||
-    (ua.includes("macintosh") && touch > 1)
-  );
+  return /iphone|ipad|ipod|macintosh|mac os x/.test(ua);
 }
 
 /**
