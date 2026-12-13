@@ -20,7 +20,7 @@ from app.utils.number_search import (
 
 
 def _now() -> datetime:
-    return datetime(2026, 12, 12, 18, 0, 0, tzinfo=timezone.utc)
+    return datetime(2026, 6, 1, 18, 0, 0, tzinfo=timezone.utc)
 
 
 def _outcome(
@@ -383,61 +383,71 @@ def test_common_exclusions_staleness_48h_boundary_ladders_spreads_and_11_matches
 
 
 @pytest.mark.asyncio
-async def test_search_route_number_search_complete_empty_and_timeout_degraded():
-    now = _now()
-    fresh = now - timedelta(hours=1)
-    m_yes = _market(
-        501,
-        "Long shot candidate",
-        [
-            _outcome(5011, "Yes", 0.07, last_updated=fresh),
-            _outcome(5012, "No", 0.93, last_updated=fresh),
-        ],
-    )
+async def test_search_route_number_search_complete_empty_and_timeout_degraded(monkeypatch):
+    from app.routes import events as _events_mod
 
-    mock_result = MagicMock()
-    mock_result.scalars.return_value.unique.return_value.all.return_value = [m_yes]
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = _now()
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
 
-    db = AsyncMock()
-    db.execute = AsyncMock(return_value=mock_result)
+    monkeypatch.setattr(_events_mod, "datetime", _FrozenDatetime)
+    if True:
+        now = _now()
+        fresh = now - timedelta(hours=1)
+        m_yes = _market(
+            501,
+            "Long shot candidate",
+            [
+                _outcome(5011, "Yes", 0.07, last_updated=fresh),
+                _outcome(5012, "No", 0.93, last_updated=fresh),
+            ],
+        )
 
-    async def _override_db():
-        yield db
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.unique.return_value.all.return_value = [m_yes]
 
-    app.dependency_overrides[get_db] = _override_db
-    try:
-        with (
-            patch("app.routes.events._search_withheld_price_ids", new=AsyncMock(return_value=set())),
-            patch("app.routes.events.attach_search_collections", new=AsyncMock(side_effect=lambda _db, p: p)),
-            patch("app.routes.events._record_search_query"),
-            patch("app.routes.events._apply_search_statement_timeout", new=AsyncMock()),
-        ):
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                # 1. Matching number search returns Search card + number_search metadata.
-                res = await client.get("/api/events/search", params={"q": "long shots"})
-                assert res.status_code == 200
-                body = res.json()
-                assert "degraded" not in body
-                assert body["number_search"]["pool_limit"] == NUMBER_SEARCH_POOL_LIMIT
-                assert len(body["futures"]) == 1
-                assert body["futures"][0]["id"] == 501
-                assert body["futures"][0]["number_search"]["chance_pct"] == 7
+        db = AsyncMock()
+        db.execute = AsyncMock(return_value=mock_result)
 
-                # 2. Complete empty answer returns 0 results without `degraded`.
-                mock_result.scalars.return_value.unique.return_value.all.return_value = []
-                res_empty = await client.get("/api/events/search", params={"q": "around 40%"})
-                assert res_empty.status_code == 200
-                empty_body = res_empty.json()
-                assert empty_body["futures"] == []
-                assert "degraded" not in empty_body
+        async def _override_db():
+            yield db
 
-                # 3. Timeout returns Search's incomplete (`degraded`) state.
-                db.execute = AsyncMock(side_effect=TimeoutError("statement timeout"))
-                res_deg = await client.get("/api/events/search", params={"q": "close races"})
-                assert res_deg.status_code == 200
-                deg_body = res_deg.json()
-                assert deg_body["futures"] == []
-                assert deg_body["degraded"] == ["futures"]
-    finally:
-        app.dependency_overrides.clear()
+        app.dependency_overrides[get_db] = _override_db
+        try:
+            with (
+                patch("app.routes.events._search_withheld_price_ids", new=AsyncMock(return_value=set())),
+                patch("app.routes.events.attach_search_collections", new=AsyncMock(side_effect=lambda _db, p: p)),
+                patch("app.routes.events._record_search_query"),
+                patch("app.routes.events._apply_search_statement_timeout", new=AsyncMock()),
+            ):
+                transport = ASGITransport(app=app)
+                async with AsyncClient(transport=transport, base_url="http://test") as client:
+                    # 1. Matching number search returns Search card + number_search metadata.
+                    res = await client.get("/api/events/search", params={"q": "long shots"})
+                    assert res.status_code == 200
+                    body = res.json()
+                    assert "degraded" not in body
+                    assert body["number_search"]["pool_limit"] == NUMBER_SEARCH_POOL_LIMIT
+                    assert len(body["futures"]) == 1
+                    assert body["futures"][0]["id"] == 501
+                    assert body["futures"][0]["number_search"]["chance_pct"] == 7
+
+                    # 2. Complete empty answer returns 0 results without `degraded`.
+                    mock_result.scalars.return_value.unique.return_value.all.return_value = []
+                    res_empty = await client.get("/api/events/search", params={"q": "around 40%"})
+                    assert res_empty.status_code == 200
+                    empty_body = res_empty.json()
+                    assert empty_body["futures"] == []
+                    assert "degraded" not in empty_body
+
+                    # 3. Timeout returns Search's incomplete (`degraded`) state.
+                    db.execute = AsyncMock(side_effect=TimeoutError("statement timeout"))
+                    res_deg = await client.get("/api/events/search", params={"q": "close races"})
+                    assert res_deg.status_code == 200
+                    deg_body = res_deg.json()
+                    assert deg_body["futures"] == []
+                    assert deg_body["degraded"] == ["futures"]
+        finally:
+            app.dependency_overrides.clear()
