@@ -263,3 +263,30 @@ async def test_score_futures_uses_held_final_date_for_deadline_copy():
     assert "resolving within two days" in reason
     assert "within a month" not in ctx
     assert "within a month" not in reason
+
+
+@pytest.mark.asyncio
+async def test_safe_query_all_uses_savepoint_and_recovers_on_sql_error():
+    events: list[str] = []
+
+    class _Nested:
+        async def __aenter__(self):
+            events.append("enter")
+            return self
+
+        async def __aexit__(self, exc_type, _exc, _tb):
+            events.append("rollback" if exc_type else "commit")
+            return False
+
+    class _SavepointDB:
+        def begin_nested(self):
+            return _Nested()
+
+        async def execute(self, _stmt):
+            raise RuntimeError("undefined_table")
+
+    markets = [
+        SimpleNamespace(id=10, name="Some future", source="polymarket", external_id="10", event_id=99)
+    ]
+    assert await hfd.load_held_final_dates(_SavepointDB(), markets) == {}
+    assert events == ["enter", "rollback", "enter", "rollback", "enter", "rollback"]

@@ -52,6 +52,19 @@ def _reset_cache_for_tests() -> None:
     _SCHEDULE_GROUP_CACHE.clear()
 
 
+async def _safe_query_all(db: Any, stmt: Any, label: str) -> list[Any] | None:
+    """Run one read inside a savepoint so missing tables/errors never abort the caller txn."""
+    begin_nested = getattr(db, "begin_nested", None)
+    try:
+        if callable(begin_nested):
+            async with begin_nested():
+                return list((await db.execute(stmt)).all())
+        return list((await db.execute(stmt)).all())
+    except Exception:
+        logger.debug("held_final_dates %s failed", label, exc_info=True)
+        return None
+
+
 def _market_provider_ids(market: Any) -> tuple[str, list[str]]:
     source = str(getattr(market, "source", "") or "").strip().lower()
     pids: list[str] = []
@@ -105,20 +118,18 @@ async def _load_schedule_group_final_date(
         if cached is not None and mono_now < cached[0]:
             return cached[1]
 
-    try:
-        rows = (
-            await db.execute(
-                select(Event.commence_time)
-                .join(Sport, Sport.id == Event.sport_id)
-                .where(
-                    Sport.key == sport_key,
-                    Event.espn_id.in_(list(fixture_keys)),
-                    Event.commence_time.isnot(None),
-                )
-            )
-        ).all()
-    except Exception:
-        logger.debug("held_final_dates schedule group query failed (%s)", group_key)
+    rows = await _safe_query_all(
+        db,
+        select(Event.commence_time)
+        .join(Sport, Sport.id == Event.sport_id)
+        .where(
+            Sport.key == sport_key,
+            Event.espn_id.in_(list(fixture_keys)),
+            Event.commence_time.isnot(None),
+        ),
+        f"schedule group query ({group_key})",
+    )
+    if rows is None:
         return None
 
     dates = [_utc(getattr(r, "commence_time", r[0] if isinstance(r, (tuple, list)) else None)) for r in rows]
@@ -185,77 +196,73 @@ async def load_held_final_dates(
 
     # 1. Direct Event.commence_time via market.event_id
     if event_ids:
-        try:
-            ev_rows = (
-                await db.execute(
-                    select(Event.id, Event.commence_time).where(
-                        Event.id.in_(sorted(event_ids)),
-                        Event.commence_time.isnot(None),
-                    )
-                )
-            ).all()
+        ev_rows = await _safe_query_all(
+            db,
+            select(Event.id, Event.commence_time).where(
+                Event.id.in_(sorted(event_ids)),
+                Event.commence_time.isnot(None),
+            ),
+            "direct event query",
+        )
+        if ev_rows:
             for row in ev_rows:
                 eid = row[0] if isinstance(row, (tuple, list)) else getattr(row, "id", None)
                 dt = row[1] if isinstance(row, (tuple, list)) else getattr(row, "commence_time", None)
                 if isinstance(eid, int):
                     for mid in markets_by_event.get(eid, ()):
                         _record(mid, dt)
-        except Exception:
-            logger.debug("held_final_dates direct event query failed", exc_info=True)
 
     # 2. EventEdge -> Container.window_end
-    try:
-        edge_rows = (
-            await db.execute(
-                select(EventEdge.child_id, func.min(Container.window_end))
-                .join(Container, Container.id == EventEdge.parent_id)
-                .where(
-                    EventEdge.kind == "contains",
-                    EventEdge.parent_type == "container",
-                    EventEdge.child_type == "futures_market",
-                    EventEdge.child_id.in_(market_ids),
-                    Container.kind.in_(sorted(_CONTAINER_FINAL_KINDS)),
-                    Container.window_end.isnot(None),
-                )
-                .group_by(EventEdge.child_id)
-            )
-        ).all()
+    edge_rows = await _safe_query_all(
+        db,
+        select(EventEdge.child_id, func.min(Container.window_end))
+        .join(Container, Container.id == EventEdge.parent_id)
+        .where(
+            EventEdge.kind == "contains",
+            EventEdge.parent_type == "container",
+            EventEdge.child_type == "futures_market",
+            EventEdge.child_id.in_(market_ids),
+            Container.kind.in_(sorted(_CONTAINER_FINAL_KINDS)),
+            Container.window_end.isnot(None),
+        )
+        .group_by(EventEdge.child_id),
+        "container edge query",
+    )
+    if edge_rows:
         for row in edge_rows:
             mid = row[0] if isinstance(row, (tuple, list)) else getattr(row, "child_id", None)
             dt = row[1] if isinstance(row, (tuple, list)) else None
             if isinstance(mid, int):
                 _record(mid, dt)
-    except Exception:
-        logger.debug("held_final_dates container edge query failed", exc_info=True)
 
     # 3. ContainerProviderAnchor -> Container.window_end
     if anchor_pairs:
-        try:
-            pair_clauses = [
-                and_(
-                    ContainerProviderAnchor.provider == prov,
-                    ContainerProviderAnchor.provider_id == pid,
-                )
-                for prov, pid in sorted(anchor_pairs)
-            ]
-            anchor_rows = (
-                await db.execute(
-                    select(
-                        ContainerProviderAnchor.provider,
-                        ContainerProviderAnchor.provider_id,
-                        Container.window_end,
-                    )
-                    .join(
-                        Container,
-                        Container.id == ContainerProviderAnchor.container_id,
-                    )
-                    .where(
-                        or_(*pair_clauses),
-                        Container.kind.in_(sorted(_CONTAINER_FINAL_KINDS)),
-                        Container.window_end.isnot(None),
-                    )
-                )
-            ).all()
+        pair_clauses = [
+            and_(
+                ContainerProviderAnchor.provider == prov,
+                ContainerProviderAnchor.provider_id == pid,
+            )
+            for prov, pid in sorted(anchor_pairs)
+        ]
+        anchor_rows = await _safe_query_all(
+            db,
+            select(
+                ContainerProviderAnchor.provider,
+                ContainerProviderAnchor.provider_id,
+                Container.window_end,
+            )
+            .join(
+                Container,
+                Container.id == ContainerProviderAnchor.container_id,
+            )
+            .where(
+                or_(*pair_clauses),
+                Container.kind.in_(sorted(_CONTAINER_FINAL_KINDS)),
+                Container.window_end.isnot(None),
+            ),
+            "anchor query",
+        )
+        if anchor_rows:
             for row in anchor_rows:
                 prov = row[0] if isinstance(row, (tuple, list)) else getattr(row, "provider", None)
                 pid = row[1] if isinstance(row, (tuple, list)) else getattr(row, "provider_id", None)
@@ -263,8 +270,6 @@ async def load_held_final_dates(
                 if isinstance(prov, str) and isinstance(pid, str):
                     for mid in markets_by_anchor.get((prov, pid), ()):
                         _record(mid, dt)
-        except Exception:
-            logger.debug("held_final_dates anchor query failed", exc_info=True)
 
     # 4. Dated final schedule group (`nba-cup-final-2026`)
     if nba_cup_mids:
