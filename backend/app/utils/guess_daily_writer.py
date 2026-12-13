@@ -598,15 +598,19 @@ async def collect_all_played_fingerprints(
             sched_day = date.fromisoformat(str(raw_k))
         except ValueError:
             continue
-        if sched_day >= target_day:
-            continue
-        for tmpl in _iter_schedule_day_cards(day_obj, include_spares=False):
+        for tmpl in _iter_schedule_day_cards(day_obj, include_spares=(sched_day >= target_day)):
             _record(card_claim_fingerprint(tmpl), sched_day)
             _record(template_content_fingerprint(tmpl), sched_day)
+            for mid, oname in card_market_claims(tmpl):
+                if oname:
+                    _record(
+                        card_claim_fingerprint({"source": {"market_id": mid, "outcome_name": oname}}),
+                        sched_day,
+                    )
 
     editions = (
         await db.scalars(
-            select(GuessDailyEdition).where(GuessDailyEdition.day_pt < target_day)
+            select(GuessDailyEdition).where(GuessDailyEdition.day_pt != target_day)
         )
     ).all()
     for edition in editions:
