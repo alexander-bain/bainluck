@@ -48,6 +48,17 @@ def _utc(dt: Any) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def _loaded_attr(obj: Any, name: str, default: Any = None) -> Any:
+    """Read *name* without firing SQLAlchemy lazy/deferred IO on unloaded ORM columns."""
+    obj_dict = getattr(obj, "__dict__", None)
+    if obj_dict is not None:
+        if name in obj_dict:
+            return obj_dict[name]
+        if "_sa_instance_state" in obj_dict:
+            return default
+    return getattr(obj, name, default)
+
+
 def _reset_cache_for_tests() -> None:
     _SCHEDULE_GROUP_CACHE.clear()
 
@@ -66,12 +77,12 @@ async def _safe_query_all(db: Any, stmt: Any, label: str) -> list[Any] | None:
 
 
 def _market_provider_ids(market: Any) -> tuple[str, list[str]]:
-    source = str(getattr(market, "source", "") or "").strip().lower()
+    source = str(_loaded_attr(market, "source", "") or "").strip().lower()
     pids: list[str] = []
-    ext = str(getattr(market, "external_id", "") or "").strip()
+    ext = str(_loaded_attr(market, "external_id", "") or "").strip()
     if ext:
         pids.append(ext)
-    meta = getattr(market, "market_metadata", None)
+    meta = _loaded_attr(market, "market_metadata", None)
     if isinstance(meta, Mapping):
         for key in ("polymarket_event_id", "kalshi_event_ticker"):
             val = str(meta.get(key) or "").strip()
@@ -81,8 +92,8 @@ def _market_provider_ids(market: Any) -> tuple[str, list[str]]:
 
 
 def _is_nba_cup_2026_market(market: Any) -> bool:
-    name = str(getattr(market, "name", "") or "")
-    ext = str(getattr(market, "external_id", "") or "").upper()
+    name = str(_loaded_attr(market, "name", "") or "")
+    ext = str(_loaded_attr(market, "external_id", "") or "").upper()
     source, pids = _market_provider_ids(market)
 
     from app.utils.event_awards import awards_edition_provider_keys
@@ -161,12 +172,12 @@ async def load_held_final_dates(
     nba_cup_mids: list[int] = []
 
     for market in markets:
-        mid = getattr(market, "id", None)
+        mid = _loaded_attr(market, "id", None)
         if not isinstance(mid, int) or isinstance(mid, bool):
             continue
         market_ids.append(mid)
 
-        ev_id = getattr(market, "event_id", None)
+        ev_id = _loaded_attr(market, "event_id", None)
         if isinstance(ev_id, int) and not isinstance(ev_id, bool):
             event_ids.add(ev_id)
             markets_by_event.setdefault(ev_id, []).append(mid)

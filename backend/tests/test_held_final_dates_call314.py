@@ -290,3 +290,40 @@ async def test_safe_query_all_uses_savepoint_and_recovers_on_sql_error():
     ]
     assert await hfd.load_held_final_dates(_SavepointDB(), markets) == {}
     assert events == ["enter", "rollback", "enter", "rollback", "enter", "rollback"]
+
+
+@pytest.mark.asyncio
+async def test_load_held_final_dates_skips_deferred_orm_columns_without_lazy_load():
+    """Slim load_only FuturesMarket rows (without event_id loaded) never fire sync IO."""
+
+    class _DeferredAttrDescriptor:
+        def __init__(self, col_name: str):
+            self.col_name = col_name
+
+        def __get__(self, instance, owner=None):
+            if instance is None:
+                return self
+            d = instance.__dict__
+            if self.col_name in d:
+                return d[self.col_name]
+            raise AssertionError(f"Unexpected lazy load on deferred column {self.col_name!r}")
+
+    class _SlimOrmMarket:
+        id = _DeferredAttrDescriptor("id")
+        event_id = _DeferredAttrDescriptor("event_id")
+        source = _DeferredAttrDescriptor("source")
+        external_id = _DeferredAttrDescriptor("external_id")
+        market_metadata = _DeferredAttrDescriptor("market_metadata")
+        name = _DeferredAttrDescriptor("name")
+
+        def __init__(self):
+            self.__dict__["_sa_instance_state"] = object()
+            self.__dict__["id"] = 42
+            self.__dict__["source"] = "polymarket"
+            self.__dict__["name"] = "Champion"
+
+    class _EmptyDB:
+        async def execute(self, _stmt):
+            return SimpleNamespace(all=lambda: [])
+
+    assert await hfd.load_held_final_dates(_EmptyDB(), [_SlimOrmMarket()]) == {}
