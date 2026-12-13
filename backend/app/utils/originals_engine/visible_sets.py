@@ -138,6 +138,53 @@ def _births(rows):
         )
 
 
+def _nominations(row):
+    d = row["detail"]
+    items = []
+    axis = d["axis"]
+    other = "work" if axis == "categories" else "category"
+    single = row["kind"] == "nomination.one_work"
+    for part in d["pairs"]:
+        if single:
+            items.append(
+                _detail(
+                    row, part["left"], part["label"], "1 open market", row["rule"], []
+                )
+            )
+            continue
+        refs = [part["left"], part["right"]]
+        entry = _detail(row, refs[0], part["label"], "2 open markets", row["rule"], [])
+        entry.update(
+            refs=refs,
+            market_ids=[row["market_ids"][row["refs"].index(k)] for k in refs],
+            times={k: row["times"][k] for k in refs},
+            working=f"One possible nomination for each {other}.",
+        )
+        items.append(entry)
+    qualifier = (
+        f"First five shared {axis} alphabetically"
+        if d["available"] > d["shown"]
+        else f"Shared {axis} on this board"
+    )
+    if single:
+        qualifier = "Categories on this board"
+    return dict(
+        id=digest(["visible", row["id"], row["detail"]])[:22],
+        statement=d["heading"] + " · Possible nominations",
+        kind="set.nomination",
+        working=qualifier + " · " + row["number"],
+        number=row["number"],
+        rule=row["rule"],
+        items=items,
+        category=row["category"],
+        market_ids=row["market_ids"],
+        as_of=row["as_of"],
+        facts=[],
+        unit=axis,
+        subjects=d["subjects"],
+    )
+
+
 def visible_sets(rows):
     by_kind = defaultdict(list)
     for item in _births(rows):
@@ -145,6 +192,13 @@ def visible_sets(rows):
     for row in rows:
         if row["kind"].startswith("finals."):
             item = _scores(row)
+            by_kind[item["kind"]].append(item)
+        elif row["kind"] in {
+            "nomination.shared_categories",
+            "nomination.shared_works",
+            "nomination.one_work",
+        }:
+            item = _nominations(row)
             by_kind[item["kind"]].append(item)
     for k, group in by_kind.items():
         if k.startswith("set.finals."):
@@ -156,7 +210,13 @@ def visible_sets(rows):
                 reverse=True,
             )
         else:
-            group.sort(key=lambda x: (-int(x["number"].split()[0]), x["id"]))
+            group.sort(
+                key=lambda x: (
+                    -len(x.get("subjects", ())),
+                    -int(x["number"].split()[0]),
+                    x["id"],
+                )
+            )
     seen = set()
     taken = Counter()
     output = []
@@ -169,6 +229,7 @@ def visible_sets(rows):
                 keys = {k for item in candidate["items"] for k in item["refs"]} | {
                     f["entity"] for f in candidate["facts"]
                 }
+                keys.update(candidate.get("subjects", ()))
                 if not seen.isdisjoint(keys):
                     continue
                 seen.update(keys)

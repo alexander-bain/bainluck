@@ -13,12 +13,13 @@ from itertools import combinations
 import json
 import re
 from zoneinfo import ZoneInfo
+from .awards import nomination_boards
 from .contrasts import contrasts
+from .patterns import calendar_patterns, score_patterns
 from .finals import (
     unique_fixtures,
     comparisons,
     final_groups,
-    result_line,
     score_unit,
     score_story,
     amount,
@@ -510,6 +511,7 @@ class Engine:
                         (start, r, i, ids[side])
                     )
         self.relations(matched, "winners")
+        score_patterns(self, by_day, instant)
         final_groups(self, by_day)
         for (league, day), pool in sorted(by_day.items()):
             self._cohort(day, sorted(pool, key=lambda v: v["ref"]))
@@ -539,6 +541,11 @@ class Engine:
                     or not readable(name)
                 ):
                     continue
+                # Keep the named subject first on both dates, even after a loss.
+                explanation = " ".join(
+                    f"{day} PT · {name} {row['scores'][pos]}, {row['sides'][1-pos]} {row['scores'][1-pos]}."
+                    for day, row, pos in ((when[0], a, first), (when[1], b, second))
+                )
                 if before >= 0 or after <= 0:
                     story = score_story(a, b, first, second)
                     if not story:
@@ -548,7 +555,7 @@ class Engine:
                         "turnaround." + kind,
                         f"{when[0]} and {when[1]} PT · {name} {title}",
                         value,
-                        f"{result_line(a)}. {result_line(b)}. {proof}",
+                        f"{explanation} {proof}",
                         [a, b],
                         rule,
                         detail={
@@ -563,7 +570,7 @@ class Engine:
                     "turnaround.loss_to_win",
                     f"{name} lost on {when[0]} and won on {when[1]} PT. By how many {unit} did its margin improve?",
                     amount(after - before, unit),
-                    f"{result_line(a)}. {result_line(b)}. From {before} to +{after}.",
+                    f"{explanation} From {before} to +{after}.",
                     [a, b],
                     "positive improvement from a loss to a win for the same team, winning margin minus negative losing margin",
                     detail={
@@ -866,6 +873,8 @@ class Engine:
             self.field(r, record, (prior or {}).get(r["ref"]))
         self.results_by_day(rows, identities)
         self.stakes(rows, identities)
+        nomination_boards(self, members, readable)
+        calendar_patterns(self, members, readable)
         contrasts(self, members + appearances, readable, show)
         self.bridges(members + appearances)
         self.discover(members + appearances)
