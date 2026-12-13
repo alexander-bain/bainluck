@@ -278,7 +278,7 @@ def response_scope_key(
 ) -> str:
     """Canonical ``scope_key`` (<= 48 chars) for a pre-built chart HTTP response."""
     rk = str(route_kind or "").strip().lower()
-    if rk not in {"hist", "tl"}:
+    if rk not in {"hist", "reghist", "tl"}:
         raise ValueError(f"Unsupported response route_kind: {route_kind!r}")
     top_val = max(1, min(int(top_n or 10), 50))
     window = "full" if full_range else f"h{int(hours or 168)}"
@@ -341,7 +341,7 @@ def parse_scope_key(scope_key: str) -> ParsedScope:
         parts = raw.split(":")
         if (
             len(parts) == 4
-            and parts[1] in {"hist", "tl"}
+            and parts[1] in {"hist", "reghist", "tl"}
             and parts[3].startswith("t")
         ):
             top_val = int(parts[3][1:])
@@ -2899,7 +2899,7 @@ async def _fill_response_cache_scope_async(
     gate_tok = BYPASS_OFF_PATH_CHART_GATE.set(True)
     dl_tok = CURRENT_CHART_DEADLINE.set(new_chart_deadline(int(worker_timeout_ms)))
     try:
-        if parsed.route_kind == "hist":
+        if parsed.route_kind == "reghist":
             pair = get_registered_futures_pair(target_market_id)
             if pair is not None:
                 payload = await _registered_history_response(
@@ -2920,6 +2920,16 @@ async def _fill_response_cache_scope_async(
                     db=db,
                     history_range=history_range,
                 )
+        elif parsed.route_kind == "hist":
+            payload = await get_futures_history(
+                market_id=target_market_id,
+                outcome_id=None,
+                hours=hours_val,
+                top_n=top_val,
+                champion=None,
+                db=db,
+                history_range=history_range,
+            )
         elif parsed.route_kind == "tl":
             payload = await get_probability_timeline(
                 market_id=target_market_id,
@@ -4227,12 +4237,22 @@ async def select_futures_chart_cache_candidates(
                 and count_by_market.get(m.id, 0) >= LARGE_CHART_FULL_RANGE_OUTCOME_THRESHOLD
             ):
                 large_resp_prewarmed += 1
+                from app.utils.registered_futures_pairs import get_registered_futures_pair
+
+                is_registered_pair = get_registered_futures_pair(m.id) is not None
                 for rk, h_val, fr_flag, tn_val in PREWARM_RESPONSE_SPECS:
+                    eff_rk = "reghist" if (rk == "hist" and is_registered_pair) else rk
                     rskey = response_scope_key(
-                        rk, hours=h_val, full_range=fr_flag, top_n=tn_val
+                        eff_rk, hours=h_val, full_range=fr_flag, top_n=tn_val
                     )
                     if (m.id, rskey) not in existing_top_keys:
                         _add(m.id, rskey)
+                    if eff_rk == "reghist":
+                        raw_skey = response_scope_key(
+                            "hist", hours=h_val, full_range=fr_flag, top_n=tn_val
+                        )
+                        if (m.id, raw_skey) not in existing_top_keys:
+                            _add(m.id, raw_skey)
             if len(candidates) >= limit:
                 return candidates[:limit]
 
@@ -4318,13 +4338,23 @@ async def select_futures_chart_cache_candidates(
                     )
                 ).all()
             }
+            from app.utils.registered_futures_pairs import get_registered_futures_pair
+
             for mid in large_extra:
+                is_registered_pair = get_registered_futures_pair(mid) is not None
                 for rk, h_val, fr_flag, tn_val in PREWARM_EXTRA_RESPONSE_SPECS:
+                    eff_rk = "reghist" if (rk == "hist" and is_registered_pair) else rk
                     rskey = response_scope_key(
-                        rk, hours=h_val, full_range=fr_flag, top_n=tn_val
+                        eff_rk, hours=h_val, full_range=fr_flag, top_n=tn_val
                     )
                     if (mid, rskey) not in existing_extra_keys:
                         _add(mid, rskey)
+                    if eff_rk == "reghist":
+                        raw_skey = response_scope_key(
+                            "hist", hours=h_val, full_range=fr_flag, top_n=tn_val
+                        )
+                        if (mid, raw_skey) not in existing_extra_keys:
+                            _add(mid, raw_skey)
                 if len(candidates) >= limit:
                     return candidates[:limit]
 

@@ -8784,7 +8784,7 @@ async def _serve_shorter_fallback_response(
     fallback_payload["served_hours"] = served_hours
     if is_preparing:
         fallback_payload["retry_after_seconds"] = 20
-        if route_kind == "hist":
+        if route_kind in {"hist", "reghist"}:
             existing_vh = fallback_payload.get("venue_history")
             if isinstance(existing_vh, dict):
                 fallback_payload["venue_history"] = {**existing_vh, "fill": "requested"}
@@ -8794,7 +8794,7 @@ async def _serve_shorter_fallback_response(
                     "status": "preparing",
                 }
 
-    safe_route = "hist" if route_kind == "hist" else "tl"
+    safe_route = "hist" if route_kind in {"hist", "reghist"} else "tl"
     safe_range = "full" if full_range else "window"
     safe_market_id = int(
         getattr(market, "id", 0) or fallback_payload.get("market_id") or 0
@@ -8974,7 +8974,11 @@ async def _serve_or_prepare_off_path_chart_response(
     full_range = wants_full_range(history_range)
     if not full_range and hours <= _SHORTER_FALLBACK_HOURS:
         if not fresh:
-            return None
+            l1_hit = _futures_page_cache.read(page_cache_key)
+            if l1_hit is not None:
+                return _futures_page_cache._json_response(l1_hit, "hit")
+            if hours != _SHORTER_FALLBACK_HOURS or top_n != 10 or route_kind not in {"hist", "reghist"}:
+                return None
         short_scope = resolve_response_scope_key(
             route_kind, hours=hours, full_range=False, top_n=top_n
         )
@@ -8984,8 +8988,8 @@ async def _serve_or_prepare_off_path_chart_response(
                 db,
                 market_id=market_id,
                 scope_key=short_scope,
-                enqueue_if_stale=True,
-                force_refresh=True,
+                enqueue_if_stale=bool(fresh),
+                force_refresh=bool(fresh),
             )
         except ChartBudgetExceeded:
             await safe_rollback(db)
@@ -10632,7 +10636,7 @@ async def get_futures_history_cached(
         if cacheable_reg:
             off_path_resp = await _serve_or_prepare_off_path_chart_response(
                 db=db,
-                route_kind="hist",
+                route_kind="reghist",
                 market_id=canonical_id,
                 hours=hours,
                 top_n=top_n,
@@ -10673,7 +10677,7 @@ async def get_futures_history_cached(
                 raise
             return await _handle_chart_budget_fallback(
                 db=db,
-                route_kind="hist",
+                route_kind="reghist",
                 market_id=canonical_id,
                 hours=hours,
                 top_n=top_n,

@@ -401,3 +401,98 @@ async def test_registered_history_response_shares_single_deadline_across_both_si
     assert seen[0][2] is True and seen[1][2] is True
     assert chart_budget.BYPASS_OFF_PATH_CHART_GATE.get() is False
     assert res["market_id"] == 112897
+
+
+@pytest.mark.anyio
+async def test_registered_pair_and_source_use_separate_resp_scopes(monkeypatch):
+    fpc._reset_for_tests()
+    monkeypatch.setattr(futures_route, "get_registered_futures_pair", lambda _mid: PRESIDENTIAL_RACE_2028)
+
+    seen_scopes: list[tuple[int, str]] = []
+
+    async def _fake_read_resp(_db, *, market_id, scope_key, **_kw):
+        seen_scopes.append((int(market_id), str(scope_key)))
+        body = json.dumps(
+            {
+                "market_id": int(market_id),
+                "representation": "merged" if scope_key.startswith("resp:reghist:") else "source",
+                "outcomes": [],
+            }
+        ).encode()
+        return fcc.CachedResponseReadResult(hit=True, reason="hit", stale=False, body_bytes=body)
+
+    monkeypatch.setattr(futures_route, "read_cached_chart_response", _fake_read_resp)
+    monkeypatch.setattr(
+        futures_route,
+        "_is_large_chart_off_path_candidate",
+        AsyncMock(return_value=(True, SimpleNamespace(id=112897, created_at=NOW), "fp")),
+    )
+
+    resp_default = await futures_route.get_futures_history_cached(
+        112897,
+        outcome_id=None,
+        hours=4320,
+        top_n=10,
+        champion=None,
+        db=AsyncMock(),
+        history_range="full",
+        fresh=False,
+    )
+    resp_source = await futures_route.get_futures_history_cached(
+        112897,
+        outcome_id=None,
+        hours=4320,
+        top_n=10,
+        champion=None,
+        representation="source",
+        db=AsyncMock(),
+        history_range="full",
+        fresh=False,
+    )
+    assert seen_scopes[0] == (112897, "resp:reghist:full:t10")
+    assert seen_scopes[1] == (112897, "resp:hist:full:t10")
+    assert json.loads(resp_default.body)["representation"] == "merged"
+    assert json.loads(resp_source.body)["representation"] == "source"
+
+    parsed_reg = fcc.parse_scope_key("resp:reghist:full:t10")
+    assert parsed_reg.scope_type == "response"
+    assert parsed_reg.route_kind == "reghist"
+    assert parsed_reg.full_range is True
+
+
+@pytest.mark.anyio
+async def test_non_fresh_h168_serves_prewarmed_resp_scope_without_inline_build(monkeypatch):
+    fpc._reset_for_tests()
+    monkeypatch.setattr(futures_route, "get_registered_futures_pair", lambda _mid: None)
+
+    seen_calls: list[tuple[int, str, bool]] = []
+
+    async def _fake_read_resp(_db, *, market_id, scope_key, enqueue_if_stale=False, **_kw):
+        seen_calls.append((int(market_id), str(scope_key), bool(enqueue_if_stale)))
+        return fcc.CachedResponseReadResult(
+            hit=True,
+            reason="hit",
+            stale=False,
+            body_bytes=json.dumps({"market_id": int(market_id), "actual_hours": 168, "outcomes": []}).encode(),
+        )
+
+    monkeypatch.setattr(futures_route, "read_cached_chart_response", _fake_read_resp)
+    monkeypatch.setattr(
+        futures_route,
+        "get_futures_history",
+        AsyncMock(side_effect=AssertionError("non-fresh prewarmed h168 should not build inline")),
+    )
+
+    resp = await futures_route.get_futures_history_cached(
+        40533,
+        outcome_id=None,
+        hours=168,
+        top_n=10,
+        champion=None,
+        db=AsyncMock(),
+        history_range=None,
+        fresh=False,
+    )
+    assert resp.status_code == 200
+    assert resp.headers["X-Feed-Cache"] == "chart-store"
+    assert seen_calls == [(40533, "resp:hist:h168:t10", False)]
