@@ -473,6 +473,7 @@ async def test_non_fresh_h168_serves_prewarmed_resp_scope_without_inline_build(m
             hit=True,
             reason="hit",
             stale=False,
+            built_at=datetime.now(UTC) - timedelta(seconds=15),
             body_bytes=json.dumps({"market_id": int(market_id), "actual_hours": 168, "outcomes": []}).encode(),
         )
 
@@ -496,3 +497,173 @@ async def test_non_fresh_h168_serves_prewarmed_resp_scope_without_inline_build(m
     assert resp.status_code == 200
     assert resp.headers["X-Feed-Cache"] == "chart-store"
     assert seen_calls == [(40533, "resp:hist:h168:t10", False)]
+
+
+@pytest.mark.anyio
+async def test_h168_built_ahead_five_minutes_old_is_not_served_and_live_build_carries_newest_reading(monkeypatch):
+    fpc._reset_for_tests()
+    monkeypatch.setattr(futures_route, "get_registered_futures_pair", lambda _mid: None)
+
+    newest_point = {"t": "2025-01-15T12:00:00Z", "p": 0.67}
+    monkeypatch.setattr(
+        futures_route,
+        "read_cached_chart_response",
+        AsyncMock(
+            return_value=fcc.CachedResponseReadResult(
+                hit=True,
+                reason="hit",
+                stale=False,
+                built_at=datetime.now(UTC) - timedelta(minutes=5),
+                body_bytes=json.dumps(
+                    {
+                        "market_id": 40534,
+                        "actual_hours": 168,
+                        "outcomes": [{"id": 1, "history": [{"t": "2025-01-15T11:55:00Z", "p": 0.51}]}],
+                    }
+                ).encode(),
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        futures_route,
+        "get_futures_history",
+        AsyncMock(
+            return_value={
+                "market_id": 40534,
+                "actual_hours": 168,
+                "outcomes": [{"id": 1, "history": [newest_point]}],
+            }
+        ),
+    )
+
+    resp = await futures_route.get_futures_history_cached(
+        40534,
+        outcome_id=None,
+        hours=168,
+        top_n=10,
+        champion=None,
+        db=AsyncMock(),
+        history_range=None,
+        fresh=False,
+    )
+    assert resp.status_code == 200
+    assert resp.headers["X-Feed-Cache"] == "miss"
+    body = json.loads(resp.body)
+    assert body["outcomes"][0]["history"][-1] == newest_point
+
+
+@pytest.mark.anyio
+async def test_h168_timeout_falls_back_to_built_ahead_copy_instead_of_504(monkeypatch):
+    fpc._reset_for_tests()
+    monkeypatch.setattr(futures_route, "get_registered_futures_pair", lambda _mid: None)
+
+    monkeypatch.setattr(
+        futures_route,
+        "read_cached_chart_response",
+        AsyncMock(
+            return_value=fcc.CachedResponseReadResult(
+                hit=True,
+                reason="hit",
+                stale=False,
+                built_at=datetime.now(UTC) - timedelta(minutes=5),
+                body_bytes=json.dumps(
+                    {
+                        "market_id": 40535,
+                        "actual_hours": 168,
+                        "outcomes": [{"id": 1, "history": [{"t": "2025-01-15T11:55:00Z", "p": 0.51}]}],
+                    }
+                ).encode(),
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        futures_route,
+        "get_futures_history",
+        AsyncMock(side_effect=HTTPException(status_code=504, detail="Chart history timed out")),
+    )
+
+    resp = await futures_route.get_futures_history_cached(
+        40535,
+        outcome_id=None,
+        hours=168,
+        top_n=10,
+        champion=None,
+        db=AsyncMock(),
+        history_range=None,
+        fresh=False,
+    )
+    assert resp.status_code == 200
+    assert resp.headers["X-Feed-Cache"] == "chart-store"
+    body = json.loads(resp.body)
+    assert body["outcomes"][0]["history"][-1]["p"] == 0.51
+
+
+@pytest.mark.anyio
+async def test_registered_pair_h168_disables_stale_l1_while_full_range_keeps_stale(monkeypatch):
+    fpc._reset_for_tests()
+    monkeypatch.setattr(futures_route, "get_registered_futures_pair", lambda _mid: PRESIDENTIAL_RACE_2028)
+    monkeypatch.setattr(
+        futures_route,
+        "_serve_or_prepare_off_path_chart_response",
+        AsyncMock(return_value=None),
+    )
+
+    recorded_calls: list[dict[str, object]] = []
+
+    async def _fake_serve_or_build(
+        *,
+        key,
+        fresh,
+        build,
+        ttl_for,
+        market_lock_key=None,
+        allow_stale=True,
+        refresh_build=None,
+    ):
+        recorded_calls.append(
+            {
+                "key": key,
+                "fresh": fresh,
+                "market_lock_key": market_lock_key,
+                "allow_stale": allow_stale,
+                "has_refresh_build": refresh_build is not None,
+            }
+        )
+        return await build()
+
+    monkeypatch.setattr(fpc, "serve_cached_or_build", _fake_serve_or_build)
+    monkeypatch.setattr(
+        futures_route,
+        "_registered_history_response",
+        AsyncMock(return_value={"market_id": PRESIDENTIAL_RACE_2028.canonical.market_id, "outcomes": []}),
+    )
+
+    canonical_id = int(PRESIDENTIAL_RACE_2028.canonical.market_id)
+    await futures_route.get_futures_history_cached(
+        canonical_id,
+        outcome_id=None,
+        hours=168,
+        top_n=10,
+        champion=None,
+        db=AsyncMock(),
+        history_range=None,
+        fresh=False,
+    )
+    await futures_route.get_futures_history_cached(
+        canonical_id,
+        outcome_id=None,
+        hours=4320,
+        top_n=10,
+        champion=None,
+        db=AsyncMock(),
+        history_range="full",
+        fresh=False,
+    )
+
+    assert len(recorded_calls) == 2
+    assert recorded_calls[0]["allow_stale"] is False
+    assert recorded_calls[0]["has_refresh_build"] is False
+    assert recorded_calls[0]["market_lock_key"] is None
+    assert recorded_calls[1]["allow_stale"] is True
+    assert recorded_calls[1]["has_refresh_build"] is True
+    assert recorded_calls[1]["market_lock_key"] == ("history_market", canonical_id)

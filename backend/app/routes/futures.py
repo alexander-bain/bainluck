@@ -8822,6 +8822,24 @@ async def _serve_shorter_fallback_response(
     )
 
 
+_SHORT_BUILT_AHEAD_MAX_AGE_SECONDS = 60.0
+
+
+def _is_recent_short_built_ahead(
+    resp_res,
+    *,
+    max_age_seconds: float = _SHORT_BUILT_AHEAD_MAX_AGE_SECONDS,
+) -> bool:
+    """Return True when a short-window chart-store response was built within max_age_seconds."""
+    built_at = getattr(resp_res, "built_at", None)
+    if not isinstance(built_at, datetime):
+        return False
+    aware_built_at = (
+        built_at if built_at.tzinfo is not None else built_at.replace(tzinfo=timezone.utc)
+    )
+    return (datetime.now(timezone.utc) - aware_built_at).total_seconds() <= max_age_seconds
+
+
 def _response_from_cached_chart_read(
     *,
     resp_res,
@@ -8830,6 +8848,7 @@ def _response_from_cached_chart_read(
     fresh: bool,
     page_cache_key: tuple,
     market: Optional[FuturesMarket],
+    allow_stale: Optional[bool] = None,
 ) -> Response:
     if not fresh and not resp_res.stale:
         resolved_full = bool(
@@ -8842,7 +8861,21 @@ def _response_from_cached_chart_read(
             if (route_kind == "tl" and resolved_full)
             else _futures_page_cache.SUBROUTE_TTL
         )
-        _futures_page_cache.write(page_cache_key, resp_res.body_bytes, ttl, allow_stale=True)
+        allow_stale_l1 = True if allow_stale is None else bool(allow_stale)
+        if not allow_stale_l1:
+            built_at = getattr(resp_res, "built_at", None)
+            if isinstance(built_at, datetime):
+                aware_built_at = (
+                    built_at if built_at.tzinfo is not None else built_at.replace(tzinfo=timezone.utc)
+                )
+                remaining_ttl = _SHORT_BUILT_AHEAD_MAX_AGE_SECONDS - (
+                    datetime.now(timezone.utc) - aware_built_at
+                ).total_seconds()
+                ttl = min(ttl, remaining_ttl)
+            else:
+                ttl = 0.0
+        if ttl > 0.0:
+            _futures_page_cache.write(page_cache_key, resp_res.body_bytes, ttl, allow_stale=allow_stale_l1)
     return Response(
         content=resp_res.body_bytes,
         media_type="application/json",
@@ -8931,6 +8964,7 @@ async def _handle_chart_budget_fallback(
                     fresh=fresh,
                     page_cache_key=page_cache_key,
                     market=None,
+                    allow_stale=bool(full_range or hours > _SHORTER_FALLBACK_HOURS),
                 )
         terminal_failed = bool(resp_res is not None and resp_res.terminal_failed)
         enqueued = (
@@ -8996,7 +9030,12 @@ async def _serve_or_prepare_off_path_chart_response(
             return None
         finally:
             _CURRENT_CHART_DEADLINE.reset(dl_token)
-        if short_res.hit and short_res.body_bytes and not short_res.stale:
+        if (
+            short_res.hit
+            and short_res.body_bytes
+            and not short_res.stale
+            and (fresh or _is_recent_short_built_ahead(short_res))
+        ):
             return _response_from_cached_chart_read(
                 resp_res=short_res,
                 route_kind=route_kind,
@@ -9004,6 +9043,7 @@ async def _serve_or_prepare_off_path_chart_response(
                 fresh=fresh,
                 page_cache_key=page_cache_key,
                 market=None,
+                allow_stale=False,
             )
         return None
 
@@ -10650,6 +10690,8 @@ async def get_futures_history_cached(
             if off_path_resp is not None:
                 return off_path_resp
 
+        long_range_reg = wants_full_range(history_range) or hours > 168
+
         async def _refresh_registered() -> dict:
             from app.services.database import async_session_maker
 
@@ -10666,9 +10708,9 @@ async def get_futures_history_cached(
                     db, pair, outcome_id, hours, top_n, history_range
                 ),
                 ttl_for=_futures_page_cache.history_ttl,
-                market_lock_key=("history_market", canonical_id),
-                allow_stale=True,
-                refresh_build=None if fresh else _refresh_registered,
+                market_lock_key=("history_market", canonical_id) if long_range_reg else None,
+                allow_stale=long_range_reg,
+                refresh_build=_refresh_registered if (long_range_reg and not fresh) else None,
             )
         except (HTTPException, ChartBudgetExceeded) as exc:
             if BYPASS_OFF_PATH_CHART_GATE.get() or (
