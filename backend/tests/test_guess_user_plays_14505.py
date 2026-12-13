@@ -345,13 +345,67 @@ async def test_me_games_populates_me_stats_streaks_accuracy_and_board_flag(monke
             guest_eid = int(board_entries["Devon"]["entry_id"])
             assert pub_by_id[guest_eid]["is_signed_in"] is False
 
-            # 5. /me/stats reflects both /me/games days, streak, score, and topic accuracy.
+            # 4b. Saving a Rodeo run (points=0, different hit rule) leaves Daily accuracy_by_topic unchanged.
+            r_rodeo = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-1"},
+                json={
+                    "game_kind": "rodeo",
+                    "day_pt": day2.isoformat(),
+                    "client_game_id": "web-rodeo-2025-11-15-1",
+                    "score": 2,
+                    "correct_count": 2,
+                    "cards_count": 2,
+                    "step_times": [],
+                    "answers": [
+                        {
+                            "card_index": 0,
+                            "card_id": "rodeo-1",
+                            "card_kind": "chance",
+                            "market_id": None,
+                            "outcome_id": None,
+                            "topic": "Sports",
+                            "categories_snapshot": [],
+                            "guess_value": 10,
+                            "answer_value": 90,
+                            "abs_error": 80.0,
+                            "signed_bias": -80.0,
+                            "is_correct": False,
+                            "points": 0,
+                        },
+                        {
+                            "card_index": 1,
+                            "card_id": "rodeo-2",
+                            "card_kind": "chance",
+                            "market_id": None,
+                            "outcome_id": None,
+                            "topic": "Weather",
+                            "categories_snapshot": [],
+                            "guess_value": 20,
+                            "answer_value": 85,
+                            "abs_error": 65.0,
+                            "signed_bias": -65.0,
+                            "is_correct": False,
+                            "points": 0,
+                        },
+                    ],
+                },
+            )
+            assert r_rodeo.status_code == 200
+
+            # 5. /me/stats reflects both Daily /me/games days, matches /me/games.daily_streak, and excludes Rodeo from accuracy_by_topic.
+            r_games = await client.get(
+                f"/api/guess/me/games?day={day2.isoformat()}",
+                headers={"Authorization": "Bearer tok-1"},
+            )
+            assert r_games.status_code == 200
             r_stats = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-1"})
             assert r_stats.status_code == 200
             stats = r_stats.json()
             assert stats["available"] is True
             assert stats["days_played"] == 2
             assert stats["current_streak"] == 2
+            assert stats["current_streak"] == r_games.json()["daily_streak"]
             assert stats["best_streak"] == 2
             assert stats["best_score"] == 250
             assert stats["average_score"] == 250.0
@@ -359,6 +413,7 @@ async def test_me_games_populates_me_stats_streaks_accuracy_and_board_flag(monke
             assert stats["accuracy_by_topic"]["Sports"]["hits"] == 10
             assert stats["accuracy_by_topic"]["Sports"]["cards"] == 10
             assert stats["accuracy_by_topic"]["Sports"]["accuracy"] == 1.0
+            assert "Weather" not in stats["accuracy_by_topic"]
 
             # 6. Separate signed-in account starts clean with zero cross-leakage.
             r_other = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-2"})
@@ -572,6 +627,48 @@ async def test_full_daily_game_is_not_downgraded_by_partial_or_lower_replay_on_m
             assert r_downgrade_full.status_code == 200
             assert r_downgrade_full.json()["kept_existing_daily_count"] == 1
             assert r_downgrade_full.json()["results"][0]["game"]["score"] == 250
+
+            # 4. Claims of more cards (cards_count=16) with fewer actual answers (1) leave saved 15-card play untouched on both save and carry-in.
+            r_inflated_save = await client.post(
+                "/api/guess/me/games",
+                headers={"Authorization": "Bearer tok-up1"},
+                json={
+                    "game_kind": "daily",
+                    "day_pt": day.isoformat(),
+                    "client_game_id": "web-daily-2025-11-15",
+                    "score": 10,
+                    "correct_count": 1,
+                    "cards_count": 16,
+                    "step_times": [10],
+                    "answers": _build_daily_answers(pack["cards"], count=1, hit_all=False),
+                },
+            )
+            assert r_inflated_save.status_code == 200
+            assert r_inflated_save.json()["status"] == "already_saved"
+            assert r_inflated_save.json()["game"]["score"] == 250
+            assert r_inflated_save.json()["game"]["cards_count"] == 15
+
+            r_inflated_carry = await client.post(
+                "/api/guess/me/games/carry-in",
+                headers={"Authorization": "Bearer tok-up1"},
+                json={
+                    "games": [
+                        {
+                            "game_kind": "daily",
+                            "day_pt": day.isoformat(),
+                            "client_game_id": "web-daily-inflated-device",
+                            "score": 10,
+                            "correct_count": 1,
+                            "cards_count": 16,
+                            "step_times": [10],
+                            "answers": _build_daily_answers(pack["cards"], count=1, hit_all=False),
+                        }
+                    ]
+                },
+            )
+            assert r_inflated_carry.status_code == 200
+            assert r_inflated_carry.json()["kept_existing_daily_count"] == 1
+            assert r_inflated_carry.json()["results"][0]["game"]["score"] == 250
 
             r_stats = await client.get("/api/guess/me/stats", headers={"Authorization": "Bearer tok-up1"})
             assert r_stats.status_code == 200

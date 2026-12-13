@@ -958,7 +958,10 @@ async def get_my_guess_stats(
             (
                 await db.scalars(
                     select(GuessUserAnswer)
-                    .where(GuessUserAnswer.user_id == uid)
+                    .where(
+                        GuessUserAnswer.user_id == uid,
+                        GuessUserAnswer.game_kind == "daily",
+                    )
                     .order_by(GuessUserAnswer.answered_at.asc(), GuessUserAnswer.id.asc())
                 )
             ).all()

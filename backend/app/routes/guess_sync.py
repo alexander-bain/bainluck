@@ -637,7 +637,7 @@ async def _should_upgrade_existing_game(
     existing_game: GuessUserGame,
     payload: GuessUserGameSaveIn,
 ) -> bool:
-    """Upgrade an existing saved game only when the incoming submission covers more cards (e.g. Step-1 -> 15 cards)."""
+    """Upgrade an existing saved game only when the submission sends strictly more answer rows."""
     stored_answer_count = int(
         await db.scalar(
             select(func.count(GuessUserAnswer.id)).where(
@@ -646,9 +646,7 @@ async def _should_upgrade_existing_game(
         )
         or 0
     )
-    existing_cards = max(int(existing_game.cards_count or 0), stored_answer_count)
-    new_cards = max(int(payload.cards_count or 0), len(payload.answers))
-    return new_cards > existing_cards
+    return len(payload.answers) > stored_answer_count
 
 
 async def _handle_existing_user_game(
