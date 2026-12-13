@@ -587,6 +587,7 @@ struct EventSportHeadlineCard12472: View {
                 abbreviation: row.abbreviation,
                 opponentAbbreviation: row.opponentAbbreviation
             )
+            .accessibilityHidden(true)
         case .draw:
             ZStack {
                 Circle()
