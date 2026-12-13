@@ -16,7 +16,7 @@ from app.tasks import redis_state
 
 pytestmark = pytest.mark.usefixtures("offline_redis_no_retry_sleep")
 
-NOW = datetime(2026, 12, 13, 18, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2025, 1, 15, 18, 0, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
