@@ -13,6 +13,7 @@ import os
 from .originals import Engine, PT, digest, instant
 from .originals_identity import Registry
 from .originals_shelves import learn, shelves
+from .source_checks import screen
 
 
 def nightly(
@@ -22,6 +23,8 @@ def nightly(
     start: date,
     reserved: set[int],
     previous: dict | None = None,
+    embargo: dict | None = None,
+    checks: dict | None = None,
 ) -> dict:
     at = instant(snapshot["as_of"])
     if not at:
@@ -50,15 +53,30 @@ def nightly(
     links = {row["ref"]: registry.identify(row) for row in rows}
     # Input labels and numbers never appear in the job summary.
     engine = Engine(at)
-    pool = engine.generate(rows, links, prior)
+    pool, audit = screen(engine.generate(rows, links, prior), at, checks)
     if not pool:
         raise ValueError("no supported originals")
     if any(date.fromisoformat(day) >= at.astimezone(PT).date() for day in votes):
         raise ValueError("unfinished or future voting day")
     feedback = learn(votes)
-    trays = shelves(pool, feedback, start, reserved)
+    # Block aliases belonging to the reserved record itself. A comparison
+    # does not turn an unrelated opponent or another game into its alias.
+    protected = set()
+    for ref, doc in links.items():
+        if doc["id"] in reserved:
+            protected.add(ref)
+            if doc["subject"]:
+                protected.add("q:" + doc["subject"]["qid"])
+            protected.update("q:" + x["qid"] for x in doc["options"].values())
+    if embargo is not None:
+        if set(embargo) != {"seen", "game"} or not all(
+            isinstance(items, list) and all(type(k) is str and k for k in items)
+            for items in embargo.values()
+        ):
+            raise ValueError("invalid earlier exposure index")
+    trays = shelves(pool, feedback, start, reserved, embargo, protected)
     neutral = (
-        shelves(pool, {}, start, reserved)
+        shelves(pool, {}, start, reserved, embargo, protected)
         if any(k["points"] for k in feedback.values())
         else trays
     )
@@ -76,6 +94,7 @@ def nightly(
         "options": sum(len(v["options"]) for v in links.values()),
         "withheld": dict(engine.held),
         "originals": len(pool),
+        "source_review": audit,
         "with_sourced_properties": sum(bool(r["facts"]) for r in pool),
         "kinds": dict(Counter(r["kind"] for r in pool)),
         "collections": len(trays["collections"]),
@@ -128,6 +147,10 @@ def main() -> None:
     for name in ("catalog", "registry", "ratings", "reserved", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--embargo", type=Path)
+    parser.add_argument(
+        "--checks", type=Path, help="Private source checks for this batch"
+    )
     parser.add_argument("--start", type=date.fromisoformat, required=True)
     args = parser.parse_args()
     os.umask(0o077)
@@ -144,6 +167,8 @@ def main() -> None:
         args.start,
         set(read(args.reserved)),
         read(args.previous) if args.previous else None,
+        read(args.embargo) if args.embargo else None,
+        read(args.checks) if args.checks else None,
     )
     write_batch(args.output, result)
     print(

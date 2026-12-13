@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 import re
-from .originals import digest
+from .visible_sets import visible_sets
 
 SIGNALS = (
     "card_up",
@@ -91,6 +91,25 @@ def rank(r: dict, feedback: dict) -> float:
     )
     score -= 3 * (len(text) > 140)
     score += 2 * int(len(text) < 110)
+    angle = r["kind"].split(".")[0]
+    if r["detail"].get("people"):
+        score += 11
+        score += 4 * (len(set(r["detail"]["topics"])) > 1)
+        score += 3 * (r["detail"]["join"] in ("educated_at", "birthplace"))
+        score += 3 * (r["detail"]["join"] == "birthday")
+        score += 2 * (int(float(r["detail"]["distance"])) >= 20)
+    if r["kind"] == "comparison.one_against_two" or angle == "turnaround":
+        score += 24
+    if angle in {
+        "peer",
+        "catalog",
+        "lineup",
+        "winners",
+        "stakes",
+        "finals",
+        "result",
+    } or (angle == "connection" and not r["detail"].get("people")):
+        score -= 25
     return score + feedback.get(topic(r), {}).get("points", 0)
 
 
@@ -101,7 +120,9 @@ def diverse(rows: list[dict], feedback: dict) -> list[dict]:
     weighted = []
     for r in rows:
         story = r["detail"].get("focus") or r["refs"][0]
-        penalty = by_kind[r["kind"]] * 0.32 + by_story[story] * 2
+        # Preserve variety without eventually putting any hidden-field count
+        # ahead of a self-contained question solely because its kind is rare.
+        penalty = min(12, by_kind[r["kind"]] * 0.32) + by_story[story] * 2
         by_kind[r["kind"]] += 1
         by_story[story] += 1
         weighted.append((penalty - rank(r, feedback), r["id"], r))
@@ -116,120 +137,47 @@ def tokens(r: dict) -> set[str]:
     )
 
 
-def _collections(rows: list[dict]) -> list[dict]:
-    groups = defaultdict(list)
-    for r in rows:
-        if not r["facts"]:
-            continue
-        keys = set()
-        for f in r["facts"]:
-            if f["property"] in ("occupation", "country", "citizenship", "height_cm"):
-                continue
-            key = (f["property"], f["key"])
-            if key not in keys:
-                groups[key].append((r, f))
-                keys.add(key)
-    collections = []
-    seen = set()
-    quotas = Counter()
-    for key, group in groups.items():
-        if quotas[key[0]] >= 5 or len(collections) >= 42:
-            continue
-        picks = []
-        held = set()
-        for row, fact in group:
-            if held.intersection(row["refs"]) or row["id"] in seen:
-                continue
-            held.update(row["refs"])
-            picks.append(row)
-            if len(picks) == 5:
-                break
-        if len(picks) < 3:
-            continue
-        quotas[key[0]] += 1
-        seen.update(p["id"] for p in picks)
-        fact = group[0][1]
-        attribute = {
-            "educated_at": "School",
-            "birth_year": "Birth year",
-            "headquarters_state": "Headquarters region",
-            "current_team": "Team in the record",
-            "creators": "Creator",
-            "year": "Release year",
-        }.get(key[0], key[0].replace("_", " ").capitalize())
-        label = attribute + " · " + fact["value"]
-        collections.append(
-            {
-                "id": digest([key, [p["id"] for p in picks]])[:22],
-                "kind": "set." + key[0],
-                "statement": label,
-                "items": picks,
-                "market_ids": sorted({i for p in picks for i in p["market_ids"]}),
-                "number": str(len(picks)),
-                "working": "Distinct records connected by this shared fact.",
-                "category": picks[0]["category"],
-                "as_of": picks[0]["as_of"],
-                "facts": [
-                    f
-                    for p in picks
-                    for f in p["facts"]
-                    if (f["property"], f["key"]) == key
-                ],
-            }
-        )
-        if len(collections) == 50:
-            break
-    if len(collections) < 50:
-        cohorts = defaultdict(list)
-        for row in rows:
-            if row["kind"].startswith("peer.") and row["detail"].get("cohort"):
-                cohorts[tuple(row["detail"]["cohort"])].append(row)
-        for key, group in cohorts.items():
-            if quotas[key[0]] >= 4:
-                continue
-            items = []
-            focus = set()
-            kinds = set()
-            for row in group:
-                if (
-                    row["id"] in seen
-                    or row["kind"] in kinds
-                    or row["detail"]["focus"] in focus
-                ):
-                    continue
-                kinds.add(row["kind"])
-                focus.add(row["detail"]["focus"])
-                items.append(row)
-            if len(items) < 3:
-                continue
-            quotas[key[0]] += 1
-            label = items[0]["detail"]["league_label"] + " · " + key[1] + " PT"
-            collections.append(
-                {
-                    "id": digest(key)[:22],
-                    "kind": "set.finished",
-                    "statement": label,
-                    "items": items,
-                    "market_ids": items[0]["market_ids"],
-                    "number": str(len(items)),
-                    "working": "Different games and measures from the same league and Pacific start date.",
-                    "category": items[0]["category"],
-                    "as_of": items[0]["as_of"],
-                    "facts": [],
-                }
-            )
-            if len(collections) == 50:
-                break
-    return collections
+def _playable(row):
+    # Never ask someone to count hidden members or an unnamed cohort.
+    k = row["kind"].split(".")[0]
+    if row["kind"] == "comparison.one_against_three":
+        return False
+    if row["kind"].startswith("lineup.distance_") or row["detail"].get("quotes"):
+        return True
+    return k not in {
+        "catalog",
+        "winners",
+        "lineup",
+        "peer",
+        "result",
+        "finals",
+        "stakes",
+    } and (k != "connection" or bool(row["detail"].get("people")))
 
 
-def shelves(rows: list[dict], feedback: dict, start: date, reserved: set[int]) -> dict:
+def shelves(
+    rows: list[dict],
+    feedback: dict,
+    start: date,
+    reserved: set[int],
+    embargo: dict | None = None,
+    protected: set[str] | None = None,
+) -> dict:
     ranked = diverse(rows, feedback)
-    reserved_tokens = set()
-    for r in ranked:
-        if reserved.intersection(r["market_ids"]):
-            reserved_tokens.update(tokens(r))
-    safe = [r for r in ranked if reserved_tokens.isdisjoint(tokens(r))]
+    reserved_tokens = set(protected or ())
+    if protected is None:
+        # Without an index, conservatively block the entire comparison.
+        for r in ranked:
+            if reserved.intersection(r["market_ids"]):
+                reserved_tokens.update(tokens(r))
+    prior_game = set((embargo or {}).get("game", ()))
+    prior_seen = set((embargo or {}).get("seen", ()))
+    safe = [
+        r
+        for r in ranked
+        if not reserved.intersection(r["market_ids"])
+        and reserved_tokens.isdisjoint(tokens(r))
+    ]
     days = {
         (start + timedelta(days=n)).isoformat(): {"primary": [], "spares": []}
         for n in range(7)
@@ -241,6 +189,8 @@ def shelves(rows: list[dict], feedback: dict, start: date, reserved: set[int]) -
         row
         for row in safe
         if len(row["statement"]) <= 136
+        and _playable(row)
+        and prior_seen.isdisjoint(tokens(row))
         and len(row["refs"]) <= 12
         and row["statement"].endswith("?")
         and not row["kind"].startswith(("matchup.", "stakes.", "movement.", "field."))
@@ -266,13 +216,27 @@ def shelves(rows: list[dict], feedback: dict, start: date, reserved: set[int]) -
                     day[section].append(r)
                     break
             deal = [r for r in deal if blocked.isdisjoint(tokens(r))]
-    public = [r for r in safe if blocked.isdisjoint(tokens(r))]
-    collections = _collections(public)
+    public = [
+        r
+        for r in safe
+        if blocked.isdisjoint(tokens(r)) and prior_game.isdisjoint(tokens(r))
+    ]
+    collections = visible_sets(public)
     shown = []
     counts = Counter()
     queries = []
     qcounts = Counter()
+    seen_sources = set()
+    seen_people = set()
     for row in public:
+        if not _playable(row):
+            continue
+        if not seen_sources.isdisjoint(row["refs"]) or not seen_people.isdisjoint(
+            row["detail"].get("people", [])
+        ):
+            continue
+        seen_sources.update(row["refs"])
+        seen_people.update(row["detail"].get("people", []))
         pattern = row["kind"].split(".")[0]
         if counts[pattern] < 22 and len(shown) < 100:
             shown.append(row)

@@ -13,11 +13,31 @@ from itertools import combinations
 import json
 import re
 from zoneinfo import ZoneInfo
+from .contrasts import contrasts
+from .finals import (
+    unique_fixtures,
+    comparisons,
+    final_groups,
+    result_line,
+    score_unit,
+    score_story,
+    amount,
+    show,
+)
 
 PT = ZoneInfo("America/Los_Angeles")
 MAX_AGE = timedelta(hours=48)
 BAD = re.compile(
     r"\.\.\.|…|\b(?:betting|odds|sportsbook|moneyline|kalshi|polymarket|spread|versus live|tbd)\b|[€£$]|(?:^|\s)[+-]\d{3,4}\b",
+    re.I,
+)
+
+
+# A neutral fact about a person can still expose a sensitive allegation
+# when the evidence drawer displays its source. Exclude the entire input.
+_SENSITIVE = re.compile(
+    r"\b(?:arrest(?:ed|s)?|indict\w*|convict\w*|criminal\w*|plead\w*|guilty|"
+    r"prison|jail\w*|sentenc\w*|felon\w*|charged with|criminal charges?)\b",
     re.I,
 )
 
@@ -38,11 +58,6 @@ def instant(v: str | None) -> datetime | None:
     except ValueError:
         return None
     return t if t.utcoffset() is not None else None
-
-
-def show(v: int | Decimal) -> str:
-    n = format(v, "f") if isinstance(v, Decimal) else str(v)
-    return n.rstrip("0").rstrip(".") if "." in n else n
 
 
 def fresh(option: dict, at: datetime) -> Decimal | None:
@@ -97,7 +112,6 @@ def _short(f: dict) -> str:
         "year": "released in",
         "occupation": "occupation",
         "height_cm": "height in cm",
-        "current_team": "team in the record",
         "current_league": "league in the record",
         "educated_at": "school",
         "headquarters_state": "headquarters region",
@@ -233,7 +247,7 @@ class Engine:
                 self.emit(
                     "movement." + sign,
                     f"{name} · How big was the {sign} for {o['name']} since {before['at']}?",
-                    show(abs(p - was)) + " points",
+                    amount(abs(p - was), "points"),
                     f"{show(was)}% to {show(p)}% at {o['at']}",
                     [r],
                     "absolute difference of the same dated choice in percentage points",
@@ -265,8 +279,8 @@ class Engine:
             date = close.astimezone(PT).date()
             self.emit(
                 "matchup.gap",
-                f"{date} PT · How far apart are {one['name']} and {two['name']}?",
-                show(a - b) + " points",
+                f"{date} PT · How many percentage points separate the win chances of {one['name']} and {two['name']}?",
+                amount(a - b, "percentage points"),
                 f"{show(a)}% minus {show(b)}%",
                 [r],
                 "difference between two reported chances",
@@ -496,10 +510,15 @@ class Engine:
                         (start, r, i, ids[side])
                     )
         self.relations(matched, "winners")
+        final_groups(self, by_day)
         for (league, day), pool in sorted(by_day.items()):
             self._cohort(day, sorted(pool, key=lambda v: v["ref"]))
+            comparisons(self, day, pool)
         for key, history in teams.items():
             history.sort(key=lambda x: x[0])
+            starts = Counter(
+                item[0].astimezone(PT).date().isoformat() for item in history
+            )
             for old, new in zip(history, history[1:]):
                 if old[0] >= new[0] or instant(old[1]["at"]) >= new[0]:
                     continue
@@ -507,20 +526,46 @@ class Engine:
                 first, second = old[2], new[2]
                 name = new[3]["label"]
                 when = [v[0].astimezone(PT).date().isoformat() for v in (old, new)]
-                if when[0] == when[1]:
+                if when[0] == when[1] or any(starts[day] != 1 for day in when):
                     continue
                 before = a["scores"][first] - a["scores"][1 - first]
                 after = b["scores"][second] - b["scores"][1 - second]
-                if before == after:
+                if (
+                    a["category"] != b["category"]
+                    or score_unit(a) != score_unit(b)
+                    or a["sides"][first] != b["sides"][second]
+                    or old[3]["label"] != name
+                    or a["sides"][first] != name
+                    or not readable(name)
+                ):
                     continue
-                verb = "improve" if after > before else "slip"
+                if before >= 0 or after <= 0:
+                    story = score_story(a, b, first, second)
+                    if not story:
+                        continue
+                    kind, title, value, proof, rule = story
+                    self.emit(
+                        "turnaround." + kind,
+                        f"{when[0]} and {when[1]} PT · {name} {title}",
+                        value,
+                        f"{result_line(a)}. {result_line(b)}. {proof}",
+                        [a, b],
+                        rule,
+                        detail={
+                            "identity": key[1],
+                            "positions": [first, second],
+                            "source": "https://www.wikidata.org/wiki/" + key[1],
+                        },
+                    )
+                    continue
+                unit = score_unit(a)
                 self.emit(
-                    "form.margin_change",
-                    f"How much did {name}’s scoring margin {verb} from {when[0]} to {when[1]} PT?",
-                    str(abs(after - before)),
-                    f"From {before} to {after} in the two recorded games",
+                    "turnaround.loss_to_win",
+                    f"{name} lost on {when[0]} and won on {when[1]} PT. By how many {unit} did its margin improve?",
+                    amount(after - before, unit),
+                    f"{result_line(a)}. {result_line(b)}. From {before} to +{after}.",
                     [a, b],
-                    "absolute change in the same team’s signed scoring margin",
+                    "positive improvement from a loss to a win for the same team, winning margin minus negative losing margin",
                     detail={
                         "identity": key[1],
                         "positions": [first, second],
@@ -540,9 +585,7 @@ class Engine:
         totals = [sum(r["scores"]) for r in pool]
         margins = [abs(a - b) for a, b in (r["scores"] for r in pool)]
         winners = [r["winner"] for r in pool]
-        unit = {"soccer": "goals", "hockey": "goals", "baseball": "runs"}.get(
-            pool[0]["category"], "points"
-        )
+        unit = score_unit(pool[0])
         one_score = {
             "soccer": 1,
             "hockey": 1,
@@ -611,7 +654,7 @@ class Engine:
                     "result.mode_" + what,
                     f"{base} · Which {what} appeared most often?",
                     str(value),
-                    f"{times} finishes shared it. The next value appeared {frequent[1][1]} times.",
+                    f"{times} finishes shared it. The next value appeared {amount(frequent[1][1], 'times')}.",
                     pool,
                     "unique mode of combined scores or absolute margins",
                     detail=meta,
@@ -681,7 +724,7 @@ class Engine:
                         "total_distance",
                         f"How far {way} the median of the other {peers} {league} finals was this total?",
                         show(abs(target - totals[i])),
-                        f"{totals[i]} {unit} against a median of {show(target)}.",
+                        f"{amount(totals[i],unit)} against a median of {show(target)}.",
                         "absolute distance from the median of the other recorded totals",
                     )
             if margins[i] > 0:
@@ -776,10 +819,16 @@ class Engine:
     ) -> list[dict]:
         if len({r["ref"] for r in rows}) != len(rows):
             raise ValueError("duplicate source reference")
+        rows = unique_fixtures(rows, instant, self.held)
         members = []
         appearances = []
         winners = []
         for r in sorted(rows, key=lambda item: item["ref"]):
+            if r["type"] == "market" and (
+                r.get("category") == "legal" or _SENSITIVE.search(r["name"])
+            ):
+                self.held["sensitive source"] += 1
+                continue
             record = identities[r["ref"]]
             if record["subject"] and r["status"] == "open":
                 end = instant(r.get("end"))
@@ -817,6 +866,7 @@ class Engine:
             self.field(r, record, (prior or {}).get(r["ref"]))
         self.results_by_day(rows, identities)
         self.stakes(rows, identities)
+        contrasts(self, members + appearances, readable, show)
         self.bridges(members + appearances)
         self.discover(members + appearances)
         self.relations(members)
@@ -869,7 +919,7 @@ class Engine:
                 self.emit(
                     f"bridge.{attr}.{field}",
                     f"{_short(a[3])} · How far apart are {a[1]} and {b[1]} in {desc}?",
-                    f"{show(b[0]-a[0])} {unit}",
+                    amount(b[0] - a[0], unit),
                     f"{b[1]} {show(b[0])} minus {a[1]} {show(a[0])}",
                     [a[2], b[2]],
                     "two entities in distinct records sharing a sourced fact, subtract recorded values in the same unit",
@@ -932,12 +982,12 @@ class Engine:
                 continue
             victories = [r["ref"] for r, i in finished if r["verdicts"][i] == "Won"]
             day = instant(future["start"]).astimezone(PT).date().isoformat()
-            action = f"A win would bring this recorded set to {len(victories)+1} wins."
+            action = f"A win would bring this recorded set to {amount(len(victories)+1, 'wins')}."
             self.emit(
                 "stakes.win_count",
                 f"{future['sides'][idx]} vs {opponent} on {day} PT · What win count would a victory give {future['sides'][idx]} across these games?",
                 str(len(victories) + 1),
-                f"{len(victories)} wins in {len(finished)} recorded finals, plus one.",
+                f"{amount(len(victories), 'wins')} in {amount(len(finished), 'recorded finals')}, plus one.",
                 [future] + [r for r, i in finished],
                 "count settled wins for the same team and add exactly one conditional win",
                 why=action,
@@ -990,7 +1040,6 @@ class Engine:
                     "educated_at": "schools",
                     "birth_year": "birth years",
                     "birthplace_state": "birth regions",
-                    "current_team": "teams in the record",
                     "current_league": "leagues in the record",
                     "birthplace_city": "birth cities",
                     "citizenship": "countries of citizenship",
