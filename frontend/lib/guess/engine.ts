@@ -666,7 +666,7 @@ export function resolveCardMarketId(card: PackCard): number | null {
     return validTargets.length === 1 ? validTargets[0].market_id : null;
   }
 
-  return validTargets[0].market_id;
+  return validTargets.length === 1 ? validTargets[0].market_id : null;
 }
 
 /** A short name for what the card asks the player to do. Kept short: it shares one line of a phone with the topic. */

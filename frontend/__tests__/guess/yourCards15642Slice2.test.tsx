@@ -138,6 +138,8 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
   let root: Root | null = null;
   let rateRequests: Array<Record<string, unknown>> = [];
   let failNextRate = false;
+  let holdRateDeferred: ((fail: boolean) => void) | null = null;
+  let holdNextRate = false;
 
   beforeEach(() => {
     localStorage.clear();
@@ -145,6 +147,8 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
     mockTrackEvent.mockClear();
     rateRequests = [];
     failNextRate = false;
+    holdRateDeferred = null;
+    holdNextRate = false;
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     saveBetCheckAnswer("no");
 
@@ -154,6 +158,13 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
       if (url.includes("/api/guess/rate") && method === "POST") {
         const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
         rateRequests.push(body);
+        if (holdNextRate) {
+          holdNextRate = false;
+          return await new Promise<Response>((resolve) => {
+            holdRateDeferred = (fail: boolean) =>
+              resolve(fail ? mockJsonResponse(500, { detail: "fail" }) : mockJsonResponse(200, { ok: true }));
+          });
+        }
         if (failNextRate) {
           failNextRate = false;
           return mockJsonResponse(500, { detail: "fail" });
@@ -317,29 +328,42 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
       "Not interesting",
     ]);
 
-    // Tapping a reason sends follow-up reason and shows "Thanks."
+    // Tapping a reason while server answer is held back shows "Thanks." immediately (no late shift)
+    holdNextRate = true;
     const confusingBtn = host.querySelector('[data-testid="your-card-reason-fictional-card-1-confusing"]') as HTMLButtonElement;
     await act(async () => {
       confusingBtn.click();
     });
-    await flushUi();
     expect(rateRequests.some((r) => r.card_id === "fictional-card-1" && r.reason === "confusing")).toBe(true);
+    expect(host.querySelector('[data-testid="your-card-reasons-fictional-card-1"]')).toBeNull();
+    expect(host.querySelector('[data-testid="your-card-thanks-fictional-card-1"]')?.textContent).toBe("Thanks.");
+    expect(holdRateDeferred).not.toBeNull();
+    holdRateDeferred!(false);
+    await flushUi();
     expect(host.querySelector('[data-testid="your-card-thanks-fictional-card-1"]')?.textContent).toBe("Thanks.");
 
-    // Card 1 down then failing reason follow-up keeps vote standing quietly without alarming copy
+    // Card 1 down then held + failed reason follow-up places RatingDeliveryStatus inside panel below toggle (never above rows)
     const downBtn1 = host.querySelector('[data-testid="down-card-fictional-card-2"]') as HTMLButtonElement;
     await act(async () => {
       downBtn1.click();
     });
     await flushUi();
-    failNextRate = true;
+    holdNextRate = true;
     const hardBtn = host.querySelector('[data-testid="your-card-reason-fictional-card-2-too_hard"]') as HTMLButtonElement;
     await act(async () => {
       hardBtn.click();
     });
+    expect(host.querySelector('[data-testid="your-card-thanks-fictional-card-2"]')?.textContent).toBe("Thanks.");
+    holdRateDeferred!(true);
     await flushUi();
     expect(downBtn1.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-testid="your-card-reasons-fictional-card-2"]')).toBeNull();
+    const deliveryEl = host.querySelector('[data-testid="rating-delivery"]') as HTMLElement;
+    const panelEl = host.querySelector('[data-testid="your-cards-panel"]') as HTMLElement;
+    const toggleBtn = host.querySelector('[data-testid="your-cards-toggle"]') as HTMLElement;
+    expect(deliveryEl).not.toBeNull();
+    expect(panelEl.contains(deliveryEl)).toBe(true);
+    expect(toggleBtn.compareDocumentPosition(deliveryEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("formats cardAnswerLabel and resolveCardMarketId cleanly and passes sanitizeEvent for guess_results_tap", () => {
@@ -409,6 +433,15 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
     expect(resolveCardMarketId(side)).toBeNull();
     expect(resolveCardMarketId({ ...side, id: "market-81122" })).toBeNull();
     expect(resolveCardMarketId({ ...side, follow_targets: [{ market_id: 99911, short: "S", topic: "Tech" }] })).toBe(99911);
+    expect(
+      resolveCardMarketId({
+        ...side,
+        follow_targets: [
+          { market_id: 99911, short: "S1", topic: "Tech" },
+          { market_id: 99912, short: "S2", topic: "Tech" },
+        ],
+      }),
+    ).toBeNull();
     expect(resolveCardMarketId(versus)).toBeNull();
     expect(
       resolveCardMarketId({
