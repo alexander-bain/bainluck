@@ -167,10 +167,11 @@ async def _pg_advisory_lock(
                     text("SELECT pg_try_advisory_lock(hashtext(:key))"),
                     {"key": _ADVISORY_LOCK_KEY},
                 )
-                await lock_session.rollback()
                 if got:
                     acquired = True
                     break
+                # Release only on contention miss so a held advisory lock keeps its connection pinned.
+                await lock_session.rollback()
                 if time.monotonic() >= deadline:
                     raise TimeoutError("timed out waiting for DNPL auto-rebind lock")
                 await asyncio.sleep(0.025)
