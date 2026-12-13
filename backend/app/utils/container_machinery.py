@@ -8014,6 +8014,68 @@ def _machinery_preview_error_response(
     }
 
 
+def _machinery_preview_expired_response(
+    defn: Mapping[str, Any],
+    *,
+    allow_error_envelope: bool,
+) -> dict[str, Any]:
+    """Return a non-error preview state for a dated grouping past its validity window."""
+    from fastapi import HTTPException
+
+    canonical_slug = str(defn.get("slug") or "unknown").replace("\r", "").replace("\n", "")
+    rule = defn.get("rule") if isinstance(defn.get("rule"), Mapping) else {}
+    raw_from = rule.get("valid_from")
+    raw_until = rule.get("valid_until")
+    valid_from_iso = str(raw_from) if raw_from is not None else None
+    valid_until_iso = str(raw_until) if raw_until is not None else None
+    ended_label: Optional[str] = None
+    if valid_until_iso:
+        try:
+            ended_label = (
+                datetime.fromisoformat(valid_until_iso.replace("Z", "+00:00"))
+                .date()
+                .isoformat()
+            )
+        except ValueError:
+            ended_label = None
+    msg = (
+        f"The dates for this grouping have passed (window ended {ended_label})."
+        if ended_label
+        else "The dates for this grouping have passed."
+    )
+    if not allow_error_envelope:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "state": "expired",
+                "slug": canonical_slug,
+                "error_code": "dates_passed",
+                "valid_from": valid_from_iso,
+                "valid_until": valid_until_iso,
+                "message": msg,
+            },
+        )
+    return {
+        "slug": canonical_slug,
+        "status": "expired",
+        "message": msg,
+        "error": None,
+        "error_code": "dates_passed",
+        "valid_from": valid_from_iso,
+        "valid_until": valid_until_iso,
+        "definition": {
+            "slug": canonical_slug,
+            "name": str(defn.get("name") or canonical_slug),
+            "category": str(defn.get("category") or ""),
+            "kicker": str(defn.get("kicker") or ""),
+            "footer": str(defn.get("footer") or ""),
+        },
+        "feed_item": None,
+        "container": None,
+        "diversity_report": None,
+    }
+
+
 _MACHINERY_PREVIEW_CACHE_TTL_S = 60.0
 _machinery_preview_local_cache: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
 
@@ -8051,6 +8113,7 @@ async def serve_machinery_candidate_preview(
     from app.utils.container_read_cache import container_read_cache_enabled
     from app.utils.roundup_containers import (
         RoundupRefusal,
+        _normalize_roundup_now,
         compose_roundup_container,
         compose_roundup_feed_item,
         evaluate_roundup_producer,
@@ -8064,6 +8127,13 @@ async def serve_machinery_candidate_preview(
         return None
     defn = load_machinery_definition(target_path)
     canon_slug = str(defn.get("slug") or target_path.stem).replace("\r", "").replace("\n", "")
+    producer = build_container_machinery_producer(defn, enabled=lambda: True)
+    eval_ts, _ = _normalize_roundup_now(now)
+    if producer.valid_until is not None and eval_ts >= producer.valid_until:
+        return _machinery_preview_expired_response(
+            defn,
+            allow_error_envelope=allow_error_envelope,
+        )
     use_preview_cache = (
         isinstance(db, AsyncSession)
         and now is None
@@ -8124,7 +8194,6 @@ async def serve_machinery_candidate_preview(
             if isinstance(s, Mapping)
         ]
     )
-    producer = build_container_machinery_producer(defn, enabled=lambda: True)
     try:
         if isinstance(db, Mapping):
             outcome = await produce_container_machinery(db, defn, now=now)
