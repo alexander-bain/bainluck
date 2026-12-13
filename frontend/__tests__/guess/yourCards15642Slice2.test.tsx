@@ -406,9 +406,19 @@ describe("#15642 Slice 2 — Your 15 cards on Daily results", () => {
     expect(cardAnswerLabel(versus)).toBe("Bravo 58%");
     expect(cardAnswerLabel(count)).toBe("3 of 6");
     expect(cardAnswerLabel(duo)).toBe("25% and 75%");
-    expect(resolveCardMarketId(side)).toBe(81122);
+    expect(resolveCardMarketId(side)).toBeNull();
+    expect(resolveCardMarketId({ ...side, id: "market-81122" })).toBeNull();
     expect(resolveCardMarketId({ ...side, follow_targets: [{ market_id: 99911, short: "S", topic: "Tech" }] })).toBe(99911);
     expect(resolveCardMarketId(versus)).toBeNull();
+    expect(
+      resolveCardMarketId({
+        ...versus,
+        follow_targets: [
+          { market_id: 70001, short: "Alpha", topic: "Sports" },
+          { market_id: 70002, short: "Bravo", topic: "Sports" },
+        ],
+      }),
+    ).toBe(70002);
 
     const sanitized = sanitizeEvent("guess_results_tap", {
       guess_day: "2024-01-15",
