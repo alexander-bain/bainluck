@@ -384,10 +384,12 @@ struct FeedView: View {
                 let liveGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedLiveGroups : freshLiveGroups
                 let upGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedUpcomingGroups : freshUpGroups
                 let happenedGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedJustHappenedGroups : freshHappenedGroups
+                let deferredLiveGroups = tabStability14338.hasLockedBands ? tabStability14338.lockedDeferredLiveGroups : []
                 let liveCount = liveGroups.reduce(0) { $0 + $1.items.count }
                 let upCount = upGroups.reduce(0) { $0 + $1.items.count }
                 let happenedCount = happenedGroups.reduce(0) { $0 + $1.items.count }
-                let allGroups = liveGroups + upGroups + happenedGroups
+                let deferredLiveCount = deferredLiveGroups.reduce(0) { $0 + $1.items.count }
+                let allGroups = liveGroups + upGroups + happenedGroups + deferredLiveGroups
                 let openStateByLeague = resolvedLeagueOpenState14338(allGroups: allGroups)
                 let shelfLimit = sizeClass == .regular ? nil : SportsFuturesShelf13013.maxCompactShelfCards
                 let freshShelfCards = vm.filteredFuturesShelfCards(for: selectedCategory, limit: shelfLimit)
@@ -439,11 +441,24 @@ struct FeedView: View {
                     )
                 }
 
+                if !deferredLiveGroups.isEmpty {
+                    bandedSections(
+                        band: .live,
+                        groups: deferredLiveGroups,
+                        allGroupsForLock: allGroups,
+                        openStateByLeague: openStateByLeague,
+                        title: EventState.liveSectionTitle(hasSuspended: vm.filteredLiveNowHasSuspended(for: selectedCategory)),
+                        systemImage: "circle.fill",
+                        imageColor: .red,
+                        totalCount: deferredLiveCount
+                    )
+                }
+
                 // #14515 (`584: B` #5 + `593`): futures shelf leaves the bottom on game nights;
                 // only leading shelf on a quiet day stays. Today ends cleanly with closing line + Search row.
                 // #15300: never draw an incomplete/short list as the whole list.
                 if case .content = state {
-                    let loadedCount = liveCount + upCount + happenedCount
+                    let loadedCount = liveCount + deferredLiveCount + upCount + happenedCount
                     let isShortList = vm.siblingsPending || !vm.isGamesListComplete
                     dayFooterSection14515(
                         pill: selectedDayPill14515,
@@ -612,8 +627,15 @@ struct FeedView: View {
             await vm.startLoad()
             if vm.refreshFailed {
                 pendingReturnPrune14338 = false
+                reconcileTabStability14338(afterReturn: false)
             } else if pendingReturnPrune14338 && vm.mainAnswered && !vm.siblingsPending {
                 handleModelUpdate14338()
+            } else if pendingReturnPrune14338 {
+                // Bounded fallback: ensure any category/follow updates made during a stalled
+                // return reload are reconciled once `startLoad()` completes.
+                pendingReturnPrune14338 = false
+                syncPinnedSnapshot()
+                reconcileTabStability14338(afterReturn: vm.mainAnswered)
             }
         }
     }

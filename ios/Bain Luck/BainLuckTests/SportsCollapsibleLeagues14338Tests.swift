@@ -1151,6 +1151,13 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
         }
 
         let afterImg = harness.pumpAndSnapshot(loops: 10)
+        try FileManager.default.createDirectory(atPath: "/tmp/renders-14341-sports", withIntermediateDirectories: true)
+        if let beforeData = midImg.pngData() {
+            try beforeData.write(to: URL(fileURLWithPath: "/tmp/renders-14341-sports/before-14341-wave2-footer-390.png"), options: .atomic)
+        }
+        if let afterData = afterImg.pngData() {
+            try afterData.write(to: URL(fileURLWithPath: "/tmp/renders-14341-sports/after-14341-wave2-footer-390.png"), options: .atomic)
+        }
         let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1000)
         let afterText = afterBoxes.map(\.text).joined(separator: "\n")
         XCTAssertTrue(afterText.contains("That's all for"), "Closing line missing after Wave 2: \(afterText)")
@@ -1262,6 +1269,15 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
             "Upcoming header missing after return: \(afterBoxes)"
         )
 
+        let afterText = afterBoxes.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(
+            afterText.contains("Live Now"),
+            "Newly live 9824 section must stay visible on return, got: \(afterText)"
+        )
+        XCTAssertTrue(
+            afterText.contains("Knicks") || afterText.contains("Nets"),
+            "Newly live 9824 Knicks @ Nets must be visible after return, got: \(afterText)"
+        )
         XCTAssertEqual(
             nbaPillAfter.minXPoints,
             nbaPillBefore.minXPoints,
@@ -1274,6 +1290,94 @@ final class SportsCollapsibleLeagues14338Tests: XCTestCase {
             accuracy: 1.0,
             "Upcoming header shifted vertically on background return (\(upcomingBefore.minYPoints)pt -> \(upcomingAfter.minYPoints)pt)"
         )
+    }
+
+    func testUpcomingGamePromotedToLiveOnReturnMovesOutOfUpcomingIntoLiveNow390() async throws {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        let upISO = iso.string(from: now.addingTimeInterval(3600))
+
+        let soccerJSON = makeEventJSON(
+            id: 9821, sport: "soccer_spain_la_liga", sportName: "La Liga", status: "scheduled",
+            away: "Valencia", home: "Atletico Madrid", commenceISO: upISO,
+            awayAbbrev: "VAL", homeAbbrev: "ATM",
+            awayHex: "#FF6600", homeHex: "#CC2222"
+        )
+        let mlbScheduledJSON = makeEventJSON(
+            id: 9822, sport: "baseball_mlb", sportName: "MLB", status: "scheduled",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        )
+        let mlbLiveJSON = makeEventJSON(
+            id: 9822, sport: "baseball_mlb", sportName: "MLB", status: "live",
+            away: "Yankees", home: "Red Sox", commenceISO: upISO,
+            awayScore: 4, homeScore: 2, awayAbbrev: "NYY", homeAbbrev: "BOS",
+            awayHex: "#0C2340", homeHex: "#BD3039"
+        )
+
+        let feed1 = try makeFeedResponse(itemsJSON: [soccerJSON, mlbScheduledJSON])
+        let feed2 = try makeFeedResponse(itemsJSON: [mlbLiveJSON, soccerJSON])
+
+        let defaults = makeIsolatedDefaults()
+        let followManager = FollowManager295A(defaults: defaults)
+        _ = followManager.toggle(.league(slug: "soccer_spain_la_liga", sportKey: "soccer_spain_la_liga", name: "La Liga"))
+        let pinManager = PinManager(defaults: defaults, allowLegacyGuestPins: false)
+
+        let provider = FakeSportsProvider14338(feeds: [feed1, feed2])
+        let vm = FeedViewModel(client: provider, telemetry: nil, clock: { now }, autoRefreshEnabled: false)
+
+        let phaseController = ScenePhaseController14338()
+        let hostView = ScenePhaseHost14338(controller: phaseController) {
+            FeedView(
+                viewModel: vm,
+                leagueExpansionDefaults: defaults,
+                sportAffinitiesOverride: ["baseball": 1.0],
+                dayRowNowOverride: now,
+                dayRowCalendarOverride: .current
+            )
+            .environment(\.followManager295A, followManager)
+            .environmentObject(pinManager)
+            .environmentObject(NavigationCoordinator())
+        }
+
+        let harness = mountHarness(hostView, scheme: .light, typeSize: .large, width: 390, height: 1000)
+        defer { harness.tearDown() }
+
+        let beforeImg = await pumpUntil(harness: harness) {
+            provider.mainCallCount >= 1 && vm.mainAnswered && !vm.siblingsPending && !vm.loading
+        }
+        try FileManager.default.createDirectory(atPath: "/tmp/renders-14341-sports", withIntermediateDirectories: true)
+        if let data = beforeImg.pngData() {
+            try data.write(to: URL(fileURLWithPath: "/tmp/renders-14341-sports/before-14341-sports-return-390.png"), options: .atomic)
+        }
+        let beforeBoxes = try ocrBoxes(beforeImg, canvasHeight: 1000)
+        let upcomingBefore = try XCTUnwrap(beforeBoxes.first { $0.text.contains("Upcoming") })
+
+        let callsBefore = provider.mainCallCount
+        phaseController.phase = .background
+        _ = harness.pumpAndSnapshot(loops: 6)
+        phaseController.phase = .active
+
+        _ = await pumpUntil(harness: harness) {
+            provider.mainCallCount > callsBefore
+                && vm.mainAnswered
+                && !vm.siblingsPending
+                && (vm.items.first { $0.event?.id == 9822 }?.event?.status == "live")
+        }
+        let afterImg = harness.pumpAndSnapshot(loops: 10)
+        if let data = afterImg.pngData() {
+            try data.write(to: URL(fileURLWithPath: "/tmp/renders-14341-sports/after-14341-sports-return-390.png"), options: .atomic)
+        }
+        let afterBoxes = try ocrBoxes(afterImg, canvasHeight: 1000)
+        let afterText = afterBoxes.map(\.text).joined(separator: "\n")
+        let upcomingAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Upcoming") })
+        let liveNowAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Live Now") }, "Missing Live Now after promotion: \(afterText)")
+        let yankeesAfter = try XCTUnwrap(afterBoxes.first { $0.text.contains("Yankees") }, "Missing promoted Yankees game: \(afterText)")
+
+        XCTAssertEqual(upcomingAfter.minYPoints, upcomingBefore.minYPoints, accuracy: 1.0, "Surviving Upcoming shifted on return")
+        XCTAssertGreaterThan(liveNowAfter.minYPoints, upcomingAfter.minYPoints, "Return Live Now sits below surviving Upcoming without shifting it")
+        XCTAssertGreaterThan(yankeesAfter.minYPoints, liveNowAfter.minYPoints, "Promoted 9822 must move out of Upcoming into Live Now")
     }
 }
 #endif

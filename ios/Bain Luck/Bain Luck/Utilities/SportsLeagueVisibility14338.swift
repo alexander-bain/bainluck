@@ -486,6 +486,10 @@ nonisolated struct SportsTabSessionStability14338 {
     private(set) var lockedLiveGroups: [SportsLeagueGroup401B] = []
     private(set) var lockedUpcomingGroups: [SportsLeagueGroup401B] = []
     private(set) var lockedJustHappenedGroups: [SportsLeagueGroup401B] = []
+    /// Newly live games arriving on background/tab return while surviving lower bands
+    /// hold still (`#14341`). Rendered below `Just Happened` so no live game is hidden
+    /// and no surviving `Upcoming` / `Just Happened` header shifts downward.
+    private(set) var lockedDeferredLiveGroups: [SportsLeagueGroup401B] = []
     private(set) var lockedShelfCards: [SportsFuturesShelf13013.ShelfCard] = []
     private(set) var lockedShelfLeads: Bool = false
     private(set) var hasLockedShelf: Bool = false
@@ -661,7 +665,19 @@ nonisolated struct SportsTabSessionStability14338 {
             allFreshGroups.flatMap(\.items).map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let priorBandItems = (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups).flatMap(\.items)
+        let freshLiveByID = Dictionary(
+            freshLiveGroups.flatMap(\.items).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let freshUpcomingByID = Dictionary(
+            freshUpcomingGroups.flatMap(\.items).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let freshJustHappenedByID = Dictionary(
+            freshJustHappenedGroups.flatMap(\.items).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let priorBandItems = (lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups + lockedDeferredLiveGroups).flatMap(\.items)
         let survivedExistingCount = priorBandItems.filter { freshByID[$0.id] != nil }.count
 
         if !hasLockedBands || (!priorBandItems.isEmpty && survivedExistingCount == 0) {
@@ -687,10 +703,13 @@ nonisolated struct SportsTabSessionStability14338 {
         preserveExistingCategoriesOnReturn(freshCategories)
 
         var seenIDs = Set<String>()
-        func pruneAndUpdate(_ groups: [SportsLeagueGroup401B]) -> [SportsLeagueGroup401B] {
+        func pruneAndUpdate(
+            _ groups: [SportsLeagueGroup401B],
+            matching bandFreshByID: [String: FeedItem]
+        ) -> [SportsLeagueGroup401B] {
             groups.compactMap { group in
                 let kept = group.items.compactMap { existing -> FeedItem? in
-                    guard let updated = freshByID[existing.id] else { return nil }
+                    guard let updated = bandFreshByID[existing.id] else { return nil }
                     seenIDs.insert(updated.id)
                     return updated
                 }
@@ -705,31 +724,48 @@ nonisolated struct SportsTabSessionStability14338 {
             }
         }
 
-        let prunedLive = pruneAndUpdate(lockedLiveGroups)
-        let prunedUpcoming = pruneAndUpdate(lockedUpcomingGroups)
-        let prunedJustHappened = pruneAndUpdate(lockedJustHappenedGroups)
+        let prunedLive = pruneAndUpdate(lockedLiveGroups, matching: freshLiveByID)
+        let prunedUpcoming = pruneAndUpdate(lockedUpcomingGroups, matching: freshUpcomingByID)
+        let prunedJustHappened = pruneAndUpdate(lockedJustHappenedGroups, matching: freshJustHappenedByID)
+        let prunedDeferredLive = pruneAndUpdate(lockedDeferredLiveGroups, matching: freshLiveByID)
         let hasSurvivingLowerBand = !prunedUpcoming.isEmpty || !prunedJustHappened.isEmpty
 
-        if prunedLive.isEmpty && hasSurvivingLowerBand {
-            lockedLiveGroups = []
-        } else {
+        if !hasSurvivingLowerBand {
+            var seededLive = prunedLive
+            if !prunedDeferredLive.isEmpty {
+                seededLive = Self.reconcilingLockedBand(
+                    prunedLive,
+                    with: prunedDeferredLive,
+                    freshByID: freshLiveByID,
+                    seenIDs: &seenIDs
+                )
+            }
             lockedLiveGroups = Self.reconcilingLockedBand(
-                prunedLive,
+                seededLive,
                 with: freshLiveGroups,
-                freshByID: freshByID,
+                freshByID: freshLiveByID,
+                seenIDs: &seenIDs
+            )
+            lockedDeferredLiveGroups = []
+        } else {
+            lockedLiveGroups = prunedLive
+            lockedDeferredLiveGroups = Self.reconcilingLockedBand(
+                prunedDeferredLive,
+                with: freshLiveGroups,
+                freshByID: freshLiveByID,
                 seenIDs: &seenIDs
             )
         }
         lockedUpcomingGroups = Self.reconcilingLockedBand(
             prunedUpcoming,
             with: freshUpcomingGroups,
-            freshByID: freshByID,
+            freshByID: freshUpcomingByID,
             seenIDs: &seenIDs
         )
         lockedJustHappenedGroups = Self.reconcilingLockedBand(
             prunedJustHappened,
             with: freshJustHappenedGroups,
-            freshByID: freshByID,
+            freshByID: freshJustHappenedByID,
             seenIDs: &seenIDs
         )
 
@@ -739,6 +775,12 @@ nonisolated struct SportsTabSessionStability14338 {
                 leagueOpenState[key] = userOverrides[key] ?? false
             }
         }
+        for group in lockedDeferredLiveGroups {
+            let key = SportsLeagueVisibility14338.normalizedKey(group.leagueKey)
+            if leagueOpenState[key] == nil {
+                leagueOpenState[key] = userOverrides[key] ?? true
+            }
+        }
 
         let freshShelfByID = Dictionary(
             freshShelfCards.map { ($0.id, $0) },
@@ -746,8 +788,9 @@ nonisolated struct SportsTabSessionStability14338 {
         )
         let prunedShelf = lockedShelfCards.compactMap { freshShelfByID[$0.id] }
         lockedShelfCards = prunedShelf.isEmpty && lockedShelfCards.isEmpty ? freshShelfCards : prunedShelf
-        hasLockedShelf = !lockedShelfCards.isEmpty || !(lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups).isEmpty
-        hasLockedBands = !siblingsPending || !(lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups).isEmpty || !lockedShelfCards.isEmpty
+        let allCurrentGroups = lockedLiveGroups + lockedUpcomingGroups + lockedJustHappenedGroups + lockedDeferredLiveGroups
+        hasLockedShelf = !lockedShelfCards.isEmpty || !allCurrentGroups.isEmpty
+        hasLockedBands = !siblingsPending || !allCurrentGroups.isEmpty || !lockedShelfCards.isEmpty
         hasLockedSession = true
     }
 
@@ -769,6 +812,7 @@ nonisolated struct SportsTabSessionStability14338 {
         lockedLiveGroups = []
         lockedUpcomingGroups = []
         lockedJustHappenedGroups = []
+        lockedDeferredLiveGroups = []
         hasLockedShelf = false
         lockedShelfCards = []
         lockedShelfLeads = false
