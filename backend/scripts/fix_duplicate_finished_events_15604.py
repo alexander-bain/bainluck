@@ -1,7 +1,7 @@
 """One-off reversible correction script for the 11 finished-event rows in #15604.
 
 Does nothing unless `--apply` or `--undo` is passed. Refuses if any expected
-before/after row or kept row is missing, already tagged as a duplicate, or
+before/after dup row or kept row is missing, already tagged as a duplicate, or
 differs from the recorded production state. Uses Core `update()` (gotcha 4) in
 one transaction, re-reads from the database after commit, and undoes from the
 same written values (no `/tmp` file). Do NOT run without owner approval.
@@ -25,6 +25,7 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from app.models.models import Event  # noqa: E402
+from app.services.anchor_channel import DUPLICATE_TAG_PREFIX, duplicate_tag  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -35,38 +36,74 @@ class RowCorrectionSpec:
     home_team_name: str
     away_score: int
     home_score: int
+    kept_away_team_name: str
+    kept_home_team_name: str
+    kept_away_score: int
+    kept_home_score: int
     clear_score: bool = False
 
 
 ROW_SPECS: tuple[RowCorrectionSpec, ...] = (
-    RowCorrectionSpec(15360566, 15360567, "App State Mountaineers", "Virginia Tech Hokies", 50, 96),
-    RowCorrectionSpec(15355059, 15353055, "Internazionale", "Frosinone", 4, 4),
-    RowCorrectionSpec(15357395, 15359028, "Massachusetts-Lowell River Hawks", "Stonehill Skyhawks", 62, 43),
-    RowCorrectionSpec(15349762, 15356657, "Mount St. Mary's Mountaineers", "Maryland Eastern Shore Hawks", 68, 63),
-    RowCorrectionSpec(15344759, 15342157, "Internazionale", "Atalanta", 4, 4),
-    RowCorrectionSpec(15357001, 15319417, "Crawley Town", "Walsall", 2, 0),
-    RowCorrectionSpec(15348053, 15355006, "Akron Zips", "Louisville Cardinals", 48, 92),
-    RowCorrectionSpec(15349765, 15356706, "Dartmouth Big Green", "New Haven Chargers", 55, 47),
-    RowCorrectionSpec(15349766, 15356658, "Old Dominion Monarchs", "Navy Midshipmen", 79, 83),
-    RowCorrectionSpec(15348646, 15355720, "Villanova Wildcats", "Kansas State Wildcats", 61, 69),
     RowCorrectionSpec(
-        15348584,
-        15355499,
-        "South Dakota State Jackrabbits",
-        "Kentucky Wildcats",
-        68,
-        70,
+        15360567, 15360566,
+        "Appalachian St Mountaineers", "Virginia Tech Hokies", 50, 96,
+        "App State Mountaineers", "Virginia Tech Hokies", 50, 96,
+    ),
+    RowCorrectionSpec(
+        15353055, 15355059,
+        "Inter Milan", "Frosinone", 4, 4,
+        "Internazionale", "Frosinone", 4, 4,
+    ),
+    RowCorrectionSpec(
+        15359028, 15357395,
+        "UMass Lowell River Hawks", "Stonehill Skyhawks", 62, 43,
+        "Massachusetts-Lowell River Hawks", "Stonehill Skyhawks", 62, 43,
+    ),
+    RowCorrectionSpec(
+        15356657, 15349762,
+        "Mt. St. Mary's Mountaineers", "Maryland-Eastern Shore Hawks", 68, 63,
+        "Mount St. Mary's Mountaineers", "Maryland Eastern Shore Hawks", 68, 63,
+    ),
+    RowCorrectionSpec(
+        15342157, 15344759,
+        "Inter Milan", "Atalanta BC", 4, 4,
+        "Internazionale", "Atalanta", 4, 4,
+    ),
+    RowCorrectionSpec(
+        15357001, 15319417,
+        "Crawley Town", "Walsall", 2, 0,
+        "Crawley Town", "Walsall", 2, 0,
+    ),
+    RowCorrectionSpec(
+        15355006, 15348053,
+        "Akron Zips", "Louisville Cardinals", 48, 92,
+        "Akron Zips", "Louisville Cardinals", 48, 92,
+    ),
+    RowCorrectionSpec(
+        15356706, 15349765,
+        "Dartmouth Big Green", "New Haven Chargers", 55, 47,
+        "Dartmouth Big Green", "New Haven Chargers", 55, 47,
+    ),
+    RowCorrectionSpec(
+        15356658, 15349766,
+        "Old Dominion Monarchs", "Navy Midshipmen", 79, 83,
+        "Old Dominion Monarchs", "Navy Midshipmen", 79, 83,
+    ),
+    RowCorrectionSpec(
+        15348646, 15355720,
+        "Villanova Wildcats", "Kansas State Wildcats", 61, 69,
+        "Villanova Wildcats", "Kansas St Wildcats", 69, 61,
+    ),
+    RowCorrectionSpec(
+        15348584, 15355499,
+        "South Dakota State Jackrabbits", "Kentucky Wildcats", 68, 70,
+        "South Dakota State Jackrabbits", "Kentucky Wildcats", 60, 92,
         clear_score=True,
     ),
 )
 
 ALL_EVENT_IDS: tuple[int, ...] = tuple(spec.dup_id for spec in ROW_SPECS)
 ALL_KEPT_IDS: tuple[int, ...] = tuple(spec.kept_id for spec in ROW_SPECS)
-_DUP_PREFIX = "provenance:duplicate-of:"
-
-
-def _dup_tag(kept_id: int) -> str:
-    return f"{_DUP_PREFIX}{kept_id}"
 
 
 def _snapshot_event(ev: Event) -> dict[str, Any]:
@@ -81,7 +118,7 @@ def _snapshot_event(ev: Event) -> dict[str, Any]:
 
 
 def _has_any_dup_tag(tags: list[str]) -> bool:
-    return any(isinstance(t, str) and t.startswith(_DUP_PREFIX) for t in tags)
+    return any(isinstance(t, str) and t.startswith(DUPLICATE_TAG_PREFIX) for t in tags)
 
 
 def _matches_before(ev: Event, spec: RowCorrectionSpec) -> bool:
@@ -90,6 +127,15 @@ def _matches_before(ev: Event, spec: RowCorrectionSpec) -> bool:
         and ev.home_team_name == spec.home_team_name
         and ev.away_score == spec.away_score
         and ev.home_score == spec.home_score
+    )
+
+
+def _matches_kept(ev: Event, spec: RowCorrectionSpec) -> bool:
+    return (
+        ev.away_team_name == spec.kept_away_team_name
+        and ev.home_team_name == spec.kept_home_team_name
+        and ev.away_score == spec.kept_away_score
+        and ev.home_score == spec.kept_home_score
     )
 
 
@@ -102,7 +148,7 @@ def _matches_after(ev: Event, spec: RowCorrectionSpec) -> bool:
         and ev.home_team_name == spec.home_team_name
         and ev.away_score == expected_away
         and ev.home_score == expected_home
-        and _dup_tag(spec.kept_id) in tags
+        and duplicate_tag(spec.kept_id) in tags
     )
 
 
@@ -122,7 +168,7 @@ def run_correction(
         for ev in session.scalars(select(Event).where(Event.id.in_(all_ids))).all()
     }
 
-    # Validate every dup row and kept row before writing anything.
+    # Validate every dup row and kept row (teams, score, tags) before writing anything.
     for spec in ROW_SPECS:
         kept = events_by_id.get(spec.kept_id)
         if kept is None:
@@ -131,13 +177,19 @@ def run_correction(
             raise ValueError(
                 f"Refusing: kept event {spec.kept_id} already carries a duplicate tag."
             )
+        if not _matches_kept(kept, spec):
+            raise ValueError(
+                f"Refusing: kept event {spec.kept_id} does not match expected state "
+                f"({spec.kept_away_team_name} @ {spec.kept_home_team_name}, "
+                f"{spec.kept_away_score}-{spec.kept_home_score})."
+            )
 
         ev = events_by_id.get(spec.dup_id)
         if ev is None:
             raise ValueError(f"Refusing: target event {spec.dup_id} is missing.")
 
         tags = list(ev.event_tags or [])
-        tag = _dup_tag(spec.kept_id)
+        tag = duplicate_tag(spec.kept_id)
         if undo:
             if not (_matches_after(ev, spec) or (_matches_before(ev, spec) and tag not in tags)):
                 raise ValueError(
@@ -150,7 +202,9 @@ def run_correction(
                     f"({spec.away_team_name} @ {spec.home_team_name}, {spec.away_score}-{spec.home_score})."
                 )
             other_dup_tags = [
-                t for t in tags if isinstance(t, str) and t.startswith(_DUP_PREFIX) and t != tag
+                t
+                for t in tags
+                if isinstance(t, str) and t.startswith(DUPLICATE_TAG_PREFIX) and t != tag
             ]
             if other_dup_tags:
                 raise ValueError(
@@ -166,27 +220,22 @@ def run_correction(
         snap = _snapshot_event(ev)
         before[spec.dup_id] = snap
         tags = list(ev.event_tags or [])
-        tag = _dup_tag(spec.kept_id)
+        tag = duplicate_tag(spec.kept_id)
 
         if undo:
             new_tags = [t for t in tags if t != tag]
             new_away_score = spec.away_score
             new_home_score = spec.home_score
-            changed = (
-                new_tags != tags
-                or ev.away_score != new_away_score
-                or ev.home_score != new_home_score
-            )
         else:
             new_tags = tags if tag in tags else tags + [tag]
             new_away_score = None if spec.clear_score else spec.away_score
             new_home_score = None if spec.clear_score else spec.home_score
-            changed = (
-                new_tags != tags
-                or ev.away_score != new_away_score
-                or ev.home_score != new_home_score
-            )
 
+        changed = (
+            new_tags != tags
+            or ev.away_score != new_away_score
+            or ev.home_score != new_home_score
+        )
         planned = {
             **snap,
             "away_score": new_away_score,

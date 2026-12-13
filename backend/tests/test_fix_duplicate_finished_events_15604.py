@@ -11,6 +11,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 
 from app.models.models import Event, Sport
+from app.services.anchor_channel import duplicate_tag
 from scripts.fix_duplicate_finished_events_15604 import (
     ALL_EVENT_IDS,
     ROW_SPECS,
@@ -53,10 +54,10 @@ def _seed_all(session: Session) -> None:
             Event(
                 id=spec.kept_id,
                 sport_id=sport.id,
-                away_team_name=spec.away_team_name,
-                home_team_name=spec.home_team_name,
-                away_score=spec.away_score,
-                home_score=spec.home_score,
+                away_team_name=spec.kept_away_team_name,
+                home_team_name=spec.kept_home_team_name,
+                away_score=spec.kept_away_score,
+                home_score=spec.kept_home_score,
                 commence_time=now,
                 status="completed",
                 event_tags=[],
@@ -88,7 +89,7 @@ def test_fix_duplicate_finished_events_dry_run_apply_idempotent_and_undo():
         assert applied["changed_count"] == 11
         for spec in ROW_SPECS:
             ev = session.scalar(select(Event).where(Event.id == spec.dup_id))
-            assert ev.event_tags == ["existing-tag", f"provenance:duplicate-of:{spec.kept_id}"]
+            assert ev.event_tags == ["existing-tag", duplicate_tag(spec.kept_id)]
             assert ev.away_team_name == spec.away_team_name
             assert ev.home_team_name == spec.home_team_name
             if spec.clear_score:
@@ -123,7 +124,7 @@ def test_fix_duplicate_finished_events_refuses_missing_or_changed_rows():
         with pytest.raises(ValueError, match="15348584"):
             run_correction(session, apply=True, undo=False)
 
-    # Changed row (unexpected score).
+    # Changed dup row (unexpected score).
     engine2 = _setup_db()
     with Session(engine2) as session:
         _seed_all(session)
@@ -133,12 +134,22 @@ def test_fix_duplicate_finished_events_refuses_missing_or_changed_rows():
         with pytest.raises(ValueError, match="15348646"):
             run_correction(session, apply=True, undo=False)
 
-    # Kept row missing or already carrying a duplicate tag.
+    # Kept row already carrying a duplicate tag.
     engine3 = _setup_db()
     with Session(engine3) as session:
         _seed_all(session)
         kept = session.scalar(select(Event).where(Event.id == 15355499))
-        kept.event_tags = ["provenance:duplicate-of:999"]
+        kept.event_tags = [duplicate_tag(999)]
         session.commit()
         with pytest.raises(ValueError, match="15355499"):
+            run_correction(session, apply=True, undo=False)
+
+    # Kept row teams/score mismatch.
+    engine4 = _setup_db()
+    with Session(engine4) as session:
+        _seed_all(session)
+        kept = session.scalar(select(Event).where(Event.id == 15360566))
+        kept.home_score = 1
+        session.commit()
+        with pytest.raises(ValueError, match="15360566"):
             run_correction(session, apply=True, undo=False)
