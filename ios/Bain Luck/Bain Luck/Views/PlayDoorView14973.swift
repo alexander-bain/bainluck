@@ -255,6 +255,14 @@ struct PlayDoorView14973<DailyContent: View, RodeoContent: View, ShowdownContent
             }
             .presentationDetents([.medium, .large])
         }
+        #if os(iOS)
+        .sheet(isPresented: Binding(
+            get: { sharePlayEnabled && sharePlayCoordinator.showingSharingSheet },
+            set: { sharePlayCoordinator.showingSharingSheet = $0 }
+        )) {
+            GroupActivitySharingSheet15250(activity: ShowdownSharePlayActivity15250())
+        }
+        #endif
     }
 
     private var quietSignInButton: some View {

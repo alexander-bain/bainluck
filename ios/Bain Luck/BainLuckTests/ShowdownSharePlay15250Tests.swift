@@ -637,6 +637,73 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
         XCTAssertEqual(local.lobbyMemberNames, ["Mike", "Devon"])
     }
 
+    func testQueuedSendFromEndedCallNeverCrossesIntoNewSession() async {
+        final class BlockingTransport15250: ShowdownSharePlayTransport15250 {
+            var onReceive: ((ShowdownSharePlayMessage15250) -> Void)?
+            private(set) var delivered: [ShowdownSharePlayMessage15250] = []
+            private var releaseFirst: CheckedContinuation<Void, Never>?
+            private var onBlocked: CheckedContinuation<Void, Never>?
+            private var firstBlocked = false
+
+            func waitUntilBlocked() async {
+                if releaseFirst != nil || delivered.count > 0 { return }
+                await withCheckedContinuation { cont in
+                    if releaseFirst != nil {
+                        cont.resume()
+                    } else {
+                        onBlocked = cont
+                    }
+                }
+            }
+
+            func send(_ message: ShowdownSharePlayMessage15250) async {
+                if !firstBlocked {
+                    firstBlocked = true
+                    await withCheckedContinuation { cont in
+                        releaseFirst = cont
+                        onBlocked?.resume()
+                        onBlocked = nil
+                    }
+                }
+                delivered.append(message)
+            }
+
+            func resumeBlockedSend() {
+                releaseFirst?.resume()
+                releaseFirst = nil
+            }
+        }
+
+        let transport = BlockingTransport15250()
+        let vm = ShowdownSharePlayViewModel15250(
+            localPlayerID: "zulu-local",
+            localNickname: "Devon",
+            bank: makeBank(count: 14),
+            transport: transport,
+            randomSource: { 0.25 },
+            winChanceRounds: 100
+        )
+
+        // First call send enters transport and blocks; follow-up message queues behind it
+        vm.joinLobby(nickname: "CallOne")
+        await transport.waitUntilBlocked()
+        vm.receive(.seatJoin(playerID: "alpha-old", nickname: "OldPeer"))
+
+        // Call ends before queued follow-up runs, then unblocks and a new call joins
+        vm.resetToLobby()
+        transport.resumeBlockedSend()
+        vm.joinLobby(nickname: "CallTwo")
+        await drainAsyncQueue()
+
+        let joinedNicknames = transport.delivered.compactMap { msg -> String? in
+            if case .seatJoin(_, let nickname) = msg { return nickname }
+            return nil
+        }
+        XCTAssertTrue(joinedNicknames.contains("CallTwo"), "Expected CallTwo join to send: \(joinedNicknames)")
+        XCTAssertEqual(joinedNicknames.filter { $0 == "CallOne" }.count, 1, "Only the already in-flight message may finish; queued CallOne follow-ups must be dropped on reset: \(joinedNicknames)")
+        XCTAssertEqual(joinedNicknames.count, 2, "Queued follow-up from ended call must not leak after resetToLobby(): \(joinedNicknames)")
+    }
+
     func testCheckerFinding5SimultaneousDealsConvergeDeterministically() async {
         let bank = makeBank(count: 14)
         let bus = InMemorySharePlayBus15250()
@@ -783,9 +850,15 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
         await drainAsyncQueue()
         XCTAssertEqual(hostA.phase, .reveal)
         XCTAssertEqual(hostA.currentIndex, 0)
-        // Held advance automatically brings guest to card 1 .guess once guest finishes card 0 reveal
+        // Reveal answer stays visible on the follower while holding the starter's early advance
+        XCTAssertEqual(guestA.phase, .reveal)
+        XCTAssertEqual(guestA.currentIndex, 0)
+        XCTAssertTrue(guestA.hasPendingAdvanceFromStarter)
+
+        guestA.consumePendingAdvance()
         XCTAssertEqual(guestA.phase, .guess)
         XCTAssertEqual(guestA.currentIndex, 1)
+        XCTAssertFalse(guestA.hasPendingAdvanceFromStarter)
 
         // (b) Starter advance sends a snapshot that catches up a lagging follower who missed reveal
         let busB = InMemorySharePlayBus15250()
@@ -1314,6 +1387,33 @@ final class ShowdownSharePlay15250Tests: XCTestCase {
             height: 844
         ).1.joined(separator: " | ")
         XCTAssertTrue(gameFailAX.contains(ShowdownSharePlayCopy15250.sendFailedMessage), "Missing send error on game view: \(gameFailAX)")
+
+        // activationDisabled branch opens sharing sheet on Oddly Fun without error text or pushing Showdown
+        let disabledCoordinator = ShowdownSharePlayCoordinator15250(
+            startListening: false,
+            startSharePlayHandler: { false }
+        )
+        await disabledCoordinator.startSharePlay()
+        XCTAssertTrue(disabledCoordinator.showingSharingSheet)
+        XCTAssertNil(disabledCoordinator.lastErrorMessage)
+        XCTAssertFalse(disabledCoordinator.hasActiveSession)
+
+        let playDoorDisabledAX = try renderStringsInLightWindow(
+            NavigationStack {
+                PlayDoorView14973(
+                    isPlayedToday: true,
+                    isSignedIn: true,
+                    sharePlayEnabled: true,
+                    isEligibleForSharePlay: true,
+                    sharePlayCoordinator: disabledCoordinator,
+                    dailyDestination: { EmptyView() },
+                    rodeoDestination: { EmptyView() },
+                    showdownDestination: { Text("SHOWDOWN_PUSHED_MARKER") }
+                )
+            },
+            height: 844
+        ).1.joined(separator: " | ")
+        XCTAssertFalse(playDoorDisabledAX.contains("SHOWDOWN_PUSHED_MARKER"))
     }
 
     // MARK: - Three Phone-Width Light Mode Pictures (#15250)

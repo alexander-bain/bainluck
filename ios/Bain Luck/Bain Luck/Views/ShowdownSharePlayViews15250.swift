@@ -345,6 +345,14 @@ struct ShowdownSharePlayGameView15250: View {
                         vm.advanceAfterReveal()
                     }
                     .accessibilityIdentifier("showdown15250.nextCard")
+                } else if vm.hasPendingAdvanceFromStarter {
+                    let nextTitle = vm.currentIndex + 1 < ShowdownRules14919.cardsPerRound
+                        ? ShowdownCopy14973.nextCardButton
+                        : ShowdownCopy14973.seeWhoWonButton
+                    primaryButton(title: nextTitle) {
+                        vm.consumePendingAdvance()
+                    }
+                    .accessibilityIdentifier("showdown15250.nextCard")
                 } else {
                     Text(ShowdownSharePlayCopy15250.waitingForStarterNext)
                         .font(.subheadline.weight(.semibold))

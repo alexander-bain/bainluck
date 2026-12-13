@@ -35,6 +35,7 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
     private var activeSession: GroupSession<ShowdownSharePlayActivity15250>?
     private var messenger: GroupSessionMessenger?
     private var knownParticipantIDs: Set<String> = []
+    private var sessionGeneration: Int = 0
     private let startSharePlayHandler: (@Sendable () async throws -> Bool)?
     private let sendHandler: (@Sendable (ShowdownSharePlayMessage15250) async throws -> Void)?
 
@@ -122,28 +123,39 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
     }
 
     func send(_ message: ShowdownSharePlayMessage15250) async {
-        if let sendHandler {
+        let (customHandler, targetMessenger, targetGeneration) = await MainActor.run {
+            (self.sendHandler, self.messenger, self.sessionGeneration)
+        }
+        if let customHandler {
             do {
-                try await sendHandler(message)
+                try await customHandler(message)
                 await MainActor.run {
-                    self.lastErrorMessage = nil
+                    if self.sessionGeneration == targetGeneration {
+                        self.lastErrorMessage = nil
+                    }
                 }
             } catch {
                 await MainActor.run {
-                    self.lastErrorMessage = ShowdownSharePlayCopy15250.sendFailedMessage
+                    if self.sessionGeneration == targetGeneration {
+                        self.lastErrorMessage = ShowdownSharePlayCopy15250.sendFailedMessage
+                    }
                 }
             }
             return
         }
-        guard let messenger else { return }
+        guard let targetMessenger else { return }
         do {
-            try await messenger.send(message)
+            try await targetMessenger.send(message)
             await MainActor.run {
-                self.lastErrorMessage = nil
+                if self.sessionGeneration == targetGeneration {
+                    self.lastErrorMessage = nil
+                }
             }
         } catch {
             await MainActor.run {
-                self.lastErrorMessage = ShowdownSharePlayCopy15250.sendFailedMessage
+                if self.sessionGeneration == targetGeneration {
+                    self.lastErrorMessage = ShowdownSharePlayCopy15250.sendFailedMessage
+                }
             }
         }
     }
@@ -151,6 +163,7 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
     @MainActor
     private func configureSession(_ session: GroupSession<ShowdownSharePlayActivity15250>) {
         teardownActiveSession()
+        sessionGeneration += 1
         lastErrorMessage = nil
         activeSession = session
         let messenger = GroupSessionMessenger(session: session)
@@ -195,6 +208,7 @@ final class ShowdownSharePlayCoordinator15250: ObservableObject, ShowdownSharePl
 
     @MainActor
     private func teardownActiveSession() {
+        sessionGeneration += 1
         messageTask?.cancel()
         participantsTask?.cancel()
         stateTask?.cancel()
@@ -242,6 +256,9 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     private var seenRoundIDs: Set<String> = []
     private var autoJoinedRoundIDs: Set<String> = []
     private var pendingAdvanceCardIndex: Int?
+    private var sendGeneration: Int = 0
+    private var callEpoch: Int = 0
+    private var hasResetSinceLastActivity: Bool = false
     private var pendingSendTask: Task<Void, Never>?
 
     init(
@@ -314,6 +331,10 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     }
 
     func resetToLobby() {
+        sendGeneration += 1
+        hasResetSinceLastActivity = true
+        pendingSendTask?.cancel()
+        pendingSendTask = nil
         phase = .lobby
         roundID = ""
         cards = []
@@ -542,7 +563,15 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         localGuess = min(99, max(1, value))
     }
 
+    private func markNewCallEpochIfReset() {
+        if hasResetSinceLastActivity {
+            callEpoch += 1
+            hasResetSinceLastActivity = false
+        }
+    }
+
     func joinLobby(nickname: String? = nil) {
+        markNewCallEpochIfReset()
         if let nickname {
             updateLocalNickname(nickname)
         }
@@ -551,6 +580,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     }
 
     func dealRound(seenIds: [String] = [], roundID newRoundID: String = UUID().uuidString) {
+        markNewCallEpochIfReset()
         guard bank.count >= ShowdownRules14919.cardsPerRound else { return }
         if !lobbyParticipants.contains(where: { $0.id == localPlayerID }) {
             lobbyParticipants.insert((id: localPlayerID, nickname: localNickname), at: 0)
@@ -630,8 +660,27 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         dispatch(.advanceCard(roundID: roundID, nextCardIndex: currentIndex + 1))
     }
 
+    var hasPendingAdvanceFromStarter: Bool {
+        phase == .reveal && !isStarter && pendingAdvanceCardIndex == currentIndex + 1
+    }
+
+    func consumePendingAdvance() {
+        guard phase == .reveal, let pending = pendingAdvanceCardIndex, pending == currentIndex + 1 else { return }
+        applyAdvance(to: pending)
+    }
+
     func leaveGame() {
-        dispatch(.playerLeft(playerID: localPlayerID))
+        let msg = ShowdownSharePlayMessage15250.playerLeft(playerID: localPlayerID)
+        let currentTransport = transport
+        let epoch = callEpoch
+        receive(msg)
+        guard let currentTransport else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let sameCall = await MainActor.run { self.callEpoch == epoch }
+            guard sameCall else { return }
+            await currentTransport.send(msg)
+        }
     }
 
     // MARK: - Transport Dispatch & Receive
@@ -643,9 +692,13 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
 
     private func enqueueSend(_ message: ShowdownSharePlayMessage15250) {
         guard let transport else { return }
+        let generation = sendGeneration
         let prior = pendingSendTask
-        pendingSendTask = Task {
+        pendingSendTask = Task { [weak self] in
             await prior?.value
+            guard !Task.isCancelled, let self else { return }
+            let stillCurrent = await MainActor.run { self.sendGeneration == generation }
+            guard stillCurrent else { return }
             await transport.send(message)
         }
     }
@@ -653,9 +706,11 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
     func receive(_ message: ShowdownSharePlayMessage15250) {
         switch message {
         case .seatJoin(let playerID, let nickname):
+            markNewCallEpochIfReset()
             handleSeatJoin(playerID: playerID, nickname: nickname)
 
         case .roundDealt(let dealtRoundID, let starter, let wireCards, let cardIDs, let wireLuckGuesses, let initialSeats, let initialHistory):
+            markNewCallEpochIfReset()
             guard !seenRoundIDs.contains(dealtRoundID) else { return }
             if phase != .lobby, !roundID.isEmpty,
                !Self.winsRoundTiebreak(candidateStarter: starter, candidateRoundID: dealtRoundID,
@@ -724,6 +779,7 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
             }
 
         case .stateSnapshot(let snapshot):
+            markNewCallEpochIfReset()
             applySnapshot(snapshot)
 
         case .playerLeft(let playerID):
@@ -870,9 +926,6 @@ final class ShowdownSharePlayViewModel15250: ObservableObject {
         stateVersion += 1
         if isStarter {
             sendSnapshotFromStarter()
-        }
-        if let pending = pendingAdvanceCardIndex, pending == currentIndex + 1 {
-            applyAdvance(to: pending)
         }
     }
 
