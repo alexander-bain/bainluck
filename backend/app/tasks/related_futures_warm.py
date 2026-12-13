@@ -139,11 +139,11 @@ async def _warm_related_futures(
             warmed += 1
         except Exception:
             failed += 1
-            logger.debug(
+            logger.warning(
                 "warm_related_futures: failed for event %s", event_id, exc_info=True
             )
 
-    terminal = "partial" if budget_exhausted or (failed and not warmed) else "complete"
+    terminal = "partial" if budget_exhausted or failed else "complete"
     return {
         "terminal": terminal,
         "candidates": len(candidates),

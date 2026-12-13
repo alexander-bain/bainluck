@@ -123,3 +123,37 @@ async def test_warm_related_futures_respects_max_warms_cap(monkeypatch):
 
     assert summary["warmed"] == 2
     assert built_ids == [200, 201]
+
+
+@pytest.mark.asyncio
+async def test_warm_related_futures_partial_and_logs_warning_when_any_rebuild_fails(monkeypatch, caplog):
+    rows = [
+        SimpleNamespace(id=301, status="live", commence_time=NOW),
+        SimpleNamespace(id=302, status="scheduled", commence_time=NOW + timedelta(hours=1)),
+    ]
+
+    class _Session:
+        async def execute(self, *_a, **_kw):
+            return SimpleNamespace(all=lambda: rows)
+
+    @asynccontextmanager
+    async def _fake_session():
+        yield _Session()
+
+    async def _fake_build(eid, _db):
+        if eid == 302:
+            raise RuntimeError("boom")
+        return {"event_id": eid, "home_team_futures": [{"market_id": 1}], "away_team_futures": []}, "live", [1], True
+
+    monkeypatch.setattr("app.tasks.base.get_task_session", _fake_session)
+    monkeypatch.setattr(events_route, "_build_related_futures", _fake_build)
+    monkeypatch.setattr(events_route, "_publish_related_futures", AsyncMock(return_value={}))
+    events_route._RELATED_FUTURES_INFLIGHT.clear()
+
+    with caplog.at_level("WARNING"), patch.object(rfc, "read", return_value=(None, "miss")):
+        summary = await warmer._warm_related_futures(rc=object())
+
+    assert summary["warmed"] == 1
+    assert summary["failed"] == 1
+    assert summary["terminal"] == "partial"
+    assert any("warm_related_futures: failed for event 302" in rec.message for rec in caplog.records)
